@@ -35,31 +35,17 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
 const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (
   table && Object.hasOwn(table, key) ? table[key] : undefined
 )
-const OWN_FILE = /^(?:kernel|draft|types|port)\.[cm]?[jt]s\b/
-const FRAME_START = /(?:^|[\s(@])(?:file:\/{0,3})?$/
-const normDrive = (s: string): string => s.replace(/(^|[\s/(@])([A-Za-z]):\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`)
-const prefixesOf = (moduleUrl: string): readonly string[] | undefined => {
-  try {
-    const dir = new URL('.', moduleUrl)
-    if (dir.protocol !== 'file:') return [normDrive(dir.href)]
-    const rawPath = dir.host ? `//${dir.host}${dir.pathname}` : dir.pathname.replace(/^\/([A-Za-z]:\/)/, '$1')
-    const raw = normDrive(rawPath)
-    try { return [...new Set([raw, normDrive(decodeURIComponent(rawPath))])] } catch { return [raw] }
-  } catch { /* non-hierarchical or invalid URL */ }
-  return undefined
-}
-const OWN_PREFIXES = prefixesOf(import.meta.url)
-/** Whether a stack frame belongs to this package's own files, rather than a caller's `types.ts` or `port.ts`. @internal */
-export const isOwnFrame = (line: string, moduleUrl?: string): boolean => {
-  const normalized = normDrive(line.replaceAll('\\', '/'))
-  const prefixes = moduleUrl === undefined ? OWN_PREFIXES : prefixesOf(moduleUrl)
-  const match = (base: string, anchored: boolean): boolean => {
-    for (let at = normalized.indexOf(base); at >= 0; at = normalized.indexOf(base, at + 1)) {
-      if ((!anchored || FRAME_START.test(normalized.slice(0, at))) && OWN_FILE.test(normalized.slice(at + base.length))) return true
-    }
-    return false
-  }
-  return Boolean(prefixes?.some((base) => match(base, true))) || match('/@apackdev/state/src/', false) || match('/@apackdev/state/dist/', false)
+const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
+/** Extracts this package's directory prefix from the running engine's stack trace. @internal */
+export const ownDirOf = (stack: string | undefined): string | undefined =>
+  stack?.match(/(?:^|\(|@|at )([^\r\n(@]+[/\\])kernel\.[cm]?[jt]s\b/)?.[1]
+/** This package's directory as formatted by the running engine's stack traces. @internal */
+export const OWN_DIR = ownDirOf(new Error().stack)
+/** Whether a stack frame belongs to this package's own `kernel` or `draft` file (never skipping a caller's `types.ts`/`port.ts`). @internal */
+export const isOwnFrame = (line: string, dir = OWN_DIR): boolean => {
+  if (!dir) return false
+  const at = line.indexOf(dir)
+  return at >= 0 && OWN_FILE.test(line.slice(at + dir.length))
 }
 
 // ── the system ──────────────────────────────────────────────────────────────────────────────────────────────────────

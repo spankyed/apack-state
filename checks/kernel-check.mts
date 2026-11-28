@@ -6,7 +6,7 @@ import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
 import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
-import { isOwnFrame, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
+import { isOwnFrame, OWN_DIR, ownDirOf, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
 class Repository { constructor(public directory: string) {} }
@@ -162,56 +162,33 @@ const checks: Array<[string, () => void]> = [
     ['a file built to JavaScript', 'at handler (file:///app/dist/packs/threads.js:40:9)', 'threads.js:40'],
     ['a caller file named types.ts (not skipped as package-internal)', 'at handler (/app/packs/types.ts:27:3)', 'types.ts:27'],
     ['a caller file named port.ts (not skipped as package-internal)', 'at handler (/app/packs/port.ts:81:9)', 'port.ts:81'],
+    ['a caller file named draft.ts (not skipped as package-internal)', 'at handler (/app/packs/draft.ts:55:4)', 'draft.ts:55'],
   ] as const).map(([frame, line, says]) => [`the report names the line that threw, in ${frame}`, () => {
     const it = run()
-    // The kernel's own frames come first, and are passed over.
-    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)\n    ${line}` })
+    // Frames from this package's own directory come first and are passed over.
+    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (${OWN_DIR}draft.js:88:11)\n    ${line}` })
     ok(it.defects[0]?.endsWith(`thrown in an edit (${says})`), it.defects[0])
   }] as [string, () => void]),
-  ['isOwnFrame matches package files across POSIX, Windows, UNC, Vite, encoded URLs, and non-hierarchical URLs without skipping caller types.ts/port.ts', () => {
-    // Encoded and decoded file:// paths (spaces / percent-encoding)
-    strictEqual(isOwnFrame('    at produce (file:///repo/my%20app/src/draft.ts:88:11)', 'file:///repo/my%20app/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (/repo/my app/src/draft.ts:88:11)', 'file:///repo/my%20app/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (/repo/%ZZ/src/draft.ts:88:11)', 'file:///repo/%ZZ/src/kernel.ts'), true)
-    // Column-0 frames, Firefox `@` frames, word boundary `\b`, subdirs, and left-boundary anchoring
-    strictEqual(isOwnFrame('/repo/src/draft.ts:88:11', 'file:///repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('produce@/repo/src/draft.ts:88:11', 'file:///repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at /repo/src/draft.mjs:88:11', 'file:///repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (/repo/src/draft.kts:88:11)', 'file:///repo/src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at produce (/repo/src/draft.tsx:88:11)', 'file:///repo/src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at handler (/repo/src/sub/types.ts:12:5)', 'file:///repo/src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at handler (/app/packs/src/types.ts:12:5)', 'file:///src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at produce (foofile:///src/draft.ts:88:11)', 'file:///src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at produce (/app/file:///src/types.ts:88:11)', 'file:///src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at produce (/src/draft.ts:12:5)', 'file:///src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at eval (eval at foo (/repo/src/other.ts:1:1), /repo/src/draft.ts:88:11)', 'file:///repo/src/kernel.ts'), true)
-    // Windows drive letters (upper + lower case, space/@/start/parens/file:///) and UNC hosts
-    strictEqual(isOwnFrame('    at produce (C:\\repo\\src\\draft.ts:88:11)', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (c:\\repo\\src\\draft.ts:88:11)', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at C:\\repo\\src\\draft.ts:88:11', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('produce@C:\\repo\\src\\draft.ts:88:11', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('C:\\repo\\src\\draft.ts:88:11', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (file:///C:/repo/src/draft.ts:88:11)', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (file:///c:/repo/src/draft.ts:88:11)', 'file:///C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at handler (D:\\repo\\src\\types.ts:12:5)', 'file:///C:/repo/src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at produce (/wrap/C:/repo/src/draft.ts:88:11)', 'file:///wrap/C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (\\\\my-host\\share\\src\\draft.ts:88:11)', 'file://my-host/share/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (file://my-host/share/src/draft.ts:88:11)', 'file://my-host/share/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at handler (\\\\other-host\\share\\src\\types.ts:12:5)', 'file://my-host/share/src/kernel.ts'), false)
-    // HTTP / HTTPS (Vite / browser, including encoded spaces and Windows /@fs/C:/)
-    strictEqual(isOwnFrame('    at produce (http://localhost:63315/my%20app/src/draft.ts?t=1:88:11)', 'http://localhost:63315/my%20app/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (http://localhost:5173/@fs/C:/repo/src/draft.ts:88:11)', 'http://localhost:5173/@fs/C:/repo/src/kernel.ts'), true)
-    strictEqual(isOwnFrame('    at produce (https://example.com/src/draft.js:88:11)', 'https://example.com/src/kernel.js'), true)
-    strictEqual(isOwnFrame('    at handler (http://other:9999/src/types.ts:12:5)', 'http://localhost:63315/src/kernel.ts'), false)
-    strictEqual(isOwnFrame('    at handler (http://localhost:63315/checks/types.ts?t=1:12:5)', 'http://localhost:63315/src/kernel.ts'), false)
-    // Non-hierarchical / invalid moduleUrl never throws; custom hierarchical protocols (e.g. Electron app://) still match
-    strictEqual(isOwnFrame('    at produce (app://bundle/C:/repo/src/draft.js:88:11)', 'app://bundle/C:/repo/src/kernel.js'), true)
-    strictEqual(isOwnFrame('    at handler (/app/types.ts:1:1)', 'blob:https://example.com/abc'), false)
-    strictEqual(isOwnFrame('    at handler (/app/types.ts:1:1)', 'data:text/javascript,export{}'), false)
-    strictEqual(isOwnFrame('    at handler (/app/types.ts:1:1)', ''), false)
-    strictEqual(isOwnFrame('    at produce (/app/node_modules/@apackdev/state/src/kernel.ts:10:2)', 'blob:https://example.com/abc'), true)
-    strictEqual(isOwnFrame('    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)', 'blob:https://example.com/abc'), true)
-    strictEqual(isOwnFrame('    at handler (/app/node_modules/other/dist/draft.js:88:11)', 'file:///other/src/kernel.ts'), false)
+  ['ownDirOf and isOwnFrame match only this package directory across engine stack formats', () => {
+    strictEqual(ownDirOf(undefined), undefined)
+    strictEqual(ownDirOf('Error\n    at Object.<anonymous> (/Users/me/My App/src/kernel.ts:10:1)'), '/Users/me/My App/src/')
+    strictEqual(ownDirOf('Error\n    at /repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at C:\\My App\\src\\kernel.ts:10:1'), 'C:\\My App\\src\\')
+    strictEqual(ownDirOf('Error\n    at fn (http://localhost:63315/src/kernel.mjs?t=1:10:1)'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('fn@http://localhost:63315/src/kernel.js:10:1'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('/repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.tsx:10:1)'), undefined)
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.kts:10:1)'), undefined)
+
+    strictEqual(isOwnFrame('draft.ts:1:1', ''), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.ts:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.mjs:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('/repo/src/kernel.ts:10:1', '/repo/src/'), true)
+    strictEqual(isOwnFrame('xxdraft.ts:1:1', '/a/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.tsx:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.kts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/sub/draft.ts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at handler (/app/packs/types.ts:12:5)', '/repo/src/'), false)
   }],
   ['an edit cannot remove a field', () => {
     const it = run()

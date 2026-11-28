@@ -22,13 +22,16 @@ interface Node {
 
 const NODE = Symbol('draft')
 const WHOLE = Symbol('whole')
-/**
- * Writes an own enumerable data property without invoking `Object.prototype.__proto__`'s setter.
- * @internal
- */
+/** Writes an own enumerable data property without invoking `Object.prototype.__proto__`'s setter. @internal */
 export const put = (target: Record<string, unknown>, key: string, value: unknown): void => {
   if (key === '__proto__') Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
   else target[key] = value
+}
+/** Throws an Error whose V8 stack starts at the caller of `from`, stripping internal draft frames even when bundled. */
+const fail = (message: string, from: Function): never => {
+  const error = new Error(message)
+  ;(Error as { captureStackTrace?: (target: object, ctor?: Function) => void }).captureStackTrace?.(error, from)
+  throw error
 }
 const isPlain = (value: object): boolean => {
   if (value === Object.prototype || value === Array.prototype) return false
@@ -160,7 +163,7 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
    * thing, and assigning to it throws. Editing it would change the one object every earlier value still points at.
    */
   const whole = (value: object, path: Path): object => {
-    const refuse = (): never => { throw new Error(`${path.join('.')} is not plain data, so it cannot be edited in a draft. Replace it whole`) }
+    const refuse = (): never => fail(`${path.join('.')} is not plain data, so it cannot be edited in a draft. Replace it whole`, refuse)
     return new Proxy(value, {
       get(target, key) {
         if (key === WHOLE) return target
@@ -175,7 +178,7 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
     const node: Node = { base, copy: undefined, around, path, fromBase, inside: new Map() }
     const isArray = Array.isArray(base)
     // The target is never read: it only says whether this is an array. Every trap answers from the node.
-    return new Proxy(isArray ? [] : {}, {
+    const handler: ProxyHandler<object> = {
       get(_, key) {
         if (key === NODE) return node
         if (!open) closed()
@@ -193,8 +196,8 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
       set(_, key, value) {
         if (!open) closed()
         if (typeof key === 'symbol') return false
-        if (isArray && key === '__proto__') throw new Error("Cannot assign '__proto__' on an array draft")
-        if (options.fixed && !node.around && !Object.hasOwn(node.base, key)) throw new Error(`There is no field ${key} to change`)
+        if (isArray && key === '__proto__') fail("Cannot assign '__proto__' on an array draft", handler.set!)
+        if (options.fixed && !node.around && !Object.hasOwn(node.base, key)) fail(`There is no field ${key} to change`, handler.set!)
         const next = plainOf(value)
         if (Object.is(latest(node)[key], next) && Object.hasOwn(latest(node), key)) return true
         const target = own(node)
@@ -207,7 +210,7 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
       deleteProperty(_, key) {
         if (!open) closed()
         if (typeof key === 'symbol' || !Object.hasOwn(latest(node), key)) return true
-        if (options.fixed && !node.around) throw new Error(`The field ${key} cannot be removed`)
+        if (options.fixed && !node.around) fail(`The field ${key} cannot be removed`, handler.deleteProperty!)
         delete own(node)[key]
         node.inside.delete(key)
         note(node, key)
@@ -222,8 +225,9 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         return found && { ...found, writable: true, configurable: !(isArray && key === 'length') }
       },
       getPrototypeOf: () => { if (!open) closed(); return Object.getPrototypeOf(base) },
-      defineProperty: () => { if (!open) closed(); throw new Error('A draft takes assignments, not property definitions') },
-    })
+      defineProperty: () => { if (!open) closed(); return fail('A draft takes assignments, not property definitions', handler.defineProperty!) },
+    }
+    return new Proxy(isArray ? [] : {}, handler)
   }
 
   const draft = draftOf(base, undefined, [], Object.isFrozen(base))
@@ -233,9 +237,9 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
   if (returned instanceof Promise) {
     // What it goes on to do fails against the closed draft; that failure is this one, already reported.
     returned.catch(() => {})
-    throw new Error('An edit cannot be async: a draft is closed as soon as the function returns')
+    fail('An edit cannot be async: a draft is closed as soon as the function returns', produce)
   }
-  if (returned !== undefined) throw new Error('An edit changes its draft and returns nothing. To replace a field, give the field')
+  if (returned !== undefined) fail('An edit changes its draft and returns nothing. To replace a field, give the field', produce)
   const value = settle((draft as { [NODE]: Node })[NODE]) as T
   if (copies) freezeInner(value, copies)
   return {
