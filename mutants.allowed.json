@@ -270,7 +270,7 @@
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
   },
   {
-    "key": "src/kernel.ts | MethodExpression | const normDrive = (s: string): string => s.replace(/(^|[/(])([A-Za-z]):\\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`) | drive.toUpperCase()",
+    "key": "src/kernel.ts | MethodExpression | const normDrive = (s: string): string => s.replace(/(^|[\\s/(@])([A-Za-z]):\\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`) | drive.toUpperCase()",
     "original": "drive.toLowerCase()",
     "why": "normDrive is applied identically to both the prefix and the stack frame line, so folding drive letters to uppercase or lowercase matches the same frames"
   },

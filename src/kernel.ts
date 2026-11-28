@@ -36,15 +36,15 @@ const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T 
   table && Object.hasOwn(table, key) ? table[key] : undefined
 )
 const OWN_FILE = /^(?:kernel|draft|types|port)\.[cm]?[jt]s\b/
-const FRAME_START = /(?:^|[\s(@]|file:\/{0,3})$/
-const normDrive = (s: string): string => s.replace(/(^|[/(])([A-Za-z]):\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`)
+const FRAME_START = /(?:^|[\s(@])(?:file:\/{0,3})?$/
+const normDrive = (s: string): string => s.replace(/(^|[\s/(@])([A-Za-z]):\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`)
 const prefixesOf = (moduleUrl: string): readonly string[] | undefined => {
   try {
     const dir = new URL('.', moduleUrl)
-    if (dir.protocol !== 'file:') return [dir.href]
+    if (dir.protocol !== 'file:') return [normDrive(dir.href)]
     const rawPath = dir.host ? `//${dir.host}${dir.pathname}` : dir.pathname.replace(/^\/([A-Za-z]:\/)/, '$1')
     const raw = normDrive(rawPath)
-    try { return [raw, normDrive(decodeURIComponent(rawPath))] } catch { return [raw] }
+    try { return [...new Set([raw, normDrive(decodeURIComponent(rawPath))])] } catch { return [raw] }
   } catch { /* non-hierarchical or invalid URL */ }
   return undefined
 }
