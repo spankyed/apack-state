@@ -1448,10 +1448,21 @@ const moves: Array<[string, () => void]> = [
     strictEqual(psys.read(nh).armed.hasOwnProperty.k2, true)
     deepStrictEqual(protoDefects, [])
 
-    // State entering with data field named '__proto__' defines an own frozen property, never mutating prototype.
-    const protoField = protoNet<{ data: { ['__proto__']: { leaked: number } } }, { type: 'UPD' }>()({
+    // State entering with data field named '__proto__' defines an own frozen property, never mutating prototype,
+    // across draft edits, plain-object replacements, and substate entry/exit.
+    const protoField = protoNet<{
+      data: { ['__proto__']: { leaked: number } }
+      states: { idle: {}; inner: { data: { nested: number } } }
+    }, { type: 'UPD' } | { type: 'REPLACE' } | { type: 'IN' } | { type: 'OUT' }>()({
       data: { ['__proto__']: { leaked: 42 } },
-      on: { UPD: () => ({ data: (d) => { d['__proto__'] = { leaked: 99 } } }) },
+      initial: 'idle',
+      on: {
+        UPD: () => ({ data: (d) => { d['__proto__'] = { leaked: 99 } } }),
+        REPLACE: () => ({ data: { ['__proto__']: { leaked: 100 } } }),
+        IN: () => ({ at: 'inner', data: { nested: 7 } }),
+        OUT: () => ({ at: 'idle' }),
+      },
+      states: { idle: {}, inner: { data: { nested: given } } },
     })
     const pfh = psys.start('protoField', protoField)
     strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
@@ -1460,6 +1471,12 @@ const moves: Array<[string, () => void]> = [
     ok(Object.isFrozen(psys.read(pfh).data['__proto__']))
     psys.send(pfh, { type: 'UPD' })
     deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 99 })
+    psys.send(pfh, { type: 'REPLACE' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+    psys.send(pfh, { type: 'IN' })
+    strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
+    psys.send(pfh, { type: 'OUT' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
 
     psys.stop()
     sys.stop()

@@ -17,7 +17,7 @@
 //
 // What a state has pending is the kernel's own record and holds nothing but whether each call is in flight, so that is kept
 // to the key: a spinner on one file runs again for that file.
-import { shallowReactive, shallowReadonly } from '@vue/reactivity'
+import { ReactiveFlags, shallowReactive, shallowReadonly } from '@vue/reactivity'
 import type { System } from './kernel.ts'
 import type { Asks, Handle, Started } from './types.ts'
 
@@ -27,24 +27,30 @@ type Held = { at?: string; data: Record<string, unknown>; pending?: Pending; arm
 /** What a reader is handed: where the state is, its fields, pending calls, and armed timers. None of it can be written. */
 type Shown = { readonly at: string | undefined; readonly data: Readonly<Record<string, unknown>>; readonly pending?: Readonly<Pending>; readonly armed?: Readonly<Armed> }
 /** A read-only reactive view backed by a Vue `shallowReactive(Map)`, so no key (`__proto__`, `hasOwnProperty`, etc.) is reserved. */
-interface Tracked<V> { readonly map: Map<string | symbol, V>; readonly view: Readonly<Record<string, V>> }
+interface Tracked<V> { readonly raw: Map<string | symbol, V>; readonly map: Map<string | symbol, V>; readonly view: Readonly<Record<string, V>> }
 interface TrackedGroup { readonly outer: Tracked<boolean | number | Readonly<Record<string, boolean>>>; readonly each: Map<string, Tracked<boolean>> }
 /** The same, as the mirror writes it. */
 interface Written { readonly whole: { at: string | undefined }; readonly data: Tracked<unknown>; readonly pending: TrackedGroup | undefined; readonly armed: TrackedGroup | undefined }
 
 const deny = (): false => false
-const tracked = <V>(proto: object | null): Tracked<V> => {
-  const map = shallowReactive(new Map<string | symbol, V>())
+const tracked = <V>(proto: object | null, shallow: boolean): Tracked<V> => {
+  const raw = new Map<string | symbol, V>()
+  const map = shallowReactive(raw)
   const view = new Proxy(Object.create(proto) as Record<string, V>, {
-    get: (_, prop, receiver) => (map.has(prop) ? map.get(prop) : proto ? Reflect.get(proto, prop, receiver) : undefined),
+    get: (_, prop, receiver) => {
+      if (map.has(prop)) return map.get(prop)
+      if (prop === ReactiveFlags.IS_REACTIVE) return true
+      if (prop === ReactiveFlags.IS_SHALLOW) return shallow
+      return proto ? Reflect.get(proto, prop, receiver) : undefined
+    },
     has: (_, prop) => map.has(prop) || (proto !== null && prop in proto),
     ownKeys: () => [...map.keys()],
     getOwnPropertyDescriptor: (_, prop) => (
-      map.has(prop) ? { configurable: true, enumerable: true, writable: false, value: map.get(prop) } : undefined
+      raw.has(prop) ? { configurable: true, enumerable: true, writable: false, value: raw.get(prop) } : undefined
     ),
-    set: deny, deleteProperty: deny, defineProperty: deny, setPrototypeOf: deny,
+    set: deny, deleteProperty: deny, defineProperty: deny, setPrototypeOf: deny, preventExtensions: deny,
   })
-  return { map, view }
+  return { raw, map, view }
 }
 
 /** One running state, mirrored once for everything that reads it. @internal */
@@ -83,17 +89,17 @@ export function mirrors(sys: System): Mirrors {
       if (typeof now !== 'object') { into.outer.map.set(name, now); continue }
       let keys = into.each.get(name)
       if (!keys) {
-        keys = tracked<boolean>(null)
+        keys = tracked<boolean>(null, true)
         into.each.set(name, keys)
         into.outer.map.set(name, keys.view)
       } else {
-        for (const key of keys.map.keys()) if (!Object.hasOwn(now, key)) keys.map.delete(key)
+        for (const key of keys.raw.keys()) if (!Object.hasOwn(now, key)) keys.map.delete(key)
       }
       for (const key of Object.keys(now)) keys.map.set(key, true)
     }
   }
   const group = (from: Pending): TrackedGroup => {
-    const into: TrackedGroup = { outer: tracked(Object.prototype), each: new Map() }
+    const into: TrackedGroup = { outer: tracked(Object.prototype, false), each: new Map() }
     follow(into, from)
     return into
   }
@@ -103,7 +109,7 @@ export function mirrors(sys: System): Mirrors {
     if (!now) { written.delete(shared); shared.box.now = undefined; return }
     // Shallow on purpose: a field's value is the state's own object, which is never written to, so there is nothing
     // inside it to track.
-    const data = tracked<unknown>(Object.prototype)
+    const data = tracked<unknown>(Object.prototype, true)
     for (const [field, value] of Object.entries(now.data)) data.map.set(field, value)
     const pending = now.pending === undefined ? undefined : group(now.pending)
     const armed = now.armed === undefined ? undefined : group(now.armed)

@@ -8,6 +8,7 @@
 //   npx vitest run vue
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { compile } from '@vue/compiler-dom'
+import { effect, isReactive, isShallow, stop, watch } from '@vue/reactivity'
 import * as runtime from '@vue/runtime-core'
 import { createRenderer, defineComponent, h, nextTick, ref, type Component } from '@vue/runtime-core'
 import { mirrors } from '../src/mirror.ts'
@@ -535,6 +536,17 @@ const either: Array<[string, () => Promise<void>]> = [
     throws(() => { delete ((capturedPending as { work: Record<string, boolean> }).work)['a'] }, TypeError)
     throws(() => { Object.defineProperty((capturedPending as { work: object }).work, 'x', { value: true }) }, TypeError)
     throws(() => { Object.setPrototypeOf((capturedPending as { work: object }).work, Object.prototype) }, TypeError)
+    throws(() => { Object.preventExtensions((capturedPending as { work: object }).work) }, TypeError)
+    throws(() => { Object.freeze((capturedPending as { work: object }).work) }, TypeError)
+    deepStrictEqual(Object.keys((capturedPending as { work: object }).work), [])
+
+    // Vue watch(), isReactive(), and isShallow() work cleanly on mirrored views.
+    strictEqual(isReactive(capturedPending), true)
+    strictEqual(isShallow(capturedPending), false)
+    strictEqual(isReactive((capturedPending as { work: object }).work), true)
+    strictEqual(isShallow((capturedPending as { work: object }).work), true)
+    let pendingWatchFires = 0
+    const stopPendingWatch = watch(capturedPending as object, () => { pendingWatchFires++ })
 
     strictEqual(shown(host), 'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined')
     strictEqual(listRenders, 1)
@@ -572,7 +584,33 @@ const either: Array<[string, () => Promise<void>]> = [
     await nextTick()
     strictEqual(shown(host), 'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined')
     strictEqual(listRenders, 7); strictEqual(directToStringRenders, 3); strictEqual(directProtoRenders, 3); strictEqual(directHasOwnRenders, 3)
+    strictEqual(pendingWatchFires, 6)
+    stopPendingWatch()
+
+    // Synchronous send inside an effect must not subscribe that effect to follow()'s internal key scan.
+    let leakRuns = 0
+    const leakRunner = effect(() => {
+      leakRuns++
+      if (leakRuns === 1) sys.send(handle, { type: 'START', key: 'sync-a' })
+    })
+    sys.send(handle, { type: 'START', key: 'sync-b' })
+    sys.send(handle, { type: 'STOP', key: 'sync-a' })
+    sys.send(handle, { type: 'STOP', key: 'sync-b' })
+    strictEqual(leakRuns, 1)
+    stop(leakRunner)
     app.unmount()
+
+    // Mounting a fresh mirror when '__proto__' is already active shows it immediately and clears it on STOP.
+    sys.send(handle, { type: 'START', key: '__proto__' })
+    const lateHost = node('late')
+    const lateApp = createApp(DirectProto)
+    provide(lateApp, sys)
+    lateApp.mount(lateHost)
+    strictEqual(shown(lateHost), '|pr:true:true')
+    sys.send(handle, { type: 'STOP', key: '__proto__' })
+    await nextTick()
+    strictEqual(shown(lateHost), '|pr:undefined:undefined')
+    lateApp.unmount()
 
     // Non-data transitions, data-only edits, and stop/restart on refs 'toString' / '__proto__'.
     const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'GO' } | { type: 'BUMP' }>()({
@@ -719,14 +757,27 @@ const either: Array<[string, () => Promise<void>]> = [
     pdApp.mount(pdHost)
     strictEqual(shown(pdHost), '1:init:__proto__,hasOwnProperty')
     strictEqual(Object.getPrototypeOf(pdData), Object.prototype)
+    strictEqual(isReactive(pdData), true)
+    strictEqual(isShallow(pdData), true)
     strictEqual(pdData.toString, Object.prototype.toString)
     strictEqual('toString' in pdData, true)
     strictEqual(Object.getOwnPropertyDescriptor(pdData, '__proto__')?.writable, false)
     throws(() => { pdData['__proto__'] = 99 }, TypeError)
+    throws(() => { Object.freeze(pdData) }, TypeError)
+    deepStrictEqual(Object.keys(pdData).sort(), ['__proto__', 'hasOwnProperty'])
+    // Object.keys(data) tracks key additions/removals only, not value edits; watch(data) fires on value edits.
+    let keysEffectRuns = 0
+    const keysRunner = effect(() => { keysEffectRuns++; Object.keys(pdData) })
+    let dataWatchFires = 0
+    const stopDataWatch = watch(pdData, () => { dataWatchFires++ })
     sys.send(pdHandle, { type: 'INC' })
     await nextTick()
     strictEqual(shown(pdHost), '2:next:__proto__,hasOwnProperty')
     strictEqual(pdRenders, 2)
+    strictEqual(keysEffectRuns, 1)
+    strictEqual(dataWatchFires, 2)
+    stop(keysRunner)
+    stopDataWatch()
     pdApp.unmount()
 
     deepStrictEqual(defects, [])
