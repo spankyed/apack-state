@@ -681,7 +681,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             if (waitsOwn(node.tryBlock) && !/\bCancelled\b/.test(node.catchClause.getText()) && !leaves(node.catchClause.block)) {
               const caught = within(node.catchClause.block)
               const done = caught !== undefined ? caught : goesOnTo(node)
-              if (done !== undefined && done !== SAFE) unowned.push(`${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}`)
+              if (done !== undefined && done !== SAFE) unowned.push(`${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}: rethrow a Cancelled`)
             }
           }
           if (node.finallyBlock) visit(node.finallyBlock, true)
@@ -689,7 +689,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         }
         if (ts.isAwaitExpression(node) && !ending && !ownWait(node.expression)) {
           const done = goesOnTo(node)
-          if (done !== undefined) unowned.push(`${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}`)
+          if (done !== undefined) unowned.push(`${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside()`)
         }
         ts.forEachChild(node, (child: any) => { visit(child, ending) })
       }

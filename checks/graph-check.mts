@@ -1972,8 +1972,8 @@ export const s = state<{ states: { a: {} } }>()({
   initial: 'a',
   states: { a: { async run(scope) { const { ask, sleep, outside, signal, onExit } = scope; void ask; void sleep; void outside; void signal; void onExit; void Cancelled; void seen; ${body} }, failed: () => {} } },
 })`)[0]!
-    const goesOn = (waited: string, to: string): string => `work in a awaits ${waited} outside its scope, and goes on to ${to}`
-    const caught = (to: string): string => `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to ${to}`
+    const goesOn = (waited: string, to: string): string => `work in a awaits ${waited} outside its scope, and goes on to ${to}: wait for it with outside()`
+    const caught = (to: string): string => `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to ${to}: rethrow a Cancelled`
 
     // A wait of its scope, however it is come by, ends with its state: what follows it is not done for one that was left.
     for (const owned of [
@@ -2075,6 +2075,6 @@ export const s = state<{}, never, Asks>()({ answers: { LIST: async () => { const
 declare const client: { all(): Promise<string[]> }
 const note = (text: string): void => { void text }
 const working = async (): Promise<void> => { await client.all(); note('y') }
-export const s = state<{}>()({ run: working, failed: () => {} })`)[0], [`work awaits client.all() outside its scope, and goes on to note('y')`])
+export const s = state<{}>()({ run: working, failed: () => {} })`)[0], [`work awaits client.all() outside its scope, and goes on to note('y'): wait for it with outside()`])
   }],
 ])
