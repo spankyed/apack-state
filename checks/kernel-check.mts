@@ -6,7 +6,7 @@ import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
 import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
-import { said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
+import { isOwnFrame, OWN_DIR, ownDirOf, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
 class Repository { constructor(public directory: string) {} }
@@ -160,12 +160,36 @@ const checks: Array<[string, () => void]> = [
     ['a module served to a window, with a query after its name', 'at http://localhost:63315/checks/threads.mts?import&t=1700000000000:139:37', 'threads.mts:139'],
     ['a file as Node names it, in parentheses', 'at Object.handler (/app/packs/threads.ts:12:5)', 'threads.ts:12'],
     ['a file built to JavaScript', 'at handler (file:///app/dist/packs/threads.js:40:9)', 'threads.js:40'],
+    ['a caller file named types.ts (not skipped as package-internal)', 'at handler (/app/packs/types.ts:27:3)', 'types.ts:27'],
+    ['a caller file named port.ts (not skipped as package-internal)', 'at handler (/app/packs/port.ts:81:9)', 'port.ts:81'],
+    ['a caller file named draft.ts (not skipped as package-internal)', 'at handler (/app/packs/draft.ts:55:4)', 'draft.ts:55'],
   ] as const).map(([frame, line, says]) => [`the report names the line that threw, in ${frame}`, () => {
     const it = run()
-    // The kernel's own frames come first, and are passed over.
-    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)\n    ${line}` })
+    // Frames from this package's own directory come first and are passed over.
+    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (${OWN_DIR}draft.js:88:11)\n    ${line}` })
     ok(it.defects[0]?.endsWith(`thrown in an edit (${says})`), it.defects[0])
   }] as [string, () => void]),
+  ['ownDirOf and isOwnFrame match only this package directory across engine stack formats', () => {
+    strictEqual(ownDirOf(undefined), undefined)
+    strictEqual(ownDirOf('Error\n    at Object.<anonymous> (/Users/me/My App/src/kernel.ts:10:1)'), '/Users/me/My App/src/')
+    strictEqual(ownDirOf('Error\n    at /repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at C:\\My App\\src\\kernel.ts:10:1'), 'C:\\My App\\src\\')
+    strictEqual(ownDirOf('Error\n    at fn (http://localhost:63315/src/kernel.mjs?t=1:10:1)'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('fn@http://localhost:63315/src/kernel.js:10:1'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('/repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.tsx:10:1)'), undefined)
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.kts:10:1)'), undefined)
+
+    strictEqual(isOwnFrame('draft.ts:1:1', ''), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.ts:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.mjs:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('/repo/src/kernel.ts:10:1', '/repo/src/'), true)
+    strictEqual(isOwnFrame('xxdraft.ts:1:1', '/a/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.tsx:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.kts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/sub/draft.ts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at handler (/app/packs/types.ts:12:5)', '/repo/src/'), false)
+  }],
   ['an edit cannot remove a field', () => {
     const it = run()
     it.send({ type: 'REMOVES_A_FIELD' })
@@ -625,7 +649,7 @@ const moves: Array<[string, () => void]> = [
     // Re-entrant stop from a subscriber defers until after the triggering step flushes and logs.
     mode = 'stop'
     sys.send(a, { type: 'BUMP' })
-    deepStrictEqual(sys.snapshot(), {})
+    deepStrictEqual(sys.snapshot(), Object.create(null))
     deepStrictEqual(logged.slice(6), [
       { number: 7, refs: ['a'] },
       { number: 8, refs: ['b', 'a'] },
@@ -1183,6 +1207,302 @@ const moves: Array<[string, () => void]> = [
     deepStrictEqual(seen, ['epoch1:one', 'epoch1:two', 'epoch2:three'])
     deepStrictEqual(sys.read(h2).data.saved, ['epoch2'])
     strictEqual(invocations.get('svc'), 2)
+    sys.stop()
+  }],
+  ['data is already frozen during synchronous listen and run on entry, transition, and substate exit', async () => {
+    const checksSaw: boolean[] = []
+    type SyncShape = {
+      data: { nested: { n: number }; count: number }
+      states: {
+        first: { data: { sub: { k: number } } }
+        second: {}
+      }
+    }
+    const syncState = state<SyncShape, { type: 'GO'; extra: { n: number } }>()({
+      data: { nested: { n: 1 }, count: 0 },
+      initial: 'first',
+      listen: ({ data }) => {
+        checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested))
+      },
+      on: {
+        GO: ({ extra }) => ({ at: 'second', data: { nested: extra } }),
+      },
+      states: {
+        first: {
+          data: { sub: { k: 1 } },
+          run: ({ data }) => {
+            checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested), Object.isFrozen(data.sub))
+            return { data: (d) => { d.count = 1 } }
+          },
+        },
+        second: {
+          run: ({ data }) => {
+            checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested))
+            return { data: (d) => { d.count = 2 } }
+          },
+        },
+      },
+    })
+    const emptyRoot = state<{ states: { on: {} } }>()({
+      initial: 'on',
+      states: {
+        on: {
+          run: ({ data }) => { checksSaw.push(Object.isFrozen(data)) },
+        },
+      },
+    })
+    const aliasedSaw: boolean[] = []
+    const aliased = state<{
+      data: { a: { x: { n: number } }; b: unknown }
+      states: { idle: {}; done: {} }
+    }, { type: 'GO' } | { type: 'SHALLOW'; box: unknown }>()({
+      data: { a: { x: { n: 1 } }, b: null },
+      initial: 'idle',
+      on: {
+        GO: () => ({
+          at: 'done',
+          data: (d) => {
+            d.a.x.n = 2
+            d.b = d.a
+            d.b = null
+            void d.a.x.n
+          },
+        }),
+        SHALLOW: ({ box }) => ({ data: (d) => { d.b = box; (d.b as { extra: number }).extra = 2 } }),
+      },
+      states: {
+        idle: {},
+        done: {
+          // Runs synchronously inside the GO step before prepareCommit/valueOf, directly observing produce(..., { freeze: true }).
+          run: ({ data }) => {
+            aliasedSaw.push(Object.isFrozen(data), Object.isFrozen(data.a), Object.isFrozen(data.a.x))
+          },
+        },
+      },
+    })
+    const sys = system({ side: 'backend' })
+    const h = sys.start('sync', syncState)
+    ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
+    strictEqual(sys.read(h).data.count, 1)
+    sys.send(h, { type: 'GO', extra: { n: 9 } })
+    ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
+    strictEqual(sys.read(h).data.count, 2)
+    sys.start('empty', emptyRoot)
+    ok(checksSaw.length === 8 && checksSaw.every(Boolean), String(checksSaw))
+    const ah = sys.start('aliased', aliased)
+    sys.send(ah, { type: 'GO' })
+    ok(aliasedSaw.length === 3 && aliasedSaw.every(Boolean), String(aliasedSaw))
+    const snap = sys.read(ah)
+    ok(Object.isFrozen(snap.data) && Object.isFrozen(snap.data.a) && Object.isFrozen(snap.data.a.x))
+    throws(() => { (snap.data.a.x as { n: number }).n = 999 }, TypeError)
+    // A shallowly-frozen external object edited through a draft still has its nested plain values frozen.
+    const shallowInner = { k: 1 }
+    sys.send(ah, { type: 'SHALLOW', box: Object.freeze({ inner: shallowInner, extra: 1 }) })
+    ok(Object.isFrozen(shallowInner))
+    throws(() => { shallowInner.k = 2 }, TypeError)
+
+    // Assigning an object to `__proto__` in a draft keeps prototype intact and freezes the container and its fields.
+    // Also verify `each` calls and `each` timers keyed `'__proto__'` appear in frozen `pending` and `armed` snapshots.
+    type ProtoNet = {
+      systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
+      surfaces: {}
+      views: {}
+    }
+    const protoNet = forNet<ProtoNet>()
+    const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
+      answers: { WORK: () => new Promise(() => {}) },
+    })
+    const protoState = protoNet<{
+      data: { map: Record<string, unknown> }
+      calls: { work: 'each' }
+      arms: { t: 'each' }
+    }, { type: 'SET' } | { type: 'START'; key: string }>()({
+      data: { map: {} },
+      on: {
+        SET: () => ({
+          data: (d) => {
+            d.map.added = { secret: 1 }
+            d.map['__proto__'] = { x: 1 }
+          },
+        }),
+        START: ({ key }, { call, arm }) => {
+          call('work', key)
+          arm('t', key)
+        },
+      },
+      calls: ({ each }) => ({
+        work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }),
+      }),
+      arms: ({ each }) => ({
+        t: each({ after: 10_000 }),
+      }),
+    })
+    const protoLogs: StepLog[] = []
+    const subSeen: Array<{ fields: Readonly<Record<string, readonly string[]>>; changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>> }> = []
+    const protoDefects: string[] = []
+    const psys = system<ProtoNet>({
+      side: 'backend',
+      clock: { now: () => 0, after: () => () => {} },
+      log: (step) => protoLogs.push(step),
+      onDefect: (d) => protoDefects.push(d.message),
+    })
+    psys.subscribe((_, f, c) => { subSeen.push({ fields: f, changes: c }) })
+    psys.start('svc', svc)
+    const ph = psys.start('proto', protoState)
+    const beforeProto = psys.read(ph)
+    // Null-prototype `each` maps in snapshots never inherit truthy Object.prototype keys when idle.
+    strictEqual(Object.getPrototypeOf(beforeProto.pending), Object.prototype)
+    strictEqual(Object.getPrototypeOf(beforeProto.armed), Object.prototype)
+    strictEqual(Object.getPrototypeOf(beforeProto.pending.work), null)
+    strictEqual(Object.getPrototypeOf(beforeProto.armed.t), null)
+    for (const k of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      strictEqual(beforeProto.pending.work[k], undefined)
+      strictEqual(beforeProto.armed.t[k], undefined)
+    }
+
+    psys.send(ph, { type: 'SET' })
+    psys.send(ph, { type: 'START', key: 'a' })
+    psys.send(ph, { type: 'START', key: '__proto__' })
+    psys.send(ph, { type: 'START', key: 'hasOwnProperty' })
+    const ps = psys.read(ph)
+    strictEqual(Object.getPrototypeOf(ps.data.map), Object.prototype)
+    ok(Object.isFrozen(ps.data.map) && Object.isFrozen(ps.data.map.added) && Object.isFrozen(ps.data.map['__proto__']))
+    throws(() => { (ps.data.map.added as { secret: number }).secret = 2 }, TypeError)
+    strictEqual(Object.getPrototypeOf(ps.pending.work), null)
+    strictEqual(Object.getPrototypeOf(ps.armed.t), null)
+    ok(ps.pending.work.a === true && Object.hasOwn(ps.pending.work, '__proto__') && ps.pending.work['__proto__'] === true && ps.pending.work['hasOwnProperty'] === true)
+    ok(ps.armed.t.a === true && Object.hasOwn(ps.armed.t, '__proto__') && ps.armed.t['__proto__'] === true && ps.armed.t['hasOwnProperty'] === true)
+    ok(Object.isFrozen(ps.pending.work) && Object.isFrozen(ps.armed.t))
+
+    // snapshot(), StepLog.changed, and subscribe() fields/changes are null-prototype dicts.
+    strictEqual(Object.getPrototypeOf(psys.snapshot()), null)
+    strictEqual(psys.snapshot()['toString'], undefined)
+    strictEqual(Object.getPrototypeOf(protoLogs.at(-1)!.changed), null)
+    strictEqual(protoLogs.at(-1)!.changed['toString'], undefined)
+    strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.fields), null)
+    strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.changes), null)
+    strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
+    strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
+
+    // StepLog & subscribe for states started under ref 'toString' / '__proto__' (move, data-only, stop).
+    const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'NEXT' } | { type: 'BUMP' }>()({
+      data: { n: 0 },
+      initial: 'a',
+      on: { NEXT: () => ({ at: 'b' }), BUMP: () => ({ data: (d) => { d.n++ } }) },
+      states: { a: {}, b: {} },
+    })
+    const th = psys.start('toString', mover)
+    const prh = psys.start('__proto__', mover)
+    psys.send(th, { type: 'NEXT' })
+    deepStrictEqual(protoLogs.at(-1)!.changed.toString, { fields: [], moved: true, pending: false, armed: false, at: 'b' })
+    strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
+    psys.send(th, { type: 'BUMP' })
+    deepStrictEqual(protoLogs.at(-1)!.changed.toString, { fields: ['n'], moved: false, pending: false, armed: false, at: 'b' })
+    strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
+    psys.send(prh, { type: 'NEXT' })
+    deepStrictEqual(protoLogs.at(-1)!.changed['__proto__'], { fields: [], moved: true, pending: false, armed: false, at: 'b' })
+    psys.stop(prh)
+    deepStrictEqual(protoLogs.at(-1)!.changed['__proto__'], { fields: [], moved: false, pending: false, armed: false, at: '' })
+    strictEqual(psys.snapshot()['__proto__'], undefined)
+
+    // Author-provided tables (on, answers, states, calls, arms) and data entry never resolve Object.prototype.
+    const emptyOn = protoNet<{ data: { n: number } }, { type: 'NOOP' }, { PING: { args: {}; answer: string } }>()({
+      data: { n: 0 },
+      on: {},
+      answers: {},
+    })
+    const eh = psys.start('emptyOn', emptyOn)
+    psys.send(eh, { type: 'toString' } as never)
+    psys.send(eh, { type: 'constructor' } as never)
+    psys.send(eh, { type: 'hasOwnProperty' } as never)
+    const protoAsk = await psys.ask(eh, 'toString' as never, {} as never)
+    strictEqual(protoAsk.ok, false)
+    if (!protoAsk.ok) strictEqual(protoAsk.failure.kind, 'unavailable')
+    strictEqual(protoDefects.length, 0)
+
+    // Transition to 'toString' or starting at initial 'toString' is refused cleanly, never resolves Object.prototype.toString.
+    const badInitial = protoNet<{ states: { a: {} } }, never>()({ initial: 'toString' as never, states: { a: {} } })
+    throws(() => psys.start('badInitial', badInitial), /has no state toString to start at/)
+    const badMove = protoNet<{ states: { a: {} } }, { type: 'BAD' }>()({
+      initial: 'a',
+      on: { BAD: () => ({ at: 'toString' as never }) },
+      states: { a: {} },
+    })
+    const bmh = psys.start('badMove', badMove)
+    psys.send(bmh, { type: 'BAD' })
+    strictEqual(psys.read(bmh).at, 'a')
+    ok(protoDefects.some((m) => m.includes('has no state toString to go to')), protoDefects.join('\n'))
+    protoDefects.length = 0
+
+    // Child state calling/arming parent's 'toString' / '__proto__' / 'hasOwnProperty' walks up to parent.
+    const nestedProto = protoNet<{
+      calls: { toString: 'each'; ['__proto__']: 'single'; hasOwnProperty: 'each' }
+      arms: { toString: 'each'; ['__proto__']: 'single'; hasOwnProperty: 'each' }
+      states: { child: {} }
+    }, { type: 'FIRE' }>()({
+      initial: 'child',
+      calls: ({ each, single }) => ({
+        toString: each('svc', 'WORK', { args: (k) => ({ k }), done: () => undefined }),
+        ['__proto__']: single('svc', 'WORK', { args: () => ({ k: 'p' }), done: () => undefined }),
+        hasOwnProperty: each('svc', 'WORK', { args: (k) => ({ k }), done: () => undefined }),
+      }),
+      arms: ({ each, single }) => ({
+        toString: each({ after: 10_000 }),
+        ['__proto__']: single({ after: 10_000 }),
+        hasOwnProperty: each({ after: 10_000 }),
+      }),
+      states: {
+        child: {
+          on: {
+            FIRE: (_, { call, arm }) => {
+              call('toString', 'k1'); call('__proto__'); call('hasOwnProperty', 'k2')
+              arm('toString', 'k1'); arm('__proto__'); arm('hasOwnProperty', 'k2')
+            },
+          },
+        },
+      },
+    })
+    const nh = psys.start('nestedProto', nestedProto)
+    psys.send(nh, { type: 'FIRE' })
+    strictEqual(psys.read(nh).pending.toString.k1, true)
+    strictEqual(psys.read(nh).pending['__proto__'], true)
+    strictEqual(psys.read(nh).pending.hasOwnProperty.k2, true)
+    strictEqual(psys.read(nh).armed.toString.k1, true)
+    strictEqual(psys.read(nh).armed['__proto__'], true)
+    strictEqual(psys.read(nh).armed.hasOwnProperty.k2, true)
+    deepStrictEqual(protoDefects, [])
+
+    // State entering with data field named '__proto__' defines an own frozen property, never mutating prototype,
+    // across draft edits, plain-object replacements, and substate entry/exit.
+    const protoField = protoNet<{
+      data: { ['__proto__']: { leaked: number } }
+      states: { idle: {}; inner: { data: { nested: number } } }
+    }, { type: 'UPD' } | { type: 'REPLACE' } | { type: 'IN' } | { type: 'OUT' }>()({
+      data: { ['__proto__']: { leaked: 42 } },
+      initial: 'idle',
+      on: {
+        UPD: () => ({ data: (d) => { d['__proto__'] = { leaked: 99 } } }),
+        REPLACE: () => ({ data: { ['__proto__']: { leaked: 100 } } }),
+        IN: () => ({ at: 'inner', data: { nested: 7 } }),
+        OUT: () => ({ at: 'idle' }),
+      },
+      states: { idle: {}, inner: { data: { nested: given } } },
+    })
+    const pfh = psys.start('protoField', protoField)
+    strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
+    strictEqual('leaked' in psys.read(pfh).data, false)
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 42 })
+    ok(Object.isFrozen(psys.read(pfh).data['__proto__']))
+    psys.send(pfh, { type: 'UPD' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 99 })
+    psys.send(pfh, { type: 'REPLACE' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+    psys.send(pfh, { type: 'IN' })
+    strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
+    psys.send(pfh, { type: 'OUT' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+
+    psys.stop()
     sys.stop()
   }],
 ]

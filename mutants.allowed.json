@@ -1,31 +1,6 @@
 [
   {
-    "key": "src/draft.ts | BooleanLiteral | if (typeof value !== 'object' || value === null) return false | true",
-    "original": "false",
-    "why": "isPlain is only ever called with an object that is not null: both callers return before it otherwise, so this guard is never true and what it returns is never seen"
-  },
-  {
-    "key": "src/draft.ts | ConditionalExpression | if (typeof value !== 'object' || value === null) return false | false",
-    "original": "typeof value !== 'object' || value === null",
-    "why": "isPlain is only ever called with an object that is not null: both callers return before it otherwise, so this guard is never true and what it returns is never seen"
-  },
-  {
-    "key": "src/draft.ts | ConditionalExpression | if (typeof value !== 'object' || value === null) return false | false",
-    "original": "typeof value !== 'object'",
-    "why": "isPlain is only ever called with an object that is not null: both callers return before it otherwise, so this guard is never true and what it returns is never seen"
-  },
-  {
-    "key": "src/draft.ts | ConditionalExpression | if (typeof value !== 'object' || value === null) return false | false",
-    "original": "value === null",
-    "why": "isPlain is only ever called with an object that is not null: both callers return before it otherwise, so this guard is never true and what it returns is never seen"
-  },
-  {
-    "key": "src/draft.ts | LogicalOperator | if (typeof value !== 'object' || value === null) return false | typeof value !== 'object' && value === null",
-    "original": "typeof value !== 'object' || value === null",
-    "why": "isPlain is only ever called with an object that is not null: both callers return before it otherwise, so this guard is never true and what it returns is never seen"
-  },
-  {
-    "key": "src/draft.ts | ArrayDeclaration | return new Proxy(isArray ? [] : {}, { | [\"Stryker was here\"]",
+    "key": "src/draft.ts | ArrayDeclaration | return new Proxy(isArray ? [] : {}, handler) | [\"Stryker was here\"]",
     "original": "[]",
     "why": "The proxy's target is never read: every trap answers from the node, and an array target is only there so that Array.isArray and the length's descriptor hold. An element on it is seen by nothing"
   },
@@ -60,14 +35,9 @@
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
   {
-    "key": "src/mirror.ts | ConditionalExpression | if (typeof now !== 'object') { if (into[name] !== now) into[name] = now; continue } | true",
-    "original": "into[name] !== now",
-    "why": "A reactive write of the value already there triggers nothing in Vue, so writing it when it is unchanged is seen by no reader"
-  },
-  {
-    "key": "src/mirror.ts | ConditionalExpression | for (const key of Object.keys(now)) if (!keys[key]) keys[key] = true | true",
-    "original": "!keys[key]",
-    "why": "A reactive write of the value already there triggers nothing in Vue, so writing it when it is unchanged is seen by no reader"
+    "key": "src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined",
+    "original": "(): false => false",
+    "why": "Proxy traps coerce their return value with ToBoolean, so returning undefined is indistinguishable from returning false"
   },
   {
     "key": "src/mirror.ts | ConditionalExpression | if (changes[ref]?.moved) into.whole.at = latest.at | true",
@@ -135,11 +105,6 @@
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | def = def.states?.[def.initial] ?? {} | def.states[def.initial]",
-    "original": "def.states?.[def.initial]",
-    "why": "The initial a move's target leads to is checked by the types: an initial names one of its states, and one that needs nothing given. So the chain always finds the state, never has a problem, and its path is never said"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (kept.inside) exit(kept.inside) | true",
     "original": "kept.inside",
     "why": "The last state a move keeps always has one inside it, since it has states (the path goes on below it) and so an initial: there is always something to leave, and the guard is never false"
@@ -165,7 +130,7 @@
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, {}, {})) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict())) | \"\"",
     "original": "'a subscriber'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
@@ -290,16 +255,6 @@
     "why": "A state that is left is always followed by another entered in its place, which sets inside again (go enters at least the last name of its path), and a top's root has nothing around it"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | active = enter(active.top, active.def.states?.[name] ?? {}, name, active, entering) | active.def.states[name]",
-    "original": "active.def.states?.[name]",
-    "why": "A move's path is checked before it is made (cannotGo), and an initial names one of the states beside it, so the states a step enters are always there to read"
-  },
-  {
-    "key": "src/kernel.ts | OptionalChaining | active = enter(active.top, active.def.states?.[active.def.initial] ?? {}, active.def.initial, active, entering) | active.def.states[active.def.initial]",
-    "original": "active.def.states?.[active.def.initial]",
-    "why": "A move's path is checked before it is made (cannotGo), and an initial names one of the states beside it, so the states a step enters are always there to read"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (!found) { | true",
     "original": "!found",
     "why": "Declarations read afresh each time are the same ones, made by the same functions from the same definition: only what it costs differs"
@@ -312,11 +267,6 @@
   {
     "key": "src/kernel.ts | MethodExpression | const frames = error instanceof Error && error.stack ? error.stack.split('\\n').slice(1) : [] | error.stack.split('\\n')",
     "original": "error.stack.split('\\n').slice(1)",
-    "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
-  },
-  {
-    "key": "src/kernel.ts | Regex | const frame = frames.find((line) => !/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/.test(line) && /\\.[cm]?[jt]s/.test(line)) | /[/\\\\](kernel|draft|types|port)\\.[^cm]?[jt]s\\b/",
-    "original": "/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/",
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
   },
   {
@@ -433,31 +383,6 @@
     "key": "src/kernel.ts | ConditionalExpression | if (!stopping && host.limit !== undefined && steps >= host.limit) { | true",
     "original": "host.limit !== undefined",
     "why": "With no limit, counting steps compares a number with undefined, which is never greater, so the first half of the test decides nothing the second does not"
-  },
-  {
-    "key": "src/kernel.ts | LogicalOperator | if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value | (typeof value !== 'object' || value === null) && Object.isFrozen(value)",
-    "original": "typeof value !== 'object' || value === null || Object.isFrozen(value)",
-    "why": "Object.isFrozen is true of every value that is not an object, null included, so the tests before it decide nothing it does not; and without them a frozen object is walked again, which only costs time unless its insides were left unfrozen by whoever froze it"
-  },
-  {
-    "key": "src/kernel.ts | ConditionalExpression | if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value | false",
-    "original": "typeof value !== 'object' || value === null",
-    "why": "Object.isFrozen is true of every value that is not an object, null included, so the tests before it decide nothing it does not; and without them a frozen object is walked again, which only costs time unless its insides were left unfrozen by whoever froze it"
-  },
-  {
-    "key": "src/kernel.ts | ConditionalExpression | if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value | false",
-    "original": "typeof value !== 'object'",
-    "why": "Object.isFrozen is true of every value that is not an object, null included, so the tests before it decide nothing it does not; and without them a frozen object is walked again, which only costs time unless its insides were left unfrozen by whoever froze it"
-  },
-  {
-    "key": "src/kernel.ts | ConditionalExpression | if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value | false",
-    "original": "value === null",
-    "why": "Object.isFrozen is true of every value that is not an object, null included, so the tests before it decide nothing it does not; and without them a frozen object is walked again, which only costs time unless its insides were left unfrozen by whoever froze it"
-  },
-  {
-    "key": "src/kernel.ts | LogicalOperator | if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value | typeof value !== 'object' && value === null",
-    "original": "typeof value !== 'object' || value === null",
-    "why": "Object.isFrozen is true of every value that is not an object, null included, so the tests before it decide nothing it does not; and without them a frozen object is walked again, which only costs time unless its insides were left unfrozen by whoever froze it"
   },
   {
     "key": "src/kernel.ts | LogicalOperator | const frames = error instanceof Error && error.stack ? error.stack.split('\\n').slice(1) : [] | error instanceof Error || error.stack",
@@ -585,7 +510,7 @@
     "why": "Skipping the shallow copy when a state declares no data fields only avoids an allocation; copying produces an identical data object"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | try { made = produce(before, data, { fixed: true, topLevel: true }) } catch (error) { | false",
+    "key": "src/kernel.ts | BooleanLiteral | try { made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) } catch (error) { | false",
     "original": "true",
     "why": "topLevel only skips deep path construction and JSON.stringify; the kernel only reads path[0], so touched fields are identical either way"
   },

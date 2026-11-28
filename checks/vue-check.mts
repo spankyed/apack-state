@@ -6,8 +6,9 @@
 // `.value`, since Vue unwraps a ref that a component's setup returns by name.
 //
 //   npx vitest run vue
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { compile } from '@vue/compiler-dom'
+import { effect, isReactive, isShallow, stop, watch } from '@vue/reactivity'
 import * as runtime from '@vue/runtime-core'
 import { createRenderer, defineComponent, h, nextTick, ref, type Component } from '@vue/runtime-core'
 import { mirrors } from '../src/mirror.ts'
@@ -442,6 +443,344 @@ const either: Array<[string, () => Promise<void>]> = [
       ok(/non-empty string/.test(String(errors[0])), String(errors[0]))
       badApp.unmount()
     }
+    sys.stop()
+  }],
+  ['Vue mirror tracks and clears each keys, declared names, data fields, and refs for __proto__, hasOwnProperty, toString, constructor, and valueOf', async () => {
+    type ProtoNet = {
+      systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
+      surfaces: {}
+      views: {}
+    }
+    const protoNet = forNet<ProtoNet>()
+    const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
+      answers: { WORK: () => new Promise(() => {}) },
+    })
+    const form = protoNet<{
+      calls: { work: 'each' }
+      arms: { t: 'each' }
+    }, { type: 'START'; key: string } | { type: 'STOP'; key: string }>()({
+      calls: ({ each }) => ({
+        work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }),
+      }),
+      arms: ({ each }) => ({
+        t: each({ after: 10_000 }),
+      }),
+      on: {
+        START: ({ key }, { call, arm }) => { call('work', key); arm('t', key) },
+        STOP: ({ key }, { cancel, disarm }) => { cancel('work', key); disarm('t', key) },
+      },
+    })
+    const defects: string[] = []
+    const sys = system<ProtoNet>({ side: 'backend', clock: { now: () => 0, after: () => () => {} }, onDefect: (d) => defects.push(d.message) })
+    sys.start('svc', svc)
+    const handle = sys.start('form', form)
+    const { provide, useState } = vueBinding<{ form: typeof form }>()
+    let listRenders = 0
+    let directToStringRenders = 0
+    let directProtoRenders = 0
+    let directHasOwnRenders = 0
+    let capturedPending: unknown
+    let capturedArmed: unknown
+    const View = defineComponent({
+      setup() {
+        const { state } = useState('form')
+        capturedPending = state.value.pending
+        capturedArmed = state.value.armed
+        return () => {
+          listRenders++
+          const p = state.value.pending.work
+          const a = state.value.armed.t
+          return h('div', `p:${Object.keys(p).sort().join(',')}:${String('__proto__' in p)}:${String('hasOwnProperty' in p)}|a:${Object.keys(a).sort().join(',')}:${String('__proto__' in a)}:${String('hasOwnProperty' in a)}`)
+        }
+      },
+    })
+    const DirectToString = defineComponent({
+      setup() {
+        const { state } = useState('form')
+        return () => {
+          directToStringRenders++
+          return h('span', `|ts:${String(state.value.pending.work['toString'])}:${String(state.value.armed.t['toString'])}`)
+        }
+      },
+    })
+    const DirectProto = defineComponent({
+      setup() {
+        const { state } = useState('form')
+        return () => {
+          directProtoRenders++
+          return h('span', `|pr:${String(state.value.pending.work['__proto__'])}:${String(state.value.armed.t['__proto__'])}`)
+        }
+      },
+    })
+    const DirectHasOwn = defineComponent({
+      setup() {
+        const { state } = useState('form')
+        return () => {
+          directHasOwnRenders++
+          return h('span', `|ho:${String(state.value.pending.work['hasOwnProperty'])}:${String(state.value.armed.t['hasOwnProperty'])}`)
+        }
+      },
+    })
+    const host = node('root')
+    const app = createApp(defineComponent(() => () => h('section', [h(View), h(DirectToString), h(DirectProto), h(DirectHasOwn)])))
+    provide(app, sys)
+    app.mount(host)
+
+    // Prototype parity with kernel snapshots and strict read-only enforcement.
+    const snap = sys.read(handle)
+    strictEqual(Object.getPrototypeOf(capturedPending), Object.getPrototypeOf(snap.pending))
+    strictEqual(Object.getPrototypeOf(capturedArmed), Object.getPrototypeOf(snap.armed))
+    strictEqual(Object.getPrototypeOf((capturedPending as { work: object }).work), null)
+    strictEqual(Object.getPrototypeOf((capturedArmed as { t: object }).t), null)
+    throws(() => { ((capturedPending as { work: Record<string, boolean> }).work)['__proto__'] = true }, TypeError)
+    throws(() => { delete ((capturedPending as { work: Record<string, boolean> }).work)['a'] }, TypeError)
+    throws(() => { Object.defineProperty((capturedPending as { work: object }).work, 'x', { value: true }) }, TypeError)
+    throws(() => { Object.setPrototypeOf((capturedPending as { work: object }).work, Object.prototype) }, TypeError)
+    throws(() => { Object.preventExtensions((capturedPending as { work: object }).work) }, TypeError)
+    throws(() => { Object.freeze((capturedPending as { work: object }).work) }, TypeError)
+    deepStrictEqual(Object.keys((capturedPending as { work: object }).work), [])
+
+    // Vue watch(), isReactive(), and isShallow() work cleanly on mirrored views.
+    strictEqual(isReactive(capturedPending), true)
+    strictEqual(isShallow(capturedPending), false)
+    strictEqual(isReactive((capturedPending as { work: object }).work), true)
+    strictEqual(isShallow((capturedPending as { work: object }).work), true)
+    let pendingWatchFires = 0
+    const stopPendingWatch = watch(capturedPending as object, () => { pendingWatchFires++ })
+
+    strictEqual(shown(host), 'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined')
+    strictEqual(listRenders, 1)
+    strictEqual(directToStringRenders, 1)
+    strictEqual(directProtoRenders, 1)
+    strictEqual(directHasOwnRenders, 1)
+
+    // Verify each key directly and in isolation (per-key granularity — siblings must NOT re-render).
+    sys.send(handle, { type: 'START', key: 'toString' })
+    await nextTick()
+    strictEqual(shown(host), 'p:toString:false:false|a:toString:false:false|ts:true:true|pr:undefined:undefined|ho:undefined:undefined')
+    strictEqual(listRenders, 2); strictEqual(directToStringRenders, 2); strictEqual(directProtoRenders, 1); strictEqual(directHasOwnRenders, 1)
+
+    sys.send(handle, { type: 'START', key: '__proto__' })
+    await nextTick()
+    strictEqual(shown(host), 'p:__proto__,toString:true:false|a:__proto__,toString:true:false|ts:true:true|pr:true:true|ho:undefined:undefined')
+    strictEqual(listRenders, 3); strictEqual(directToStringRenders, 2); strictEqual(directProtoRenders, 2); strictEqual(directHasOwnRenders, 1)
+
+    sys.send(handle, { type: 'START', key: 'hasOwnProperty' })
+    await nextTick()
+    strictEqual(shown(host), 'p:__proto__,hasOwnProperty,toString:true:true|a:__proto__,hasOwnProperty,toString:true:true|ts:true:true|pr:true:true|ho:true:true')
+    strictEqual(listRenders, 4); strictEqual(directToStringRenders, 2); strictEqual(directProtoRenders, 2); strictEqual(directHasOwnRenders, 2)
+
+    sys.send(handle, { type: 'STOP', key: 'hasOwnProperty' })
+    await nextTick()
+    strictEqual(shown(host), 'p:__proto__,toString:true:false|a:__proto__,toString:true:false|ts:true:true|pr:true:true|ho:undefined:undefined')
+    strictEqual(listRenders, 5); strictEqual(directToStringRenders, 2); strictEqual(directProtoRenders, 2); strictEqual(directHasOwnRenders, 3)
+
+    sys.send(handle, { type: 'STOP', key: '__proto__' })
+    await nextTick()
+    strictEqual(shown(host), 'p:toString:false:false|a:toString:false:false|ts:true:true|pr:undefined:undefined|ho:undefined:undefined')
+    strictEqual(listRenders, 6); strictEqual(directToStringRenders, 2); strictEqual(directProtoRenders, 3); strictEqual(directHasOwnRenders, 3)
+
+    sys.send(handle, { type: 'STOP', key: 'toString' })
+    await nextTick()
+    strictEqual(shown(host), 'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined')
+    strictEqual(listRenders, 7); strictEqual(directToStringRenders, 3); strictEqual(directProtoRenders, 3); strictEqual(directHasOwnRenders, 3)
+    strictEqual(pendingWatchFires, 6)
+    stopPendingWatch()
+
+    // Synchronous send inside an effect must not subscribe that effect to follow()'s internal key scan.
+    let leakRuns = 0
+    const leakRunner = effect(() => {
+      leakRuns++
+      if (leakRuns === 1) sys.send(handle, { type: 'START', key: 'sync-a' })
+    })
+    sys.send(handle, { type: 'START', key: 'sync-b' })
+    sys.send(handle, { type: 'STOP', key: 'sync-a' })
+    sys.send(handle, { type: 'STOP', key: 'sync-b' })
+    strictEqual(leakRuns, 1)
+    stop(leakRunner)
+    app.unmount()
+
+    // Mounting a fresh mirror when '__proto__' is already active shows it immediately and clears it on STOP.
+    sys.send(handle, { type: 'START', key: '__proto__' })
+    const lateHost = node('late')
+    const lateApp = createApp(DirectProto)
+    provide(lateApp, sys)
+    lateApp.mount(lateHost)
+    strictEqual(shown(lateHost), '|pr:true:true')
+    sys.send(handle, { type: 'STOP', key: '__proto__' })
+    await nextTick()
+    strictEqual(shown(lateHost), '|pr:undefined:undefined')
+    lateApp.unmount()
+
+    // Non-data transitions, data-only edits, and stop/restart on refs 'toString' / '__proto__'.
+    const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'GO' } | { type: 'BUMP' }>()({
+      data: { n: 0 },
+      initial: 'a',
+      on: { GO: () => ({ at: 'b' }), BUMP: () => ({ data: (d) => { d.n++ } }) },
+      states: { a: {}, b: {} },
+    })
+    const toStrRef = sys.start('toString', mover)
+    const protoRef = sys.start('__proto__', mover)
+    const refBind = vueBinding<{ toString: typeof mover; ['__proto__']: typeof mover }>()
+    const RefView = defineComponent({
+      setup() {
+        const s1 = refBind.useState('toString')
+        const s2 = refBind.useState('__proto__')
+        return () => h('div', `${s1.state.value.at}:${s1.state.value.data.n}|${s2.state.value.at}:${s2.state.value.data.n}`)
+      },
+    })
+    const refHost = node('refs')
+    const refApp = createApp(RefView)
+    refBind.provide(refApp, sys)
+    refApp.mount(refHost)
+    strictEqual(shown(refHost), 'a:0|a:0')
+    sys.send(toStrRef, { type: 'GO' })
+    sys.send(protoRef, { type: 'BUMP' })
+    await nextTick()
+    strictEqual(shown(refHost), 'b:0|a:1')
+    sys.send(toStrRef, { type: 'BUMP' })
+    sys.send(protoRef, { type: 'GO' })
+    await nextTick()
+    strictEqual(shown(refHost), 'b:1|b:1')
+    refApp.unmount()
+
+    // Declared call/arm names '__proto__', 'hasOwnProperty', 'toString', 'valueOf' — isolated per component & per step,
+    // reactive, read-only, and zero pollution of Object.prototype or Vue internals.
+    const protoNamed = protoNet<{
+      calls: { ['__proto__']: 'each'; hasOwnProperty: 'single' }
+      arms: { ['__proto__']: 'each'; hasOwnProperty: 'each'; toString: 'each'; valueOf: 'single' }
+    }, { type: 'ACT'; which: 'protoArm' | 'hasOwnArm' | 'toStringArm' | 'valueOfArm' | 'protoCall' | 'hasOwnCall' | 'clearProtoArm' }>()({
+      calls: ({ each, single }) => ({
+        ['__proto__']: each('svc', 'WORK', { args: (k) => ({ k }), done: () => undefined }),
+        hasOwnProperty: single('svc', 'WORK', { args: () => ({ k: 's' }), done: () => undefined }),
+      }),
+      arms: ({ each, single }) => ({
+        ['__proto__']: each({ after: 10_000 }),
+        hasOwnProperty: each({ after: 10_000 }),
+        toString: each({ after: 10_000 }),
+        valueOf: single({ after: 10_000 }),
+      }),
+      on: {
+        ACT: ({ which }, { arm, disarm, call }) => {
+          if (which === 'protoArm') arm('__proto__', 'k1')
+          else if (which === 'clearProtoArm') disarm('__proto__', 'k1')
+          else if (which === 'hasOwnArm') arm('hasOwnProperty', 'k2')
+          else if (which === 'toStringArm') arm('toString', 'k3')
+          else if (which === 'valueOfArm') arm('valueOf')
+          else if (which === 'protoCall') call('__proto__', 'c1')
+          else call('hasOwnProperty')
+        },
+      },
+    })
+    const namedHandle = sys.start('named', protoNamed)
+    const namedBind = vueBinding<{ named: typeof protoNamed }>()
+    const counts = { pa: 0, ha: 0, ta: 0, va: 0, pc: 0, hc: 0 }
+    let namedState!: ReturnType<typeof namedBind.useState<'named'>>['state']
+    const ProtoArm = defineComponent({ setup() { const { state } = namedBind.useState('named'); namedState = state; return () => { counts.pa++; return h('span', `pa:${String(state.value.armed['__proto__'].k1)}`) } } })
+    const HasOwnArm = defineComponent({ setup() { const { state } = namedBind.useState('named'); return () => { counts.ha++; return h('span', `|ha:${String(state.value.armed.hasOwnProperty.k2)}`) } } })
+    const ToStringArm = defineComponent({ setup() { const { state } = namedBind.useState('named'); return () => { counts.ta++; return h('span', `|ta:${String(state.value.armed.toString.k3)}`) } } })
+    const ValueOfArm = defineComponent({ setup() { const { state } = namedBind.useState('named'); return () => { counts.va++; return h('span', `|va:${String(state.value.armed.valueOf)}`) } } })
+    const ProtoCall = defineComponent({ setup() { const { state } = namedBind.useState('named'); return () => { counts.pc++; return h('span', `|pc:${String(state.value.pending['__proto__'].c1)}`) } } })
+    const HasOwnCall = defineComponent({ setup() { const { state } = namedBind.useState('named'); return () => { counts.hc++; return h('span', `|hc:${String(state.value.pending.hasOwnProperty)}`) } } })
+    const namedHost = node('named')
+    const namedApp = createApp(defineComponent(() => () => h('div', [h(ProtoArm), h(HasOwnArm), h(ToStringArm), h(ValueOfArm), h(ProtoCall), h(HasOwnCall)])))
+    namedBind.provide(namedApp, sys)
+    namedApp.mount(namedHost)
+    strictEqual(shown(namedHost), 'pa:undefined|ha:undefined|ta:undefined|va:false|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 1, ha: 1, ta: 1, va: 1, pc: 1, hc: 1 })
+
+    // Each proto-named call/arm triggers ONLY its own component.
+    sys.send(namedHandle, { type: 'ACT', which: 'protoArm' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:true|ha:undefined|ta:undefined|va:false|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 2, ha: 1, ta: 1, va: 1, pc: 1, hc: 1 })
+    throws(() => { (namedState.value.armed['__proto__'] as Record<string, boolean>).k1 = false }, TypeError)
+
+    sys.send(namedHandle, { type: 'ACT', which: 'clearProtoArm' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:undefined|ta:undefined|va:false|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 3, ha: 1, ta: 1, va: 1, pc: 1, hc: 1 })
+
+    sys.send(namedHandle, { type: 'ACT', which: 'hasOwnArm' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:true|ta:undefined|va:false|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 3, ha: 2, ta: 1, va: 1, pc: 1, hc: 1 })
+    throws(() => { (namedState.value.armed.hasOwnProperty as Record<string, boolean>).k2 = false }, TypeError)
+
+    sys.send(namedHandle, { type: 'ACT', which: 'toStringArm' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:true|ta:true|va:false|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 3, ha: 2, ta: 2, va: 1, pc: 1, hc: 1 })
+
+    sys.send(namedHandle, { type: 'ACT', which: 'valueOfArm' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:true|ta:true|va:true|pc:undefined|hc:false')
+    deepStrictEqual(counts, { pa: 3, ha: 2, ta: 2, va: 2, pc: 1, hc: 1 })
+
+    sys.send(namedHandle, { type: 'ACT', which: 'protoCall' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:true|ta:true|va:true|pc:true|hc:false')
+    deepStrictEqual(counts, { pa: 3, ha: 2, ta: 2, va: 2, pc: 2, hc: 1 })
+
+    sys.send(namedHandle, { type: 'ACT', which: 'hasOwnCall' })
+    await nextTick()
+    strictEqual(shown(namedHost), 'pa:undefined|ha:true|ta:true|va:true|pc:true|hc:true')
+    deepStrictEqual(counts, { pa: 3, ha: 2, ta: 2, va: 2, pc: 2, hc: 2 })
+
+    strictEqual('k1' in Object.prototype, false)
+    strictEqual('k2' in Object.prototype.hasOwnProperty, false)
+    strictEqual('k3' in Object.prototype.toString, false)
+    namedApp.unmount()
+
+    // Data fields named '__proto__' and 'hasOwnProperty' are reactive and read-only in Vue mirrors.
+    const protoData = protoNet<{ data: { ['__proto__']: number; hasOwnProperty: string } }, { type: 'INC' }>()({
+      data: { ['__proto__']: 1, hasOwnProperty: 'init' },
+      on: { INC: () => ({ data: (d) => { d['__proto__']++; d.hasOwnProperty = 'next' } }) },
+    })
+    const pdHandle = sys.start('protoData', protoData)
+    const pdBind = vueBinding<{ protoData: typeof protoData }>()
+    let pdRenders = 0
+    let pdData!: Record<string, unknown>
+    const PdView = defineComponent({
+      setup() {
+        const { state } = pdBind.useState('protoData')
+        pdData = state.value.data as Record<string, unknown>
+        return () => {
+          pdRenders++
+          return h('div', `${String(state.value.data['__proto__'])}:${String(state.value.data.hasOwnProperty)}:${Object.keys(state.value.data).sort().join(',')}`)
+        }
+      },
+    })
+    const pdHost = node('pd')
+    const pdApp = createApp(PdView)
+    pdBind.provide(pdApp, sys)
+    pdApp.mount(pdHost)
+    strictEqual(shown(pdHost), '1:init:__proto__,hasOwnProperty')
+    strictEqual(Object.getPrototypeOf(pdData), Object.prototype)
+    strictEqual(isReactive(pdData), true)
+    strictEqual(isShallow(pdData), true)
+    strictEqual(pdData.toString, Object.prototype.toString)
+    strictEqual('toString' in pdData, true)
+    strictEqual(Object.getOwnPropertyDescriptor(pdData, '__proto__')?.writable, false)
+    throws(() => { pdData['__proto__'] = 99 }, TypeError)
+    throws(() => { Object.freeze(pdData) }, TypeError)
+    deepStrictEqual(Object.keys(pdData).sort(), ['__proto__', 'hasOwnProperty'])
+    // Object.keys(data) tracks key additions/removals only, not value edits; watch(data) fires on value edits.
+    let keysEffectRuns = 0
+    const keysRunner = effect(() => { keysEffectRuns++; Object.keys(pdData) })
+    let dataWatchFires = 0
+    const stopDataWatch = watch(pdData, () => { dataWatchFires++ })
+    sys.send(pdHandle, { type: 'INC' })
+    await nextTick()
+    strictEqual(shown(pdHost), '2:next:__proto__,hasOwnProperty')
+    strictEqual(pdRenders, 2)
+    strictEqual(keysEffectRuns, 1)
+    strictEqual(dataWatchFires, 2)
+    stop(keysRunner)
+    stopDataWatch()
+    pdApp.unmount()
+
+    deepStrictEqual(defects, [])
     sys.stop()
   }],
 ]

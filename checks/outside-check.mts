@@ -166,6 +166,45 @@ await run([
     deepStrictEqual(saw, ['effect thread', 'finally'])
   }],
 
+  ['work that settles after its owner has already gone puts off no turn on the host and keeps the system idle', async () => {
+    for (const ending of ['resolve', 'reject'] as const) {
+      const saw: string[] = []
+      const lanes: string[] = []
+      const traces: string[] = []
+      const work = held<string>()
+      const sys = system({ side: 'window', name: 'the shell', trace: (line) => { traces.push(line) }, later: (lane, go) => { lanes.push(lane.label); nextTurn(go) } })
+      const handle = sys.start('o', opening(work.promise, saw))
+      sys.send(handle, { type: 'LEAVE' })
+      await rest()
+      lanes.length = 0
+      if (ending === 'resolve') work.resolve('late')
+      else work.reject(new Error('late boom'))
+      await Promise.resolve()
+      await Promise.resolve()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(lanes, [])
+      deepStrictEqual(traces.filter((line) => /outside work/.test(line)), ending === 'resolve' ? [] : ['o in checking was no longer waiting for outside work when it failed: late boom'])
+    }
+  }],
+
+  ['chaining on outside() produces a plain Promise via Symbol.species', async () => {
+    let chainedCtor: unknown
+    const work = held<string>()
+    const chained = state<{}>()({
+      async run({ outside }) {
+        const derived = outside(work.promise).then((v) => v)
+        chainedCtor = derived.constructor
+        await derived
+      },
+      failed: () => {},
+    })
+    const sys = system({ side: 'window' })
+    sys.start('c', chained)
+    work.resolve('ok')
+    await rest()
+    strictEqual(chainedCtor, Promise)
+  }],
+
   ['outside work that fails, started and waited for by nothing before its work ends, is said then; one waited for later is thrown there and not said', async () => {
     for (const waitsLater of [false, true]) {
       const saw: string[] = []
