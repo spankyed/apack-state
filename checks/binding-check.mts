@@ -209,9 +209,8 @@ const checks: Array<[string, () => void]> = [
   }],
   ['nothing a reader is handed can be written: a field is not set, and a write inside one throws', () => {
     const it = watched()
-    const warn = console.warn
-    console.warn = () => {}
-    try { (it.held.value.data as { count: number }).count = 99 } finally { console.warn = warn }
+    throws(() => { (it.held.value.data as { count: number }).count = 99 }, TypeError)
+    throws(() => { delete (it.held.value.data as { count?: number }).count }, TypeError)
     strictEqual(it.held.value.data.count, 0)
     strictEqual(it.sys.read(it.handle).data.count, 0)
     throws(() => { (it.held.value.data.messages.a as string[]).push('written') }, TypeError)

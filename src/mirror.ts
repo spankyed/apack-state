@@ -17,7 +17,7 @@
 //
 // What a state has pending is the kernel's own record and holds nothing but whether each call is in flight, so that is kept
 // to the key: a spinner on one file runs again for that file.
-import { reactive, readonly, shallowReactive, shallowReadonly } from '@vue/reactivity'
+import { shallowReactive, shallowReadonly } from '@vue/reactivity'
 import type { System } from './kernel.ts'
 import type { Asks, Handle, Started } from './types.ts'
 
@@ -26,8 +26,26 @@ type Armed = Record<string, boolean | Record<string, boolean>>
 type Held = { at?: string; data: Record<string, unknown>; pending?: Pending; armed?: Armed }
 /** What a reader is handed: where the state is, its fields, pending calls, and armed timers. None of it can be written. */
 type Shown = { readonly at: string | undefined; readonly data: Readonly<Record<string, unknown>>; readonly pending?: Readonly<Pending>; readonly armed?: Readonly<Armed> }
+/** A read-only reactive view backed by a Vue `shallowReactive(Map)`, so no key (`__proto__`, `hasOwnProperty`, etc.) is reserved. */
+interface Tracked<V> { readonly map: Map<string | symbol, V>; readonly view: Readonly<Record<string, V>> }
+interface TrackedGroup { readonly outer: Tracked<boolean | number | Readonly<Record<string, boolean>>>; readonly each: Map<string, Tracked<boolean>> }
 /** The same, as the mirror writes it. */
-interface Written { readonly whole: { at: string | undefined }; readonly data: Record<string, unknown>; readonly pending: Pending | undefined; readonly armed: Armed | undefined }
+interface Written { readonly whole: { at: string | undefined }; readonly data: Tracked<unknown>; readonly pending: TrackedGroup | undefined; readonly armed: TrackedGroup | undefined }
+
+const deny = (): false => false
+const tracked = <V>(proto: object | null): Tracked<V> => {
+  const map = shallowReactive(new Map<string | symbol, V>())
+  const view = new Proxy(Object.create(proto) as Record<string, V>, {
+    get: (_, prop, receiver) => (map.has(prop) ? map.get(prop) : proto ? Reflect.get(proto, prop, receiver) : undefined),
+    has: (_, prop) => map.has(prop) || (proto !== null && prop in proto),
+    ownKeys: () => [...map.keys()],
+    getOwnPropertyDescriptor: (_, prop) => (
+      map.has(prop) ? { configurable: true, enumerable: true, writable: false, value: map.get(prop) } : undefined
+    ),
+    set: deny, deleteProperty: deny, defineProperty: deny, setPrototypeOf: deny,
+  })
+  return { map, view }
+}
 
 /** One running state, mirrored once for everything that reads it. @internal */
 export interface Shared { readonly ref: string; readonly box: { now: Shown | undefined }; readers: number }
@@ -60,13 +78,24 @@ export function mirrors(sys: System): Mirrors {
   const read = (ref: string): Held | undefined => sys.read({ ref } as never) as Held | undefined
 
   /** What the kernel says is in flight, written into a record of its own a key at a time. */
-  const follow = (into: Pending, from: Pending): void => {
+  const follow = (into: TrackedGroup, from: Pending): void => {
     for (const [name, now] of Object.entries(from)) {
-      if (typeof now !== 'object') { if (into[name] !== now) into[name] = now; continue }
-      const keys = (into[name] ??= Object.create(null)) as Record<string, boolean>
-      for (const key of Object.keys(keys)) if (!Object.hasOwn(now, key)) delete keys[key]
-      for (const key of Object.keys(now)) keys[key] = true
+      if (typeof now !== 'object') { into.outer.map.set(name, now); continue }
+      let keys = into.each.get(name)
+      if (!keys) {
+        keys = tracked<boolean>(null)
+        into.each.set(name, keys)
+        into.outer.map.set(name, keys.view)
+      } else {
+        for (const key of keys.map.keys()) if (!Object.hasOwn(now, key)) keys.map.delete(key)
+      }
+      for (const key of Object.keys(now)) keys.map.set(key, true)
     }
+  }
+  const group = (from: Pending): TrackedGroup => {
+    const into: TrackedGroup = { outer: tracked(Object.prototype), each: new Map() }
+    follow(into, from)
+    return into
   }
 
   /** Shows a state as it is now, or as nothing if it is not running. */
@@ -74,16 +103,15 @@ export function mirrors(sys: System): Mirrors {
     if (!now) { written.delete(shared); shared.box.now = undefined; return }
     // Shallow on purpose: a field's value is the state's own object, which is never written to, so there is nothing
     // inside it to track.
-    const data = shallowReactive<Record<string, unknown>>({ ...now.data })
-    const pending = now.pending === undefined ? undefined : reactive<Pending>(Object.create(null))
-    if (pending) follow(pending, now.pending!)
-    const armed = now.armed === undefined ? undefined : reactive<Armed>(Object.create(null))
-    if (armed) follow(armed, now.armed!)
+    const data = tracked<unknown>(Object.prototype)
+    for (const [field, value] of Object.entries(now.data)) data.map.set(field, value)
+    const pending = now.pending === undefined ? undefined : group(now.pending)
+    const armed = now.armed === undefined ? undefined : group(now.armed)
     const whole = shallowReactive({
       at: now.at,
-      data: shallowReadonly(data),
-      ...(pending ? { pending: readonly(pending) } : {}),
-      ...(armed ? { armed: readonly(armed) } : {}),
+      data: data.view,
+      ...(pending ? { pending: pending.outer.view } : {}),
+      ...(armed ? { armed: armed.outer.view } : {}),
     })
     written.set(shared, { whole, data, pending, armed })
     shared.box.now = shallowReadonly(whole) as Shown
@@ -101,8 +129,8 @@ export function mirrors(sys: System): Mirrors {
       if (changes[ref]?.pending && into.pending && latest.pending) follow(into.pending, latest.pending)
       if (changes[ref]?.armed && into.armed && latest.armed) follow(into.armed, latest.armed)
       // A field the state replaced is written, and one it no longer has, having left the state that held it, goes.
-      for (const field of Object.hasOwn(fields, ref) ? fields[ref]! : []) {
-        if (Object.hasOwn(latest.data, field)) into.data[field] = latest.data[field]; else delete into.data[field]
+      for (const field of fields[ref] ?? []) {
+        if (Object.hasOwn(latest.data, field)) into.data.map.set(field, latest.data[field]); else into.data.map.delete(field)
       }
     }
   }

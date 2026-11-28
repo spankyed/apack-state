@@ -35,9 +35,9 @@
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
   {
-    "key": "src/mirror.ts | ConditionalExpression | if (typeof now !== 'object') { if (into[name] !== now) into[name] = now; continue } | true",
-    "original": "into[name] !== now",
-    "why": "A reactive write of the value already there triggers nothing in Vue, so writing it when it is unchanged is seen by no reader"
+    "key": "src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined",
+    "original": "(): false => false",
+    "why": "Proxy traps coerce their return value with ToBoolean, so returning undefined is indistinguishable from returning false"
   },
   {
     "key": "src/mirror.ts | ConditionalExpression | if (changes[ref]?.moved) into.whole.at = latest.at | true",
@@ -75,7 +75,7 @@
     "why": "follow writes only what differs, so running it on a step where armed timers did not change writes nothing; and a state either has armed on every value or on none, so into.armed and latest.armed are there together or not at all"
   },
   {
-    "key": "src/mirror.ts | ArrayDeclaration | for (const field of Object.hasOwn(fields, ref) ? fields[ref]! : []) { | [\"Stryker was here\"]",
+    "key": "src/mirror.ts | ArrayDeclaration | for (const field of fields[ref] ?? []) { | [\"Stryker was here\"]",
     "original": "[]",
     "why": "With no fields replaced, the loop is over a field that is not in the data, so it deletes a key the mirror does not have, which writes nothing"
   },
@@ -105,11 +105,6 @@
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | def = def.states?.[def.initial] ?? {} | def.states[def.initial]",
-    "original": "def.states?.[def.initial]",
-    "why": "The initial a move's target leads to is checked by the types: an initial names one of its states, and one that needs nothing given. So the chain always finds the state, never has a problem, and its path is never said"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (kept.inside) exit(kept.inside) | true",
     "original": "kept.inside",
     "why": "The last state a move keeps always has one inside it, since it has states (the path goes on below it) and so an initial: there is always something to leave, and the guard is never false"
@@ -135,7 +130,7 @@
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, {}, {})) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict())) | \"\"",
     "original": "'a subscriber'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
@@ -258,16 +253,6 @@
     "key": "src/kernel.ts | ConditionalExpression | if (active.around) active.around.inside = undefined | false",
     "original": "active.around",
     "why": "A state that is left is always followed by another entered in its place, which sets inside again (go enters at least the last name of its path), and a top's root has nothing around it"
-  },
-  {
-    "key": "src/kernel.ts | OptionalChaining | active = enter(active.top, active.def.states?.[name] ?? {}, name, active, entering) | active.def.states[name]",
-    "original": "active.def.states?.[name]",
-    "why": "A move's path is checked before it is made (cannotGo), and an initial names one of the states beside it, so the states a step enters are always there to read"
-  },
-  {
-    "key": "src/kernel.ts | OptionalChaining | active = enter(active.top, active.def.states?.[active.def.initial] ?? {}, active.def.initial, active, entering) | active.def.states[active.def.initial]",
-    "original": "active.def.states?.[active.def.initial]",
-    "why": "A move's path is checked before it is made (cannotGo), and an initial names one of the states beside it, so the states a step enters are always there to read"
   },
   {
     "key": "src/kernel.ts | ConditionalExpression | if (!found) { | true",
