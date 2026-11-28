@@ -49,6 +49,7 @@ const changed = base ? git('diff', '--name-only', base, 'HEAD', '--', 'src/').sp
 const npm = [process.execPath, npmCli]
 const steps = [
   ['lint', npm, ['run', 'lint']],
+  ['mutants allowlist', npm, ['run', 'mutants:check']],
   ['typecheck', npm, ['run', 'typecheck']],
   ['API reports', npm, ['run', 'api:check']],
   ['specs', npm, ['test']],

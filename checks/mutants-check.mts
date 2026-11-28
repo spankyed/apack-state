@@ -251,4 +251,42 @@ await run([
       ok(conflicted.includes('z-theirs') && conflicted.includes('clean-add'), conflicted)
     })
   }],
+  ['mutants --check-list passes on the real mutants.allowed.json and catches orphaned lines, missing files, duplicates, and missing fields', () => {
+    const real = runNode(script, ['--check-list'])
+    strictEqual(real.status, 0, real.err)
+    ok(/mutants\.allowed\.json: \d+ entries match source/.test(real.out), real.out)
+
+    withDir((dir) => {
+      const list = join(dir, 'allowed.json')
+      // Valid entry whose line contains a TypeScript union ` | `
+      writeFileSync(list, JSON.stringify([
+        { key: 'src/mirror.ts | ObjectLiteral | shared = { ref, box: shallowReactive<{ now: Shown | undefined }>({ now: undefined }), readers: 0 } | {}', original: '{ now: undefined }', why: 'equivalent' },
+      ]))
+      const okUnion = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
+      strictEqual(okUnion.status, 0, okUnion.err)
+
+      // Orphaned line, missing file, malformed key, and duplicate entry
+      writeFileSync(list, JSON.stringify([
+        { key: 'src/mirror.ts | ConditionalExpression | if (thisLineDoesNotExist) return | true', original: 'thisLineDoesNotExist', why: 'stale' },
+        { key: 'src/nope.ts | ConditionalExpression | x | true', original: 'x', why: 'gone' },
+        { key: 'malformed-key', original: 'x', why: 'bad' },
+        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: 'dup 1' },
+        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: 'dup 2' },
+      ]))
+      const bad = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
+      strictEqual(bad.status, 1)
+      ok(bad.err.includes('Orphaned line in src/mirror.ts'), bad.err)
+      ok(bad.err.includes('Missing file src/nope.ts'), bad.err)
+      ok(bad.err.includes('Malformed key: malformed-key'), bad.err)
+      ok(bad.err.includes('Duplicate entry:'), bad.err)
+
+      // Blank why fails
+      writeFileSync(list, JSON.stringify([
+        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: '   ' },
+      ]))
+      const noWhy = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
+      strictEqual(noWhy.status, 1)
+      ok(noWhy.err.includes('(why)'), noWhy.err)
+    })
+  }],
 ])

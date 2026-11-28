@@ -33,6 +33,8 @@ jobs:
       # Each sibling's packages are named by a release of it, all at one commit, as deps:pin writes them
       - run: npm run deps:check
       - run: npm run lint
+      # Every entry in mutants.allowed.json names a line that still exists in src/
+      - run: npm run mutants:check
       - run: npm run typecheck
       # The oldest TypeScript the package and its type tests are held to
       - run: npm run typecheck:floor

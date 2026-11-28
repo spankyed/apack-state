@@ -11,9 +11,13 @@
 // pruning them keeps each sharded job's report and incremental file within its own part. `--expect-none` fails if
 // anything was out of scope, so forced full runs check that the prune agrees with Stryker.
 //
+// With `--check-list`, it validates `mutants.allowed.json` directly against `src/` without running Stryker: every entry
+// must name its `original`, state its `why`, have no duplicates, and match an existing trimmed source line.
+//
 //   node scripts/mutants.mjs reports/mutation/mutation.json [summary.md]
 //   node scripts/mutants.mjs --all summary.md reports/*/mutation.json
 //   node scripts/mutants.mjs --prune [--expect-none] <mutate> <report.json> [...]
+//   node scripts/mutants.mjs --check-list
 //
 // `npm run mutants:list` writes the list from a run's reports, for what this fails on.
 import * as fs from 'node:fs'
@@ -108,24 +112,66 @@ if (args[0] === '--prune') {
   process.exit(unexpected ? 1 : 0)
 }
 
+const validateEntries = (allowed) => {
+  // An entry allows one mutant: the one of its key that changes what it names. One that names nothing would allow every
+  // mutant its key has, the ones nobody looked at among them.
+  const unnamed = allowed.filter((entry) => typeof entry.original !== 'string')
+  if (unnamed.length) {
+    console.error(`Each entry in mutants.allowed.json names the part of the line it allows (original); these do not:\n${unnamed.map((entry) => `- ${entry.key}`).join('\n')}`)
+    process.exit(1)
+  }
+  // An entry says why no spec can tell its mutant from the code. `npm run mutants:list` writes one without, for its
+  // author to fill in.
+  const whyless = allowed.filter((entry) => typeof entry.why !== 'string' || !entry.why.trim())
+  if (whyless.length) {
+    console.error(`Each entry in mutants.allowed.json says why its mutant survives (why); these do not:\n${whyless.map((entry) => `- ${entry.key}, changing ${entry.original}`).join('\n')}`)
+    process.exit(1)
+  }
+}
+
+if (args[0] === '--check-list') {
+  const allowed = JSON.parse(fs.readFileSync(LIST, 'utf8'))
+  validateEntries(allowed)
+  const sourceLines = new Map()
+  const linesOf = (file) => {
+    if (!sourceLines.has(file)) {
+      const full = path.resolve(root, file)
+      sourceLines.set(file, fs.existsSync(full) ? new Set(fs.readFileSync(full, 'utf8').split('\n').map((l) => l.trim())) : null)
+    }
+    return sourceLines.get(file)
+  }
+  const seen = new Set()
+  const problems = []
+  for (const entry of allowed) {
+    if (typeof entry.key !== 'string') { problems.push('Malformed entry: missing string key'); continue }
+    const id = nameOf(entry.key, entry.original)
+    if (seen.has(id)) { problems.push(`Duplicate entry: ${entry.key}, changing ${entry.original}`); continue }
+    seen.add(id)
+    const first = entry.key.indexOf(' | ')
+    const second = first < 0 ? -1 : entry.key.indexOf(' | ', first + 3)
+    const last = second < 0 ? -1 : entry.key.lastIndexOf(' | ')
+    if (first < 0 || second < 0 || last <= second) { problems.push(`Malformed key: ${entry.key}`); continue }
+    const file = entry.key.slice(0, first)
+    const lines = linesOf(file)
+    if (!lines) { problems.push(`Missing file ${file}: ${entry.key}`); continue }
+    let matched = false
+    for (let pos = last; pos > second; pos = entry.key.lastIndexOf(' | ', pos - 1)) {
+      if (lines.has(entry.key.slice(second + 3, pos))) { matched = true; break }
+    }
+    if (!matched) problems.push(`Orphaned line in ${file}: ${entry.key}`)
+  }
+  if (problems.length) {
+    console.error(`mutants.allowed.json has ${problems.length} problem(s):\n${problems.map((p) => `- ${p}`).join('\n')}`)
+    process.exit(1)
+  }
+  console.log(`mutants.allowed.json: ${allowed.length} entries match source`)
+  process.exit(0)
+}
+
 const all = args[0] === '--all'
 const [summary, ...reports] = all ? args.slice(1) : [args[1], args[0]]
 const allowed = JSON.parse(fs.readFileSync(LIST, 'utf8'))
-
-// An entry allows one mutant: the one of its key that changes what it names. One that names nothing would allow every
-// mutant its key has, the ones nobody looked at among them.
-const unnamed = allowed.filter((entry) => typeof entry.original !== 'string')
-if (unnamed.length) {
-  console.error(`Each entry in mutants.allowed.json names the part of the line it allows (original); these do not:\n${unnamed.map((entry) => `- ${entry.key}`).join('\n')}`)
-  process.exit(1)
-}
-// An entry says why no spec can tell its mutant from the code. `npm run mutants:list` writes one without, for its
-// author to fill in.
-const whyless = allowed.filter((entry) => typeof entry.why !== 'string' || !entry.why.trim())
-if (whyless.length) {
-  console.error(`Each entry in mutants.allowed.json says why its mutant survives (why); these do not:\n${whyless.map((entry) => `- ${entry.key}, changing ${entry.original}`).join('\n')}`)
-  process.exit(1)
-}
+validateEntries(allowed)
 const allowedKeys = new Map(allowed.map((entry) => [nameOf(entry.key, entry.original), entry.why]))
 const { survived: survivors, counts } = survivorsOf(reports)
 const seen = new Set(survivors.map((one) => nameOf(one.key, one.original)))
