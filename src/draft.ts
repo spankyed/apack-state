@@ -14,27 +14,68 @@ interface Node {
   copy: object | undefined
   readonly around: Node | undefined
   readonly path: Path
+  /** Whether `base` came untouched from the frozen input tree, so untouched siblings on its copy are already frozen. */
+  readonly fromBase: boolean
   /** The draft handed out for each key, so that reading the same place twice is the same draft. */
   readonly inside: Map<string, { node: Node; proxy: object }>
 }
 
 const NODE = Symbol('draft')
 const WHOLE = Symbol('whole')
-const isPlain = (value: unknown): value is object => {
-  if (typeof value !== 'object' || value === null) return false
+/**
+ * Writes an own enumerable data property without invoking `Object.prototype.__proto__`'s setter.
+ * @internal
+ */
+export const put = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  if (key === '__proto__') Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
+  else target[key] = value
+}
+const isPlain = (value: object): boolean => {
+  if (value === Object.prototype || value === Array.prototype) return false
   if (Array.isArray(value)) return true
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null
 }
 
+const freezeInner = (current: unknown, copies?: Map<object, Set<string>>): void => {
+  if (Object.isFrozen(current) || !isPlain(current as object)) return
+  const dirty = copies?.get(current as object)
+  Object.freeze(current)
+  if (dirty) {
+    for (const key of dirty) {
+      if (Object.hasOwn(current as object, key)) freezeInner((current as Record<string, unknown>)[key], copies)
+    }
+  } else {
+    for (const inner of Array.isArray(current) ? current : Object.values(current as Record<string, unknown>)) freezeInner(inner, copies)
+  }
+}
+
+/**
+ * What a state holds is a value: once it is the state's, nothing changes it but a handler, which makes another.
+ * So every plain object and array is frozen all the way down, and a write to it throws on the line that tried.
+ * A component is handed these very objects, and so is whatever a handler passes on. Freezing stops at what is
+ * frozen already, which is all of what a step did not change, and leaves alone what is not plain data: a class
+ * instance, a component, a map.
+ * @internal
+ */
+export const freeze = <T,>(value: T): T => { freezeInner(value); return value }
+
 /**
  * `fixed` says the outermost object's keys are not the edit's to change: its values can be edited and replaced, and
  * a key can be neither added nor removed. The write that tries is the one that throws, so the error is on its line.
+ * When `freeze` is true (and `base` is already deeply frozen), only newly assigned plain values and copied containers
+ * are frozen after the edit settles, avoiding re-walking untouched siblings from `base`.
  * @internal
  */
-export function produce<T extends object>(base: T, edit: (draft: T) => void, options: { fixed?: boolean; topLevel?: boolean } = {}): { value: T; touched: Path[] } {
+export function produce<T extends object>(base: T, edit: (draft: T) => void, options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean } = {}): { value: T; touched: Path[] } {
   const touched = new Map<string, Path>()
   const touchedTop = new Set<string>()
+  /**
+   * Copies descended untouched from frozen `base`, mapped to the keys written onto them (`set` or `settle`). Keyed by
+   * the copy object itself so provenance survives mid-edit `settle` and child-draft eviction; copies of freshly
+   * assigned values (even shallowly frozen ones) are omitted so `freezeInner` deep-freezes all of their keys.
+   */
+  const copies = options.freeze ? new Map<object, Set<string>>() : undefined
   let open = true
   /** Whether any nested draft or whole wrapper has been handed out; skips walking fresh assignments when none has. */
   let handed = false
@@ -45,9 +86,13 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
   /** Makes a node, and every node around it, write to a copy of its own from here on. */
   const own = (node: Node): Record<string, unknown> => {
     if (!node.copy) {
-      node.copy = Array.isArray(node.base)
+      const copy: object = Array.isArray(node.base)
         ? [...node.base]
-        : Object.assign(Object.create(Object.getPrototypeOf(node.base) as object | null) as Record<string, unknown>, node.base)
+        : Object.getPrototypeOf(node.base) === null
+          ? Object.assign(Object.create(null) as Record<string, unknown>, node.base)
+          : { ...node.base }
+      node.copy = copy
+      if (copies && node.fromBase) copies.set(copy, new Set())
       if (node.around) own(node.around)
     }
     return node.copy as Record<string, unknown>
@@ -66,7 +111,12 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
   const settle = (node: Node): object => {
     if (!node.copy) return node.base
     const made = node.copy as Record<string, unknown>
-    for (const [key, held] of node.inside) if (held.node.copy && made[key] === held.node.base) made[key] = settle(held.node)
+    for (const [key, held] of node.inside) {
+      if (held.node.copy && made[key] === held.node.base) {
+        put(made, key, settle(held.node))
+        copies?.get(made)?.add(key)
+      }
+    }
     return made
   }
   const plainOf = (value: unknown, seen?: Map<object, object>): unknown => {
@@ -99,7 +149,7 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
     for (const [k, v] of Object.entries(value)) {
       const plain = plainOf(v, track)
       if (plain !== v) changed = true
-      copy[k] = plain
+      put(copy, k, plain)
     }
     if (!changed) track.set(value, value)
     return changed ? copy : value
@@ -121,8 +171,8 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
     })
   }
 
-  const draftOf = (base: object, around: Node | undefined, path: Path): object => {
-    const node: Node = { base, copy: undefined, around, path, inside: new Map() }
+  const draftOf = (base: object, around: Node | undefined, path: Path, fromBase: boolean): object => {
+    const node: Node = { base, copy: undefined, around, path, fromBase, inside: new Map() }
     const isArray = Array.isArray(base)
     // The target is never read: it only says whether this is an array. Every trap answers from the node.
     return new Proxy(isArray ? [] : {}, {
@@ -135,17 +185,21 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         const held = node.inside.get(key)
         if (held && held.node.base === value) return held.proxy
         handed = true
-        const proxy = draftOf(value, node, [...node.path, key])
+        const current = latest(node)
+        const proxy = draftOf(value, node, [...node.path, key], node.fromBase && Object.hasOwn(current, key) && !copies?.get(current)?.has(key))
         node.inside.set(key, { node: (proxy as { [NODE]: Node })[NODE], proxy })
         return proxy
       },
       set(_, key, value) {
         if (!open) closed()
         if (typeof key === 'symbol') return false
+        if (isArray && key === '__proto__') throw new Error("Cannot assign '__proto__' on an array draft")
         if (options.fixed && !node.around && !Object.hasOwn(node.base, key)) throw new Error(`There is no field ${key} to change`)
         const next = plainOf(value)
         if (Object.is(latest(node)[key], next) && Object.hasOwn(latest(node), key)) return true
-        own(node)[key] = next
+        const target = own(node)
+        put(target, key, next)
+        copies?.get(target)?.add(key)
         node.inside.delete(key)
         note(node, key)
         return true
@@ -172,7 +226,7 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
     })
   }
 
-  const draft = draftOf(base, undefined, [])
+  const draft = draftOf(base, undefined, [], Object.isFrozen(base))
   let returned: unknown
   try { returned = edit(draft as T) } finally { open = false }
   // Both would otherwise do nothing and say nothing.
@@ -182,8 +236,10 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
     throw new Error('An edit cannot be async: a draft is closed as soon as the function returns')
   }
   if (returned !== undefined) throw new Error('An edit changes its draft and returns nothing. To replace a field, give the field')
+  const value = settle((draft as { [NODE]: Node })[NODE]) as T
+  if (copies) freezeInner(value, copies)
   return {
-    value: settle((draft as { [NODE]: Node })[NODE]) as T,
+    value,
     touched: options.topLevel ? [...touchedTop].map((field) => [field]) : [...touched.values()],
   }
 }

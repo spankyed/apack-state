@@ -11,6 +11,9 @@ import { nextTurn } from '../src/turn.ts'
 
 const MARK = 'SECRET-PAYLOAD-91a2'
 
+/** What the kernel keeps by name has no prototype, so that no name is one it already has. */
+const bare = <T extends object>(entries: T): T => Object.assign(Object.create(null) as T, entries)
+
 type WorkAsks = {
   SAVE: { args: { text: string }; progress: string; answer: string }
   HOLD: { args: {}; answer: string }
@@ -849,6 +852,19 @@ await run([
     ])
     deepStrictEqual(inspector.whyIgnored('a').map((entry) => entry.name), ['SECRET', 'NOPE'])
   }],
+  ['a ref or a system named as something every object has is asked about like any other, of a log given by hand too', async () => {
+    const inspector = createInspector()
+    const hooks = inspector.hooks('__proto__')
+    // A log written by hand keeps what changed in an ordinary object.
+    hooks.log({ number: 1, status: 'committed', handled: [], changed: { known: { fields: ['n'], moved: false, at: '', pending: false, armed: false } }, sent: [] })
+    deepStrictEqual(inspector.explain('toString').steps, [])
+    deepStrictEqual(inspector.explain('toString', { field: 'n' }).steps, [])
+    deepStrictEqual(inspector.format({ ref: 'constructor' }), '(no steps recorded)')
+    deepStrictEqual(inspector.explain('known', { field: 'n' }).steps.map((step) => step.log.number), [1])
+    const unbind = inspector.bind('__proto__', { snapshot: () => ({ here: true }) })
+    deepStrictEqual(Object.entries(inspector.snapshots()), [['__proto__', { here: true }]])
+    unbind()
+  }],
   ['two systems that each run a state under one ref are covered apart, and explained apart when asked', async () => {
     const inspector = createInspector()
     const flow = desks<{ states: { one: {}; two: {} } }, { type: 'GO' }>()({ initial: 'one', states: { one: { on: { GO: () => ({ at: 'two' }) } }, two: {} } })
@@ -1052,7 +1068,7 @@ await run([
     deepStrictEqual(exported.steps[3], {
       seq: 4,
       system: 'backend',
-      log: { number: 2, handled: [{ kind: 'ask', ref: 'desk', name: 'NOW', id: 1, across: 'window' }], changed: {}, sent: [{ kind: 'answer', to: 'desk', name: 'NOW', id: 1, outcome: 'ok' }], status: 'committed' },
+      log: { number: 2, handled: [{ kind: 'ask', ref: 'desk', name: 'NOW', id: 1, across: 'window' }], changed: bare({}), sent: [{ kind: 'answer', to: 'desk', name: 'NOW', id: 1, outcome: 'ok' }], status: 'committed' },
       defects: [],
       causes: [inspector.edges[0]],
     })
@@ -1533,8 +1549,8 @@ await run([
     const unbind = inspector.bind('one', sys)
     const made = sys.start('mover', mover)
     sys.send(made, { type: 'TO', at: 'busy' })
-    deepStrictEqual(inspector.snapshots(), { one: { mover: { at: 'busy', data: {} } } })
-    deepStrictEqual(inspector.steps.map((step) => step.snapshot), [{ mover: { at: 'idle', data: {} } }, { mover: { at: 'busy', data: {} } }])
+    deepStrictEqual(inspector.snapshots(), { one: bare({ mover: { at: 'busy', data: {} } }) })
+    deepStrictEqual(inspector.steps.map((step) => step.snapshot), [bare({ mover: { at: 'idle', data: {} } }), bare({ mover: { at: 'busy', data: {} } })])
     deepStrictEqual(inspector.export().systems, ['one'])
     // Bound again to another, the first's unbinding is no longer its to undo.
     const other = { snapshot: () => ({ other: true }) }

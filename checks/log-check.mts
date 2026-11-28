@@ -167,7 +167,7 @@ await run([
     const { window, handle, logs } = wired()
     window.send(handle, { type: 'TYPE', text: 'hello' })
     await rest()
-    deepStrictEqual(logs.window.at(-1)!.changed, { panel: { fields: ['draft'], moved: false, pending: false, armed: false, at: 'idle' } })
+    deepStrictEqual(logs.window.at(-1)!.changed, Object.assign(Object.create(null), { panel: { fields: ['draft'], moved: false, pending: false, armed: false, at: 'idle' } }))
     window.send(handle, { type: 'SEND' })
     await rest()
     const sent = logs.window.find((step) => step.handled[0]?.name === 'SEND')!

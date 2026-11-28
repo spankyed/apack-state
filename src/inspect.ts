@@ -260,7 +260,7 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 const countOf = (given: number, least: number): number => (Number.isNaN(given) ? least : Math.max(least, Math.floor(given)))
 
 const stepTouchesRef = (step: InspectedStep, ref: string): boolean =>
-  ref in step.log.changed
+  Object.hasOwn(step.log.changed, ref)
   || step.log.handled.some((h) => h.ref === ref)
   || step.log.sent.some((s) => s.to === ref)
 
@@ -701,7 +701,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const s = steps[i]!
         if (system !== undefined && s.system !== system) continue
         if (field !== undefined) {
-          if (s.log.changed[ref]?.fields.includes(field)) { target = s; break }
+          if (Object.hasOwn(s.log.changed, ref) && s.log.changed[ref]!.fields.includes(field)) { target = s; break }
         } else if (stepTouchesRef(s, ref)) {
           target = s; break
         }
@@ -794,9 +794,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     },
 
     snapshots(): Readonly<Record<string, Record<string, unknown>>> {
-      const out: Record<string, Record<string, unknown>> = {}
-      for (const [name, sys] of bound) out[name] = sys.snapshot()
-      return out
+      return Object.fromEntries([...bound].map(([name, sys]) => [name, sys.snapshot()]))
     },
 
     format(opts: FormatOptions = {}): string {

@@ -3,12 +3,8 @@
 //   npx vitest run draft
 import { deepStrictEqual, notStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { run } from './checks.mts'
-import { produce } from '../src/draft.ts'
+import { freeze, produce } from '../src/draft.ts'
 
-const freeze = <T,>(value: T): T => {
-  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) { Object.freeze(value); for (const inner of Object.values(value)) freeze(inner) }
-  return value
-}
 const paths = (touched: ReadonlyArray<ReadonlyArray<string>>): string[] => touched.map((path) => path.join('.')).sort()
 
 const checks: Array<[string, () => void]> = [
@@ -340,6 +336,346 @@ const checks: Array<[string, () => void]> = [
     }, { fixed: true, topLevel: true })
     deepStrictEqual(value, { titles: { a: 'A', b: 'B', c: 'C' }, messages: { a: ['x', 'y', 'z'] }, count: 2 })
     deepStrictEqual(paths(touched), ['count', 'messages', 'titles'])
+  }],
+  ['freeze mode freezes copied containers and newly assigned plain values without re-walking untouched siblings or non-plain objects', () => {
+    const shallowFreeze = <T extends object>(value: T): T => Object.freeze(value)
+    // Untouched siblings are deliberately left unfrozen inside shallowly frozen base containers: any O(N) walk would freeze them.
+    const untouchedRow = { id: '0', tags: ['a'] }
+    const untouchedSibling = { k: 1 }
+    const base = shallowFreeze({
+      rows: shallowFreeze([untouchedRow]),
+      other: untouchedSibling as { k: number } | null,
+      when: null as Date | null,
+      count: 0,
+    })
+
+    const added = { id: '2', tags: [] as string[] }
+    const when = new Date(0)
+    const { value } = produce(base, (draft) => {
+      draft.rows.push(added)
+      // Mutating a newly assigned object later inside the same edit must still work.
+      added.tags.push('urgent')
+      draft.when = when
+      draft.count = 1
+    }, { freeze: true })
+
+    ok(Object.isFrozen(value) && Object.isFrozen(value.rows))
+    ok(Object.isFrozen(added) && Object.isFrozen(added.tags))
+    strictEqual(Object.isFrozen(untouchedRow), false)
+    strictEqual(Object.isFrozen(untouchedSibling), false)
+    strictEqual(Object.isFrozen(when), false)
+    deepStrictEqual(value.rows[1], { id: '2', tags: ['urgent'] })
+
+    // A no-op edit leaves base untouched and walks nothing.
+    const same = produce(base, (draft) => { draft.count = draft.count }, { freeze: true })
+    strictEqual(same.value, base)
+    strictEqual(Object.isFrozen(untouchedRow), false)
+
+    // An unfrozen base passed with freeze: true is still deep-frozen completely.
+    const unfrozenBase = { a: { n: 1 }, b: { m: 2 } }
+    const frozenAll = produce(unfrozenBase, (draft) => { draft.a.n = 2 }, { freeze: true })
+    ok(Object.isFrozen(frozenAll.value) && Object.isFrozen(frozenAll.value.a) && Object.isFrozen(frozenAll.value.b))
+
+    // Direct freeze() leaves primitives, null, and non-plain values alone, and terminates on cyclic objects.
+    strictEqual(freeze(42), 42)
+    strictEqual(freeze(null), null)
+    const rawDate = new Date(1)
+    strictEqual(freeze(rawDate), rawDate)
+    strictEqual(Object.isFrozen(rawDate), false)
+    const cycA: Record<string, unknown> = {}
+    const cycB: Record<string, unknown> = { a: cycA }
+    cycA.b = cycB
+    freeze(cycA)
+    ok(Object.isFrozen(cycA) && Object.isFrozen(cycB))
+  }],
+  ['freeze mode does not freeze discarded, overwritten, truncated, or rolled-back objects', () => {
+    const base = freeze({
+      byId: { a: { n: 1 } } as Record<string, { n: number }>,
+      rows: [{ n: 1 }],
+    })
+    const deleted = { n: 2 }
+    const overwritten = { n: 3 }
+    const kept = { n: 4 }
+    const truncated = { n: 5 }
+
+    const { value } = produce(base, (draft) => {
+      draft.byId.tmp = deleted
+      delete draft.byId.tmp
+      draft.byId.a = overwritten
+      draft.byId.a = kept
+      draft.rows.push(truncated)
+      draft.rows.length = 1
+    }, { freeze: true })
+
+    ok(Object.isFrozen(value) && Object.isFrozen(value.byId) && Object.isFrozen(value.rows))
+    ok(Object.isFrozen(kept))
+    strictEqual(Object.isFrozen(deleted), false)
+    strictEqual(Object.isFrozen(overwritten), false)
+    strictEqual(Object.isFrozen(truncated), false)
+
+    const aborted = { n: 6 }
+    throws(() => produce(base, (draft) => { draft.byId.fail = aborted; throw new Error('abort') }, { freeze: true }), /abort/)
+    strictEqual(Object.isFrozen(aborted), false)
+  }],
+  ['freeze mode freezes untouched nested fields of freshly assigned and shallowly-frozen external objects edited through a child draft', () => {
+    const base = freeze({
+      x: { a: { n: 1 }, b: { m: 2 } },
+      y: { items: [] as Array<{ k: number }>, meta: { tag: 'old' } },
+      box: null as unknown,
+      nestedBox: null as unknown,
+    })
+    const shallowNested = { count: 0 }
+    const shallow = Object.freeze({ nested: shallowNested, extra: 1 })
+    const deepShallowNested = { count: 0 }
+    const deepShallow = Object.freeze({ nested: deepShallowNested, extra: 1 })
+    const { value } = produce(base, (draft) => {
+      draft.x = { a: { n: 10 }, b: { m: 20 } }
+      draft.x.a.n = 99
+      draft.y = { items: [{ k: 1 }], meta: { tag: 'new' } }
+      draft.y.items.push({ k: 2 })
+      draft.box = shallow
+      ;(draft.box as { extra: number }).extra = 2
+      draft.nestedBox = { inner: deepShallow }
+      ;(draft.nestedBox as { inner: { extra: number } }).inner.extra = 2
+    }, { freeze: true })
+
+    ok(Object.isFrozen(value))
+    ok(Object.isFrozen(value.x) && Object.isFrozen(value.x.a) && Object.isFrozen(value.x.b))
+    ok(Object.isFrozen(value.y) && Object.isFrozen(value.y.items) && Object.isFrozen(value.y.items[0]) && Object.isFrozen(value.y.items[1]) && Object.isFrozen(value.y.meta))
+    ok(Object.isFrozen(value.box) && Object.isFrozen(shallowNested))
+    ok(Object.isFrozen(value.nestedBox) && Object.isFrozen((value.nestedBox as { inner: unknown }).inner) && Object.isFrozen(deepShallowNested))
+    deepStrictEqual(value.x, { a: { n: 99 }, b: { m: 20 } })
+    deepStrictEqual(value.y, { items: [{ k: 1 }, { k: 2 }], meta: { tag: 'new' } })
+  }],
+  ['freeze mode handles reassigned child drafts, wrapped aliases, reversed edited arrays, detached truncated drafts, and cycles in O(Δ)', () => {
+    const shallowFreeze = <T extends object>(value: T): T => Object.freeze(value)
+    const untouched = { sentinel: true }
+    const base = shallowFreeze({
+      a: shallowFreeze({ n: 1, untouched, self: null as unknown }),
+      b: shallowFreeze({ n: 0, peer: null as unknown, wrapped: null as unknown }),
+      rows: shallowFreeze<Array<{ n: number; child?: { m: number } | null }>>([freeze({ n: 1 }), freeze({ n: 2 }), freeze({ n: 3, child: null as { m: number } | null })]),
+    })
+    const truncatedChild = { m: 99 }
+    const { value } = produce(base, (draft) => {
+      draft.a.n = 2
+      draft.a.self = draft.a
+      draft.b.peer = draft.a
+      draft.b.wrapped = { wrap: draft.a, list: [draft.a] }
+      draft.rows[0]!.n = 10
+      draft.rows.reverse()
+      draft.rows[2]!.n = 20
+      draft.rows[2]!.child = truncatedChild
+      draft.rows.length = 2
+    }, { freeze: true })
+
+    ok(Object.isFrozen(value) && Object.isFrozen(value.a) && Object.isFrozen(value.b) && Object.isFrozen(value.b.wrapped) && Object.isFrozen(value.rows))
+    ok(Object.isFrozen((value.b.wrapped as { list: unknown[] }).list))
+    ok(Object.isFrozen(value.rows[0]) && Object.isFrozen(value.rows[1]))
+    strictEqual(value.a.self, value.a)
+    strictEqual(value.b.peer, value.a)
+    strictEqual((value.b.wrapped as { wrap: unknown }).wrap, value.a)
+    // Untouched sibling on `a` must not be walked through self-cycles, direct aliases, or fresh wrappers.
+    strictEqual(Object.isFrozen(untouched), false)
+    strictEqual(Object.isFrozen(truncatedChild), false)
+    deepStrictEqual(value.rows, [{ n: 3, child: null }, { n: 2 }])
+  }],
+  ['freeze mode ignores inherited prototype keys (including __proto__) and still freezes own __proto__ on null-prototype objects', () => {
+    const protoProbe = { leaked: true }
+    const protoObj = { a: 1, sibling: { unfrozen: true } }
+    Object.defineProperty(Object.prototype, '__draftHasOwnProbe', {
+      configurable: true,
+      get() { return protoProbe },
+      set() {},
+    })
+    Object.defineProperty(Object.prototype, '__draftProtoObj', {
+      configurable: true,
+      writable: true,
+      value: protoObj,
+    })
+    try {
+      const base = freeze({
+        map: {} as Record<string, unknown>,
+        arr: [1, 2] as unknown[],
+        nullProto: Object.create(null) as Record<string, unknown>,
+      })
+      const { value } = produce(base, (draft) => {
+        draft.map['__draftHasOwnProbe'] = 123
+      }, { freeze: true })
+      ok(Object.isFrozen(value) && Object.isFrozen(value.map))
+      strictEqual(Object.isFrozen(protoProbe), false)
+
+      // Editing an inherited unfrozen plain object on Object.prototype must not inherit fromBase and skip its siblings.
+      const inherited = produce(base, (draft) => {
+        ;(draft.map['__draftProtoObj'] as { a: number }).a = 2
+      }, { freeze: true })
+      const editedProto = inherited.value.map['__draftProtoObj'] as { a: number; sibling: { unfrozen: boolean } }
+      ok(Object.isFrozen(editedProto) && Object.isFrozen(editedProto.sibling))
+      strictEqual(editedProto.a, 2)
+
+      const protoRes = produce(base, (draft) => {
+        draft.map['__proto__'] = 123
+        draft.nullProto['__proto__'] = { own: 1 }
+      }, { freeze: true })
+      throws(() => produce(base, (draft) => { (draft.arr as unknown as Record<string, unknown>)['__proto__'] = 123 }, { freeze: true }), /array draft/)
+      strictEqual(Object.isFrozen(Object.prototype), false)
+      strictEqual(Object.isFrozen(Array.prototype), false)
+      strictEqual(Object.getPrototypeOf(protoRes.value.map), Object.prototype)
+      ok(Object.hasOwn(protoRes.value.map, '__proto__') && protoRes.value.map['__proto__'] === 123)
+      ok(Object.isFrozen(protoRes.value.nullProto) && Object.isFrozen(protoRes.value.nullProto['__proto__']))
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)['__draftHasOwnProbe']
+      delete (Object.prototype as Record<string, unknown>)['__draftProtoObj']
+    }
+  }],
+  ['assigning an object to __proto__ stores an own data property on objects, refuses array drafts, and never freezes built-in prototypes', () => {
+    const base = freeze({
+      map: {} as Record<string, unknown>,
+      arr: [1, 2] as unknown[],
+      box: null as unknown,
+      a: { n: 1 },
+    })
+
+    // Step 1: object write to __proto__ on plain object, plus same-edit delete and overwrite.
+    const step1 = produce(base, (draft) => {
+      draft.map.added = { secret: 1 }
+      draft.map['__proto__'] = { a: 0 }
+      delete draft.map['__proto__']
+      draft.map['__proto__'] = { a: 1 }
+      draft.map.a = 2
+      // Wrapper with own __proto__ (e.g. JSON.parse) plus nested draft exercises plainOf().
+      const parsed = JSON.parse('{"__proto__":{"p":1}}') as Record<string, unknown>
+      parsed.ref = draft.a
+      draft.box = parsed
+    }, { freeze: true })
+
+    // Array drafts refuse __proto__ writes (both on existing and freshly assigned arrays).
+    throws(() => produce(base, (draft) => { (draft.arr as unknown as Record<string, unknown>)['__proto__'] = { y: 1 } }, { freeze: true }), /array draft/)
+    throws(() => produce(base, (draft) => { draft.arr = [1, 2]; (draft.arr as unknown as Record<string, unknown>)['__proto__'] = { y: 1 } }, { freeze: true }), /array draft/)
+
+    // Without freeze mode, own __proto__ is a normal writable/enumerable/configurable data property.
+    const unfrozen = produce({ map: {} as Record<string, unknown> }, (draft) => {
+      draft.map['__proto__'] = { a: 1 }
+    })
+    deepStrictEqual(Object.getOwnPropertyDescriptor(unfrozen.value.map, '__proto__'), {
+      value: { a: 1 }, writable: true, enumerable: true, configurable: true,
+    })
+
+    strictEqual(Object.getPrototypeOf(step1.value.map), Object.prototype)
+    strictEqual(Object.getPrototypeOf(step1.value.box), Object.prototype)
+    ok(Object.keys(step1.value.map).includes('__proto__'))
+    ok(Object.isFrozen(step1.value.map) && Object.isFrozen(step1.value.map.added) && Object.isFrozen(step1.value.map['__proto__']))
+    ok(Object.isFrozen(step1.value.box) && Object.isFrozen((step1.value.box as Record<string, unknown>)['__proto__']))
+
+    // Step 2: subsequent edit mutates nested field inside own __proto__ (exercises own() + settle() even when frozen __proto__.a collides with own key `a`).
+    const step2 = produce(step1.value, (draft) => {
+      ;(draft.map['__proto__'] as { a: number }).a = 9
+    }, { freeze: true })
+    strictEqual(Object.getPrototypeOf(step2.value.map), Object.prototype)
+    ok(Object.hasOwn(step2.value.map, '__proto__'))
+    strictEqual((step2.value.map['__proto__'] as { a: number }).a, 9)
+    strictEqual(step2.value.map.a, 2)
+    ok(Object.isFrozen(step2.value.map) && Object.isFrozen(step2.value.map['__proto__']))
+
+    // Step 3: own __proto__ can be deleted cleanly (configurable: true).
+    const step3 = produce(step2.value, (draft) => {
+      delete draft.map['__proto__']
+    }, { freeze: true })
+    strictEqual(Object.hasOwn(step3.value.map, '__proto__'), false)
+    strictEqual(Object.getPrototypeOf(step3.value.map), Object.prototype)
+
+    // Same-edit write + nested mutate of own __proto__, and assign + delete leaves dropped object unfrozen.
+    const dropped = { k: 1 }
+    const sameEdit = produce(base, (draft) => {
+      draft.map['__proto__'] = { x: 1, nested: { k: 1 } }
+      ;(draft.map['__proto__'] as { x: number; nested: { k: number } }).x = 2
+      ;(draft.map['__proto__'] as { x: number; nested: { k: number } }).nested.k = 9
+      draft.map.tmp = dropped
+      delete draft.map.tmp
+    }, { freeze: true })
+    strictEqual(Object.getPrototypeOf(sameEdit.value.map), Object.prototype)
+    deepStrictEqual(sameEdit.value.map['__proto__'], { x: 2, nested: { k: 9 } })
+    ok(Object.isFrozen(sameEdit.value.map['__proto__']) && Object.isFrozen((sameEdit.value.map['__proto__'] as { nested: unknown }).nested))
+    strictEqual(Object.isFrozen(dropped), false)
+
+    // Inherited Object.prototype and Array.prototype are non-plain: mutating them throws (never drafts or freezes them).
+    throws(() => produce(base, (draft) => { (draft.map['__proto__'] as Record<string, unknown>).polluted = 1 }), /not plain data/)
+    throws(() => produce(base, (draft) => { ((draft.arr as unknown as Record<string, unknown>)['__proto__'] as Record<string, unknown>).polluted = 1 }), /not plain data/)
+    strictEqual('polluted' in Object.prototype, false)
+    strictEqual('polluted' in Array.prototype, false)
+
+    // Guard non-plain freeze behavior on a local Date before assigning built-in prototypes under freeze: true.
+    const localDate = new Date(0)
+    produce(base, (draft) => { draft.box = localDate }, { freeze: true })
+    strictEqual(Object.isFrozen(localDate), false)
+
+    // Copying inherited __proto__ (Object.prototype / Array.prototype) into a draft must never freeze built-in prototypes.
+    produce(base, (draft) => {
+      draft.map['__proto__'] = draft.map['__proto__']
+      const src: Record<string, unknown> = {}
+      const k = '__proto__'
+      draft.map.copied = src[k]
+      draft.box = (draft.arr as unknown as Record<string, unknown>)['__proto__']
+    }, { freeze: true })
+    strictEqual(Object.isFrozen(Object.prototype), false)
+    strictEqual(Object.isFrozen(Array.prototype), false)
+  }],
+  ['freeze mode keeps objects frozen after mid-edit settle, alias removal, and child-draft eviction', () => {
+    // 1. Nested draft settled via sibling alias, alias dropped, then settled child re-read.
+    const r1 = produce(freeze({ a: { x: { n: 1 } }, b: null as unknown }), (d) => {
+      d.a.x.n = 2
+      d.b = d.a
+      d.b = null
+      void d.a.x.n
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r1.value) && Object.isFrozen(r1.value.a) && Object.isFrozen(r1.value.a.x))
+
+    // 2. Fresh nested object edited again after eviction.
+    const r2 = produce(freeze({ a: { x: { n: 1, m: { k: 1 } } }, b: null as unknown }), (d) => {
+      d.a.x.m = { k: 2 }
+      d.b = d.a
+      d.b = null
+      d.a.x.n = 99
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r2.value.a.x) && Object.isFrozen(r2.value.a.x.m))
+    deepStrictEqual(r2.value.a.x, { n: 99, m: { k: 2 } })
+
+    // 3. Single array field: settled via push(d.rows[0]), popped, then re-read.
+    const r3 = produce(freeze({ rows: [{ x: { n: 1 } }] }), (d) => {
+      d.rows[0]!.x.n = 10
+      d.rows.push(d.rows[0]!)
+      d.rows.pop()
+      void d.rows[0]!.x.n
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r3.value.rows) && Object.isFrozen(r3.value.rows[0]) && Object.isFrozen(r3.value.rows[0]!.x))
+
+    // 4. Root alias settled via d.b = d, dropped, then child re-read.
+    const r4 = produce(freeze({ a: { n: 1 }, b: null as unknown }), (d) => {
+      d.a.n = 2
+      d.b = d
+      d.b = null
+      void d.a
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r4.value) && Object.isFrozen(r4.value.a))
+
+    // 5. Wrapped alias and self-assignment after eviction.
+    const r5 = produce(freeze({ a: { x: { n: 1 } }, b: null as unknown }), (d) => {
+      d.a.x.n = 2
+      d.b = { wrap: d.a }
+      d.b = null
+      d.a.x = d.a.x
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r5.value.a) && Object.isFrozen(r5.value.a.x))
+
+    // 6. Retained stale child draft reference mutating after eviction.
+    const r6 = produce(freeze({ a: { x: { n: 1, z: null as unknown } }, b: null as unknown }), (d) => {
+      const ref = d.a.x
+      ref.n = 2
+      d.b = d.a
+      d.b = null
+      void d.a.x
+      ref.z = { k: 99 }
+    }, { fixed: true, topLevel: true, freeze: true })
+    ok(Object.isFrozen(r6.value.a) && Object.isFrozen(r6.value.a.x) && Object.isFrozen(r6.value.a.x.z))
   }],
 ]
 

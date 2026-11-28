@@ -240,7 +240,7 @@ const shelfChecks: Array<[string, () => Promise<void>]> = [
     throws(() => sys.start('loose', card(log) as never), /loose cannot start without id/)
     throws(() => sys.start('partial', card(log), { id: 'p' } as never), /partial cannot start without label/)
     deepStrictEqual(log, [])
-    deepStrictEqual(sys.snapshot(), {})
+    deepStrictEqual(sys.snapshot(), Object.create(null))
     strictEqual(transactions, 0)
   }],
   ['a child state started without what it has to be given is refused and reported without registering or running', async () => {
