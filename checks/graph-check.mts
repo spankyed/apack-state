@@ -1961,4 +1961,14 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
       deepStrictEqual(printed.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('calls ') || line.startsWith('arms ')), made, text)
     }
   }],
+  ['a read or a write of the state\'s own work is listed as that', () => {
+    const [graph] = graphsIn(`
+declare const read: (id: string) => Promise<string>
+export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'single' } }>()({
+  data: { id: '', ids: [] },
+  loads: (load) => ({ one: load(read, { from: ['id'], args: ({ id }) => id, done: () => {} }), each: load(read, { each: 'ids', args: (key) => key, done: () => {} }) }),
+  calls: ({ single }) => ({ save: single(() => 1, { done: () => {} }) }),
+})`)
+    deepStrictEqual([graph!.loads, graph!.calls, graph!.findings], [['one: its own work, from id', 'each: its own work, one for each key of ids'], ['save: its own work, one at a time'], []])
+  }],
 ])

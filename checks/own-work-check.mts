@@ -6,11 +6,7 @@
 //
 //   npx vitest run own-work
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { forNet, type StepLog } from '../src/index.ts'
-import { analyseGraphs } from '../src/graph.ts'
 import { explore, onSchedule } from '../src/testing.ts'
 import { rest, run, system } from './checks.mts'
 
@@ -221,24 +217,6 @@ await run([
     ok(logs.some((step) => step.handled.some((one) => one.kind === 'done' && one.name === 'found')))
   }],
 
-  ['the graph says a read or a write is of the state\'s own work', () => {
-    const work = mkdtempSync(join(tmpdir(), 'apack-own-work-'))
-    try {
-      const file = join(work, 'states.ts')
-      writeFileSync(file, `import { state } from '${join(import.meta.dirname, '..', 'src', 'index.ts').replaceAll('\\', '/')}'
-declare const read: (id: string) => Promise<string>
-export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'single' } }>()({
-  data: { id: '', ids: [] },
-  loads: (load) => ({ one: load(read, { from: ['id'], args: ({ id }) => id, done: () => {} }), each: load(read, { each: 'ids', args: (key) => key, done: () => {} }) }),
-  calls: ({ single }) => ({ save: single(() => 1, { done: () => {} }) }),
-})
-`)
-      const [graph] = analyseGraphs([file], { tsconfig: join(import.meta.dirname, '..', 'tsconfig.json') }).get(file) ?? []
-      deepStrictEqual([graph!.loads, graph!.calls, graph!.findings], [['one: its own work, from id', 'each: its own work, one for each key of ids'], ['save: its own work, one at a time'], []])
-    } finally {
-      rmSync(work, { recursive: true, force: true })
-    }
-  }],
 ], async (tally) => {
   await tally.every('work of the state\'s own racing a leaving, under every ordering, reaches done only while the state holds it', () =>
     explore((schedule) => {
