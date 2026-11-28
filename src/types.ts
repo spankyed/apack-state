@@ -798,7 +798,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = <
  * In place of a system and an ask it may be given a function of the state's own, for work that is no system's to
  * answer: a client's call, a file. It is given what `args` made and a `signal`, starts when the step that asked for it
  * commits, and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one with what
- * it threw. It is read and given up as an ask is.
+ * it threw. It is read and given up as an ask is. What it takes is read off its parameter, which is written with its
+ * type: it is not worked out from `args`, and left unwritten it is `unknown`.
  */
 export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>
 

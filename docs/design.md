@@ -91,6 +91,7 @@ loads: (load) => ({
 }),
 ```
 
+What it takes is read off its parameter, so the parameter is written with its type; it is not worked out from `args`.
 It is read again, given up, `pending` and `each` as an ask is. It starts as the step that asked for it commits, and not
 at all when that step is taken back, and what it gives or throws reaches `done` as an outcome: `ok` with its value, or
 a `failed` one whose `error` is what it threw. What follows it is a handler, which runs only while the state holds

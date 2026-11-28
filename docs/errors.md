@@ -264,6 +264,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `loads: (load) => ({ f: load((n: number) => n, { from: ['id'], args: ({ id }) => id, don…` | TS2322: Type 'string' is not assignable to type 'number \| false \| null \| undefined'. | args must make what the work takes |
 | `loads: (load) => ({ f: load(() => 1, { from: [], done: (outcome) => (outcome.ok ? { dat…` | TS2322: Type '{ data: { name: number; }; } \| undefined' is not assignable to type 'void \| { at?: undefined; data: Change&lt;{ name: string; }>; }'. | the work gives a number |
 | `calls: ({ single }) => ({ save: single((n: number) => n, { done: () => {} }) }),` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly text: string; }, data: { readonly n: number; }) => number; } &amp; { done… | the work takes a number, and the input is not one |
+| `loads: (load) => ({ e: load((id) => exists(id), { from: ['id'], args: ({ id }) => id, d…` | TS2345: Argument of type 'unknown' is not assignable to parameter of type 'string'. | the parameter is written with no type, so it is unknown and not a string |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 

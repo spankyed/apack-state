@@ -47,3 +47,10 @@ export const badInput = state<{ data: { n: number }; calls: { save: { single: { 
   // @ts-expect-error the work takes a number, and the input is not one
   calls: ({ single }) => ({ save: single((n: number) => n, { done: () => {} }) }),
 })
+// What the work takes is read off its parameter and not worked out from `args`: left unwritten, it is `unknown`.
+declare const exists: (id: string) => Promise<boolean>
+export const unwritten = state<{ data: { id: string } }>()({
+  data: { id: '' },
+  // @ts-expect-error the parameter is written with no type, so it is unknown and not a string
+  loads: (load) => ({ e: load((id) => exists(id), { from: ['id'], args: ({ id }) => id, done: () => {} }) }),
+})
