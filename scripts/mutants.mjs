@@ -113,9 +113,18 @@ if (args[0] === '--prune') {
 }
 
 const validateEntries = (allowed) => {
+  if (!Array.isArray(allowed)) {
+    console.error('mutants.allowed.json must be a JSON array')
+    process.exit(1)
+  }
+  const invalid = allowed.filter((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.key !== 'string')
+  if (invalid.length) {
+    console.error(`Each entry in mutants.allowed.json must be an object with a string key; found ${invalid.length} invalid entr${invalid.length === 1 ? 'y' : 'ies'}`)
+    process.exit(1)
+  }
   // An entry allows one mutant: the one of its key that changes what it names. One that names nothing would allow every
   // mutant its key has, the ones nobody looked at among them.
-  const unnamed = allowed.filter((entry) => typeof entry.original !== 'string')
+  const unnamed = allowed.filter((entry) => typeof entry.original !== 'string' || !entry.original.trim())
   if (unnamed.length) {
     console.error(`Each entry in mutants.allowed.json names the part of the line it allows (original); these do not:\n${unnamed.map((entry) => `- ${entry.key}`).join('\n')}`)
     process.exit(1)
@@ -132,33 +141,48 @@ const validateEntries = (allowed) => {
 if (args[0] === '--check-list') {
   const allowed = JSON.parse(fs.readFileSync(LIST, 'utf8'))
   validateEntries(allowed)
-  const sourceLines = new Map()
-  const linesOf = (file) => {
-    if (!sourceLines.has(file)) {
-      const full = path.resolve(root, file)
-      sourceLines.set(file, fs.existsSync(full) ? new Set(fs.readFileSync(full, 'utf8').split('\n').map((l) => l.trim())) : null)
+  const checkRoot = process.env.MUTANTS_ROOT ? path.resolve(process.env.MUTANTS_ROOT) : root
+  const sources = new Map()
+  const sourceOf = (file) => {
+    if (!sources.has(file)) {
+      const full = path.resolve(checkRoot, file)
+      const canonical = file.startsWith('src/') && !file.includes('\\') && path.relative(checkRoot, full).split(path.sep).join('/') === file
+      if (!canonical || !fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
+        sources.set(file, null)
+      } else {
+        const text = fs.readFileSync(full, 'utf8')
+        sources.set(file, {
+          lines: new Set(text.split('\n').map((l) => l.trim()).filter(Boolean)),
+          flat: text.replace(/\s+/g, ' ').trim(),
+        })
+      }
     }
-    return sourceLines.get(file)
+    return sources.get(file)
   }
   const seen = new Set()
   const problems = []
   for (const entry of allowed) {
-    if (typeof entry.key !== 'string') { problems.push('Malformed entry: missing string key'); continue }
     const id = nameOf(entry.key, entry.original)
     if (seen.has(id)) { problems.push(`Duplicate entry: ${entry.key}, changing ${entry.original}`); continue }
     seen.add(id)
     const first = entry.key.indexOf(' | ')
     const second = first < 0 ? -1 : entry.key.indexOf(' | ', first + 3)
     const last = second < 0 ? -1 : entry.key.lastIndexOf(' | ')
-    if (first < 0 || second < 0 || last <= second) { problems.push(`Malformed key: ${entry.key}`); continue }
-    const file = entry.key.slice(0, first)
-    const lines = linesOf(file)
-    if (!lines) { problems.push(`Missing file ${file}: ${entry.key}`); continue }
-    let matched = false
-    for (let pos = last; pos > second; pos = entry.key.lastIndexOf(' | ', pos - 1)) {
-      if (lines.has(entry.key.slice(second + 3, pos))) { matched = true; break }
+    if (first <= 0 || second < 0 || last <= second + 3 || !entry.key.slice(first + 3, second).trim()) {
+      problems.push(`Malformed key: ${entry.key}`)
+      continue
     }
-    if (!matched) problems.push(`Orphaned line in ${file}: ${entry.key}`)
+    const file = entry.key.slice(0, first)
+    const source = sourceOf(file)
+    if (!source) { problems.push(`Missing or non-src file ${file}: ${entry.key}`); continue }
+    let matched = false
+    for (let pos = last; pos > second + 3; pos = entry.key.lastIndexOf(' | ', pos - 1)) {
+      if (source.lines.has(entry.key.slice(second + 3, pos))) { matched = true; break }
+    }
+    if (!matched) { problems.push(`Orphaned line in ${file}: ${entry.key}`); continue }
+    if (!source.flat.includes(entry.original.replace(/\s+/g, ' ').trim())) {
+      problems.push(`Orphaned original in ${file}: ${entry.key}, changing ${entry.original}`)
+    }
   }
   if (problems.length) {
     console.error(`mutants.allowed.json has ${problems.length} problem(s):\n${problems.map((p) => `- ${p}`).join('\n')}`)

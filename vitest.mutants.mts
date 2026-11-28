@@ -4,4 +4,12 @@
 import { defineConfig } from 'vitest/config'
 import { node, shared } from './vitest.config.mts'
 
-export default defineConfig({ test: { ...shared, projects: [node] } })
+// Checks that test scripts/ and .github/scripts/ rather than src/ (and inspect uninstrumented source on disk).
+const scriptOnly = ['checks/mutants-check.mts', 'checks/master-status-check.mts']
+
+export default defineConfig({
+  test: {
+    ...shared,
+    projects: [{ ...node, test: { ...node.test, exclude: scriptOnly } }],
+  },
+})

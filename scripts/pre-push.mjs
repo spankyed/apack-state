@@ -1,4 +1,4 @@
-// What is run before a push: lint, the typecheck, the API reports, the specs, and mutation testing of the files under
+// What is run before a push: lint, the mutants allowlist check, the typecheck, the API reports, the specs, and mutation testing of the files under
 // src/ this push changes, against where the branch left master. Each runs as its own process, in turn, and the first
 // that fails stops the push with its output.
 //

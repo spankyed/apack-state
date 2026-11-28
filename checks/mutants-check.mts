@@ -1,10 +1,10 @@
-// Stryker report pruning (`scripts/mutants.mjs --prune`), allowlist generation (`scripts/mutants-list.mjs`), and
-// entry-by-entry 3-way merging (`scripts/mutants-merge.mjs`).
+// Stryker report pruning (`scripts/mutants.mjs --prune`), allowlist validation (`scripts/mutants.mjs --check-list`),
+// allowlist generation (`scripts/mutants-list.mjs`), and entry-by-entry 3-way merging (`scripts/mutants-merge.mjs`).
 //
 //   npx vitest run mutants
 import { spawnSync } from 'node:child_process'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { run } from './checks.mts'
@@ -251,42 +251,70 @@ await run([
       ok(conflicted.includes('z-theirs') && conflicted.includes('clean-add'), conflicted)
     })
   }],
-  ['mutants --check-list passes on the real mutants.allowed.json and catches orphaned lines, missing files, duplicates, and missing fields', () => {
+  ['mutants --check-list passes on the real mutants.allowed.json and catches orphaned lines, originals, bad paths, duplicates, and malformed entries', () => {
     const real = runNode(script, ['--check-list'])
     strictEqual(real.status, 0, real.err)
     ok(/mutants\.allowed\.json: \d+ entries match source/.test(real.out), real.out)
 
     withDir((dir) => {
+      mkdirSync(join(dir, 'src'), { recursive: true })
+      // Synthetic src/ fixture with CRLF endings, a union ` | ` in a line, a bitwise ` | ` in a replacement, and a multi-line block.
+      writeFileSync(join(dir, 'src', 'sample.ts'), [
+        'const x: string | undefined = a & b',
+        'const fn = () => {',
+        '  return 1',
+        '}',
+        '',
+      ].join('\r\n'))
+      writeFileSync(join(dir, 'outside.ts'), 'const x = 1\n')
       const list = join(dir, 'allowed.json')
-      // Valid entry whose line contains a TypeScript union ` | `
-      writeFileSync(list, JSON.stringify([
-        { key: 'src/mirror.ts | ObjectLiteral | shared = { ref, box: shallowReactive<{ now: Shown | undefined }>({ now: undefined }), readers: 0 } | {}', original: '{ now: undefined }', why: 'equivalent' },
-      ]))
-      const okUnion = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
-      strictEqual(okUnion.status, 0, okUnion.err)
+      const check = () => runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list, MUTANTS_ROOT: dir })
 
-      // Orphaned line, missing file, malformed key, and duplicate entry
+      // Valid cases: union ` | ` in line, ` | ` in replacement, empty trailing replacement, and multi-line original.
       writeFileSync(list, JSON.stringify([
-        { key: 'src/mirror.ts | ConditionalExpression | if (thisLineDoesNotExist) return | true', original: 'thisLineDoesNotExist', why: 'stale' },
-        { key: 'src/nope.ts | ConditionalExpression | x | true', original: 'x', why: 'gone' },
-        { key: 'malformed-key', original: 'x', why: 'bad' },
-        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: 'dup 1' },
-        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: 'dup 2' },
+        { key: 'src/sample.ts | BitwiseOperator | const x: string | undefined = a & b | a | b', original: 'a & b', why: 'ok union + pipe repl' },
+        { key: 'src/sample.ts | StringLiteral | const x: string | undefined = a & b | ', original: 'const x', why: 'ok empty repl' },
+        { key: 'src/sample.ts | BlockStatement | const fn = () => { | {}', original: '{ return 1 }', why: 'ok multiline original' },
       ]))
-      const bad = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
+      const good = check()
+      strictEqual(good.status, 0, good.err)
+
+      // Orphaned line, orphaned original, empty line, empty mutator, directory/non-src/traversal/backslash paths, malformed key, duplicate.
+      writeFileSync(list, JSON.stringify([
+        { key: 'src/sample.ts | ConditionalExpression | if (missingLine) return | true', original: 'missingLine', why: 'stale line' },
+        { key: 'src/sample.ts | BlockStatement | const fn = () => { | {}', original: '{ return 999 }', why: 'stale original' },
+        { key: 'src/sample.ts | ArrowFunction |  | () => undefined', original: 'x', why: 'empty line' },
+        { key: 'src/sample.ts |  | const fn = () => { | {}', original: '{ return 1 }', why: 'empty mutator' },
+        { key: 'src | M | const fn = () => { | {}', original: '{ return 1 }', why: 'directory' },
+        { key: 'outside.ts | M | const x = 1 | 2', original: '1', why: 'outside src' },
+        { key: 'src/../outside.ts | M | const x = 1 | 2', original: '1', why: 'traversal' },
+        { key: 'src\\sample.ts | M | const fn = () => { | {}', original: '{ return 1 }', why: 'backslash' },
+        { key: 'malformed-key', original: 'x', why: 'bad' },
+        { key: 'src/sample.ts | BlockStatement | const fn = () => { | {}', original: '{ return 1 }', why: 'dup 1' },
+        { key: 'src/sample.ts | BlockStatement | const fn = () => { | {}', original: '{ return 1 }', why: 'dup 2' },
+      ]))
+      const bad = check()
       strictEqual(bad.status, 1)
-      ok(bad.err.includes('Orphaned line in src/mirror.ts'), bad.err)
-      ok(bad.err.includes('Missing file src/nope.ts'), bad.err)
+      ok(bad.err.includes('Orphaned line in src/sample.ts'), bad.err)
+      ok(bad.err.includes('Orphaned original in src/sample.ts'), bad.err)
+      ok(bad.err.includes('Malformed key: src/sample.ts | ArrowFunction |  | () => undefined'), bad.err)
+      ok(bad.err.includes('Malformed key: src/sample.ts |  | const fn = () => { | {}'), bad.err)
+      ok(bad.err.includes('Missing or non-src file src:'), bad.err)
+      ok(bad.err.includes('Missing or non-src file outside.ts:'), bad.err)
+      ok(bad.err.includes('Missing or non-src file src/../outside.ts:'), bad.err)
+      ok(bad.err.includes('Missing or non-src file src\\sample.ts:'), bad.err)
       ok(bad.err.includes('Malformed key: malformed-key'), bad.err)
       ok(bad.err.includes('Duplicate entry:'), bad.err)
 
-      // Blank why fails
-      writeFileSync(list, JSON.stringify([
-        { key: 'src/mirror.ts | ArrowFunction | const deny = (): false => false | () => undefined', original: '(): false => false', why: '   ' },
-      ]))
-      const noWhy = runNode(script, ['--check-list'], { MUTANTS_ALLOWED: list })
-      strictEqual(noWhy.status, 1)
-      ok(noWhy.err.includes('(why)'), noWhy.err)
+      // Structural errors: non-array JSON, null element, blank original, blank why.
+      writeFileSync(list, JSON.stringify({ not: 'an array' }))
+      strictEqual(check().status, 1)
+      writeFileSync(list, JSON.stringify([null]))
+      strictEqual(check().status, 1)
+      writeFileSync(list, JSON.stringify([{ key: 'src/sample.ts | M | const fn = () => { | {}', original: '   ', why: 'ok' }]))
+      ok(check().err.includes('(original)'))
+      writeFileSync(list, JSON.stringify([{ key: 'src/sample.ts | M | const fn = () => { | {}', original: '{ return 1 }', why: '   ' }]))
+      ok(check().err.includes('(why)'))
     })
   }],
 ])
