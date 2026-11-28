@@ -982,9 +982,10 @@ const staleChecks: Array<[string, () => void | Promise<void>]> = [
     const backend = system({ side: 'backend' })
     backend.start('feed', fed<{}, never, Feed>()({ answers: { NEWS: (_, { progress }) => { say = progress; asked(); return new Promise<null>(() => {}) } } }))
     // The news crosses from the backend, so it is gathered in the window once what carries it has been taken there.
+    // Once the feed is asked, only the backend speaks, so the next thing the link carries is the news.
     let tookOne = (): void => {}
     const crossed = (): Promise<void> => reached(new Promise<void>((resolve) => { tookOne = resolve }))
-    connect(sys, backend, { later: (lane, run) => { queueMicrotask(() => { run(); if (lane.label === 'the backend to the window') tookOne() }) } })
+    connect(sys, backend, { later: (_lane, run) => { queueMicrotask(() => { run(); tookOne() }) } })
     const it = sys.start('reader', reader(heard))
     await feedAsked
     ok(say, 'the feed was asked')
