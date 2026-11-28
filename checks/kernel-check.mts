@@ -6,7 +6,7 @@ import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
 import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
-import { said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
+import { isOwnFrame, OWN_DIR, ownDirOf, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
 class Repository { constructor(public directory: string) {} }
@@ -160,12 +160,36 @@ const checks: Array<[string, () => void]> = [
     ['a module served to a window, with a query after its name', 'at http://localhost:63315/checks/threads.mts?import&t=1700000000000:139:37', 'threads.mts:139'],
     ['a file as Node names it, in parentheses', 'at Object.handler (/app/packs/threads.ts:12:5)', 'threads.ts:12'],
     ['a file built to JavaScript', 'at handler (file:///app/dist/packs/threads.js:40:9)', 'threads.js:40'],
+    ['a caller file named types.ts (not skipped as package-internal)', 'at handler (/app/packs/types.ts:27:3)', 'types.ts:27'],
+    ['a caller file named port.ts (not skipped as package-internal)', 'at handler (/app/packs/port.ts:81:9)', 'port.ts:81'],
+    ['a caller file named draft.ts (not skipped as package-internal)', 'at handler (/app/packs/draft.ts:55:4)', 'draft.ts:55'],
   ] as const).map(([frame, line, says]) => [`the report names the line that threw, in ${frame}`, () => {
     const it = run()
-    // The kernel's own frames come first, and are passed over.
-    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)\n    ${line}` })
+    // Frames from this package's own directory come first and are passed over.
+    it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (${OWN_DIR}draft.js:88:11)\n    ${line}` })
     ok(it.defects[0]?.endsWith(`thrown in an edit (${says})`), it.defects[0])
   }] as [string, () => void]),
+  ['ownDirOf and isOwnFrame match only this package directory across engine stack formats', () => {
+    strictEqual(ownDirOf(undefined), undefined)
+    strictEqual(ownDirOf('Error\n    at Object.<anonymous> (/Users/me/My App/src/kernel.ts:10:1)'), '/Users/me/My App/src/')
+    strictEqual(ownDirOf('Error\n    at /repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at C:\\My App\\src\\kernel.ts:10:1'), 'C:\\My App\\src\\')
+    strictEqual(ownDirOf('Error\n    at fn (http://localhost:63315/src/kernel.mjs?t=1:10:1)'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('fn@http://localhost:63315/src/kernel.js:10:1'), 'http://localhost:63315/src/')
+    strictEqual(ownDirOf('/repo/src/kernel.ts:10:1'), '/repo/src/')
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.tsx:10:1)'), undefined)
+    strictEqual(ownDirOf('Error\n    at fn (/repo/src/kernel.kts:10:1)'), undefined)
+
+    strictEqual(isOwnFrame('draft.ts:1:1', ''), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.ts:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.mjs:88:11)', '/repo/src/'), true)
+    strictEqual(isOwnFrame('/repo/src/kernel.ts:10:1', '/repo/src/'), true)
+    strictEqual(isOwnFrame('xxdraft.ts:1:1', '/a/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.tsx:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/draft.kts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at set (/repo/src/sub/draft.ts:88:11)', '/repo/src/'), false)
+    strictEqual(isOwnFrame('    at handler (/app/packs/types.ts:12:5)', '/repo/src/'), false)
+  }],
   ['an edit cannot remove a field', () => {
     const it = run()
     it.send({ type: 'REMOVES_A_FIELD' })
