@@ -36,20 +36,30 @@ const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T 
   table && Object.hasOwn(table, key) ? table[key] : undefined
 )
 const OWN_FILE = /^(?:kernel|draft|types|port)\.[cm]?[jt]s\b/
-const prefixOf = (moduleUrl: string): string => {
-  const dir = new URL('.', moduleUrl)
-  return decodeURIComponent(dir.protocol === 'file:' ? dir.pathname.replace(/^\/([A-Za-z]:\/)/, '$1') : dir.href)
+const FRAME_START = /(?:^|[\s(@]|file:\/{0,3})$/
+const normDrive = (s: string): string => s.replace(/(^|[/(])([A-Za-z]):\//g, (_, pre: string, drive: string) => `${pre}${drive.toLowerCase()}:/`)
+const prefixesOf = (moduleUrl: string): readonly string[] | undefined => {
+  try {
+    const dir = new URL('.', moduleUrl)
+    if (dir.protocol !== 'file:') return [dir.href]
+    const rawPath = dir.host ? `//${dir.host}${dir.pathname}` : dir.pathname.replace(/^\/([A-Za-z]:\/)/, '$1')
+    const raw = normDrive(rawPath)
+    try { return [raw, normDrive(decodeURIComponent(rawPath))] } catch { return [raw] }
+  } catch { /* non-hierarchical or invalid URL */ }
+  return undefined
 }
-const OWN_PREFIX = prefixOf(import.meta.url)
+const OWN_PREFIXES = prefixesOf(import.meta.url)
 /** Whether a stack frame belongs to this package's own files, rather than a caller's `types.ts` or `port.ts`. @internal */
 export const isOwnFrame = (line: string, moduleUrl?: string): boolean => {
-  const normalized = line.replaceAll('\\', '/')
-  const prefix = moduleUrl === undefined ? OWN_PREFIX : prefixOf(moduleUrl)
-  for (const base of [prefix, '/@apackdev/state/src/', '/@apackdev/state/dist/']) {
-    const at = normalized.indexOf(base)
-    if (at >= 0 && OWN_FILE.test(normalized.slice(at + base.length))) return true
+  const normalized = normDrive(line.replaceAll('\\', '/'))
+  const prefixes = moduleUrl === undefined ? OWN_PREFIXES : prefixesOf(moduleUrl)
+  const match = (base: string, anchored: boolean): boolean => {
+    for (let at = normalized.indexOf(base); at >= 0; at = normalized.indexOf(base, at + 1)) {
+      if ((!anchored || FRAME_START.test(normalized.slice(0, at))) && OWN_FILE.test(normalized.slice(at + base.length))) return true
+    }
+    return false
   }
-  return false
+  return Boolean(prefixes?.some((base) => match(base, true))) || match('/@apackdev/state/src/', false) || match('/@apackdev/state/dist/', false)
 }
 
 // ── the system ──────────────────────────────────────────────────────────────────────────────────────────────────────
