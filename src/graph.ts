@@ -30,8 +30,16 @@ export interface StateGraph {
 type Type = any
 
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
+/** The waits a state's work is given: each ends with its owner. */
+const WAITS = new Set(['ask', 'sleep', 'outside'])
+/** What gives one promise for several. */
+const TOGETHER = new Set(['all', 'allSettled', 'any', 'race'])
+/** What gives a promise for what follows another. */
+const FOLLOWED = new Set(['then', 'catch', 'finally'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
+/** What a state's work is listed under, where it goes by what it returns. */
+const WORK = '(its work ends)'
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
@@ -86,7 +94,9 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
   }
   const isScopeBinding = (decl: any): boolean =>
     Boolean(decl && ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && isScopeReceiver(decl.parent))
-  const verbOf = (expr: any): string | undefined => {
+  const verbOf = (expr: any): string | undefined => memberOf(expr, VERBS)
+  /** Which of `among` a scope's member is, by the name the scope has it under, whatever it is called by here. */
+  const memberOf = (expr: any, among: ReadonlySet<string>): string | undefined => {
     if (ts.isIdentifier(expr)) {
       const sym = expr.parent && ts.isShorthandPropertyAssignment(expr.parent) && expr.parent.name === expr
         ? checker.getShorthandAssignmentValueSymbol(expr.parent)
@@ -96,12 +106,12 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         const key = decl.propertyName
           ? (ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName) ? decl.propertyName.text : decl.propertyName.getText())
           : expr.text
-        if (VERBS.has(key)) return key
-      } else if (!decl && VERBS.has(expr.text)) {
+        if (among.has(key)) return key
+      } else if (!decl && among.has(expr.text)) {
         return expr.text
       }
     }
-    if (ts.isPropertyAccessExpression(expr) && VERBS.has(expr.name.text) && isScopeReceiver(expr.expression)) return expr.name.text
+    if (ts.isPropertyAccessExpression(expr) && among.has(expr.name.text) && isScopeReceiver(expr.expression)) return expr.name.text
     return undefined
   }
   /** Where a name is declared, if it names a `const`: its own name, one it is imported under, or one of a file imported whole. */
@@ -170,6 +180,8 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const arms: string[] = []
     const reachesSet = new Set<string>()
     const uncertain = new Set<string>()
+    /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
+    const unowned: string[] = []
     const where = (path: string, name: string): string => (path ? `${name} in ${path}` : name)
     const timerKey = (within: string, name: string): string => `${within}\n${name}`
     /** Whether `outer` is `inner` or a state around it. The state everything is in is around every state. */
@@ -425,7 +437,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         } else if (property.name === 'run') {
           working.add(path)
           const returned = returnedBy(type, here) ?? []
-          if (returned.length) read(returned, path, '(its work ends)', here)
+          if (returned.length) read(returned, path, WORK, here)
         } else if (property.name === 'failed') {
           const failed = failedIn(path)
           const returned = returnedBy(type, failed)
@@ -510,7 +522,178 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const handler = (written: any, at: Site, path: string, on: string, table = ''): void => {
       const fn = unreadBy(written, at)
       if (fn === UNREAD) handlerAt(path, on, table === 'internal' ? table : '').unknown = true
-      else if (fn) readWritten(fn, at, path, on, table)
+      else if (fn) {
+        readWritten(fn, at, path, on, table)
+        // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
+        // it goes on to do then is its own to do.
+        if (on === WORK) waitsOf(fn, path ? `work in ${path}` : 'work')
+      }
+    }
+    /** An expression with what is written around it and changes nothing taken off: brackets, and what it is said to be. */
+    const bare = (node: any): any => {
+      let cur = node
+      while (cur && (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur) || ts.isSatisfiesExpression(cur))) cur = cur.expression
+      return cur
+    }
+    /** Whether what follows a wait is written out and waits for nothing itself: a function that is not `async` and gives no promise. */
+    const atOnce = (written: any): boolean => {
+      const fn = bare(written)
+      if (!isInlineFn(fn) || fn.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false
+      const signature = checker.getSignatureFromDeclaration(fn)
+      return Boolean(signature) && members(checker.getReturnTypeOfSignature(signature)).every((given: Type) => !(given.flags & ts.TypeFlags.Any) && !given.getProperty?.('then'))
+    }
+    /**
+     * Whether what is awaited is a wait of the work's own scope: an `ask`, a `sleep` or an `outside`, a `const` that
+     * is one, several of them together, either of two, or one with what follows it written out and waiting for nothing.
+     */
+    const ownWait = (written: any, seen = new Set<any>()): boolean => {
+      const expr = bare(written)
+      if (ts.isConditionalExpression(expr)) return ownWait(expr.whenTrue, seen) && ownWait(expr.whenFalse, seen)
+      if (ts.isIdentifier(expr)) {
+        const decl = constOf(expr)
+        if (!decl?.initializer || seen.has(decl)) return false
+        seen.add(decl)
+        return ownWait(decl.initializer, seen)
+      }
+      if (!ts.isCallExpression(expr)) return false
+      if (memberOf(bare(expr.expression), WAITS)) return true
+      const called = bare(expr.expression)
+      if (!ts.isPropertyAccessExpression(called)) return false
+      const of = bare(called.expression)
+      if (ts.isIdentifier(of) && of.text === 'Promise' && TOGETHER.has(called.name.text)) {
+        const list = expr.arguments[0] && bare(expr.arguments[0])
+        return Boolean(list && ts.isArrayLiteralExpression(list) && list.elements.every((one: any) => !ts.isSpreadElement(one) && ownWait(one, seen)))
+      }
+      return FOLLOWED.has(called.name.text) && ownWait(of, seen) && expr.arguments.every(atOnce)
+    }
+    /** Whether a block is left by every way through it: it ends in a `throw` or a `return`, or in an `if` both of whose sides do. */
+    const leaves = (statement: any): boolean => {
+      if (!statement) return false
+      if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true
+      if (ts.isBlock(statement)) return leaves(statement.statements.at(-1))
+      return ts.isIfStatement(statement) && leaves(statement.thenStatement) && leaves(statement.elseStatement)
+    }
+    const shown = (node: any): string => {
+      const text = node.getText().replace(/\s+/g, ' ')
+      return text.length > 60 ? `${text.slice(0, 59)}…` : text
+    }
+    /** Whether a name is the scope's own member, or one taken off it: what it does for a state that was left is nothing. */
+    const ofScope = (callee: any): boolean => {
+      const named = bare(callee)
+      if (ts.isPropertyAccessExpression(named)) return isScopeReceiver(named.expression)
+      return ts.isIdentifier(named) && isScopeBinding(checker.getSymbolAtLocation(named)?.valueDeclaration)
+    }
+    /** After this nothing of the work is done for a state that was left: it is left itself, or waits through its scope. */
+    const SAFE = Symbol('safe')
+    /**
+     * What a state's work, written out, does that the kernel cannot take back after a wait that is not its scope's to
+     * end. An `await` of anything but a wait of its scope goes on when what it waited for ends, whether or not the
+     * state was left, and what the work says through its scope then does nothing. What it does for its effect is
+     * done: a call whose value is dropped, or something outside it written to. That is said, with the first such thing,
+     * unless the work first waits through its scope, is left by an `if` that asks whether it was `aborted` or by
+     * `throwIfAborted()`, or ends. What is done inside an `if` that asks is done knowing, and is not said; nor is
+     * what is handed something of the scope's, which does what it does through it.
+     * What it does in a `finally` is what it does as it ends and is not said, and a function inside it has its own.
+     */
+    const waitsOf = (fn: any, who: string): void => {
+      const inside = (node: any): boolean => node.pos >= fn.pos && node.end <= fn.end
+      /** Whether a wait of the scope's own is awaited somewhere in this, outside any function written in it. */
+      const waitsOwn = (node: any): boolean => {
+        if (ts.isFunctionLike(node)) return false
+        if (ts.isAwaitExpression(node) && ownWait(node.expression)) return true
+        return Boolean(ts.forEachChild(node, (child: any) => waitsOwn(child) || undefined))
+      }
+      /** What an expression written as a statement is done for, where that is something the kernel cannot take back. */
+      const doneFor = (written: any): any => {
+        let expr = bare(written)
+        while (ts.isVoidExpression(expr) || ts.isAwaitExpression(expr)) expr = bare(expr.expression)
+        // What is handed something of the scope's does what it does through the scope.
+        if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) return ofScope(expr.expression) || expr.arguments?.some((given: any) => isScopeReceiver(given) || ofScope(given)) ? undefined : expr
+        if (ts.isBinaryExpression(expr) && expr.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && expr.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+          let root = bare(expr.left)
+          while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = bare(root.expression)
+          const declared = ts.isIdentifier(root) ? checker.getSymbolAtLocation(root)?.declarations ?? [] : []
+          return declared.length && declared.every(inside) ? undefined : expr
+        }
+        return undefined
+      }
+      /** The first thing these statements do that cannot be taken back, `SAFE` where nothing after them can be, or neither. */
+      const first = (statements: readonly any[]): any => {
+        for (const statement of statements) {
+          const found = within(statement)
+          if (found !== undefined) return found
+        }
+        return undefined
+      }
+      const within = (statement: any): any => {
+        if (ts.isBlock(statement)) return first(statement.statements)
+        if (ts.isIfStatement(statement)) {
+          if (waitsOwn(statement.expression)) return SAFE
+          // An `if` that asks whether the work was `aborted` has asked: what is in it is done knowing, and one that
+          // leaves when it was is where the work is left.
+          if (/\baborted\b/.test(statement.expression.getText())) return !statement.elseStatement && leaves(statement.thenStatement) ? SAFE : undefined
+          const then = within(statement.thenStatement)
+          const otherwise = statement.elseStatement ? within(statement.elseStatement) : undefined
+          if (then !== undefined && then !== SAFE) return then
+          if (otherwise !== undefined && otherwise !== SAFE) return otherwise
+          return then === SAFE && otherwise === SAFE ? SAFE : undefined
+        }
+        if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return SAFE
+        if (ts.isTryStatement(statement)) return within(statement.tryBlock)
+        if (ts.isIterationStatement(statement, false)) {
+          const done = within(statement.statement)
+          return done === SAFE ? undefined : done
+        }
+        if (waitsOwn(statement)) return SAFE
+        if (!ts.isExpressionStatement(statement)) return undefined
+        // `signal.throwIfAborted()` leaves the work, as an `if` that asks does.
+        return /\bthrowIfAborted\s*\(/.test(statement.expression.getText()) ? SAFE : doneFor(statement.expression)
+      }
+      /** What the work goes on to do after a place in it, that cannot be taken back. */
+      const goesOnTo = (from: any): any => {
+        for (let node = from; node !== fn && node.parent; node = node.parent) {
+          const parent = node.parent
+          // What the wait is handed to is done after it.
+          if (ts.isExpressionStatement(parent) && node !== from) { const done = doneFor(parent.expression); if (done && done !== bare(from)) return done }
+          const list: readonly any[] | undefined = ts.isBlock(parent) || ts.isCaseClause(parent) || ts.isDefaultClause(parent) ? parent.statements : undefined
+          if (list) {
+            const found = first(list.slice(list.indexOf(node) + 1))
+            if (found === SAFE) return undefined
+            if (found !== undefined) return found
+          }
+          // A loop comes round again to what is written before it.
+          if (ts.isIterationStatement(parent, false) && node === parent.statement) {
+            const found = within(parent.statement)
+            if (found !== undefined && found !== SAFE) return found
+          }
+          // What a `finally` does is done as the work ends.
+          if (ts.isTryStatement(parent) && node === parent.finallyBlock) return undefined
+        }
+        return undefined
+      }
+      const visit = (node: any, ending: boolean): void => {
+        if (ts.isFunctionLike(node)) return
+        if (ts.isTryStatement(node)) {
+          visit(node.tryBlock, ending)
+          if (node.catchClause) {
+            visit(node.catchClause, ending)
+            // One that tells no `Cancelled` from the rest and is not left by every way through it goes on past its own cancelling.
+            if (waitsOwn(node.tryBlock) && !/\bCancelled\b/.test(node.catchClause.getText()) && !leaves(node.catchClause.block)) {
+              const caught = within(node.catchClause.block)
+              const done = caught !== undefined ? caught : goesOnTo(node)
+              if (done !== undefined && done !== SAFE) unowned.push(`${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}`)
+            }
+          }
+          if (node.finallyBlock) visit(node.finallyBlock, true)
+          return
+        }
+        if (ts.isAwaitExpression(node) && !ending && !ownWait(node.expression)) {
+          const done = goesOnTo(node)
+          if (done !== undefined) unowned.push(`${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}`)
+        }
+        ts.forEachChild(node, (child: any) => { visit(child, ending) })
+      }
+      if (fn.body) visit(fn.body, false)
     }
     /** Which of what a table is handed made an entry: the name it has there, whatever it is called by. */
     const helperOf = (callee: any): string | undefined => {
@@ -569,7 +752,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         if (name === 'listen' || name === 'run' || name === 'failed') {
           // What a `listen` returns is how it stops hearing, not where the state goes.
           if (name === 'listen') unreadBy(property, here, false)
-          else if (name === 'run') handler(property, here, path, '(its work ends)')
+          else if (name === 'run') handler(property, here, path, WORK)
           else handler(property, failedIn(path), path, '(its work fails)')
           scan(property, name === 'failed' ? failedIn(path) : here)
           continue
@@ -853,6 +1036,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const findings: string[] = []
     for (const taken of [...events, ...asks]) if (!takes.has(taken)) findings.push(`nothing takes ${taken}`)
     findings.push(...caused)
+    findings.push(...unowned)
     for (const note of uncertain) findings.push(note)
 
     const lines: string[] = [title]
