@@ -1961,4 +1961,58 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
       deepStrictEqual(printed.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('calls ') || line.startsWith('arms ')), made, text)
     }
   }],
+  ['each finding carries its 1-based file, line, and column in locatedFindings', () => {
+    const work = mkdtempSync(join(tmpdir(), 'apack-graph-locations-'))
+    try {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const file = join(work, 'located.ts')
+      writeFileSync(file, [
+        `import { state } from '${stateIndex}'`,
+        `declare const dynTarget: string`,
+        `declare const anyAt: any`,
+        `const extra = {}`,
+        `export const located = state<`,
+        `  { arms: { unused: 'single' }; states: { live: {}; orphan: {} } },`,
+        `  { type: 'GO' } | { type: 'UNHANDLED' }`,
+        `>()({`,
+        `  initial: 'live',`,
+        `  arms: ({ single }) => ({`,
+        `    unused: single({ after: 100 }),`,
+        `  }),`,
+        `  on: {`,
+        `    GO: (_, { tell }) => { tell(dynTarget, { type: 'X' }) },`,
+        `  },`,
+        `  states: {`,
+        `    live: {},`,
+        `    orphan: {},`,
+        `  },`,
+        `})`,
+        `export const dyn = state<{ states: { live: {}; orphan: {} } }, { type: 'GO' }>()({`,
+        `  initial: 'live',`,
+        `  ...extra,`,
+        `  on: {`,
+        `    GO: () => ({ at: anyAt }),`,
+        `  },`,
+        `  states: { live: {}, orphan: {} },`,
+        `})`,
+      ].join('\n'))
+      const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
+      strictEqual(graphs.length, 2, formatGraphs(graphs))
+      const [first, second] = graphs
+      deepStrictEqual(first!.locatedFindings.map((f) => f.message), first!.findings)
+      deepStrictEqual(first!.locatedFindings, [
+        { message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
+        { message: 'orphan is never entered', file, line: 18, column: 5 },
+        { message: 'nothing arms unused', file, line: 11, column: 5 },
+        { message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
+      ])
+      deepStrictEqual(second!.locatedFindings.map((f) => f.message), second!.findings)
+      deepStrictEqual(second!.locatedFindings, [
+        { message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
+        { message: 'spread in definition could not be statically read', file, line: 23, column: 3 },
+      ])
+    } finally {
+      rmSync(work, { recursive: true, force: true })
+    }
+  }],
 ])
