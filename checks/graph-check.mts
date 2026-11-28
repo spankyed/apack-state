@@ -1988,6 +1988,12 @@ export const s = state<{ states: { a: {} } }>()({
       `await outside(client.find('x')).then((found) => { void found })`,
       `await outside(client.find('x')).catch(() => 'none').finally(() => {})`,
       `const { outside: wait } = scope; await wait(client.find('x'))`,
+      // What follows it is named, or is nothing, and gives no promise.
+      `await outside(client.find('x')).then(String)`,
+      `await outside(client.find('x')).then(undefined, String)`,
+      // What is handed the scope, or one of its waits, waits through it.
+      `await (async (by: typeof scope): Promise<void> => { await by.sleep(1) })(scope)`,
+      `await ((wait: typeof outside): Promise<string> => wait(client.find('x')))(outside)`,
     ]) deepStrictEqual(inWork(`${owned}; note('after')`), [], owned)
 
     // Any other wait goes on when it ends, and what the work then does for its effect is said, the first of it.
@@ -2002,6 +2008,9 @@ export const s = state<{ states: { a: {} } }>()({
     deepStrictEqual(inWork(`await Promise.all([outside(client.find('x')), client.all()]); note('y')`), [goesOn(`Promise.all([outside(client.find('x')), client.all()])`, `note('y')`)])
     deepStrictEqual(inWork(`await outside(client.find('x')).then((x) => client.find(x)); note('y')`), [goesOn(`outside(client.find('x')).then((x) => client.find(x))`, `note('y')`)])
     deepStrictEqual(inWork(`await outside(client.find('x')).then(async (x) => { void x }); note('y')`), [goesOn(`outside(client.find('x')).then(async (x) => { void x })`, `note('y')`)])
+    // A named function that gives a promise, or may give anything, waits for that.
+    deepStrictEqual(inWork(`const again = (x: string): Promise<string> => client.find(x); await outside(client.find('x')).then(again); note('y')`), [goesOn(`outside(client.find('x')).then(again)`, `note('y')`)])
+    deepStrictEqual(inWork(`const loose: any = String; await outside(client.find('x')).then(loose); note('y')`), [goesOn(`outside(client.find('x')).then(loose)`, `note('y')`)])
     // What it waits for next, outside its scope, is something it does.
     deepStrictEqual(inWork(`await client.all(); await client.find('y')`), [goesOn('client.all()', `client.find('y')`)])
     deepStrictEqual(inWork(`await client.all(); note('a'); await client.find('y'); note('b')`), [goesOn('client.all()', `note('a')`), goesOn(`client.find('y')`, `note('b')`)])
@@ -2044,6 +2053,9 @@ export const s = state<{ states: { a: {} } }>()({
       `const tell = (to: { onExit(release: () => void): void }): void => { to.onExit(() => {}) }; await client.all(); tell(scope)`,
     ]) deepStrictEqual(inWork(knowing), [], knowing)
     deepStrictEqual(inWork(`await client.all(); if (!signal.aborted) { void seen } note('y')`), [goesOn('client.all()', `note('y')`)])
+    // Handing it the signal is not saying it through the scope: a call given only that is still done.
+    deepStrictEqual(inWork(`const save = (_: AbortSignal): void => {}; await client.all(); save(signal)`), [goesOn('client.all()', 'save(signal)')])
+    deepStrictEqual(inWork(`const save = (_: AbortSignal): void => {}; await client.all(); save(scope.signal)`), [goesOn('client.all()', 'save(scope.signal)')])
 
     // What the work does as it ends is its own to do, and a function inside it has its own awaits.
     deepStrictEqual(inWork(`try { await outside(client.find('x')) } finally { await client.all(); note('ended') }`), [])

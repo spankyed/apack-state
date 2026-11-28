@@ -535,16 +535,26 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       while (cur && (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur) || ts.isSatisfiesExpression(cur))) cur = cur.expression
       return cur
     }
-    /** Whether what follows a wait is written out and waits for nothing itself: a function that is not `async` and gives no promise. */
+    /**
+     * Whether what follows a wait waits for nothing itself: nothing, or a function whose every way of being called gives
+     * no promise, written out or named. One typed `any`, or that may give a promise, may wait for anything.
+     */
     const atOnce = (written: any): boolean => {
-      const fn = bare(written)
-      if (!isInlineFn(fn) || fn.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false
-      const signature = checker.getSignatureFromDeclaration(fn)
-      return Boolean(signature) && members(checker.getReturnTypeOfSignature(signature)).every((given: Type) => !(given.flags & ts.TypeFlags.Any) && !given.getProperty?.('then'))
+      if (isUndefined(bare(written))) return true
+      const signatures = members(checker.getTypeAtLocation(written)).flatMap((each: Type) => each.getCallSignatures())
+      return signatures.length > 0 && signatures.every((signature: any) =>
+        members(checker.getReturnTypeOfSignature(signature)).every((given: Type) => !(given.flags & ts.TypeFlags.Any) && !given.getProperty?.('then')))
+    }
+    /** Whether a name is the scope's own member, or one taken off it: what it does for a state that was left is nothing. */
+    const ofScope = (callee: any): boolean => {
+      const named = bare(callee)
+      if (ts.isPropertyAccessExpression(named)) return isScopeReceiver(named.expression)
+      return ts.isIdentifier(named) && isScopeBinding(checker.getSymbolAtLocation(named)?.valueDeclaration)
     }
     /**
-     * Whether what is awaited is a wait of the work's own scope: an `ask`, a `sleep` or an `outside`, a `const` that
-     * is one, several of them together, either of two, or one with what follows it written out and waiting for nothing.
+     * Whether what is awaited is a wait of the work's own scope: an `ask`, a `sleep` or an `outside`, a call handed the
+     * scope or one of its waits, a `const` that is one, several of them together, either of two, or one followed by
+     * what waits for nothing.
      */
     const ownWait = (written: any, seen = new Set<any>()): boolean => {
       const expr = bare(written)
@@ -557,6 +567,8 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       }
       if (!ts.isCallExpression(expr)) return false
       if (memberOf(bare(expr.expression), WAITS)) return true
+      // What is handed the scope, or one of its waits, waits through it: what it does with them is not read here.
+      if (expr.arguments.some((given: any) => isScopeReceiver(given) || memberOf(bare(given), WAITS))) return true
       const called = bare(expr.expression)
       if (!ts.isPropertyAccessExpression(called)) return false
       const of = bare(called.expression)
@@ -577,11 +589,16 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       const text = node.getText().replace(/\s+/g, ' ')
       return text.length > 60 ? `${text.slice(0, 59)}…` : text
     }
-    /** Whether a name is the scope's own member, or one taken off it: what it does for a state that was left is nothing. */
-    const ofScope = (callee: any): boolean => {
-      const named = bare(callee)
-      if (ts.isPropertyAccessExpression(named)) return isScopeReceiver(named.expression)
-      return ts.isIdentifier(named) && isScopeBinding(checker.getSymbolAtLocation(named)?.valueDeclaration)
+    /**
+     * Whether what is handed this says what it says through the scope: the scope, or one of its members other than
+     * `signal`, which says nothing and only tells of a cancelling.
+     */
+    const speaksThrough = (given: any): boolean => {
+      if (isScopeReceiver(given)) return true
+      const named = bare(given)
+      if (!ofScope(named)) return false
+      const name = ts.isPropertyAccessExpression(named) ? named.name.text : checker.getSymbolAtLocation(named)?.valueDeclaration?.propertyName?.getText() ?? named.getText()
+      return name !== 'signal'
     }
     /** After this nothing of the work is done for a state that was left: it is left itself, or waits through its scope. */
     const SAFE = Symbol('safe')
@@ -608,7 +625,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         let expr = bare(written)
         while (ts.isVoidExpression(expr) || ts.isAwaitExpression(expr)) expr = bare(expr.expression)
         // What is handed something of the scope's does what it does through the scope.
-        if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) return ofScope(expr.expression) || expr.arguments?.some((given: any) => isScopeReceiver(given) || ofScope(given)) ? undefined : expr
+        if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) return ofScope(expr.expression) || expr.arguments?.some(speaksThrough) ? undefined : expr
         if (ts.isBinaryExpression(expr) && expr.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && expr.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
           let root = bare(expr.left)
           while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = bare(root.expression)
