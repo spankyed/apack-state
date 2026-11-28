@@ -1,6 +1,6 @@
 [
   {
-    "key": "src/draft.ts | ArrayDeclaration | return new Proxy(isArray ? [] : {}, { | [\"Stryker was here\"]",
+    "key": "src/draft.ts | ArrayDeclaration | return new Proxy(isArray ? [] : {}, handler) | [\"Stryker was here\"]",
     "original": "[]",
     "why": "The proxy's target is never read: every trap answers from the node, and an array target is only there so that Array.isArray and the length's descriptor hold. An element on it is seen by nothing"
   },
@@ -262,11 +262,6 @@
   {
     "key": "src/kernel.ts | MethodExpression | const frames = error instanceof Error && error.stack ? error.stack.split('\\n').slice(1) : [] | error.stack.split('\\n')",
     "original": "error.stack.split('\\n').slice(1)",
-    "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
-  },
-  {
-    "key": "src/kernel.ts | Regex | const frame = frames.find((line) => !/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/.test(line) && /\\.[cm]?[jt]s/.test(line)) | /[/\\\\](kernel|draft|types|port)\\.[^cm]?[jt]s\\b/",
-    "original": "/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/",
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
   },
   {

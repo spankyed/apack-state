@@ -152,6 +152,19 @@ await run([
       runs: 1,
       seed: 1,
     }), /No way to make RESET/)
+    // Prototype-named declared events without an own maker in `events` are refused too.
+    const protoEvent = state<{ data: { n: number } }, { type: 'toString' }>()({
+      data: { n: 0 },
+      on: { toString: () => {} },
+    })
+    await rejects(fromEvents({
+      state: protoEvent,
+      events: {} as never,
+      always: () => {},
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }), /No way to make toString/)
   }],
   ['an event a state inside declares needs a way to make it too', async () => {
     type DoorEvent = { type: 'OPEN' } | { type: 'KNOCK' }

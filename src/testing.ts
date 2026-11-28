@@ -112,7 +112,7 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G ex
  */
 export async function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(options: FromEvents<S, E, A, G>): Promise<void> {
   const types = [...declared(options.state.def)].sort()
-  const missing = types.filter((type) => !(type in options.events))
+  const missing = types.filter((type) => !Object.hasOwn(options.events, type))
   if (missing.length) throw new Error(`No way to make ${missing.join(', ')}, which the state declares it takes`)
   if (!types.length) throw new Error('The state declares no events it takes, so there is nothing to send it')
   for (let run = 0; run < options.runs; run++) {
