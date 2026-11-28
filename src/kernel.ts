@@ -39,6 +39,7 @@ export class Cancelled extends Error {
 
 /** What `outside` gives: a promise that knows whether anything has waited for it, so a failure nothing took can be said. */
 class Waited<T> extends Promise<T> {
+  static readonly [Symbol.species] = Promise
   heard = false
   // A promise's own `then`, kept and noted: `await` reaches a subclass through it.
   // oxlint-disable-next-line unicorn/no-thenable
@@ -746,20 +747,23 @@ export function system<N extends Net = Net>(host: {
       const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
       const waiting = new Waited<Awaited<T>>((resolve, reject) => {
         const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
+        const onLate = (failed: boolean, with_: unknown): void => {
+          // It is always taken, so that work failing after its owner has gone is not a failure of the process.
+          if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
+        }
         // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
         // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
         // `Cancelled` here and its work does not go on.
-        const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => later(waits, () => {
-          if (workSignal.aborted) {
-            // It is always taken, so that work failing after its owner has gone is not a failure of the process.
-            if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
-            return
-          }
-          workSignal.removeEventListener(...left)
-          settle(with_)
-          // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
-          if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
-        })
+        const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => {
+          if (workSignal.aborted) { onLate(failed, with_); return }
+          later(waits, () => {
+            if (workSignal.aborted) { onLate(failed, with_); return }
+            workSignal.removeEventListener(...left)
+            settle(with_)
+            // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+            if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
+          })
+        }
         Promise.resolve(work).then(ended(resolve, false), ended(reject, true))
         if (workSignal.aborted) left[1]()
         else workSignal.addEventListener(...left)
