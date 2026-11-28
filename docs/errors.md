@@ -254,6 +254,17 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `eachOutrightUndefined: load<'svc', 'BATCH', 'rev', 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type 'undefined' is not assignable to type 'readonly "rev"[]'. | given the fields it names outright, it is written with them: a `from` of `undefined` would be given none |
 | `maybeRead: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => …` | TS18048: 'rev' is possibly 'undefined'. | fields whose `from` may be `undefined` may each not be there |
 
+## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
+
+`type-tests/own-work.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `loads: (load) => ({ f: load('finder', 'FINDD', { from: ['id'], args: ({ id }) => ({ id …` | TS2345: Argument of type '"FINDD"' is not assignable to parameter of type '"FIND"'. | an ask nobody answers |
+| `loads: (load) => ({ f: load((n: number) => n, { from: ['id'], args: ({ id }) => id, don…` | TS2322: Type 'string' is not assignable to type 'number \| false \| null \| undefined'. | args must make what the work takes |
+| `loads: (load) => ({ f: load(() => 1, { from: [], done: (outcome) => (outcome.ok ? { dat…` | TS2322: Type '{ data: { name: number; }; } \| undefined' is not assignable to type 'void \| { at?: undefined; data: Change&lt;{ name: string; }>; }'. | the work gives a number |
+| `calls: ({ single }) => ({ save: single((n: number) => n, { done: () => {} }) }),` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly text: string; }, data: { readonly n: number; }) => number; } &amp; { done… | the work takes a number, and the input is not one |
+
 ## Telling a named peer is checked against the peers and events declared on Net.
 
 `type-tests/peers.ts`

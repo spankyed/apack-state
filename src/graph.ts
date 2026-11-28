@@ -694,8 +694,11 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             continue
           }
           scan(entry.initializer, here)
-          const [first, second, opts] = entry.initializer.arguments
-          if (!first || !second || !opts || !ts.isObjectLiteralExpression(opts)) {
+          const given = entry.initializer.arguments
+          // A read or a write of the state's own is a function where the system and the ask go, and its options after it.
+          const own = name !== 'follows' && given.length === 2 && given[0] && !ts.isStringLiteralLike(unwrapConst(given[0])) && ts.isObjectLiteralExpression(unwrapParens(given[1]))
+          const [first, second, opts] = own ? [given[0], undefined, unwrapParens(given[1])] : given
+          if (!first || (!own && !second) || !opts || !ts.isObjectLiteralExpression(opts)) {
             uncertain.add(`could not statically read ${where(path, `${name}.${entryName}`)}`)
             unreadHandler(here)
             continue
@@ -712,7 +715,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           const depends = name === 'calls' ? (helper === 'each' ? 'for each key it is told' : helper === 'many' ? 'many at once' : 'one at a time')
             : each ? `one for each key of ${text(each)}${named ? `, each ${named}` : ''}`
             : named ?? 'from nothing: once'
-          ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(`${entryName}${path ? ` in ${path}` : ''}: ${text(first)} ${text(second)}, ${depends}`)
+          ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(`${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${text(first)} ${text(second)}`}, ${depends}`)
           for (const hears of name === 'follows' ? ['updated'] : ['done', 'progress']) {
             const heard = option(hears)
             if (heard) handler(heard, here, path, `${entryName} (${hears})`)

@@ -1387,6 +1387,12 @@ projects. Each would loosen the fit to this app.
   `signal.aborted` after each `await`. Nested scopes with `all`, `race` and `timeout`, and work written as a generator,
   are [deferred](deferred/nested-scopes-and-generators.md): apack has no call site for the first, and the second
   would be a second way to write work.
+- **A read or a write of the state's own.** `load`, `single`, `each` and `many` take a function in place of a system
+  and an ask, for work that is no system's to answer. It is given what `args` made and a `signal`, starts as the step
+  that asked for it commits, and gives an outcome to `done` as an ask does: `ok`, or `failed` with what it threw. So
+  outside work that a state reads or writes is declared, and what follows it is a handler: apack's pack frontends,
+  entity opening and unreachable page wait for a client's call in a `run` and guard each `await` by hand. It has no
+  `progress`, and is logged as `work` among what was sent, by name.
 - **The kernel's own rough edge.** Reading a state that has ended throws.
 
 ## Costs
