@@ -625,7 +625,7 @@ const moves: Array<[string, () => void]> = [
     // Re-entrant stop from a subscriber defers until after the triggering step flushes and logs.
     mode = 'stop'
     sys.send(a, { type: 'BUMP' })
-    deepStrictEqual(sys.snapshot(), {})
+    deepStrictEqual(sys.snapshot(), Object.create(null))
     deepStrictEqual(logged.slice(6), [
       { number: 7, refs: ['a'] },
       { number: 8, refs: ['b', 'a'] },
@@ -1185,7 +1185,7 @@ const moves: Array<[string, () => void]> = [
     strictEqual(invocations.get('svc'), 2)
     sys.stop()
   }],
-  ['data is already frozen during synchronous listen and run on entry, transition, and substate exit', () => {
+  ['data is already frozen during synchronous listen and run on entry, transition, and substate exit', async () => {
     const checksSaw: boolean[] = []
     type SyncShape = {
       data: { nested: { n: number }; count: number }
@@ -1313,21 +1313,171 @@ const moves: Array<[string, () => void]> = [
         t: each({ after: 10_000 }),
       }),
     })
-    const psys = system<ProtoNet>({ side: 'backend', clock: { now: () => 0, after: () => () => {} } })
+    const protoLogs: StepLog[] = []
+    const subSeen: Array<{ fields: Readonly<Record<string, readonly string[]>>; changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>> }> = []
+    const protoDefects: string[] = []
+    const psys = system<ProtoNet>({
+      side: 'backend',
+      clock: { now: () => 0, after: () => () => {} },
+      log: (step) => protoLogs.push(step),
+      onDefect: (d) => protoDefects.push(d.message),
+    })
+    psys.subscribe((_, f, c) => { subSeen.push({ fields: f, changes: c }) })
     psys.start('svc', svc)
     const ph = psys.start('proto', protoState)
+    const beforeProto = psys.read(ph)
+    // Null-prototype `each` maps in snapshots never inherit truthy Object.prototype keys when idle.
+    strictEqual(Object.getPrototypeOf(beforeProto.pending), Object.prototype)
+    strictEqual(Object.getPrototypeOf(beforeProto.armed), Object.prototype)
+    strictEqual(Object.getPrototypeOf(beforeProto.pending.work), null)
+    strictEqual(Object.getPrototypeOf(beforeProto.armed.t), null)
+    for (const k of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      strictEqual(beforeProto.pending.work[k], undefined)
+      strictEqual(beforeProto.armed.t[k], undefined)
+    }
+
     psys.send(ph, { type: 'SET' })
     psys.send(ph, { type: 'START', key: 'a' })
     psys.send(ph, { type: 'START', key: '__proto__' })
+    psys.send(ph, { type: 'START', key: 'hasOwnProperty' })
     const ps = psys.read(ph)
     strictEqual(Object.getPrototypeOf(ps.data.map), Object.prototype)
     ok(Object.isFrozen(ps.data.map) && Object.isFrozen(ps.data.map.added) && Object.isFrozen(ps.data.map['__proto__']))
     throws(() => { (ps.data.map.added as { secret: number }).secret = 2 }, TypeError)
-    strictEqual(Object.getPrototypeOf(ps.pending.work), Object.prototype)
-    strictEqual(Object.getPrototypeOf(ps.armed.t), Object.prototype)
-    ok(ps.pending.work.a === true && Object.hasOwn(ps.pending.work, '__proto__') && ps.pending.work['__proto__'] === true)
-    ok(ps.armed.t.a === true && Object.hasOwn(ps.armed.t, '__proto__') && ps.armed.t['__proto__'] === true)
+    strictEqual(Object.getPrototypeOf(ps.pending.work), null)
+    strictEqual(Object.getPrototypeOf(ps.armed.t), null)
+    ok(ps.pending.work.a === true && Object.hasOwn(ps.pending.work, '__proto__') && ps.pending.work['__proto__'] === true && ps.pending.work['hasOwnProperty'] === true)
+    ok(ps.armed.t.a === true && Object.hasOwn(ps.armed.t, '__proto__') && ps.armed.t['__proto__'] === true && ps.armed.t['hasOwnProperty'] === true)
     ok(Object.isFrozen(ps.pending.work) && Object.isFrozen(ps.armed.t))
+
+    // snapshot(), StepLog.changed, and subscribe() fields/changes are null-prototype dicts.
+    strictEqual(Object.getPrototypeOf(psys.snapshot()), null)
+    strictEqual(psys.snapshot()['toString'], undefined)
+    strictEqual(Object.getPrototypeOf(protoLogs.at(-1)!.changed), null)
+    strictEqual(protoLogs.at(-1)!.changed['toString'], undefined)
+    strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.fields), null)
+    strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.changes), null)
+    strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
+    strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
+
+    // StepLog & subscribe for states started under ref 'toString' / '__proto__' (move, data-only, stop).
+    const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'NEXT' } | { type: 'BUMP' }>()({
+      data: { n: 0 },
+      initial: 'a',
+      on: { NEXT: () => ({ at: 'b' }), BUMP: () => ({ data: (d) => { d.n++ } }) },
+      states: { a: {}, b: {} },
+    })
+    const th = psys.start('toString', mover)
+    const prh = psys.start('__proto__', mover)
+    psys.send(th, { type: 'NEXT' })
+    deepStrictEqual(protoLogs.at(-1)!.changed.toString, { fields: [], moved: true, pending: false, armed: false, at: 'b' })
+    strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
+    psys.send(th, { type: 'BUMP' })
+    deepStrictEqual(protoLogs.at(-1)!.changed.toString, { fields: ['n'], moved: false, pending: false, armed: false, at: 'b' })
+    strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
+    psys.send(prh, { type: 'NEXT' })
+    deepStrictEqual(protoLogs.at(-1)!.changed['__proto__'], { fields: [], moved: true, pending: false, armed: false, at: 'b' })
+    psys.stop(prh)
+    deepStrictEqual(protoLogs.at(-1)!.changed['__proto__'], { fields: [], moved: false, pending: false, armed: false, at: '' })
+    strictEqual(psys.snapshot()['__proto__'], undefined)
+
+    // Author-provided tables (on, answers, states, calls, arms) and data entry never resolve Object.prototype.
+    const emptyOn = protoNet<{ data: { n: number } }, { type: 'NOOP' }, { PING: { args: {}; answer: string } }>()({
+      data: { n: 0 },
+      on: {},
+      answers: {},
+    })
+    const eh = psys.start('emptyOn', emptyOn)
+    psys.send(eh, { type: 'toString' } as never)
+    psys.send(eh, { type: 'constructor' } as never)
+    psys.send(eh, { type: 'hasOwnProperty' } as never)
+    const protoAsk = await psys.ask(eh, 'toString' as never, {} as never)
+    strictEqual(protoAsk.ok, false)
+    if (!protoAsk.ok) strictEqual(protoAsk.failure.kind, 'unavailable')
+    strictEqual(protoDefects.length, 0)
+
+    // Transition to 'toString' or starting at initial 'toString' is refused cleanly, never resolves Object.prototype.toString.
+    const badInitial = protoNet<{ states: { a: {} } }, never>()({ initial: 'toString' as never, states: { a: {} } })
+    throws(() => psys.start('badInitial', badInitial), /has no state toString to start at/)
+    const badMove = protoNet<{ states: { a: {} } }, { type: 'BAD' }>()({
+      initial: 'a',
+      on: { BAD: () => ({ at: 'toString' as never }) },
+      states: { a: {} },
+    })
+    const bmh = psys.start('badMove', badMove)
+    psys.send(bmh, { type: 'BAD' })
+    strictEqual(psys.read(bmh).at, 'a')
+    ok(protoDefects.some((m) => m.includes('has no state toString to go to')), protoDefects.join('\n'))
+    protoDefects.length = 0
+
+    // Child state calling/arming parent's 'toString' / '__proto__' / 'hasOwnProperty' walks up to parent.
+    const nestedProto = protoNet<{
+      calls: { toString: 'each'; ['__proto__']: 'single'; hasOwnProperty: 'each' }
+      arms: { toString: 'each'; ['__proto__']: 'single'; hasOwnProperty: 'each' }
+      states: { child: {} }
+    }, { type: 'FIRE' }>()({
+      initial: 'child',
+      calls: ({ each, single }) => ({
+        toString: each('svc', 'WORK', { args: (k) => ({ k }), done: () => undefined }),
+        ['__proto__']: single('svc', 'WORK', { args: () => ({ k: 'p' }), done: () => undefined }),
+        hasOwnProperty: each('svc', 'WORK', { args: (k) => ({ k }), done: () => undefined }),
+      }),
+      arms: ({ each, single }) => ({
+        toString: each({ after: 10_000 }),
+        ['__proto__']: single({ after: 10_000 }),
+        hasOwnProperty: each({ after: 10_000 }),
+      }),
+      states: {
+        child: {
+          on: {
+            FIRE: (_, { call, arm }) => {
+              call('toString', 'k1'); call('__proto__'); call('hasOwnProperty', 'k2')
+              arm('toString', 'k1'); arm('__proto__'); arm('hasOwnProperty', 'k2')
+            },
+          },
+        },
+      },
+    })
+    const nh = psys.start('nestedProto', nestedProto)
+    psys.send(nh, { type: 'FIRE' })
+    strictEqual(psys.read(nh).pending.toString.k1, true)
+    strictEqual(psys.read(nh).pending['__proto__'], true)
+    strictEqual(psys.read(nh).pending.hasOwnProperty.k2, true)
+    strictEqual(psys.read(nh).armed.toString.k1, true)
+    strictEqual(psys.read(nh).armed['__proto__'], true)
+    strictEqual(psys.read(nh).armed.hasOwnProperty.k2, true)
+    deepStrictEqual(protoDefects, [])
+
+    // State entering with data field named '__proto__' defines an own frozen property, never mutating prototype,
+    // across draft edits, plain-object replacements, and substate entry/exit.
+    const protoField = protoNet<{
+      data: { ['__proto__']: { leaked: number } }
+      states: { idle: {}; inner: { data: { nested: number } } }
+    }, { type: 'UPD' } | { type: 'REPLACE' } | { type: 'IN' } | { type: 'OUT' }>()({
+      data: { ['__proto__']: { leaked: 42 } },
+      initial: 'idle',
+      on: {
+        UPD: () => ({ data: (d) => { d['__proto__'] = { leaked: 99 } } }),
+        REPLACE: () => ({ data: { ['__proto__']: { leaked: 100 } } }),
+        IN: () => ({ at: 'inner', data: { nested: 7 } }),
+        OUT: () => ({ at: 'idle' }),
+      },
+      states: { idle: {}, inner: { data: { nested: given } } },
+    })
+    const pfh = psys.start('protoField', protoField)
+    strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
+    strictEqual('leaked' in psys.read(pfh).data, false)
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 42 })
+    ok(Object.isFrozen(psys.read(pfh).data['__proto__']))
+    psys.send(pfh, { type: 'UPD' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 99 })
+    psys.send(pfh, { type: 'REPLACE' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+    psys.send(pfh, { type: 'IN' })
+    strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
+    psys.send(pfh, { type: 'OUT' })
+    deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+
     psys.stop()
     sys.stop()
   }],

@@ -25,6 +25,17 @@ import { nextTurn } from './turn.ts'
 import { ANSWERED, given, type AllStarts, type Answered, type AnyEvent, type AnyOutcome, type Asks, type Each, type Handle, type HandleOf, type Net, type OutcomeOf, type ProgressOf, type Read, type RootGiven, type Shape, type Started, type State, type Value, type ViewHost, type ViewUpdate } from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
 
+/** A null-prototype record for runtime-keyed maps, so keys like `toString` or `__proto__` never collide with `Object.prototype`. */
+const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<string, V> => {
+  const out: Record<string, V> = Object.create(null)
+  if (entries) for (const [k, v] of entries) out[k] = v
+  return out
+}
+/** Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on `Object.prototype`. */
+const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (
+  table && Object.hasOwn(table, key) ? table[key] : undefined
+)
+
 // ── the system ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -453,7 +464,7 @@ export function system<N extends Net = Net>(host: {
     const value: Plain = at ? { at, data } : { data }
     if (top.calls.size) {
       // Which of the imperative asks it declares are currently in flight, in the active states.
-      const pending: Plain = Object.fromEntries([...top.calls].map(([name, kind]) => [name, kind === 'each' ? {} : kind === 'many' ? 0 : false]))
+      const pending: Plain = Object.fromEntries([...top.calls].map(([name, kind]) => [name, kind === 'each' ? dict() : kind === 'many' ? 0 : false]))
       for (let active: Active | undefined = top.root; active; active = active.inside) {
         for (const id of active.pending.keys()) {
           const cut = id.indexOf('/')
@@ -461,7 +472,7 @@ export function system<N extends Net = Net>(host: {
           else {
             const name = id.slice(0, cut)
             if (top.calls.get(name) === 'many') pending[name] = (pending[name] as number) + 1
-            else put(pending[name] as Plain, id.slice(cut + 1), true)
+            else (pending[name] as Plain)[id.slice(cut + 1)] = true
           }
         }
       }
@@ -469,12 +480,12 @@ export function system<N extends Net = Net>(host: {
     }
     if (top.arms.size) {
       // Which of the imperative timers it declares are currently armed, in the active states.
-      const armed: Plain = Object.fromEntries([...top.arms].map(([name, kind]) => [name, kind === 'each' ? {} : false]))
+      const armed: Plain = Object.fromEntries([...top.arms].map(([name, kind]) => [name, kind === 'each' ? dict() : false]))
       for (let active: Active | undefined = top.root; active; active = active.inside) {
         for (const id of active.armed.keys()) {
           const cut = id.indexOf('/')
           if (cut === -1) armed[id] = true
-          else put(armed[id.slice(0, cut)] as Plain, id.slice(cut + 1), true)
+          else (armed[id.slice(0, cut)] as Plain)[id.slice(cut + 1)] = true
         }
       }
       value.armed = freeze(armed)
@@ -729,7 +740,7 @@ export function system<N extends Net = Net>(host: {
     const entries = Object.entries(def.data ?? {})
     if (entries.length) {
       const nextData: Plain = { ...top.data }
-      for (const [field, initial] of entries) nextData[field] = Object.hasOwn(entering, field) ? entering[field] : initial
+      for (const [field, initial] of entries) put(nextData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
       top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
@@ -845,10 +856,10 @@ export function system<N extends Net = Net>(host: {
     let active = under
     for (const name of names) {
       if (active.controller.signal.aborted) return
-      active = enter(active.top, active.def.states?.[name] ?? {}, name, active, entering)
+      active = enter(active.top, own(active.def.states, name) ?? {}, name, active, entering)
     }
     while (!active.controller.signal.aborted && active.def.initial !== undefined) {
-      active = enter(active.top, active.def.states?.[active.def.initial] ?? {}, active.def.initial, active, entering)
+      active = enter(active.top, own(active.def.states, active.def.initial) ?? {}, active.def.initial, active, entering)
     }
   }
 
@@ -1103,7 +1114,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     for (const [index, name] of names.entries()) {
-      const inner = def.states?.[name]
+      const inner = own(def.states, name)
       const path = names.slice(0, index + 1).join('.')
       if (!inner) return `has no state ${path} to go to`
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
@@ -1114,7 +1125,7 @@ export function system<N extends Net = Net>(host: {
     }
     for (let path = at; def.initial !== undefined; ) {
       path = `${path}.${def.initial}`
-      def = def.states?.[def.initial] ?? {}
+      def = own(def.states, def.initial) ?? {}
       const problem = enters(def, path)
       if (problem) return problem
     }
@@ -1195,7 +1206,7 @@ export function system<N extends Net = Net>(host: {
     for (let cur = def, path = ''; cur.initial !== undefined; ) {
       const nextName = cur.initial
       path = path ? `${path}.${nextName}` : nextName
-      const inner = cur.states?.[nextName]
+      const inner = own(cur.states, nextName)
       if (!inner) return `has no state ${path} to start at`
       for (const [field, initial] of Object.entries(inner.data ?? {})) {
         if (initial === given) return `cannot start at ${path} without ${field}`
@@ -1321,9 +1332,11 @@ export function system<N extends Net = Net>(host: {
   const isAnswered = (made: unknown): made is Answered<unknown, unknown> => typeof made === 'object' && made !== null && ANSWERED in made
 
   const taker = (top: Running, table: 'on' | 'internal' | 'answers', name: string): { handler: Function; of: Active } | undefined => {
-    let of: Active | undefined = innermost(top)
-    while (of && !of.def[table]?.[name]) of = of.around
-    return of ? { handler: of.def[table]![name]!, of } : undefined
+    for (let of: Active | undefined = innermost(top); of; of = of.around) {
+      const handler = own(of.def[table], name)
+      if (handler) return { handler, of }
+    }
+    return undefined
   }
 
   /** What a log says of a thing handled: its kind, the state, and the name it was declared or sent by. */
@@ -1370,7 +1383,7 @@ export function system<N extends Net = Net>(host: {
       const { name, key } = item
       // It is called by the state that declares it, which is the one it stops with: here, or a state around here.
       let of: Active | undefined = item.of
-      while (of && !(name in declaredBy(of.def).calls)) of = of.around
+      while (of && !Object.hasOwn(declaredBy(of.def).calls, name)) of = of.around
       if (!of || of.controller.signal.aborted) return MADE
       const at = of
       const top = at.top
@@ -1434,7 +1447,7 @@ export function system<N extends Net = Net>(host: {
     if (item.kind === 'arm' || item.kind === 'disarm') {
       const { name, key } = item
       let of: Active | undefined = item.of
-      while (of && !(name in declaredBy(of.def).arms)) of = of.around
+      while (of && !Object.hasOwn(declaredBy(of.def).arms, name)) of = of.around
       if (!of || of.controller.signal.aborted) return MADE
       const at = of
       const top = at.top
@@ -1639,7 +1652,7 @@ export function system<N extends Net = Net>(host: {
         safely('what leaves as it stops', leave)
         if (told && leave.said) told.sent.push(sentOf(leave.said))
       }
-      for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, {}, {}))
+      for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
       turnAway(outside.drain(), STOPPED)
     }
   }
@@ -1666,14 +1679,14 @@ export function system<N extends Net = Net>(host: {
         }
       }
       restarted.clear()
-      const which = Object.fromEntries([...fields].map(([ref, touched]) => [ref, [...touched]]))
+      const which = dict([...fields].map(([ref, touched]) => [ref, [...touched]] as const))
       fields.clear()
-      const where = Object.fromEntries(places)
+      const where = dict(places)
       places.clear()
-      if (told) told.changed = Object.fromEntries(refs.map((ref) => [ref, {
+      if (told) told.changed = dict(refs.map((ref) => [ref, {
         fields: which[ref] ?? [], moved: where[ref]?.moved ?? false, pending: where[ref]?.pending ?? false, armed: where[ref]?.armed ?? false,
         at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
-      }]))
+      }] as const))
       leaving.push(() => { for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where)) })
     }
     const now = leaving.splice(0)
@@ -1739,7 +1752,7 @@ export function system<N extends Net = Net>(host: {
         else stepNow = readNow()
       }
       steps++
-      told = log ? { ...(stepNow === undefined ? {} : { now: stepNow }), handled: [], changed: {}, sent: [], status: 'committed' } : undefined
+      told = log ? { ...(stepNow === undefined ? {} : { now: stepNow }), handled: [], changed: dict(), sent: [], status: 'committed' } : undefined
       logging = told
       // The step is one unit: its rows are kept as `transact` returns, and only then does anything leave.
       try { if (host.transact) host.transact(all); else all() } catch (error) {
@@ -1837,7 +1850,7 @@ export function system<N extends Net = Net>(host: {
     send: (to, event) => arrive({ kind: 'event', ref: to.ref, event }),
     ask: (of, name, args, hears) => ask(of, name, args, undefined, hears as ((updates: unknown[]) => void) | undefined),
     read: (of) => committed.get(of.ref) as never,
-    snapshot: () => Object.fromEntries(committed),
+    snapshot: () => dict(committed),
     subscribe: (listener) => {
       listeners.push(listener)
       return () => { const index = listeners.indexOf(listener); if (index >= 0) listeners.splice(index, 1) }
