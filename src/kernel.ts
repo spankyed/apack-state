@@ -35,6 +35,18 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
 const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (
   table && Object.hasOwn(table, key) ? table[key] : undefined
 )
+const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
+/** Extracts this package's directory prefix from the running engine's stack trace. @internal */
+export const ownDirOf = (stack: string | undefined): string | undefined =>
+  stack?.match(/(?:^|\(|@|at )([^\r\n(@]+[/\\])kernel\.[cm]?[jt]s\b/)?.[1]
+/** This package's directory as formatted by the running engine's stack traces. @internal */
+export const OWN_DIR = ownDirOf(new Error().stack)
+/** Whether a stack frame belongs to this package's own `kernel` or `draft` file (never skipping a caller's `types.ts`/`port.ts`). @internal */
+export const isOwnFrame = (line: string, dir = OWN_DIR): boolean => {
+  if (!dir) return false
+  const at = line.indexOf(dir)
+  return at >= 0 && OWN_FILE.test(line.slice(at + dir.length))
+}
 
 // ── the system ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -916,8 +928,8 @@ export function system<N extends Net = Net>(host: {
   /** Where an error was thrown, outside the kernel and the draft: the line of the handler that did it. */
   const whereOf = (error: unknown): string => {
     const frames = error instanceof Error && error.stack ? error.stack.split('\n').slice(1) : []
-    // The first frame not in the kernel's own files, as source or as built.
-    const frame = frames.find((line) => !/[/\\](kernel|draft|types|port)\.[cm]?[jt]s\b/.test(line) && /\.[cm]?[jt]s/.test(line))
+    // The first frame not in this package's own files, as source or as built.
+    const frame = frames.find((line) => !isOwnFrame(line) && /\.[cm]?[jt]s/.test(line))
     // A window's frames name a file as it was served, with a query after it: `kernel-check.mts?import&t=1:139:37`.
     const found = frame?.match(/([^/\\(\s?]+\.[cm]?[jt]s)(?:\?[^:\s)]*)?:(\d+)/)
     return found ? ` (${found[1]}:${found[2]})` : ''

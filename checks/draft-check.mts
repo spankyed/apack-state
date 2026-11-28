@@ -677,6 +677,32 @@ const checks: Array<[string, () => void]> = [
     }, { fixed: true, topLevel: true, freeze: true })
     ok(Object.isFrozen(r6.value.a) && Object.isFrozen(r6.value.a.x) && Object.isFrozen(r6.value.a.x.z))
   }],
+  ['draft errors strip internal draft.ts frames via Error.captureStackTrace when available and still throw without it', () => {
+    const cases: Array<() => void> = [
+      () => produce({ a: 1 }, (d) => { (d as Record<string, unknown>).extra = 1 }, { fixed: true }),
+      () => produce({ a: 1 }, (d) => { delete (d as { a?: number }).a }, { fixed: true }),
+      () => produce({ a: 1 }, (d) => { Object.defineProperty(d, 'a', { value: 2 }) }),
+      () => produce({ d: new Date(0) }, (d) => { (d.d as unknown as { x: number }).x = 1 }),
+      () => produce({ arr: [1] }, (d) => { (d.arr as unknown as Record<string, unknown>)['__proto__'] = {} }),
+      () => produce({ a: 1 }, () => 42 as never),
+      () => produce({ a: 1 }, async () => {}),
+    ]
+    for (const runBad of cases) {
+      let caught: Error | undefined
+      try { runBad() } catch (error) { caught = error as Error }
+      ok(caught instanceof Error && caught.stack)
+      const firstFrame = caught.stack.split('\n')[1] ?? ''
+      ok(!firstFrame.includes('draft.ts'), `expected draft.ts stripped from top frame, got: ${firstFrame}`)
+    }
+    // Non-V8 engines without Error.captureStackTrace still throw the same error cleanly.
+    const desc = Object.getOwnPropertyDescriptor(Error, 'captureStackTrace')
+    try {
+      Object.defineProperty(Error, 'captureStackTrace', { value: undefined, configurable: true, writable: true })
+      throws(() => produce({ a: 1 }, (d) => { (d as Record<string, unknown>).extra = 1 }, { fixed: true }), /There is no field extra/)
+    } finally {
+      if (desc) Object.defineProperty(Error, 'captureStackTrace', desc)
+    }
+  }],
 ]
 
 await run(checks)
