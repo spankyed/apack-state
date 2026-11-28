@@ -28,9 +28,10 @@ Giving an answer on a later turn, as what outside work ends with is given, would
 Eleven checks that passed no longer did, for two reasons.
 
 - **An ask taken back with its step ended as `Cancelled`.** A handler that asks and then throws has its ask taken
-  back, and that ask ends as taken back: `checks/unsaid-check.mts` holds it, in nine cases, and the tenth failure was a rejection none of them took. The taking back and the
-  closing of the work's scope are in one step. An answer put off a turn arrives after the scope has closed, so all it
-  can end as is `Cancelled`, and what took the ask back is lost.
+  back, and that ask ends as taken back: `checks/unsaid-check.mts` holds it, in nine cases, and the tenth failure
+  there was a rejection none of them took. The taking back and the closing of the work's scope are in one step. An
+  answer put off a turn arrives after the scope has closed, so all it can end as is `Cancelled`, and what took the
+  ask back is lost.
 - **Every ask became one more thing for a schedule to order.** The later turn is a lane of the schedule's, which is
   what lets a check run every order of it. An ask in work is then two steps where it was one, and "a search
   cancelled at any moment" (`checks/interleaving-check.mts`) went past the 50,000 orderings it is given and failed as
