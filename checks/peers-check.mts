@@ -261,7 +261,7 @@ await run([
     })
     sys3.send(r3, { type: 'RECORD', id: 'r3', detail: 'stop-me' })
     await rest()
-    deepStrictEqual(sys3.snapshot(), {})
+    deepStrictEqual(sys3.snapshot(), Object.create(null))
     strictEqual(sys3.idle(), true)
 
     const logs4: StepLog[] = []
@@ -272,7 +272,7 @@ await run([
     })
     const h4 = sys4.start('stopper', stopper)
     sys4.send(h4, { type: 'HALT' })
-    deepStrictEqual(sys4.snapshot(), {})
+    deepStrictEqual(sys4.snapshot(), Object.create(null))
     strictEqual(sys4.idle(), true)
     strictEqual(logs4.length, 2)
   }],

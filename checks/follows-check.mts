@@ -365,7 +365,7 @@ const moreChecks: Array<[string, () => void | Promise<void>]> = [
     // Now throw in stop() during system.stop(): state must still exit cleanly with no zombie left behind.
     throwInStop = true
     sys.stop()
-    deepStrictEqual(sys.snapshot(), {})
+    deepStrictEqual(sys.snapshot(), Object.create(null))
     ok(defects.some((line) => line.includes("stopping two's view total") && line.includes('view stop crashed')), defects.join('\n'))
   }],
   ['stale view deliveries after leaving or changing fields do not trigger a step', () => {

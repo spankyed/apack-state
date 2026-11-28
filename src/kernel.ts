@@ -20,10 +20,33 @@
 // it depends on. Which of them are live follows from the data, and is looked at again only when one of those changes.
 // Those are standing: while the data says so, they go on. An imperative call is not, and is fired by saying so.
 
-import { produce } from './draft.ts'
+import { freeze, produce, put } from './draft.ts'
 import { nextTurn } from './turn.ts'
 import { ANSWERED, given, type AllStarts, type Answered, type AnyEvent, type AnyOutcome, type Asks, type Each, type Handle, type HandleOf, type Net, type OutcomeOf, type ProgressOf, type Read, type RootGiven, type Shape, type Started, type State, type Value, type ViewHost, type ViewUpdate } from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
+
+/** A null-prototype record for runtime-keyed maps, so keys like `toString` or `__proto__` never collide with `Object.prototype`. */
+const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<string, V> => {
+  const out: Record<string, V> = Object.create(null)
+  if (entries) for (const [k, v] of entries) out[k] = v
+  return out
+}
+/** Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on `Object.prototype`. */
+const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (
+  table && Object.hasOwn(table, key) ? table[key] : undefined
+)
+const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
+/** Extracts this package's directory prefix from the running engine's stack trace. @internal */
+export const ownDirOf = (stack: string | undefined): string | undefined =>
+  stack?.match(/(?:^|\(|@|at )([^\r\n(@]+[/\\])kernel\.[cm]?[jt]s\b/)?.[1]
+/** This package's directory as formatted by the running engine's stack traces. @internal */
+export const OWN_DIR = ownDirOf(new Error().stack)
+/** Whether a stack frame belongs to this package's own `kernel` or `draft` file (never skipping a caller's `types.ts`/`port.ts`). @internal */
+export const isOwnFrame = (line: string, dir = OWN_DIR): boolean => {
+  if (!dir) return false
+  const at = line.indexOf(dir)
+  return at >= 0 && OWN_FILE.test(line.slice(at + dir.length))
+}
 
 // ── the system ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -39,6 +62,7 @@ export class Cancelled extends Error {
 
 /** What `outside` gives: a promise that knows whether anything has waited for it, so a failure nothing took can be said. */
 class Waited<T> extends Promise<T> {
+  static readonly [Symbol.species] = Promise
   heard = false
   // A promise's own `then`, kept and noted: `await` reaches a subclass through it.
   // oxlint-disable-next-line unicorn/no-thenable
@@ -460,29 +484,14 @@ export function system<N extends Net = Net>(host: {
   /** This system's non-window peers, by name. */
   const peers = new Map<string, PeerPort>()
 
-  /**
-   * What a state holds is a value: once it is the state's, nothing changes it but a handler, which makes another.
-   * So it is frozen, all the way down, and a write to it throws on the line that tried. A component is handed these
-   * very objects, and so is whatever a handler passes on. Freezing stops at what is frozen already, which is all of
-   * what a step did not change, and leaves alone what is not plain data: a class instance, a component, a map.
-   */
-  const frozen = <T,>(value: T): T => {
-    if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
-    const prototype = Object.getPrototypeOf(value)
-    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value
-    Object.freeze(value)
-    for (const inner of Array.isArray(value) ? value : Object.values(value)) frozen(inner)
-    return value
-  }
-
   const innermost = (top: Running): Active => { let active = top.root; while (active.inside) active = active.inside; return active }
   const valueOf = (top: Running): Plain => {
     const at = innermost(top).path
-    const data = frozen(top.data)
+    const data = freeze(top.data)
     const value: Plain = at ? { at, data } : { data }
     if (top.calls.size) {
       // Which of the imperative asks it declares are currently in flight, in the active states.
-      const pending: Plain = Object.fromEntries([...top.calls].map(([name, kind]) => [name, kind === 'each' ? {} : kind === 'many' ? 0 : false]))
+      const pending: Plain = Object.fromEntries([...top.calls].map(([name, kind]) => [name, kind === 'each' ? dict() : kind === 'many' ? 0 : false]))
       for (let active: Active | undefined = top.root; active; active = active.inside) {
         for (const id of active.pending.keys()) {
           const cut = id.indexOf('/')
@@ -494,11 +503,11 @@ export function system<N extends Net = Net>(host: {
           }
         }
       }
-      value.pending = frozen(pending)
+      value.pending = freeze(pending)
     }
     if (top.arms.size) {
       // Which of the imperative timers it declares are currently armed, in the active states.
-      const armed: Plain = Object.fromEntries([...top.arms].map(([name, kind]) => [name, kind === 'each' ? {} : false]))
+      const armed: Plain = Object.fromEntries([...top.arms].map(([name, kind]) => [name, kind === 'each' ? dict() : false]))
       for (let active: Active | undefined = top.root; active; active = active.inside) {
         for (const id of active.armed.keys()) {
           const cut = id.indexOf('/')
@@ -506,7 +515,7 @@ export function system<N extends Net = Net>(host: {
           else (armed[id.slice(0, cut)] as Plain)[id.slice(cut + 1)] = true
         }
       }
-      value.armed = frozen(armed)
+      value.armed = freeze(armed)
     }
     return Object.freeze(value)
   }
@@ -692,7 +701,7 @@ export function system<N extends Net = Net>(host: {
         const kind = mine.top.calls.get(name)
         const key = kind === 'each' ? rest[0] as string : undefined
         const hasInput = kind === 'each' ? rest.length > 1 : rest.length > 0
-        const input = hasInput ? frozen(kind === 'each' ? rest[1] : rest[0]) : undefined
+        const input = hasInput ? freeze(kind === 'each' ? rest[1] : rest[0]) : undefined
         enqueue({ kind: 'call', of: mine, name, key, hasInput, input })
       },
       cancel: (name: string, k?: string) => { if (alive()) enqueue({ kind: 'cancel', of: mine, name, key: k }) },
@@ -746,20 +755,23 @@ export function system<N extends Net = Net>(host: {
       const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
       const waiting = new Waited<Awaited<T>>((resolve, reject) => {
         const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
+        const onLate = (failed: boolean, with_: unknown): void => {
+          // It is always taken, so that work failing after its owner has gone is not a failure of the process.
+          if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
+        }
         // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
         // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
         // `Cancelled` here and its work does not go on.
-        const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => later(waits, () => {
-          if (workSignal.aborted) {
-            // It is always taken, so that work failing after its owner has gone is not a failure of the process.
-            if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
-            return
-          }
-          workSignal.removeEventListener(...left)
-          settle(with_)
-          // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
-          if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
-        })
+        const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => {
+          if (workSignal.aborted) { onLate(failed, with_); return }
+          later(waits, () => {
+            if (workSignal.aborted) { onLate(failed, with_); return }
+            workSignal.removeEventListener(...left)
+            settle(with_)
+            // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+            if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
+          })
+        }
         Promise.resolve(work).then(ended(resolve, false), ended(reject, true))
         if (workSignal.aborted) left[1]()
         else workSignal.addEventListener(...left)
@@ -785,8 +797,8 @@ export function system<N extends Net = Net>(host: {
     const entries = Object.entries(def.data ?? {})
     if (entries.length) {
       const nextData: Plain = { ...top.data }
-      for (const [field, initial] of entries) nextData[field] = Object.hasOwn(entering, field) ? entering[field] : initial
-      top.data = nextData
+      for (const [field, initial] of entries) put(nextData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
+      top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
     if (def.listen) {
@@ -893,7 +905,7 @@ export function system<N extends Net = Net>(host: {
     for (const release of active.releases.splice(0).reverse()) safely(`a release of ${active.top.ref}`, release, active.top.ref)
     const { ...rest } = active.top.data
     for (const field of Object.keys(active.def.data ?? {})) delete rest[field]
-    active.top.data = rest
+    active.top.data = Object.freeze(rest)
     if (active.around) active.around.inside = undefined
   }
 
@@ -901,10 +913,10 @@ export function system<N extends Net = Net>(host: {
     let active = under
     for (const name of names) {
       if (active.controller.signal.aborted) return
-      active = enter(active.top, active.def.states?.[name] ?? {}, name, active, entering)
+      active = enter(active.top, own(active.def.states, name) ?? {}, name, active, entering)
     }
     while (!active.controller.signal.aborted && active.def.initial !== undefined) {
-      active = enter(active.top, active.def.states?.[active.def.initial] ?? {}, active.def.initial, active, entering)
+      active = enter(active.top, own(active.def.states, active.def.initial) ?? {}, active.def.initial, active, entering)
     }
   }
 
@@ -961,8 +973,8 @@ export function system<N extends Net = Net>(host: {
   /** Where an error was thrown, outside the kernel and the draft: the line of the handler that did it. */
   const whereOf = (error: unknown): string => {
     const frames = error instanceof Error && error.stack ? error.stack.split('\n').slice(1) : []
-    // The first frame not in the kernel's own files, as source or as built.
-    const frame = frames.find((line) => !/[/\\](kernel|draft|types|port)\.[cm]?[jt]s\b/.test(line) && /\.[cm]?[jt]s/.test(line))
+    // The first frame not in this package's own files, as source or as built.
+    const frame = frames.find((line) => !isOwnFrame(line) && /\.[cm]?[jt]s/.test(line))
     // A window's frames name a file as it was served, with a query after it: `kernel-check.mts?import&t=1:139:37`.
     const found = frame?.match(/([^/\\(\s?]+\.[cm]?[jt]s)(?:\?[^:\s)]*)?:(\d+)/)
     return found ? ` (${found[1]}:${found[2]})` : ''
@@ -1159,7 +1171,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     for (const [index, name] of names.entries()) {
-      const inner = def.states?.[name]
+      const inner = own(def.states, name)
       const path = names.slice(0, index + 1).join('.')
       if (!inner) return `has no state ${path} to go to`
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
@@ -1170,7 +1182,7 @@ export function system<N extends Net = Net>(host: {
     }
     for (let path = at; def.initial !== undefined; ) {
       path = `${path}.${def.initial}`
-      def = def.states?.[def.initial] ?? {}
+      def = own(def.states, def.initial) ?? {}
       const problem = enters(def, path)
       if (problem) return problem
     }
@@ -1251,7 +1263,7 @@ export function system<N extends Net = Net>(host: {
     for (let cur = def, path = ''; cur.initial !== undefined; ) {
       const nextName = cur.initial
       path = path ? `${path}.${nextName}` : nextName
-      const inner = cur.states?.[nextName]
+      const inner = own(cur.states, nextName)
       if (!inner) return `has no state ${path} to start at`
       for (const [field, initial] of Object.entries(inner.data ?? {})) {
         if (initial === given) return `cannot start at ${path} without ${field}`
@@ -1272,10 +1284,9 @@ export function system<N extends Net = Net>(host: {
     survey(def)
     restarted.add(ref)
     mark(ref)
-    const top: Running = { ref, data: {}, root: undefined as unknown as Active, starter, calls, arms, resolve, resolved: new Map(), reported: new Set() }
+    const top: Running = { ref, data: Object.freeze({}), root: undefined as unknown as Active, starter, calls, arms, resolve, resolved: new Map(), reported: new Set() }
     running.set(ref, top)
     descend(enter(top, def, '', undefined, entering), [], {})
-    top.data = frozen(top.data)
   }
 
   const end = (ref: string): void => {
@@ -1293,11 +1304,8 @@ export function system<N extends Net = Net>(host: {
     trace(`LARGE: ${top.ref} holds ${held.length} items in ${field}. A collection this size belongs in a view`)
   }
 
-  /** Makes a change, and freezes what the state holds afterwards, however the change went. */
+  /** Makes a change, leaving what the state holds frozen all the way down. */
   const apply = (active: Active, next: unknown, mayRefuse = false): boolean => {
-    try { return change(active, next, mayRefuse) } finally { active.top.data = frozen(active.top.data) }
-  }
-  const change = (active: Active, next: unknown, mayRefuse: boolean): boolean => {
     if (next === undefined || next === null || active.controller.signal.aborted) return MADE
     const { at, data = {} } = next as { at?: string; data?: Plain | ((draft: Plain) => void) }
     const top = active.top
@@ -1311,7 +1319,7 @@ export function system<N extends Net = Net>(host: {
       if (cannot) { defect(`${top.ref} ${cannot}`, top.ref); return NOT_MADE }
       // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
       // The write that tries throws there and then, and an edit that throws has changed nothing.
-      try { made = produce(before, data, { fixed: true, topLevel: true }) } catch (error) {
+      try { made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) } catch (error) {
         // A change that came with an answer may refuse, with one of the refusals its ask declares.
         if (mayRefuse && error instanceof Refusal) throw error
         defect(`${top.ref}: ${said(error)}${whereOf(error)}`, top.ref, error)
@@ -1341,7 +1349,7 @@ export function system<N extends Net = Net>(host: {
       }
     }
     if (nextData) {
-      top.data = nextData
+      top.data = freeze(nextData)
       for (const field of fields.get(top.ref) ?? []) large(top, field)
     }
     if (at !== undefined) { const was = top.data; go(top, at, data); moved(top, was) }
@@ -1381,9 +1389,11 @@ export function system<N extends Net = Net>(host: {
   const isAnswered = (made: unknown): made is Answered<unknown, unknown> => typeof made === 'object' && made !== null && ANSWERED in made
 
   const taker = (top: Running, table: 'on' | 'internal' | 'answers', name: string): { handler: Function; of: Active } | undefined => {
-    let of: Active | undefined = innermost(top)
-    while (of && !of.def[table]?.[name]) of = of.around
-    return of ? { handler: of.def[table]![name]!, of } : undefined
+    for (let of: Active | undefined = innermost(top); of; of = of.around) {
+      const handler = own(of.def[table], name)
+      if (handler) return { handler, of }
+    }
+    return undefined
   }
 
   /** What a log says of a thing handled: its kind, the state, and the name it was declared or sent by. */
@@ -1430,7 +1440,7 @@ export function system<N extends Net = Net>(host: {
       const { name, key } = item
       // It is called by the state that declares it, which is the one it stops with: here, or a state around here.
       let of: Active | undefined = item.of
-      while (of && !(name in declaredBy(of.def).calls)) of = of.around
+      while (of && !Object.hasOwn(declaredBy(of.def).calls, name)) of = of.around
       if (!of || of.controller.signal.aborted) return MADE
       const at = of
       const top = at.top
@@ -1494,7 +1504,7 @@ export function system<N extends Net = Net>(host: {
     if (item.kind === 'arm' || item.kind === 'disarm') {
       const { name, key } = item
       let of: Active | undefined = item.of
-      while (of && !(name in declaredBy(of.def).arms)) of = of.around
+      while (of && !Object.hasOwn(declaredBy(of.def).arms, name)) of = of.around
       if (!of || of.controller.signal.aborted) return MADE
       const at = of
       const top = at.top
@@ -1699,7 +1709,7 @@ export function system<N extends Net = Net>(host: {
         safely('what leaves as it stops', leave)
         if (told && leave.said) told.sent.push(sentOf(leave.said))
       }
-      for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, {}, {}))
+      for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
       turnAway(outside.drain(), STOPPED)
     }
   }
@@ -1726,14 +1736,14 @@ export function system<N extends Net = Net>(host: {
         }
       }
       restarted.clear()
-      const which = Object.fromEntries([...fields].map(([ref, touched]) => [ref, [...touched]]))
+      const which = dict([...fields].map(([ref, touched]) => [ref, [...touched]] as const))
       fields.clear()
-      const where = Object.fromEntries(places)
+      const where = dict(places)
       places.clear()
-      if (told) told.changed = Object.fromEntries(refs.map((ref) => [ref, {
+      if (told) told.changed = dict(refs.map((ref) => [ref, {
         fields: which[ref] ?? [], moved: where[ref]?.moved ?? false, pending: where[ref]?.pending ?? false, armed: where[ref]?.armed ?? false,
         at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
-      }]))
+      }] as const))
       leaving.push(() => { for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where)) })
     }
     const now = leaving.splice(0)
@@ -1799,7 +1809,7 @@ export function system<N extends Net = Net>(host: {
         else stepNow = readNow()
       }
       steps++
-      told = log ? { ...(stepNow === undefined ? {} : { now: stepNow }), handled: [], changed: {}, sent: [], status: 'committed' } : undefined
+      told = log ? { ...(stepNow === undefined ? {} : { now: stepNow }), handled: [], changed: dict(), sent: [], status: 'committed' } : undefined
       logging = told
       // The step is one unit: its rows are kept as `transact` returns, and only then does anything leave.
       try { if (host.transact) host.transact(all); else all() } catch (error) {
@@ -1897,7 +1907,7 @@ export function system<N extends Net = Net>(host: {
     send: (to, event) => arrive({ kind: 'event', ref: to.ref, event }),
     ask: (of, name, args, hears) => ask(of, name, args, undefined, hears as ((updates: unknown[]) => void) | undefined),
     read: (of) => committed.get(of.ref) as never,
-    snapshot: () => Object.fromEntries(committed),
+    snapshot: () => dict(committed),
     subscribe: (listener) => {
       listeners.push(listener)
       return () => { const index = listeners.indexOf(listener); if (index >= 0) listeners.splice(index, 1) }
