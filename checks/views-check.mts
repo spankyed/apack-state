@@ -5,7 +5,7 @@
 //
 //   npx vitest run views
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { sample, type Schedule } from '@apackdev/orderings'
 import { answered, forNet, type ViewHost } from '../src/index.ts'
 import { memory, type Rows } from './store.mts'
@@ -95,13 +95,6 @@ const settledAndRest = async (store: Rows): Promise<void> => {
   await rest()
 }
 
-/** Whether a promise settles within a few turns: a check that would otherwise wait for good fails instead. */
-const settlesSoon = async <T,>(made: Promise<T>): Promise<{ value: T } | undefined> => {
-  let settled: { value: T } | undefined
-  void made.then((value) => { settled = { value } })
-  for (let turns = 0; turns < 50 && !settled; turns++) await new Promise<void>((resolve) => { setImmediate(resolve) })
-  return settled
-}
 /** Views that say they have caught up, and do what is given when stopped or asked. */
 const viewsDoing = (store: Rows, does: { stop?: () => void; caughtUp?: (then: () => void) => void }): ViewHost => (feature, view, args, heard) => {
   const running = viewsOf(store)(feature, view, args, heard) as Required<Exclude<ReturnType<ViewHost>, () => void>>
@@ -119,14 +112,13 @@ await run([
     await rest()
     if (how === 'could not keep a step') {
       store.failNext('the disk is full')
-      await settlesSoon(window.ask(handle, 'ADD', { id: 'lost' }))
+      await reached(window.ask(handle, 'ADD', { id: 'lost' }))
     } else {
-      for (let made = 0; made < 6; made++) await settlesSoon(window.ask(handle, 'ADD', { id: `made ${made}` }))
+      for (let made = 0; made < 6; made++) await reached(window.ask(handle, 'ADD', { id: `made ${made}` }))
     }
     // Asked now, it is turned away: the window is told so, and is not left waiting.
-    const told = await settlesSoon(window.ask(handle, 'ADD', { id: 'after' }))
-    ok(told !== undefined, 'the window was never answered')
-    ok(told.value.ok && told.value.value === false)
+    const told = await reached(window.ask(handle, 'ADD', { id: 'after' }))
+    ok(told.ok && told.value === false)
   }] as [string, () => Promise<void>]),
   ['a view that throws when asked whether it has caught up is ended, not waited on, and is reported', async () => {
     const store = memory()
@@ -137,8 +129,8 @@ await run([
     connect(window, backend)
     const handle = window.start('panel', panel)
     await rest()
-    const told = await settlesSoon(window.ask(handle, 'ADD', { id: 'a' }))
-    ok(told?.value.ok && told.value.value === true, 'the answer waited on a view that threw')
+    const told = await reached(window.ask(handle, 'ADD', { id: 'a' }))
+    ok(told.ok && told.value === true, 'the answer waited on a view that threw')
     ok(traced.some((line) => line.startsWith('DEFECT') && line.includes('it cannot say')), JSON.stringify(traced))
     await rest()
   }],
@@ -146,10 +138,11 @@ await run([
     const store = memory()
     // The first view never says it has caught up, and throws when stopped; the second catches up normally.
     let made = 0
+    let askedFirst = (): void => {}
     const traced: string[] = []
     const backend = system({ side: 'backend', transact: store.transact, trace: (line) => { traced.push(line) }, views: (feature, view, args, heard) => {
       const first = made++ === 0
-      return viewsDoing(store, first ? { caughtUp: () => {}, stop: () => { throw new Error('it would not stop') } } : {})(feature, view, args, heard)
+      return viewsDoing(store, first ? { caughtUp: () => { askedFirst() }, stop: () => { throw new Error('it would not stop') } } : {})(feature, view, args, heard)
     } })
     backend.start('threads', threads(store))
     const window = system({ side: 'window' })
@@ -163,11 +156,13 @@ await run([
     }))
     const handle = window.start('panel', panel)
     await rest()
+    // The first view asked whether it has caught up: what waits on it is held from then.
+    const firstAsked = reached(new Promise<void>((resolve) => { askedFirst = resolve }))
     const asked = window.ask(handle, 'ADD', { id: 'a' })
-    for (let turns = 0; turns < 20; turns++) await new Promise<void>((resolve) => { setImmediate(resolve) })
+    await firstAsked
     window.send(watcher, { type: 'DROP' })
-    const told = await settlesSoon(asked)
-    ok(told?.value.ok, 'what waited on the view that threw was never let go')
+    const told = await reached(asked)
+    ok(told.ok, 'what waited on the view that threw was never let go')
     ok(traced.some((line) => line.startsWith('DEFECT: stopping a view threw') && line.includes('it would not stop')), JSON.stringify(traced))
   }],
   ['a window that stops following and closes in one turn stops what it followed on the backend', async () => {
@@ -270,9 +265,12 @@ await run([
     const store = memory()
     // The views say they have been sent what was kept when this check says so, and not before.
     const waiting: Array<() => void> = []
+    let held = (): void => {}
+    /** The views being asked whether they have been sent what was kept, which is what was kept being held until they say so. */
+    const holds = (): Promise<void> => reached(new Promise<void>((resolve) => { held = resolve }))
     const views: ViewHost = (feature, view, args, heard) => {
       const running = viewsOf(store)(feature, view, args, heard)
-      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { waiting.push(then) } }
+      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { waiting.push(then); held() } }
     }
     const traced: string[] = []
     const trace = (line: string): void => { traced.push(line) }
@@ -284,11 +282,11 @@ await run([
     const staying = system({ side: 'window', name: 'the window that stays', trace })
     connect(staying, backend, undefined, 'the window that stays')
     const stayed = staying.start('panel', panel)
-    const turn = (): Promise<void> => new Promise<void>((resolve) => { nextTurn(resolve) })
-    for (let turns = 0; turns < 6; turns++) await turn()
+    await rest()
+    const first = holds()
     const asked = closing.ask(closed, 'ADD', { id: 'a' })
     // Until the thread is kept: its answer and the broadcast are held, with the views not yet said to be sent.
-    for (let turns = 0; turns < 20 && store.count('thread') === 0; turns++) await turn()
+    await first
     strictEqual(store.count('thread'), 1)
     ok(waiting.length > 0, 'nothing was held')
     deepStrictEqual([closing.read(closed).data.atAnswer, staying.read(stayed).data.atEvent], [[], []])
@@ -297,15 +295,16 @@ await run([
     ok(outcome.ok && outcome.value === false)
     // Now the views are sent it: what was held goes, to the window that is there and not to the one that is not.
     for (const then of waiting.splice(0)) then()
-    for (let turns = 0; turns < 6; turns++) await turn()
+    await rest()
     for (const then of waiting.splice(0)) then()
     await rest()
     deepStrictEqual(staying.read(stayed).data.atEvent.length, 1)
     deepStrictEqual(closing.read(closed).data.atEvent, [])
     deepStrictEqual(traced.filter((line) => line.startsWith('DEFECT')), [])
     // And the backend still answers: the window that stayed asks, and is answered.
+    const second = holds()
     const again = staying.ask(stayed, 'ADD', { id: 'b' })
-    for (let turns = 0; turns < 20 && waiting.length === 0; turns++) await turn()
+    await second
     for (const then of waiting.splice(0)) then()
     ok((await again).ok)
     strictEqual(store.count('thread'), 2)
@@ -323,8 +322,8 @@ await run([
     const window = system({ side: 'window' })
     connect(window, backend)
     const handle = window.start('panel', panel)
-    // Waits are still held, so nothing comes to rest: what crossed is read after a few turns.
-    const told = async (): Promise<number> => { for (let turn = 0; turn < 10; turn++) await new Promise((resolve) => { setImmediate(resolve) }); return window.read(handle).data.atEvent.length }
+    // What a step sends waits on its views, and nothing is under way while it does: what crossed is read at rest.
+    const told = async (): Promise<number> => { await rest(); return window.read(handle).data.atEvent.length }
     await rest()
     waiting.length = 0
     await backend.ask(made, 'CREATE', { id: 'a' })
@@ -344,11 +343,12 @@ await run([
     const store = memory()
     // Two views followed by the same window: the first catches up, then the second.
     const waiting: Array<Array<() => void>> = []
+    let askedEach = (): void => {}
     const views: ViewHost = (feature, view, args, heard) => {
       const running = viewsOf(store)(feature, view, args, heard)
       const mine: Array<() => void> = []
       waiting.push(mine)
-      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { mine.push(then) } }
+      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { mine.push(then); if (waiting.every((one) => one.length > 0)) askedEach() } }
     }
     const backend = system({ side: 'backend', transact: store.transact, views })
     backend.start('threads', threads(store))
@@ -359,9 +359,11 @@ await run([
     await rest()
     strictEqual(waiting.length, 2)
     let answered = false
+    // Each view asked whether it has caught up: the answer is held on both from then.
+    const eachAsked = reached(new Promise<void>((resolve) => { askedEach = resolve }))
     void window.ask(asking, 'ADD', { id: 'a' }).then(() => { answered = true })
+    await eachAsked
     const turn = (): Promise<void> => new Promise<void>((resolve) => { nextTurn(resolve) })
-    for (let turns = 0; turns < 50 && waiting.some((mine) => mine.length === 0); turns++) await turn()
     ok(waiting.every((mine) => mine.length > 0), 'each view was asked whether it had caught up')
     for (const then of waiting[0]!.splice(0)) then()
     for (let turns = 0; turns < 10; turns++) await turn()
@@ -374,11 +376,12 @@ await run([
     const store = memory()
     // The first view never says it has caught up; the second says so when this check does.
     const waiting: Array<() => void> = []
+    let askedSecond = (): void => {}
     let made = 0
     const views: ViewHost = (feature, view, args, heard) => {
       const running = viewsOf(store)(feature, view, args, heard)
       const silent = made++ === 0
-      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { if (!silent) waiting.push(then) } }
+      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { if (!silent) { waiting.push(then); askedSecond() } } }
     }
     const backend = system({ side: 'backend', transact: store.transact, views })
     backend.start('threads', threads(store))
@@ -393,9 +396,10 @@ await run([
     }))
     const handle = window.start('panel', panel)
     await rest()
+    // The second view asked whether it has caught up: the answer is held on it from then.
+    const secondAsked = reached(new Promise<void>((resolve) => { askedSecond = resolve }))
     const asked = window.ask(handle, 'ADD', { id: 'a' })
-    const turn = (): Promise<void> => new Promise<void>((resolve) => { nextTurn(resolve) })
-    for (let turns = 0; turns < 50 && waiting.length === 0; turns++) await turn()
+    await secondAsked
     for (const then of waiting.splice(0)) then()
     // The answer still waits on the first view. The window stops following it.
     window.send(watcher, { type: 'DROP' })
