@@ -183,7 +183,7 @@ export async function inspectOrder(
   const { last = 30, ...exploreOpts } = options
   let latest!: Inspector
   const explored = await explore((schedule) => {
-    latest = createInspector({ limit: Math.max(last, KEPT) })
+    latest = createInspector({ limit: Math.max(last || 0, KEPT) })
     return scenario(schedule, latest.hooks)
   }, exploreOpts)
   if (explored.failure) {

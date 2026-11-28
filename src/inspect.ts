@@ -338,6 +338,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const captureSnapshots = options.captureSnapshots ?? false
 
   let seq = 0
+  let droppedSeq = 0
   const systems = new Set<string>()
   const bound = new Map<string, { snapshot(): Record<string, unknown> }>()
   const steps: InspectedStep[] = []
@@ -350,11 +351,13 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const pendingDefects = new Map<string, InspectedDefect[]>()
   /** Every ask and follow not yet over, and each ask that is over until what is done with it is heard, by `${system}\0${opId}`. */
   const ops = new Map<string, Op>()
-  /** What windows have told and asked a backend and it has not taken, by `${ref}\0${name}`. */
-  const tells = new Map<string, Pool>()
-  const asks = new Map<string, Pool>()
-  /** What a backend has broadcast, by `${ref}\0${name}`. */
+  /** What windows have told and asked a backend and it has not taken, by `${ref}\0${name}`. Once overflowed, no edges are guessed. */
+  type Channel = { readonly map: Map<string, Pool>; overflowed: boolean }
+  const tells: Channel = { map: new Map(), overflowed: false }
+  const asks: Channel = { map: new Map(), overflowed: false }
+  /** What a backend has broadcast, by `${ref}\0${name}`. Once overflowed, no broadcast edges are guessed. */
   const shouts = new Map<string, Shouts>()
+  let shoutsOverflowed = false
   /** Where each state with states of its own is, by `${system}\0${ref}`, to tell where a move was from. */
   const lastAt = new Map<string, string>()
   /** What each state was seen to be in and to do, by `${system}\0${ref}`. */
@@ -370,6 +373,14 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       if (map.size <= max) break
       map.delete(oldest)
     }
+  }
+  /** Bounds `ops` while preferring to evict already-closed asks (which may never emit `done`) over live in-flight ops. */
+  const capOps = (max: number): void => {
+    for (const [key, op] of ops) {
+      if (ops.size <= max) break
+      if (!op.open) ops.delete(key)
+    }
+    capMap(ops, max)
   }
   /** What a map holds under a key, made if it is not there, and the newest in the map again. */
   const touch = <V,>(map: Map<string, V>, key: string, make: () => V, max: number): V => {
@@ -391,19 +402,20 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
   }
 
-  /** A pool is kept only while it holds something: one that holds nothing is as one never made. */
-  const keep = (pools: Map<string, Pool>, key: string, pool: Pool): void => {
-    pools.delete(key)
+  /** A pool is kept only while it holds something: one that holds nothing is as one never made. Overflowing `limit` blinds the channel rather than evicting in-flight/poisoned names. */
+  const keep = (ch: Channel, key: string, pool: Pool): void => {
+    ch.map.delete(key)
     if (!pool.entries.length && !pool.blind) return
-    pools.set(key, pool)
-    capMap(pools, limit)
+    ch.map.set(key, pool)
+    if (ch.map.size > limit) { ch.overflowed = true; ch.map.clear() }
   }
   /** Something was sent under a name. More of them than are kept cannot be told apart, and none of those is given an edge. */
-  const leave = (pools: Map<string, Pool>, key: string, pending: Pending): void => {
-    const pool = pools.get(key) ?? { entries: [], blind: 0 }
+  const leave = (ch: Channel, key: string, pending: Pending): void => {
+    if (ch.overflowed) return
+    const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
     if (pool.blind) pool.blind++
     else if (pool.entries.push(pending) > limit) { pool.blind = pool.entries.length; pool.entries = [] }
-    keep(pools, key, pool)
+    keep(ch, key, pool)
   }
   /**
    * Something sent under a name was taken: which, if only one could be. It is the oldest, where all that is waiting
@@ -412,15 +424,15 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
    * waiting, it was sent by what is not inspected, or before its sender's step was logged, and the name is never
    * trusted again.
    */
-  const arrive = (pools: Map<string, Pool>, key: string): Pending | undefined => {
-    const pool = pools.get(key) ?? { entries: [], blind: 0 }
+  const arrive = (ch: Channel, key: string): Pending | undefined => {
+    const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
     const [first] = pool.entries
     let found: Pending | undefined
     if (pool.blind) pool.blind--
     else if (!first) pool.blind = Infinity
     else if (pool.entries.every((each) => each.system === first.system) && !(first.cancelled && pool.entries.length > 1)) found = pool.entries.shift()
     else { pool.blind = pool.entries.length - 1; pool.entries = [] }
-    keep(pools, key, pool)
+    keep(ch, key, pool)
     return found
   }
   /**
@@ -430,11 +442,22 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
    * were, which a window that missed one never does. Taken with none waiting, it is not from what is inspected, and
    * what this system takes under the name is never trusted again.
    */
-  const shoutsOf = (key: string): Shouts => touch(shouts, key, () => ({ sent: 0, last: new Map(), heard: new Map() }), limit)
+  const blindShouts = (): undefined => { shoutsOverflowed = true; shouts.clear(); return undefined }
+  const shoutsOf = (key: string): Shouts | undefined => {
+    if (shoutsOverflowed) return undefined
+    const existing = shouts.get(key)
+    if (existing) { shouts.delete(key); shouts.set(key, existing); return existing }
+    if (shouts.size >= limit) return blindShouts()
+    const created: Shouts = { sent: 0, last: new Map(), heard: new Map() }
+    shouts.set(key, created)
+    return created
+  }
   const hear = (key: string, system: string): Pending | undefined => {
     const all = shoutsOf(key)
+    if (!all) return undefined
     const mine = all.heard.get(system) ?? { upTo: 0, unsure: 0 }
     all.heard.set(system, mine)
+    if (all.heard.size > limit) return blindShouts()
     const waiting = all.sent - mine.upTo
     if (waiting === 1 && !mine.unsure) return all.last.get(mine.upTo++)
     mine.unsure = waiting ? mine.unsure + 1 : Infinity
@@ -467,7 +490,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     const begin = (kind: InFlightOp['kind'], opId: number, to: string, name: string, more: Pick<Op, 'across' | 'asker' | 'sent'> = {}): void => {
       const flight: InFlightOp = { kind, system: systemName, opId, startedStep: log.number, ...(log.now === undefined ? {} : { startedAt: log.now }), to, name }
       ops.set(`${systemName}\0${opId}`, { flight, open: true, ...more })
-      capMap(ops, limit * 4)
+      capOps(limit * 4)
     }
 
     // 1. What the step handled: an event nothing took, and what each thing it took came of.
@@ -558,8 +581,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         leave(tells, key, sent)
       } else if (s.kind === 'broadcast') {
         const all = shoutsOf(key)
-        all.last.set(all.sent++, sent)
-        capMap(all.last, limit)
+        if (all) {
+          all.last.set(all.sent++, sent)
+          capMap(all.last, limit)
+        }
       } else if (s.outcome) {
         // What is left that says how it ended is a tell to a peer, and it says so only when it was dropped or failed.
         pushBounded(ignored, {
@@ -579,6 +604,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     if (log.status === 'lost') {
       const mine = `${systemName}\0`
       for (const key of [...lastAt.keys()]) if (key.startsWith(mine)) lastAt.delete(key)
+      for (const key of [...ops.keys()]) if (key.startsWith(mine)) ops.delete(key)
     }
 
     // 3. Where each state that changed is now, and each move that took it there, for coverage.
@@ -588,7 +614,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     // A step may handle several things, and each that moved its state says where to: a move is from where the state
     // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
     for (const h of log.handled) {
-      if (h.at === undefined || !log.changed[h.ref]?.moved) continue
+      if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
       const stateKey = `${systemName}\0${h.ref}`
       const from = lastAt.get(stateKey)
       lastAt.set(stateKey, h.at)
@@ -607,7 +633,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       visit(ref, change.at)
     }
 
-    const sys = captureSnapshots ? bound.get(namedFor.get(systemName)!) : undefined
+    const sys = captureSnapshots ? (bound.get(systemName) ?? bound.get(namedFor.get(systemName)!)) : undefined
     const record: InspectedStep = {
       seq: stepSeq,
       system: systemName,
@@ -620,6 +646,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     if (steps.length > limit) {
       // The oldest step goes, and each edge from it: a step an edge leads to came after, and is still kept.
       const dropped = steps.shift()!
+      droppedSeq = dropped.seq
       const kept = edges.filter((edge) => edge.fromSystem !== dropped.system || edge.fromStep !== dropped.log.number)
       edges.length = 0
       edges.push(...kept)
@@ -654,7 +681,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       } else {
         const key = `${systemName}#${d.step}`
         const list = pendingDefects.get(key)
-        if (list) list.push(entry)
+        if (list) pushBounded(list, entry)
         else { pendingDefects.set(key, [entry]); capMap(pendingDefects, limit) }
       }
     }
@@ -663,12 +690,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
 
   const api: Inspector = {
     hooks(name: string, forward: HookForward = {}): InspectorHooks {
-      const nth = (hooked.get(name) ?? 0) + 1
+      let nth = (hooked.get(name) ?? 0) + 1
+      let systemName = nth === 1 ? name : `${name} (${nth})`
+      while (namedFor.has(systemName)) systemName = `${name} (${++nth})`
       hooked.set(name, nth)
-      const systemName = nth === 1 ? name : `${name} (${nth})`
       namedFor.set(systemName, name)
       // What was broadcast before a system was hooked was not sent to it.
-      for (const all of shouts.values()) all.heard.set(systemName, { upTo: all.sent, unsure: 0 })
+      for (const all of shouts.values()) {
+        all.heard.set(systemName, { upTo: all.sent, unsure: 0 })
+        if (all.heard.size > limit) { blindShouts(); break }
+      }
       systems.add(systemName)
       return {
         log: (step: StepLog) => {
@@ -750,7 +781,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const visited = was?.states ?? new Set<string>()
         const moves = was?.moves ?? []
         // A graph no system ran is nowhere: nothing is kept under no system.
-        const currentAt = lastAt.get(`${system}\0${ref}`)
+        const currentAt = system === undefined ? undefined : lastAt.get(`${system}\0${ref}`)
         return {
           title: graph.title,
           ...(system === undefined ? {} : { system }),
@@ -789,7 +820,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       }
       // A graph given by name that no system ran is all still to visit.
       // A function names none.
-      for (const [ref, graph] of Object.entries(graphs as Readonly<Record<string, StateGraph>>)) if (!given.has(ref)) out.push(overlay(graph, ref, undefined, undefined))
+      if (typeof graphs !== 'function') for (const [ref, graph] of Object.entries(graphs)) if (!given.has(ref)) out.push(overlay(graph, ref, undefined, undefined))
       return out
     },
 
@@ -802,7 +833,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       if (opts.system !== undefined) selected = selected.filter((s) => s.system === opts.system)
       if (opts.ref !== undefined) selected = selected.filter((s) => stepTouchesRef(s, opts.ref!))
       selected = selected.slice(selected.length - Math.min(selected.length, countOf(opts.last ?? Infinity, 0)))
-      const minSeq = selected.length ? selected[0]!.seq : undefined
+      const minSeq = selected.length && (opts.last !== undefined || droppedSeq > 0) ? selected[0]!.seq : undefined
       const selectedDefects = opts.last !== undefined && minSeq === undefined
         ? []
         : defects.filter((d) =>
@@ -831,11 +862,15 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
 
     clear(): void {
       seq = 0
+      droppedSeq = 0
       steps.length = 0
       defects.length = 0
       edges.length = 0
       ignored.length = 0
-      for (const kept of [pendingDefects, ops, tells, asks, shouts, lastAt, seen]) kept.clear()
+      if (tells.map.size) tells.overflowed = true
+      if (asks.map.size) asks.overflowed = true
+      if (shouts.size) shoutsOverflowed = true
+      for (const kept of [pendingDefects, ops, tells.map, asks.map, shouts, lastAt, seen]) kept.clear()
     },
   }
 

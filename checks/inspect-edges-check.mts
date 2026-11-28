@@ -243,4 +243,77 @@ await run([
     }
     deepStrictEqual(from.includes(undefined), false)
   }],
+  ['overflowing the pending pool map or clearing mid-flight blinds the channel so no false cross-system edge is ever emitted', () => {
+    // 1. Tell pool map overflow past limit blinds tells (never evicting an in-flight name to falsely match a newer send).
+    const overTells = createInspector({ limit: 2 })
+    const t = byHand(overTells)
+    const one = t.window('one')
+    const two = t.window('two')
+    one.send({ type: 'TELL' })
+    one.send({ type: 'TELL_OTHER' })
+    one.send({ type: 'TELL_THIRD' }) // 3rd distinct in-flight tell overflows limit=2
+    two.send({ type: 'TELL' })
+    one.deliver(one.up) // one's earlier PING arrives: must NOT get a false edge to two
+    deepStrictEqual(t.came('backend', 'PING'), [[]])
+
+    // 2. Clearing while a tell, ask, or broadcast is still in flight blinds that channel against false post-clear edges.
+    const midClear = createInspector()
+    const c = byHand(midClear)
+    const w1 = c.window('w1')
+    const w2 = c.window('w2')
+    w1.send({ type: 'TELL' })
+    w1.send({ type: 'ASK', key: 'a' })
+    c.backend.send(c.made, { type: 'SHOUT' })
+    midClear.clear()
+    w2.send({ type: 'TELL' })
+    w2.send({ type: 'ASK', key: 'b' })
+    c.backend.send(c.made, { type: 'SHOUT' })
+    w1.deliver(w1.up, 2)
+    w1.deliver(w1.down)
+    deepStrictEqual(c.came('backend', 'PING'), [[]])
+    deepStrictEqual(c.came('backend', 'WORK'), [[]])
+    deepStrictEqual(c.came('w1', 'NOTE'), [[]])
+
+    // 3. Overflowing shouts by distinct broadcast names OR by hooked/hearing systems > limit blinds broadcasts cleanly.
+    const overShouts = createInspector({ limit: 1 })
+    const b1 = overShouts.hooks('backend')
+    const wHooks1 = overShouts.hooks('win1')
+    // Broadcast name 1, then distinct name 2 overflows shouts (limit=1); earlier A immediately gets no edge, and later C gets no edge either.
+    b1.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'A' }] })
+    b1.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'B' }] })
+    wHooks1.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'A', across: 'backend' }], changed: {}, sent: [] })
+    deepStrictEqual(overShouts.steps.at(-1)!.causes, [])
+    b1.log({ number: 3, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'C' }] })
+    wHooks1.log({ number: 2, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'C', across: 'backend' }], changed: {}, sent: [] })
+    deepStrictEqual(overShouts.steps.at(-1)!.causes, [])
+    // Hooking up to exact limit systems after a broadcast keeps shouts live; exceeding limit blinds shouts for all names.
+    const atLimit = createInspector({ limit: 2 })
+    const bAt = atLimit.hooks('backend')
+    bAt.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'A' }] })
+    const lateAt1 = atLimit.hooks('late1')
+    atLimit.hooks('late2') // heard.size === 2 === limit -> must NOT blind
+    bAt.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'A' }] })
+    lateAt1.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'A', across: 'backend' }], changed: {}, sent: [] })
+    strictEqual(atLimit.steps.at(-1)!.causes.length, 1)
+    const overHeard = createInspector({ limit: 2 })
+    const bh = overHeard.hooks('backend')
+    bh.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'A' }] })
+    const l1 = overHeard.hooks('late1')
+    overHeard.hooks('late2')
+    overHeard.hooks('late3') // heard.size becomes 3 > limit 2 -> blinds shouts (even for a new broadcast name B)
+    bh.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'B' }] })
+    l1.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'B', across: 'backend' }], changed: {}, sent: [] })
+    deepStrictEqual(overHeard.steps.at(-1)!.causes, [])
+    // Overflowing all.heard inside hear() directly (2 windows hooked before broadcast, both hear under limit=1):
+    // first window (size === 1 === limit) gets its edge; second window (size === 2 > limit) blinds shouts.
+    const overHear = createInspector({ limit: 1 })
+    const bh2 = overHear.hooks('backend')
+    const whA = overHear.hooks('a')
+    const whB = overHear.hooks('b')
+    bh2.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'A' }] })
+    whA.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'A', across: 'backend' }], changed: {}, sent: [] })
+    strictEqual(overHear.steps.at(-1)!.causes.length, 1)
+    whB.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'A', across: 'backend' }], changed: {}, sent: [] })
+    deepStrictEqual(overHear.steps.at(-1)!.causes, [])
+  }],
 ])

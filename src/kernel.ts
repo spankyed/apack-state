@@ -567,7 +567,7 @@ export function system<N extends Net = Net>(host: {
    * is said with what leaves at the next commit: this step's, or if none is under way, first in the next one's. No
    * step is taken to say it.
    */
-  const say = (said: Sent): void => { leaving.push(Object.assign(() => {}, { said, anyway: true as const })) }
+  const say = (said: Sent): void => { const noop = (): void => {}; leaving.push(Object.assign(noop, { lost: noop, said, anyway: true as const })) }
   const out = (leave: () => void, said?: Said, unsaid?: () => void): void => { if (stepping) leaving.push(Object.assign(leave, { said, unsaid })); else arrive({ kind: 'out', leave, ...(said ? { said } : {}) }) }
 
   /** A name is a backend system: here on the backend, across the link from a window. A handle is always here. */
@@ -714,31 +714,33 @@ export function system<N extends Net = Net>(host: {
     return target
   }
 
+  /** Runs `send` with `leading` bound to the step that created the scope, for work/listeners sending outside a step. */
+  const led = <T,>(began: number | undefined, send: () => T): T => { const was = leading; leading = began; try { return send() } finally { leading = was } }
+
   const eventScopeOf = (mine: Active, key?: string, own?: AbortSignal) => {
     const alive = (): boolean => !mine.controller.signal.aborted && !own?.aborted
     const ref = mine.top.ref
     // What this scope sends once its step is over was led to by that step.
     const began = activeStep
-    const led = (send: () => void): void => { const was = leading; leading = began; try { send() } finally { leading = was } }
     const scope = {
       get data() { return mine.top.data },
       get snapshot() { return valueOf(mine.top) },
       get now() { return stepNow ?? readNow() },
       signal: mine.controller.signal,
-      raise: (event: AnyEvent) => { if (alive()) led(() => enqueue({ kind: 'event', ref, event, own: true })) },
+      raise: (event: AnyEvent) => { if (alive()) led(began, () => enqueue({ kind: 'event', ref, event, own: true })) },
       tell: (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent) => {
         if (!alive()) return
         if (typeof to === 'string') {
           const target = resolveFor(mine.top, to)
-          if (target !== undefined) led(() => tell(target, event))
+          if (target !== undefined) led(began, () => tell(target, event))
           return
         }
         if (isSurface(to)) {
           const target = resolveFor(mine.top, to.surface)
-          if (target !== undefined) led(() => tell({ surface: target }, event))
+          if (target !== undefined) led(began, () => tell({ surface: target }, event))
           return
         }
-        led(() => tell(to, event))
+        led(began, () => tell(to, event))
       },
       broadcast: (to: string, event: AnyEvent) => {
         if (!alive()) return
@@ -752,20 +754,20 @@ export function system<N extends Net = Net>(host: {
         const key = kind === 'each' ? rest[0] as string : undefined
         const hasInput = kind === 'each' ? rest.length > 1 : rest.length > 0
         const input = hasInput ? freeze(kind === 'each' ? rest[1] : rest[0]) : undefined
-        led(() => enqueue({ kind: 'call', of: mine, name, key, hasInput, input }))
+        led(began, () => enqueue({ kind: 'call', of: mine, name, key, hasInput, input }))
       },
-      cancel: (name: string, k?: string) => { if (alive()) led(() => enqueue({ kind: 'cancel', of: mine, name, key: k })) },
+      cancel: (name: string, k?: string) => { if (alive()) led(began, () => enqueue({ kind: 'cancel', of: mine, name, key: k })) },
       arm: (name: string, ...rest: unknown[]) => {
         if (!alive()) return
         const each = mine.top.arms.get(name) === 'each'
-        led(() => enqueue({ kind: 'arm', of: mine, name, key: each ? rest[0] as string : undefined, ms: (each ? rest[1] : rest[0]) as number | undefined }))
+        led(began, () => enqueue({ kind: 'arm', of: mine, name, key: each ? rest[0] as string : undefined, ms: (each ? rest[1] : rest[0]) as number | undefined }))
       },
-      disarm: (name: string, k?: string) => { if (alive()) led(() => enqueue({ kind: 'disarm', of: mine, name, key: k })) },
+      disarm: (name: string, k?: string) => { if (alive()) led(began, () => enqueue({ kind: 'disarm', of: mine, name, key: k })) },
       report: (event: AnyEvent) => {
         if (!alive()) return
         const starter = mine.top.starter
         if (!starter) { trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`); return }
-        led(() => enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }))
+        led(began, () => enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }))
       },
       read: (target: { ref: string }) => { const found = running.get(target.ref); return found ? valueOf(found) : undefined },
       child: (name: string, k?: string) => ({ ref: k === undefined ? `${ref}/${name}` : `${ref}/${name}/${k}` }),
@@ -776,25 +778,27 @@ export function system<N extends Net = Net>(host: {
     }
     return key === undefined ? scope : Object.assign(scope, { key })
   }
-  const workScopeOf = (mine: Active, signal: AbortSignal, own: AbortSignal, workSignal: AbortSignal, chain?: readonly string[]) => Object.assign(eventScopeOf(mine, undefined, own), {
-    signal,
-    ask: (to: string | { ref: string }, name: string, args: object, hears?: (updates: unknown[]) => void) => {
-      const target = typeof to === 'string' && !workSignal.aborted ? resolveFor(mine.top, to) : to
-      if (target === undefined) return Promise.resolve(refusal('failed', `Could not resolve ${to as string}`))
-      if (!workSignal.aborted && chain && !isAcross(target) && chain.length >= MAX_ASK_DEPTH) {
-        const edge = `${refOf(target)} ${name}`
-        const repeat = chain.lastIndexOf(edge)
-        const message = repeat !== -1
-          ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
-          : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
-        defect(message, mine.top.ref)
-        return Promise.resolve(refusal('failed', message))
-      }
-      const asked = ask(target, name, args, workSignal, hears, undefined, chain)
-      // An ask that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
-      asked.catch(() => {})
-      return asked
-    },
+  const workScopeOf = (mine: Active, signal: AbortSignal, own: AbortSignal, workSignal: AbortSignal, chain?: readonly string[]) => {
+    const began = activeStep
+    return Object.assign(eventScopeOf(mine, undefined, own), {
+      signal,
+      ask: (to: string | { ref: string }, name: string, args: object, hears?: (updates: unknown[]) => void) => {
+        const target = typeof to === 'string' && !workSignal.aborted ? resolveFor(mine.top, to) : to
+        if (target === undefined) return Promise.resolve(refusal('failed', `Could not resolve ${to as string}`))
+        if (!workSignal.aborted && chain && !isAcross(target) && chain.length >= MAX_ASK_DEPTH) {
+          const edge = `${refOf(target)} ${name}`
+          const repeat = chain.lastIndexOf(edge)
+          const message = repeat !== -1
+            ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
+            : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
+          defect(message, mine.top.ref)
+          return Promise.resolve(refusal('failed', message))
+        }
+        const asked = led(began, () => ask(target, name, args, workSignal, hears, undefined, chain))
+        // An ask that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
+        asked.catch(() => {})
+        return asked
+      },
     sleep: (ms: number) => {
       const waiting = sleep(ms, workSignal)
       // A sleep that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
@@ -831,7 +835,8 @@ export function system<N extends Net = Net>(host: {
       Promise.prototype.then.call(waiting, undefined, () => {})
       return waiting
     },
-  })
+    })
+  }
   /** Aborts a handler's own signal after `unsay` has ended any taken-back asks, so taken-back asks resolve before aborting. */
   const abortAfterUnsay = (own: AbortController): void => {
     const stop = (): void => { own.abort() }
@@ -1941,7 +1946,10 @@ export function system<N extends Net = Net>(host: {
   }
   const arrive = (item: Item): void => { handOver(); outside.push(item); pump() }
   /** What is queued within a step is handled in it. Queued outside one, it is led to by the step that began what queued it. */
-  const enqueue = (item: Item): void => { if (stepping) inside.push(item); else { item.since = leading; arrive(item) } }
+  const enqueue = (item: Item): void => {
+    if (stepping) inside.push(item)
+    else { const from = leading; leading = undefined; item.since = from; arrive(item) }
+  }
 
   const port: Port = {
     tell: (to, event) => arrive({ kind: 'event', ref: to, event: event as AnyEvent, across: true }),

@@ -758,4 +758,42 @@ await run([
     window.stop(made)
     deepStrictEqual(order, ['kept', 'stopped'])
   }],
+  ['leading does not leak into subscribe() callbacks during pump(), and async workScope.ask records since', async () => {
+    const logs: StepLog[] = []
+    const sys = system({ side: 'backend', log: (step) => { logs.push(step) } })
+    const target = sys.start('worker', worker(() => Promise.resolve()))
+    let fire!: () => void
+    const listener = kinds<{ data: { n: number } }, { type: 'BUMP' }>()({
+      data: { n: 0 },
+      listen: ({ raise }) => { fire = () => raise({ type: 'BUMP' }) },
+      on: { BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+    })
+    sys.start('listener', listener)
+    let askedFromSub = false
+    const unsub = sys.subscribe(() => {
+      if (askedFromSub) return
+      askedFromSub = true
+      void sys.ask(target, 'RUN', { id: 'from-sub' })
+    })
+    // Triggering raise() outside a step runs pump() synchronously; subscriber's sys.ask must NOT inherit listener's `since`.
+    fire()
+    unsub()
+    await rest()
+    const subAskStep = logs.find((s) => s.handled.some((h) => h.kind === 'ask' && h.ref === 'worker'))!
+    strictEqual(subAskStep.handled[0]!.since, undefined)
+
+    // Async run() awaiting and then calling scope.ask() on a local state stamps `since` with the step that started run().
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const asyncAsker = kinds<{}, never>()({
+      run: async ({ ask }) => { await gate; await ask('worker', 'RUN', { id: 'from-run' }) },
+      failed: () => {},
+    })
+    sys.start('asker', asyncAsker)
+    const startStep = logs.at(-1)!.number
+    release()
+    await rest()
+    const runAskStep = logs.findLast((s) => s.handled.some((h) => h.kind === 'ask' && h.ref === 'worker'))!
+    strictEqual(runAskStep.handled.find((h) => h.kind === 'ask')!.since, startStep)
+  }],
 ])

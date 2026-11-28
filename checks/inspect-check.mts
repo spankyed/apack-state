@@ -1693,9 +1693,162 @@ await run([
     say('b')
     await turns()
     deepStrictEqual(inspector.defects, [])
-    strictEqual(inspector.steps.some((step) => step.log.sent.some((sent) => sent.kind === 'progress')), true)
+    deepStrictEqual(inspector.steps.some((step) => step.log.sent.some((sent) => sent.kind === 'progress')), true)
     end(null)
     await rest()
     win.stop(); backend.stop()
+  }],
+  ['closed direct asks never evict live in-flight follows, and lost steps clear all in-flight ops including pre-step unfollows', async () => {
+    // 1. Live follow stays in inFlight() past limit*4 direct sys.ask() calls, while >limit*4 live ops are still capped.
+    const inspector = createInspector({ limit: 1 })
+    let pushUpdate!: (value: number) => void
+    const views: ViewHost = (_f, _v, _a, updated) => { pushUpdate = (value) => updated({ ok: true, value }); return () => {} }
+    type OpsNet = { systems: { svc: { events: never; asks: { NOW: { args: {}; answer: number } } } }; surfaces: {}; views: { feed: { live: { args: {}; result: number } } } }
+    const opsNet = forNet<OpsNet>()
+    const sys = system({ side: 'backend', views, ...inspector.hooks('backend') })
+    const svcH = sys.start('svc', opsNet<{}, never, OpsNet['systems']['svc']['asks']>()({ answers: { NOW: () => 1 } }))
+    sys.start('watcher', opsNet<{ data: { n: number } }>()({
+      data: { n: 0 },
+      follows: (follow) => ({ live: follow('feed', 'live', { updated: (u) => (u.ok ? { data: { n: u.value } } : undefined) }) }),
+    }))
+    // 5 closed sys.ask() calls (> limit*4 = 4) must evict closed asks, NOT the open follow.
+    for (let i = 0; i < 5; i++) await sys.ask(svcH, 'NOW', {})
+    deepStrictEqual(inspector.inFlight().map((op) => `${op.kind}:${op.name}`), ['follow:live'])
+    pushUpdate(42)
+    await rest()
+    const viewStep = inspector.steps.at(-1)!
+    deepStrictEqual(viewStep.causes.map((e) => e.kind), ['view'])
+    // Opening 5 simultaneous live follows under limit=1 (cap 4) still bounds open ops to 4.
+    const capInsp = createInspector({ limit: 1 })
+    const ch = capInsp.hooks('sys')
+    for (let id = 1; id <= 5; id++) {
+      ch.log({ number: id, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'follow', to: 'feed', name: `v${id}`, id }] })
+    }
+    strictEqual(capInsp.inFlight().length, 4)
+    // Closed op awaiting `done` is NOT evicted while ops.size <= limit*4 (exact boundary ops.size === 4).
+    const keepClosed = createInspector({ limit: 1 })
+    const kch = keepClosed.hooks('sys')
+    kch.log({ number: 1, status: 'committed', handled: [{ kind: 'ask', ref: 'svc', name: 'NOW', id: 1 }], changed: {}, sent: [{ kind: 'answer', to: 'svc', name: 'NOW', id: 1, outcome: 'ok' }] })
+    for (let id = 2; id <= 4; id++) {
+      kch.log({ number: id, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'follow', to: 'feed', name: `v${id}`, id }] })
+    }
+    kch.log({ number: 5, status: 'committed', handled: [{ kind: 'done', ref: 'caller', name: 'now', id: 1 }], changed: {}, sent: [] })
+    deepStrictEqual(keepClosed.steps.at(-1)!.causes.map((e) => `${e.kind}#${e.fromStep}`), ['done#1'])
+
+    // 2. Pre-step outside unfollow + failing transact (status: 'lost') logs the unfollow and clears inFlight().
+    const lostInsp = createInspector()
+    let failNext = false
+    let depth = 0
+    const flaky = system({
+      side: 'window',
+      ...lostInsp.hooks('flaky'),
+      transact: (fn) => { depth++; try { const r = fn(); if (depth === 1 && failNext) throw new Error('disk gone'); return r } finally { depth-- } },
+    })
+    const detach = flaky.attach({ tell: () => {}, ask: () => () => {}, follow: () => ({ stop: () => {} }) })
+    const fh = flaky.start('w', opsNet<{ data: { n: number } }, { type: 'BUMP' }>()({
+      data: { n: 0 },
+      follows: (follow) => ({ live: follow('feed', 'live', { updated: (u) => (u.ok ? { data: { n: u.value } } : undefined) }) }),
+      on: { BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+    }))
+    strictEqual(lostInsp.inFlight().length, 1)
+    // Detach outside a step queues say({ kind: 'unfollow' }) into leaving.
+    detach()
+    failNext = true
+    flaky.send(fh, { type: 'BUMP' })
+    const lostStep = lostInsp.steps.at(-1)!
+    strictEqual(lostStep.log.status, 'lost')
+    strictEqual(lostStep.log.sent.some((s) => s.kind === 'unfollow'), true)
+    deepStrictEqual(lostInsp.inFlight(), [])
+    // A lost step with un-closed ops clears only the lost system's ops and leaves other systems' ops intact.
+    const lostOps = createInspector()
+    const deadHooks = lostOps.hooks('dead')
+    const aliveHooks = lostOps.hooks('alive')
+    deadHooks.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'follow', to: 'feed', name: 'a', id: 1 }] })
+    aliveHooks.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'follow', to: 'feed', name: 'b', id: 1 }] })
+    deadHooks.log({ number: 2, status: 'lost', handled: [], changed: {}, sent: [] })
+    deepStrictEqual(lostOps.inFlight().map((op) => `${op.system}:${op.name}`), ['alive:b'])
+    sys.stop()
+  }],
+  ['buffered progress flushed by handOver during answer points to startedStep, hooks avoids collisions, bind matches exact name, format keeps unlogged defects, and coverage/pendingDefects handle edge cases', async () => {
+    // 1. Buffered progress flushed during answer still traces back to startedStep (not answer step).
+    let flushFrame!: () => void
+    const progInsp = createInspector()
+    type ProgAsks = { WORK: { args: {}; progress: string; answer: string } }
+    const progNet = forNet<{ systems: { svc: { events: never; asks: ProgAsks } }; surfaces: {}; views: {} }>()
+    let emitProgress!: (u: string) => void
+    let finishAsk!: (v: string) => void
+    const sys = system({ side: 'backend', frame: (run) => { flushFrame = run }, ...progInsp.hooks('backend') })
+    sys.start('svc', progNet<{}, never, ProgAsks>()({
+      answers: { WORK: (_, { progress }) => { emitProgress = progress; return new Promise<string>((r) => { finishAsk = r }) } },
+    }))
+    sys.start('caller', progNet<{ calls: { work: 'single' } }>()({
+      calls: ({ single }) => ({ work: single('svc', 'WORK', { progress: () => {}, done: () => {} }) }),
+      run: ({ call }) => { call('work') },
+    }))
+    const startedStep = progInsp.steps.find((s) => s.log.handled.some((h) => h.kind === 'ask'))!.log.number
+    // Progress is buffered on frame; before frame fires, ask finishes and handOver() flushes progress right after answer.
+    emitProgress('chunk')
+    finishAsk('done')
+    await rest()
+    void flushFrame
+    const progStep = progInsp.steps.find((s) => s.log.handled.some((h) => h.kind === 'progress'))!
+    const answerStep = progInsp.steps.find((s) => s.log.handled.some((h) => h.kind === 'answer'))!
+    strictEqual(progStep.causes[0]!.fromStep, startedStep)
+    ok(progStep.causes[0]!.fromStep !== answerStep.log.number)
+    sys.stop()
+
+    // 2. hooks() avoids name collision when a suffixed name was already hooked, and bind() matches exact systemName first.
+    const snapInsp = createInspector({ captureSnapshots: true })
+    const hPre = snapInsp.hooks('win (2)')
+    const h1 = snapInsp.hooks('win')
+    const h2 = snapInsp.hooks('win') // must become 'win (3)', not collide with 'win (2)'
+    snapInsp.bind('win', { snapshot: () => ({ who: 'win1' }) })
+    snapInsp.bind('win (2)', { snapshot: () => ({ who: 'pre' }) })
+    snapInsp.bind('win (3)', { snapshot: () => ({ who: 'win3' }) })
+    hPre.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [] })
+    h1.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [] })
+    h2.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [] })
+    deepStrictEqual(snapInsp.steps.map((s) => [s.system, s.snapshot]), [
+      ['win (2)', { who: 'pre' }],
+      ['win', { who: 'win1' }],
+      ['win (3)', { who: 'win3' }],
+    ])
+
+    // 3. format() without `last` shows earlier defects (e.g. from an unlogged thrown step) when no steps were evicted; `last` still scopes them while keeping defects after the window start.
+    const fmtInsp = createInspector()
+    const fh = fmtInsp.hooks('sys')
+    fh.onDefect({ message: 'step 1 threw out', step: 1 })
+    fh.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [] })
+    fh.onDefect({ message: 'after step 2' })
+    ok(fmtInsp.format().includes('step 1 threw out'), fmtInsp.format())
+    strictEqual(fmtInsp.format({ last: 1 }).includes('step 1 threw out'), false)
+    ok(fmtInsp.format({ last: 1 }).includes('after step 2'), fmtInsp.format({ last: 1 }))
+
+    // 4. coverage(): system named 'undefined' doesn't leak currentAt into unrun graphs; resolver fn with own props doesn't throw; plain changed obj ignores prototype keys.
+    const covInsp = createInspector({ limit: 1 })
+    const uh = covInsp.hooks('undefined')
+    uh.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'toString', name: 'GO', at: 'busy' }], changed: { a: { fields: [], moved: true, at: 'idle', pending: false, armed: false } }, sent: [] })
+    uh.log({ number: 2, status: 'committed', handled: [], changed: { b: { fields: [], moved: true, at: 'idle', pending: false, armed: false } }, sent: [] })
+    const dummyGraph: StateGraph = { title: 'a', states: ['idle'], moves: [], stays: [], answers: [], starts: [], follows: [], loads: [], calls: [], arms: [], reaches: [], findings: [], text: '' }
+    const cov = covInsp.coverage({ a: dummyGraph })
+    strictEqual(cov.length, 1)
+    strictEqual('currentAt' in cov[0]!, false)
+    const fnWithProps = Object.assign((_ref: string) => undefined, { extraProp: { bogus: true } })
+    deepStrictEqual(covInsp.coverage(fnWithProps), [])
+
+    // 5. pendingDefects: outside-step defects (step === undefined) do not evict a pending step defect under limit=1, and per-step pending defects are capped at limit.
+    const pdInsp = createInspector({ limit: 1 })
+    const pdh = pdInsp.hooks('one')
+    pdh.onDefect({ message: 'keep me', step: 2 })
+    pdh.onDefect({ message: 'outside defect' })
+    pdh.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [] })
+    deepStrictEqual(pdInsp.steps[0]!.defects.map((d) => d.message), ['keep me'])
+    const pdCap = createInspector({ limit: 2 })
+    const pdch = pdCap.hooks('one')
+    pdch.onDefect({ message: 'd1', step: 1 })
+    pdch.onDefect({ message: 'd2', step: 1 })
+    pdch.onDefect({ message: 'd3', step: 1 })
+    pdch.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [] })
+    deepStrictEqual(pdCap.steps[0]!.defects.map((d) => d.message), ['d2', 'd3'])
   }],
 ])

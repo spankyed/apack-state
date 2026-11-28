@@ -748,5 +748,14 @@ await run([
       '  ◀ event counter RESET', '  Δ counter: fields=[count, resets]',
       '  ◀ event counter ADD', '  Δ counter: fields=[count]',
     ])
+
+    // inspectOrder with last: NaN keeps the default inspector buffer (KEPT) instead of clamping limit to 1.
+    const nanLast = await inspectOrder((schedule, hooks) => {
+      const sys = system({ side: 'window', ...onSchedule(schedule, 'w'), ...hooks('w') })
+      const made = sys.start('counter', counter)
+      schedule.does('a', ['add', () => { sys.send(made, { type: 'ADD', by: 1 }) }])
+      return () => { throw new Error('nan fail') }
+    }, { last: Number.NaN }).then(() => undefined, (caught: unknown) => caught as Error)
+    ok(nanLast instanceof Error && nanLast.message.includes('nan fail'))
   }],
 ])
