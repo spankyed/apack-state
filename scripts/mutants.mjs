@@ -150,11 +150,16 @@ if (args[0] === '--check-list') {
       if (!canonical || !fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
         sources.set(file, null)
       } else {
-        const text = fs.readFileSync(full, 'utf8')
-        sources.set(file, {
-          lines: new Set(text.split('\n').map((l) => l.trim()).filter(Boolean)),
-          flat: text.replace(/\s+/g, ' ').trim(),
-        })
+        const rawLines = fs.readFileSync(full, 'utf8').split('\n').map((l) => l.trim())
+        const normLines = rawLines.map((l) => l.replace(/\s+/g, ' '))
+        const byLine = new Map()
+        for (let i = 0; i < rawLines.length; i++) {
+          if (!rawLines[i]) continue
+          const list = byLine.get(rawLines[i]) ?? []
+          list.push(i)
+          byLine.set(rawLines[i], list)
+        }
+        sources.set(file, { normLines, byLine })
       }
     }
     return sources.get(file)
@@ -162,6 +167,11 @@ if (args[0] === '--check-list') {
   const seen = new Set()
   const problems = []
   for (const entry of allowed) {
+    const canonicalOriginal = entry.original.replace(/\s+/g, ' ').trim()
+    if (entry.original !== canonicalOriginal) {
+      problems.push(`Non-canonical whitespace in original: ${entry.key}, changing ${JSON.stringify(entry.original)}`)
+      continue
+    }
     const id = nameOf(entry.key, entry.original)
     if (seen.has(id)) { problems.push(`Duplicate entry: ${entry.key}, changing ${entry.original}`); continue }
     seen.add(id)
@@ -175,12 +185,20 @@ if (args[0] === '--check-list') {
     const file = entry.key.slice(0, first)
     const source = sourceOf(file)
     if (!source) { problems.push(`Missing or non-src file ${file}: ${entry.key}`); continue }
-    let matched = false
+    let indices
     for (let pos = last; pos > second + 3; pos = entry.key.lastIndexOf(' | ', pos - 1)) {
-      if (source.lines.has(entry.key.slice(second + 3, pos))) { matched = true; break }
+      const found = source.byLine.get(entry.key.slice(second + 3, pos))
+      if (found) { indices = found; break }
     }
-    if (!matched) { problems.push(`Orphaned line in ${file}: ${entry.key}`); continue }
-    if (!source.flat.includes(entry.original.replace(/\s+/g, ' ').trim())) {
+    if (!indices) { problems.push(`Orphaned line in ${file}: ${entry.key}`); continue }
+    const anchored = indices.some((idx) => {
+      const line = source.normLines[idx]
+      if (line.includes(entry.original)) return true
+      const tail = source.normLines.slice(idx).filter(Boolean).join(' ')
+      const at = tail.indexOf(entry.original)
+      return at >= 0 && at < line.length
+    })
+    if (!anchored) {
       problems.push(`Orphaned original in ${file}: ${entry.key}, changing ${entry.original}`)
     }
   }

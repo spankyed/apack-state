@@ -279,10 +279,12 @@ await run([
       const good = check()
       strictEqual(good.status, 0, good.err)
 
-      // Orphaned line, orphaned original, empty line, empty mutator, directory/non-src/traversal/backslash paths, malformed key, duplicate.
+      // Orphaned line, orphaned original (both absent and elsewhere-only), non-canonical whitespace, empty line/mutator, bad paths, malformed key, duplicate.
       writeFileSync(list, JSON.stringify([
         { key: 'src/sample.ts | ConditionalExpression | if (missingLine) return | true', original: 'missingLine', why: 'stale line' },
         { key: 'src/sample.ts | BlockStatement | const fn = () => { | {}', original: '{ return 999 }', why: 'stale original' },
+        { key: 'src/sample.ts | BitwiseOperator | const x: string | undefined = a & b | a | b', original: 'return 1', why: 'original on wrong line' },
+        { key: 'src/sample.ts | BitwiseOperator | const x: string | undefined = a & b | a | b', original: ' a & b ', why: 'non-canonical whitespace' },
         { key: 'src/sample.ts | ArrowFunction |  | () => undefined', original: 'x', why: 'empty line' },
         { key: 'src/sample.ts |  | const fn = () => { | {}', original: '{ return 1 }', why: 'empty mutator' },
         { key: 'src | M | const fn = () => { | {}', original: '{ return 1 }', why: 'directory' },
@@ -296,7 +298,9 @@ await run([
       const bad = check()
       strictEqual(bad.status, 1)
       ok(bad.err.includes('Orphaned line in src/sample.ts'), bad.err)
-      ok(bad.err.includes('Orphaned original in src/sample.ts'), bad.err)
+      ok(bad.err.includes('Orphaned original in src/sample.ts: src/sample.ts | BlockStatement'), bad.err)
+      ok(bad.err.includes('Orphaned original in src/sample.ts: src/sample.ts | BitwiseOperator'), bad.err)
+      ok(bad.err.includes('Non-canonical whitespace in original:'), bad.err)
       ok(bad.err.includes('Malformed key: src/sample.ts | ArrowFunction |  | () => undefined'), bad.err)
       ok(bad.err.includes('Malformed key: src/sample.ts |  | const fn = () => { | {}'), bad.err)
       ok(bad.err.includes('Missing or non-src file src:'), bad.err)
@@ -308,13 +312,21 @@ await run([
 
       // Structural errors: non-array JSON, null element, blank original, blank why.
       writeFileSync(list, JSON.stringify({ not: 'an array' }))
-      strictEqual(check().status, 1)
+      const nonArray = check()
+      strictEqual(nonArray.status, 1)
+      ok(nonArray.err.includes('must be a JSON array'), nonArray.err)
       writeFileSync(list, JSON.stringify([null]))
-      strictEqual(check().status, 1)
+      const nullEntry = check()
+      strictEqual(nullEntry.status, 1)
+      ok(nullEntry.err.includes('must be an object with a string key'), nullEntry.err)
       writeFileSync(list, JSON.stringify([{ key: 'src/sample.ts | M | const fn = () => { | {}', original: '   ', why: 'ok' }]))
-      ok(check().err.includes('(original)'))
+      const blankOriginal = check()
+      strictEqual(blankOriginal.status, 1)
+      ok(blankOriginal.err.includes('(original)'), blankOriginal.err)
       writeFileSync(list, JSON.stringify([{ key: 'src/sample.ts | M | const fn = () => { | {}', original: '{ return 1 }', why: '   ' }]))
-      ok(check().err.includes('(why)'))
+      const blankWhy = check()
+      strictEqual(blankWhy.status, 1)
+      ok(blankWhy.err.includes('(why)'), blankWhy.err)
     })
   }],
 ])
