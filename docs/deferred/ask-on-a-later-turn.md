@@ -11,7 +11,7 @@ waits. What differs is a state left just after the wait ended, before its work h
 | Wait | When it is given | A state left after it ended, before its work went on |
 |---|---|---|
 | `outside` | On the system's next turn, by itself | `Cancelled` where it waited. The work does not go on |
-| `sleep` | On the clock's own turn | Nothing is queued behind it, so there is no in between |
+| `sleep` | On the clock's own turn | Nothing is queued behind it where the clock fires each timer on its own turn, as real timers and a schedule do |
 | `ask` | As the step that carries its answer commits | **The work goes on to its next wait**, and is `Cancelled` there |
 
 An answer's step may run in a microtask, when what it waited on was a promise: a handler's promise settles, the
