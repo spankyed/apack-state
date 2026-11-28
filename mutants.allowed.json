@@ -270,11 +270,6 @@
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
   },
   {
-    "key": "src/kernel.ts | Regex | const frame = frames.find((line) => !/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/.test(line) && /\\.[cm]?[jt]s/.test(line)) | /[/\\\\](kernel|draft|types|port)\\.[^cm]?[jt]s\\b/",
-    "original": "/[/\\\\](kernel|draft|types|port)\\.[cm]?[jt]s\\b/",
-    "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index]))) return | true",
     "original": "now.seen.length === seen.length",
     "why": "The values a view or read is compared with are taken from the same declared fields each time, so the two lists are always the same length"

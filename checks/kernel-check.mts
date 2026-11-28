@@ -6,7 +6,7 @@ import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
 import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
-import { said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
+import { isOwnFrame, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
 class Repository { constructor(public directory: string) {} }
@@ -160,12 +160,34 @@ const checks: Array<[string, () => void]> = [
     ['a module served to a window, with a query after its name', 'at http://localhost:63315/checks/threads.mts?import&t=1700000000000:139:37', 'threads.mts:139'],
     ['a file as Node names it, in parentheses', 'at Object.handler (/app/packs/threads.ts:12:5)', 'threads.ts:12'],
     ['a file built to JavaScript', 'at handler (file:///app/dist/packs/threads.js:40:9)', 'threads.js:40'],
+    ['a caller file named types.ts (not skipped as package-internal)', 'at handler (/app/packs/types.ts:27:3)', 'types.ts:27'],
+    ['a caller file named port.ts (not skipped as package-internal)', 'at handler (/app/packs/port.ts:81:9)', 'port.ts:81'],
   ] as const).map(([frame, line, says]) => [`the report names the line that threw, in ${frame}`, () => {
     const it = run()
     // The kernel's own frames come first, and are passed over.
     it.send({ type: 'THROWS_FROM', stack: `Error: thrown in an edit\n    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)\n    ${line}` })
     ok(it.defects[0]?.endsWith(`thrown in an edit (${says})`), it.defects[0])
   }] as [string, () => void]),
+  ['isOwnFrame matches package files across POSIX, Windows, Vite, and installed paths without skipping caller types.ts/port.ts', () => {
+    strictEqual(isOwnFrame('    at produce (/repo/my%20app/src/draft.ts:88:11)', 'file:///repo/my%20app/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (/repo/my app/src/draft.ts:88:11)', 'file:///repo/my%20app/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('/repo/src/draft.ts:88:11', 'file:///repo/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('xxdraft.ts:1:1', 'file:///a/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (/repo/my app/src/draft.mjs:88:11)', 'file:///repo/my%20app/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at produce (/repo/my app/src/draft.kts:88:11)', 'file:///repo/my%20app/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at handler (/repo/my app/src/sub/types.ts:12:5)', 'file:///repo/my%20app/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at handler (/repo/my app/checks/types.ts:12:5)', 'file:///repo/my%20app/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (C:\\repo\\src\\draft.ts:88:11)', 'file:///C:/repo/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at handler (D:\\repo\\src\\types.ts:12:5)', 'file:///C:/repo/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (/wrap/C:/repo/src/draft.ts:88:11)', 'file:///wrap/C:/repo/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at handler (C:\\app\\packs\\port.ts:40:9)', 'file:///C:/repo/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (http://localhost:63315/src/draft.ts?t=1:88:11)', 'http://localhost:63315/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at handler (http://other:9999/src/types.ts:12:5)', 'http://localhost:63315/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at handler (http://localhost:63315/checks/types.ts?t=1:12:5)', 'http://localhost:63315/src/kernel.ts'), false)
+    strictEqual(isOwnFrame('    at produce (/app/node_modules/@apackdev/state/src/kernel.ts:10:2)', 'file:///other/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at produce (/app/node_modules/@apackdev/state/dist/draft.js:88:11)', 'file:///other/src/kernel.ts'), true)
+    strictEqual(isOwnFrame('    at handler (/app/node_modules/other/dist/draft.js:88:11)', 'file:///other/src/kernel.ts'), false)
+  }],
   ['an edit cannot remove a field', () => {
     const it = run()
     it.send({ type: 'REMOVES_A_FIELD' })
