@@ -304,7 +304,8 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever it settles: what the
   work then says through its scope does nothing, and what it does outside the kernel happens. `outside` does not stop
   the work it waits for, which is what handing it `signal` is for. One that fails with nothing having waited for it
-  by the time its work ends is traced.
+  by the time its work ends is traced. The graph check says where a `run` awaits bare and goes on to what cannot be
+  taken back.
 - **Handlers are pure; work is not.** A handler's result depends only on its data, the event and the step's `now` (recorded in `StepLog.now`). In `run` or an ask's handler after an `await`, `now` reads the clock live and is not logged, so a decision that must be replayable belongs in the handler that receives the work's result.
 - **What is no longer held is not heard from.** What a view delivers, how a read or a write ended, what it said
   before it ended, and a timer's expiry reach a handler only while the state holds the very one they belong to. One
