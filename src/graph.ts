@@ -596,12 +596,8 @@ export function analyseGraphs(
         if (unexposedHelpers.has(helper)) return
         const ownSet = new Set<Type>(ownParams)
         for (const each of sigChanges) {
-          // A union member intersected with an instantiable type (e.g. a conditional collapsing to `never`) may vanish at the call site.
-          if (
-            sigChanges.length > 1 &&
-            each.isIntersection?.() &&
-            each.types.some((part: Type) => Boolean(part.flags & ts.TypeFlags.Instantiable))
-          )
+          // A union member that is an intersection or instantiable type (e.g. a conditional or disjoint intersection) may collapse to `never` at the call site.
+          if (sigChanges.length > 1 && (each.isIntersection?.() || Boolean(each.flags & ts.TypeFlags.Instantiable)))
             continue
           const next = each.getProperty?.('at')
           if (!next) continue
@@ -2080,26 +2076,36 @@ export function analyseGraphs(
     }
   }
 
-  const LINE_EXPECT_ERROR = /^\s*\/\/\s*@ts-expect-error\b/
-  const BLOCK_EXPECT_ERROR = /^\s*\/\*+\s*@ts-expect-error\b[^\r\n]*\*\/\s*$/
-  const isExpectErrorComment = (text: string): boolean => LINE_EXPECT_ERROR.test(text) || BLOCK_EXPECT_ERROR.test(text)
-  /** Whether a `@ts-expect-error` directive immediately precedes `node` (or its enclosing declaration/return/property), never inspecting inside its body or multiline JSDoc. */
+  const LINE_EXPECT_ERROR = /^\/\/\/?\s*@ts-expect-error\b/
+  const BLOCK_LAST_LINE_EXPECT_ERROR = /^\s*(?:\/|\*)*\s*@ts-expect-error\b/
+  const isExpectErrorRange = (range: any, text: string): boolean => {
+    const comment = text.slice(range.pos, range.end)
+    if (range.kind === ts.SyntaxKind.SingleLineCommentTrivia) return LINE_EXPECT_ERROR.test(comment)
+    const lastLine = comment.slice(0, -2).split(/\r?\n/).at(-1) ?? ''
+    return BLOCK_LAST_LINE_EXPECT_ERROR.test(lastLine)
+  }
+  /** Whether a `@ts-expect-error` directive applies to `node` (or its enclosing declaration/return/property), matching `tsc`'s preceding-line directive rules. */
   const hasLeadingExpectError = (source: any, node: any): boolean => {
     const checkTarget = (target: any): boolean => {
-      const ranges = ts.getLeadingCommentRanges(source.text, target.pos)
-      if (!ranges?.length) return false
-      let nextPos = target.getStart(source)
-      let sawNewline = false
-      for (let i = ranges.length - 1; i >= 0; i--) {
-        const range = ranges[i]!
-        const gap = source.text.slice(range.end, nextPos)
-        if (/\r?\n/.test(gap)) sawNewline = true
-        // Match tsc: skip blank lines, `//` comment lines, and same-line `/* ... */`, but stop at a standalone `/* ... */` comment line.
-        if (sawNewline) {
-          if (isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
-          if (range.kind === ts.SyntaxKind.MultiLineCommentTrivia) return false
-        }
-        nextPos = range.pos
+      const ranges = [
+        ...(ts.getTrailingCommentRanges(source.text, target.pos) ?? []),
+        ...(ts.getLeadingCommentRanges(source.text, target.pos) ?? []),
+      ]
+      if (!ranges.length) return false
+      const dirEndLines = new Set<number>()
+      for (const range of ranges) {
+        if (isExpectErrorRange(range, source.text))
+          dirEndLines.add(source.getLineAndCharacterOfPosition(range.end).line)
+      }
+      if (!dirEndLines.size) return false
+      const targetLine = source.getLineAndCharacterOfPosition(target.getStart(source)).line
+      for (let line = targetLine - 1; line >= 0; line--) {
+        if (dirEndLines.has(line)) return true
+        const lineText = source.text.slice(
+          source.getPositionOfLineAndCharacter(line, 0),
+          source.getPositionOfLineAndCharacter(line + 1, 0),
+        )
+        if (lineText.trim() !== '' && !/^\s*\/\//.test(lineText)) return false
       }
       return false
     }

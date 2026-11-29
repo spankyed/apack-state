@@ -3123,6 +3123,8 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         `genericAssertedHide('c')`,
         `genericTwoParamHide('a', 'c', flag)`,
         `genericConditionalCollapse('c', 'a')`,
+        `genericConditionalDirect('c', 'a')`,
+        `genericDisjointIntersection('c', 'a')`,
       ]) {
         const g = readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(dead(messages(g)), [], call)
@@ -3173,6 +3175,7 @@ type SkippedConst = { states: { a: {}; b: {} } }
 type SkippedBlankLine = { states: { a: {}; b: {} } }
 type SkippedStacked = { states: { a: {}; b: {} } }
 type SkippedInlineNote = { states: { a: {}; b: {} } }
+type SkippedTrailing = { states: { a: {}; b: {} } }
 type SkippedDefault = { states: { a: {}; b: {} } }
 // @ts-expect-error directly targeting this definition
 export const skipped = state<SkippedConst, { type: 'GO' }>()({
@@ -3192,6 +3195,11 @@ export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
 /* note */ export const skippedInlineNote = state<SkippedInlineNote, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
+const prev = 1 // @ts-expect-error trailing directive on previous code line
+export const skippedTrailing = state<SkippedTrailing, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+void prev
 // @ts-expect-error targeting default export
 export default state<SkippedDefault, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
@@ -3316,6 +3324,8 @@ const genericAssertedHide = (<T extends 'a' | 'b' | 'c'>(at: T) => ({ data: { n:
 function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | Data
 function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | { data: { n: number }; at: B } { return useA ? { at: a } : { data: { n: 1 }, at: b } }
 function genericConditionalCollapse<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | ({ at: T } & (K extends 'a' ? never : unknown)) { void k; const res = { data: { n: 1 }, at }; return res }
+function genericConditionalDirect<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | (K extends 'a' ? never : { at: T }) { void k; const res = { data: { n: 1 }, at }; return res }
+function genericDisjointIntersection<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | ({ at: T; kind: K } & { kind: 'b' }) { void k; const res = { data: { n: 1 }, at }; return res }
 let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
 const mutateShared = () => { shared = { at: 'b' } }
 export const s = state<Shape, { type: 'GO' }, Asks>()({
