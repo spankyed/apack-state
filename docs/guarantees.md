@@ -11,7 +11,7 @@ The kernel tracks four distinct lifetimes. They nest, but they are **not** inter
 |---|---|---|---|
 | **System** | `system(...)` | `stop()` / `[Symbol.dispose]()` or a lost transaction | Stops all running states, cancels all work and asks, detaches ports |
 | **State** | Root `start()` or parent `starts` / transition `at` | Parent removes it, state moves away, top-level `stop(handle)`, or system stops | Cancels owned `listen`, `run()`, `starts`, `follows`, `loads`, `calls`, `arms`, and runs `onExit` releases (LIFO) |
-| **Work** (`run` or `answers` handler) | Handler is invoked | Handler returns or throws, state leaves, asker leaves, or system stops | Cancels any kernel `ask()`, `sleep()` or `outside()` it started; closes its scope so later `raise`/`tell`/`progress` calls are ignored |
+| **Work** (`run` or `answers` handler) | Handler is invoked | Handler returns or throws, state leaves, asker leaves, or system stops | Cancels any kernel `ask()`, `sleep()` or `outside()` it started, runs `defer` releases (LIFO, interleaved with `onExit` on state exit), and closes its scope so later `raise`/`tell`/`progress` calls are ignored |
 | **Transactional step** | One outside arrival (`send`, `ask`, view update, work result) | `transact` returns and `flush()` runs | Data updates, database rows written via `transact`, and managed outgoing sends (`tell`, `broadcast`, `ask`, `answer`, `peer`) commit or roll back together |
 
 **A multi-step async `run()` is not one transaction.** Each synchronous phase (entering the state, handling an event,
@@ -55,20 +55,22 @@ network) that already ran.
 - **Kernel-owned `ask()` / `sleep()`.** Any `ask()` or `sleep()` started from `run()` or an ask handler is bound to the
   work lifetime: when `run()` returns or throws (for example, when one branch of `Promise.race()` wins), unfinished losing
   `ask()` / `sleep()` calls reject with `Cancelled`.
-- **`outside((signal) => …)` / `outside(promise)`.** Work the kernel did not make, waited for through the scope, is
-  bound to the work lifetime as `ask()` and `sleep()` are: it rejects with `Cancelled` when the state is left, the
-  asker goes, or the work finishes, and gives what the work ends with otherwise. With the callback form, a per-call
-  linked `signal` aborts with that work lifetime, unlinks on settlement (so loops stay O(1) in listeners), and the
-  callback is not called at all if the owner has already gone. Pass one of `{ defer }` (runs LIFO when `run`/`answers`
-  ends or cancels), `{ onExit }` (runs LIFO synchronously when the state exits or cancels), or `{ onCancel }` (runs
-  only if cancelled, including the settle-to-resume gap, or left unawaited) to close acquired handles under exception
-  isolation without duplicating cleanup. A late failure is traced, as work that fails after its state was left is, and
-  is not an unhandled rejection. A failure that arrives while the owner is there is thrown where it is awaited; one
-  that nothing has waited for by the time its work ends is traced then, and is not an unhandled rejection either.
-- **`scope.defer(release)`.** Work-scoped counterpart to `scope.onExit(release)`: runs registered callbacks in LIFO
-  order under exception isolation when `run` or an `answers` handler finishes (returns or throws) or when its owner
-  leaves, whichever comes first. If called from in-flight work after the owner has already left, `release` runs
-  immediately; stray calls after the work has already finished are ignored.
+- **`outside((signal) => …)`.** Work the kernel did not start, waited for through the scope, is bound to the work
+  lifetime as `ask()` and `sleep()` are: it calls `work` with a signal that aborts when the state is left, whoever
+  asked goes, or the work ends, does not call `work` if the owner has already gone, rejects with `Cancelled` when the
+  owner goes, and gives what the work ends with otherwise. Synchronous throws from `work` reject at `await`. Pass one
+  of `{ defer }` (runs last first alongside `onExit` when the work ends or its owner leaves), `{ onExit }` (runs last
+  first when the state is left, surviving `run` finishing, or at once if the wait settled after its owner left), or
+  `{ onCancel }` (runs only if cancelled, including after settling before work resumed, or never awaited; an awaited
+  wait holds no listener on the signal). Both synchronous throws and rejected promises from cleanup callbacks report a
+  `Defect` rather than an unhandled rejection. A late failure is traced, as work that fails after its state was left
+  is, and is not an unhandled rejection. A failure that arrives while the owner is there is thrown where it is awaited;
+  one that nothing has waited for by the time its work ends is traced then, and is not an unhandled rejection either.
+- **`scope.defer(release)`.** Work-scoped counterpart to `scope.onExit(release)`: runs registered callbacks last first
+  alongside `onExit` (after in-flight waits abort and before the next state's `enter`) when `run` or an `answers`
+  handler ends or its owner leaves, whichever comes first. Returns a function that takes `release` back without running
+  it. If called after the work or its owner has already ended, `release` runs at once. Throwing or rejecting releases
+  (in `defer` or `onExit`) report a `Defect` and the remaining releases still run.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever
   else was queued in that turn still to run, and any of it may leave the state. So `outside()` does not end its wait
   there: it ends it on the system's next turn, by itself, when the only thing queued behind it is its work going on.

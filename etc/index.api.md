@@ -501,15 +501,15 @@ export type OutcomeOf<A extends AskShape> = Outcome<A['answer'], AskFailure<A>>;
 
 // @public
 export type OutsideOptions<T> = {
-    readonly defer: (value: T) => void;
+    readonly defer: (value: T) => void | PromiseLike<void>;
     readonly onExit?: never;
     readonly onCancel?: never;
 } | {
-    readonly onExit: (value: T) => void;
+    readonly onExit: (value: T) => void | PromiseLike<void>;
     readonly defer?: never;
     readonly onCancel?: never;
 } | {
-    readonly onCancel: (value: T) => void;
+    readonly onCancel: (value: T) => void | PromiseLike<void>;
     readonly defer?: never;
     readonly onExit?: never;
 };
@@ -568,14 +568,12 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     // Warning: (ae-forgotten-export) The symbol "StartsAt" needs to be exported by the entry point index.d.ts
     child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>;
     readonly data: Read<DataAt<R, H>>;
-    defer(release: () => void): void;
+    defer(release: () => void | PromiseLike<void>): () => void;
     // Warning: (ae-forgotten-export) The symbol "DisarmParams" needs to be exported by the entry point index.d.ts
     disarm<K extends keyof ArmsAt<R, H> & string>(name: K, ...key: DisarmParams<ArmsAt<R, H>[K]>): void;
     readonly now: number;
-    onExit(release: () => void): void;
+    onExit(release: () => void | PromiseLike<void>): void;
     outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>;
-    // (undocumented)
-    outside<T>(work: PromiseLike<T>, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>;
     raise(event: Read<E | InternalOf<R>>): void;
     read<V2>(of: Started<V2, never, Asks, any>): V2 | undefined;
     read<V2>(of: Handle<V2, never, Asks>): V2;
@@ -809,24 +807,24 @@ export interface WorkScope {
 //
 // .temp/api-types/types.d.ts:301:5 - (ae-forgotten-export) The symbol "PendingOf" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:303:5 - (ae-forgotten-export) The symbol "ArmedOf" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:574:5 - (ae-forgotten-export) The symbol "On" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:579:5 - (ae-forgotten-export) The symbol "InternalOf" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:581:5 - (ae-forgotten-export) The symbol "Answering" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:593:5 - (ae-forgotten-export) The symbol "Given" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:604:5 - (ae-forgotten-export) The symbol "DataAt" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:604:5 - (ae-forgotten-export) The symbol "NeedsGiven" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:625:5 - (ae-forgotten-export) The symbol "CallKind" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:625:5 - (ae-forgotten-export) The symbol "CallInput" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:639:5 - (ae-forgotten-export) The symbol "ArmKind" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:639:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:657:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:788:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:788:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1015:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1020:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1020:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1020:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1020:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:571:5 - (ae-forgotten-export) The symbol "On" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:576:5 - (ae-forgotten-export) The symbol "InternalOf" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:578:5 - (ae-forgotten-export) The symbol "Answering" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:590:5 - (ae-forgotten-export) The symbol "Given" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:601:5 - (ae-forgotten-export) The symbol "DataAt" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:601:5 - (ae-forgotten-export) The symbol "NeedsGiven" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:622:5 - (ae-forgotten-export) The symbol "CallKind" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:622:5 - (ae-forgotten-export) The symbol "CallInput" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:636:5 - (ae-forgotten-export) The symbol "ArmKind" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:636:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:654:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:785:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:785:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1012:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

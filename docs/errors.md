@@ -127,6 +127,10 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | sleeping is for `run` and for an ask's handler |
 | `START: (_, { outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | waiting for outside work is for `run` and for an ask's handler |
+| `START: (_, { defer }) => { void defer },` | TS2339: Property 'defer' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | work-scoped deferral is for `run` and for an ask's handler |
+| `await outside(Promise.resolve('bare'))` | TS2345: Argument of type 'Promise&lt;string>' is not assignable to parameter of type '(signal: AbortSignal) => unknown'. | outside takes a callback `(signal) => ...`, not a bare promise |
+| `await outside(() => Promise.resolve('both'), { defer: () => {}, onExit: () => {} })` | TS2322: Type '() => void' is not assignable to type 'undefined'. | choose one cleanup lifetime on outside: `defer`, `onExit`, or `onCancel` |
+| `await outside(() => Promise.resolve('empty'), {})` | TS2345: Argument of type '{}' is not assignable to parameter of type 'OutsideOptions&lt;string> \| undefined'. | outside cleanup options must name one of `defer`, `onExit`, or `onCancel` |
 
 ## What a handler is handed and what is read from a state: what cannot be written, and what can be handed on.
 

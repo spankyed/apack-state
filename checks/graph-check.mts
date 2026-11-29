@@ -2045,64 +2045,63 @@ let seen = ''
 const ext: { k?: number; n: number } = { n: 0 }
 export const s = state<{ states: { a: {} } }>()({
   initial: 'a',
-  states: { a: { async run(scope) { const { ask, sleep, outside, signal, onExit } = scope; void ask; void sleep; void outside; void signal; void onExit; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
+  states: { a: { async run(scope) { const { ask, sleep, outside, signal, onExit, defer } = scope; void ask; void sleep; void outside; void signal; void onExit; void defer; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
 })`)[0]!
-    const goesOn = (waited: string, to: string): string => `work in a awaits ${waited} outside its scope, and goes on to ${to}: wait for it with outside()`
+    const goesOn = (waited: string, to: string): string => `work in a awaits ${waited} outside its scope, and goes on to ${to}: wait for it with outside((signal) => ...)`
     const caught = (to: string): string => `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to ${to}: rethrow a Cancelled`
 
     // A wait of its scope, however it is come by, ends with its state: what follows it is not done for one that was left.
     for (const owned of [
-      `await outside(client.find('x', signal))`,
       `await outside((s) => client.find('x', s))`,
       `await outside((s) => client.find('x', s), { defer: () => {} })`,
       `await outside((s) => client.find('x', s), { onExit: () => {} })`,
       `await outside((s) => client.find('x', s), { onCancel: () => {} })`,
-      `await scope.outside(client.find('x'))`,
+      `await scope.outside(() => client.find('x'))`,
       `await sleep(10)`,
-      `await (outside(client.all()) as Promise<string[]>)`,
-      `const found = outside(client.find('x')); await found`,
-      `await Promise.all([outside(client.find('x')), sleep(10)])`,
-      `await Promise.race([outside(client.find('x')), outside(client.find('y'))])`,
-      `await (signal.aborted ? sleep(1) : outside(client.find('x')))`,
-      `await outside(client.find('x')).then((found) => { void found })`,
-      `await outside(client.find('x')).finally(() => {})`,
-      `const { outside: wait } = scope; await wait(client.find('x'))`,
+      `await (outside(() => client.all()) as Promise<string[]>)`,
+      `const found = outside(() => client.find('x')); await found`,
+      `await Promise.all([outside(() => client.find('x')), sleep(10)])`,
+      `await Promise.race([outside(() => client.find('x')), outside(() => client.find('y'))])`,
+      `await (signal.aborted ? sleep(1) : outside(() => client.find('x')))`,
+      `await outside(() => client.find('x')).then((found) => { void found })`,
+      `await outside(() => client.find('x')).finally(() => {})`,
+      `const { outside: wait } = scope; await wait(() => client.find('x'))`,
       // What follows it is named, or is nothing, and gives no promise, without swallowing Cancelled.
-      `await outside(client.find('x')).then(String)`,
-      `await outside(client.find('x')).then(String, undefined)`,
-      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
-      `await outside(client.find('x')).then(String, (e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
-      `await outside(client.find('x')).then(() => sleep(10))`,
-      `await outside(client.find('x')).then((id) => outside(client.find(id)))`,
-      `await outside(client.find('x')).finally(() => sleep(10))`,
-      `await outside(client.find('x')).catch((e) => Promise.reject(e))`,
-      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) return Promise.reject(e); return 'none' })`,
-      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return outside(client.find('y')) })`,
-      `await Promise.any([outside(client.find('x')), sleep(10)])`,
-      `await Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (signal.aborted) throw e; return 'none' })`,
+      `await outside(() => client.find('x')).then(String)`,
+      `await outside(() => client.find('x')).then(String, undefined)`,
+      `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `await outside(() => client.find('x')).then(String, (e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `await outside(() => client.find('x')).then(() => sleep(10))`,
+      `await outside(() => client.find('x')).then((id) => outside(() => client.find(id)))`,
+      `await outside(() => client.find('x')).finally(() => sleep(10))`,
+      `await outside(() => client.find('x')).catch((e) => Promise.reject(e))`,
+      `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) return Promise.reject(e); return 'none' })`,
+      `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return outside(() => client.find('y')) })`,
+      `await Promise.any([outside(() => client.find('x')), sleep(10)])`,
+      `await Promise.any([outside(() => client.find('x')), sleep(10)]).catch((e) => { if (signal.aborted) throw e; return 'none' })`,
       // Sibling branches sharing the same const wait do not collide on cycle tracking.
-      `const p = outside(client.find('x')); await Promise.all([p, p.then(String)])`,
+      `const p = outside(() => client.find('x')); await Promise.all([p, p.then(String)])`,
       // What is handed the scope, or one of its waits, waits through it.
       `await (async (by: typeof scope): Promise<void> => { await by.sleep(1) })(scope)`,
-      `await ((wait: typeof outside): Promise<string> => wait(client.find('x')))(outside)`,
+      `await ((wait: typeof outside): Promise<string> => wait(() => client.find('x')))(outside)`,
     ]) deepStrictEqual(inWork(`${owned}; note('after')`), [], owned)
 
     // Combinators or handlers that swallow Cancelled on a scope wait get the rethrow-Cancelled message (not outside()).
     for (const swallowed of [
-      `outside(client.find('x')).catch(() => 'none')`,
-      `outside(client.find('x')).catch((e) => { if (seen) return 'none'; throw e })`,
-      `outside(client.find('x')).then(undefined, String)`,
-      `Promise.allSettled([outside(client.find('x'))])`,
-      `Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `outside(() => client.find('x')).catch(() => 'none')`,
+      `outside(() => client.find('x')).catch((e) => { if (seen) return 'none'; throw e })`,
+      `outside(() => client.find('x')).then(undefined, String)`,
+      `Promise.allSettled([outside(() => client.find('x'))])`,
+      `Promise.any([outside(() => client.find('x')), sleep(10)]).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
     ]) deepStrictEqual(inWork(`await ${swallowed}; note('after')`), [caught(`note('after')`)], swallowed)
-    // Empty combinators, races with external waits, and callbacks returning external waits suggest outside().
+    // Empty combinators, races with external waits, and callbacks returning external waits suggest outside((signal) => ...).
     for (const external of [
       `Promise.all([])`,
       `Promise.race([client.find('x'), sleep(10)])`,
     ]) deepStrictEqual(inWork(`await ${external}; note('after')`), [goesOn(external, `note('after')`)], external)
     deepStrictEqual(
-      inWork(`await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return client.find('y') }); note('after')`),
-      [goesOn(`outside(client.find('x')).catch((e) => { if (e instanceof C…`, `note('after')`)],
+      inWork(`await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return client.find('y') }); note('after')`),
+      [goesOn(`outside(() => client.find('x')).catch((e) => { if (e instan…`, `note('after')`)],
     )
 
     // Any other wait goes on when it ends, and what the work then does for its effect is said, the first of it.
@@ -2113,13 +2112,13 @@ export const s = state<{ states: { a: {} } }>()({
     deepStrictEqual(inWork(`await Promise.resolve(); if (seen) { note('later') }`), [goesOn('Promise.resolve()', `note('later')`)])
     deepStrictEqual(inWork(`if (await client.find('x')) return; note('y')`), [goesOn(`client.find('x')`, `note('y')`)])
     deepStrictEqual(inWork(`const found = client.find('x'); await found; note('y')`), [goesOn('found', `note('y')`)])
-    deepStrictEqual(inWork(`let found = outside(client.find('x')); await found; note('y')`), [goesOn('found', `note('y')`)])
-    deepStrictEqual(inWork(`await Promise.all([outside(client.find('x')), client.all()]); note('y')`), [goesOn(`Promise.all([outside(client.find('x')), client.all()])`, `note('y')`)])
-    deepStrictEqual(inWork(`await outside(client.find('x')).then((x) => client.find(x)); note('y')`), [goesOn(`outside(client.find('x')).then((x) => client.find(x))`, `note('y')`)])
-    deepStrictEqual(inWork(`await outside(client.find('x')).then(async (x) => { void x }); note('y')`), [goesOn(`outside(client.find('x')).then(async (x) => { void x })`, `note('y')`)])
+    deepStrictEqual(inWork(`let found = outside(() => client.find('x')); await found; note('y')`), [goesOn('found', `note('y')`)])
+    deepStrictEqual(inWork(`await Promise.all([outside(() => client.find('x')), client.all()]); note('y')`), [goesOn(`Promise.all([outside(() => client.find('x')), client.all()])`, `note('y')`)])
+    deepStrictEqual(inWork(`await outside(() => client.find('x')).then((x) => client.find(x)); note('y')`), [goesOn(`outside(() => client.find('x')).then((x) => client.find(x))`, `note('y')`)])
+    deepStrictEqual(inWork(`await outside(() => client.find('x')).then(async (x) => { void x }); note('y')`), [goesOn(`outside(() => client.find('x')).then(async (x) => { void x …`, `note('y')`)])
     // A named function that gives a promise, or may give anything, waits for that.
-    deepStrictEqual(inWork(`const again = (x: string): Promise<string> => client.find(x); await outside(client.find('x')).then(again); note('y')`), [goesOn(`outside(client.find('x')).then(again)`, `note('y')`)])
-    deepStrictEqual(inWork(`const loose: any = String; await outside(client.find('x')).then(loose); note('y')`), [goesOn(`outside(client.find('x')).then(loose)`, `note('y')`)])
+    deepStrictEqual(inWork(`const again = (x: string): Promise<string> => client.find(x); await outside(() => client.find('x')).then(again); note('y')`), [goesOn(`outside(() => client.find('x')).then(again)`, `note('y')`)])
+    deepStrictEqual(inWork(`const loose: any = String; await outside(() => client.find('x')).then(loose); note('y')`), [goesOn(`outside(() => client.find('x')).then(loose)`, `note('y')`)])
     // What it waits for next, outside its scope, is something it does.
     deepStrictEqual(inWork(`await client.all(); await client.find('y')`), [goesOn('client.all()', `client.find('y')`)])
     deepStrictEqual(inWork(`await client.all(); note('a'); await client.find('y'); note('b')`), [goesOn('client.all()', `note('a')`), goesOn(`client.find('y')`, `note('b')`)])
@@ -2139,6 +2138,8 @@ export const s = state<{ states: { a: {} } }>()({
       `const count = (await client.all()).map(String).length; void count`,
       `await client.all(); onExit(() => {})`,
       `await client.all(); scope.onExit(() => {})`,
+      `await client.all(); defer(() => {})`,
+      `await client.all(); scope.defer(() => {})`,
       `let own = ''; own = await client.find('x'); void own`,
       `let count = 0; await client.all(); count++; void count`,
       `const own: { found?: string } = { found: '' }; await client.all(); delete own.found`,
@@ -2153,8 +2154,8 @@ export const s = state<{ states: { a: {} } }>()({
       `await client.all(); if (scope.signal.aborted) { throw new Error('left') } note('y')`,
       `await client.all(); signal.throwIfAborted(); note('y')`,
       `await client.all(); await sleep(1); note('y')`,
-      `await client.all(); note(await outside(client.find('x')))`,
-      `await client.all(); if (await outside(client.find('x'))) note('y')`,
+      `await client.all(); note(await outside(() => client.find('x')))`,
+      `await client.all(); if (await outside(() => client.find('x'))) note('y')`,
       `for (const id of ['x', 'y']) { await sleep(1); note(id); await client.find(id) }`,
     ]) deepStrictEqual(inWork(guarded), [], guarded)
     // An `if` that asks something else, or leaves by one way only, guards nothing.
@@ -2192,8 +2193,8 @@ export const s = state<{ states: { a: {} } }>()({
     deepStrictEqual(inWork(`await client.all(); const next = await client.find('y'); void next`), [])
     deepStrictEqual(inWork(`await client.all(); const next = await client.find('y'); note(next)`), [goesOn('client.all()', 'note(next)'), goesOn(`client.find('y')`, 'note(next)')])
     // Promise.any rejects with AggregateError, not Cancelled: instanceof Cancelled in catch does not guard it, while signal.aborted does.
-    deepStrictEqual(inWork(`try { await Promise.any([outside(client.find('x')), sleep(10)]) } catch (e) { if (e instanceof Cancelled) throw e; note('err') }`), [`work in a catches what Promise.any over its scope ends with (AggregateError, not Cancelled), and goes on to note('err'): check signal.aborted or rethrow`])
-    deepStrictEqual(inWork(`try { await Promise.any([outside(client.find('x')), sleep(10)]) } catch { if (signal.aborted) return; note('err') }`), [])
+    deepStrictEqual(inWork(`try { await Promise.any([outside(() => client.find('x')), sleep(10)]) } catch (e) { if (e instanceof Cancelled) throw e; note('err') }`), [`work in a catches what Promise.any over its scope ends with (AggregateError, not Cancelled), and goes on to note('err'): check signal.aborted or rethrow`])
+    deepStrictEqual(inWork(`try { await Promise.any([outside(() => client.find('x')), sleep(10)]) } catch { if (signal.aborted) return; note('err') }`), [])
     deepStrictEqual(inWork(`let n = 0; void n; await client.all(); seen = 'a'`), [goesOn('client.all()', `seen = 'a'`)])
     deepStrictEqual(inWork(`await client.all(); delete ext.k`), [goesOn('client.all()', 'delete ext.k')])
     deepStrictEqual(inWork(`await client.all(); ext.n++`), [goesOn('client.all()', 'ext.n++')])
@@ -2203,7 +2204,7 @@ export const s = state<{ states: { a: {} } }>()({
     deepStrictEqual(findingsIn(`
 declare const client: { find(id: string): Promise<string> }
 const note = (text: string): void => { void text }
-export const s = state<{}>()({ run: async () => note(await client.find('x')), failed: () => {} })`)[0], [`work awaits client.find('x') outside its scope, and goes on to note(await client.find('x')): wait for it with outside()`])
+export const s = state<{}>()({ run: async () => note(await client.find('x')), failed: () => {} })`)[0], [`work awaits client.find('x') outside its scope, and goes on to note(await client.find('x')): wait for it with outside((signal) => ...)`])
 
     // Imported sleep/outside/ask is not a scope wait; renamed Cancelled import is recognized.
     deepStrictEqual(findingsIn(`
@@ -2212,35 +2213,35 @@ declare const client: { find(id: string): Promise<string> }
 const note = (text: string): void => { void text }
 export const s = state<{ states: { a: {} } }>()({
   initial: 'a',
-  states: { a: { async run({ outside }) { try { await outside(client.find('x')) } catch (err) { if (err instanceof C) throw err; note('err') } }, failed: () => {} } },
+  states: { a: { async run({ outside }) { try { await outside(() => client.find('x')) } catch (err) { if (err instanceof C) throw err; note('err') } }, failed: () => {} } },
 })`)[0], [])
-    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch { /* Cancelled */ note('err') }`), [caught(`note('err')`)])
-    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch (err) { if (!(err instanceof Cancelled)) note('err') } note('after')`), [caught(`note('after')`)])
+    deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch { /* Cancelled */ note('err') }`), [caught(`note('err')`)])
+    deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch (err) { if (!(err instanceof Cancelled)) note('err') } note('after')`), [caught(`note('after')`)])
     deepStrictEqual(findingsIn(`
 import { system as sleep } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
 const note = (text: string): void => { void text }
 export const s = state<{ states: { a: {} } }>()({
   initial: 'a',
   states: { a: { async run() { await (sleep as unknown as (ms: number) => Promise<void>)(10); note('after') }, failed: () => {} } },
-})`)[0], [`work in a awaits (sleep as unknown as (ms: number) => Promise<void>)(10) outside its scope, and goes on to note('after'): wait for it with outside()`])
+})`)[0], [`work in a awaits (sleep as unknown as (ms: number) => Promise<void>)(10) outside its scope, and goes on to note('after'): wait for it with outside((signal) => ...)`])
 
     // What the work does as it ends is its own to do, and a function inside it has its own awaits.
-    deepStrictEqual(inWork(`try { await outside(client.find('x')) } finally { await client.all(); note('ended') }`), [])
+    deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } finally { await client.all(); note('ended') }`), [])
     deepStrictEqual(inWork(`try { await client.all() } finally { note('ended') }`), [])
     deepStrictEqual(inWork(`const later = async (): Promise<void> => { await client.all(); note('y') }; void later; await sleep(1)`), [])
 
     // A catch around a wait of its scope that tells no Cancelled from the rest, and is not left by every way through it.
-    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch { note('failed') }`), [caught(`note('failed')`)])
-    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch {} note('after')`), [caught(`note('after')`)])
-    deepStrictEqual(inWork(`for (const id of ['x']) { try { void (await outside(client.find(id))) } catch (error) { note(String(error)) } }`), [caught('note(String(error))')])
+    deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch { note('failed') }`), [caught(`note('failed')`)])
+    deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch {} note('after')`), [caught(`note('after')`)])
+    deepStrictEqual(inWork(`for (const id of ['x']) { try { void (await outside(() => client.find(id))) } catch (error) { note(String(error)) } }`), [caught('note(String(error))')])
     for (const told of [
-      `try { await outside(client.find('x')) } catch {}`,
-      `try { await outside(client.find('x')) } catch (error) { note('failed'); throw error }`,
-      `try { await outside(client.find('x')) } catch { return }`,
-      `try { await outside(client.find('x')) } catch (error) { if (signal.aborted) return; note(String(error)) }`,
-      `try { await outside(client.find('x')) } catch (error) { if (error instanceof Cancelled) throw error; note(String(error)) }`,
+      `try { await outside(() => client.find('x')) } catch {}`,
+      `try { await outside(() => client.find('x')) } catch (error) { note('failed'); throw error }`,
+      `try { await outside(() => client.find('x')) } catch { return }`,
+      `try { await outside(() => client.find('x')) } catch (error) { if (signal.aborted) return; note(String(error)) }`,
+      `try { await outside(() => client.find('x')) } catch (error) { if (error instanceof Cancelled) throw error; note(String(error)) }`,
       `try { void seen } catch { note('failed') }`,
-      `try { const later = async (): Promise<void> => { await outside(client.all()) }; void later } catch { note('failed') }`,
+      `try { const later = async (): Promise<void> => { await outside(() => client.all()) }; void later } catch { note('failed') }`,
     ]) deepStrictEqual(inWork(told), [], told)
 
     // An ask's handler is not read for it: its state is still the case when whoever asked has gone.
@@ -2254,6 +2255,6 @@ export const s = state<{}, never, Asks>()({ answers: { LIST: async () => { const
 declare const client: { all(): Promise<string[]> }
 const note = (text: string): void => { void text }
 const working = async (): Promise<void> => { await client.all(); note('y') }
-export const s = state<{}>()({ run: working, failed: () => {} })`)[0], [`work awaits client.all() outside its scope, and goes on to note('y'): wait for it with outside()`])
+export const s = state<{}>()({ run: working, failed: () => {} })`)[0], [`work awaits client.all() outside its scope, and goes on to note('y'): wait for it with outside((signal) => ...)`])
   }],
 ])

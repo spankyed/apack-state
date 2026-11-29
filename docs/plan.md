@@ -388,7 +388,7 @@ points at.
     call still runs) and what it returns is dropped, so only what it does for its effect is done: a call whose value is
     dropped, or something outside it written to (assignment, `delete`, `++`/`--`). That is said with the first such
     thing and the fix, `work in loading awaits client.loadedPacks() outside its scope, and goes on to notify.done():
-    wait for it with outside()`, unless the work first unconditionally awaits a wait of its scope, is left by an `if`
+    wait for it with outside((signal) => ...)`, unless the work first unconditionally awaits a wait of its scope, is left by an `if`
     checking `signal.aborted` in the right polarity or `signal.throwIfAborted()`, or ends. A `try/catch`, `.catch(...)`,
     2-arg `.then(ok, err)`, or `Promise.allSettled([...])` over a scope wait that can swallow `Cancelled` and go on to an
     effect is said with `: rethrow a Cancelled` (a handler that checks `err instanceof Cancelled` — including aliased
@@ -1456,11 +1456,13 @@ projects. Each would loosen the fit to this app.
   and `scope.now` once per step, and offers `scope.sleep(ms)` in `run` and `answers` with cancellation on exit or
   completion. Wall-clock deadlines (`until(wallTime)`) are [deferred](deferred/wall-deadlines.md) until kept states
   arrive.
-- **Outside work.** `scope.outside(work)` in `run` and `answers` waits for a promise the kernel did not make and ends
-  with `Cancelled` when its owner goes, which is the one wait the kernel did not own: apack guarded it by hand with
-  `signal.aborted` after each `await`. Nested scopes with `all`, `race` and `timeout`, and work written as a generator,
-  are [deferred](deferred/nested-scopes-and-generators.md): apack has no call site for the first, and the second
-  would be a second way to write work.
+- **Outside work and work-scoped `defer`.** `scope.outside((signal) => …, options?)` in `run` and `answers` hands
+  outside work the work lifetime's signal (never calling it once its owner has gone), turns synchronous throws into
+  rejections at `await`, ends with `Cancelled` when its owner goes, and takes an optional cleanup lifetime (`{ defer }`,
+  `{ onExit }`, or `{ onCancel }`) so acquired resources do not leak if the state is left before the work resumes.
+  `scope.defer(release)` registers work-scoped cleanup that runs last first alongside `onExit` (returning a function
+  that takes `release` back without running it); throwing or rejecting cleanups become `Defect`s. Nested scopes with
+  `all`, `race` and `timeout`, and work written as a generator, are [deferred](deferred/nested-scopes-and-generators.md).
 - **A read or a write of the state's own.** `load`, `single`, `each` and `many` take an options object with `work` in
   place of a system and an ask, for work that is no system's to answer. It is given what `args` made (with its
   parameter inferred from `args` or the call's `input`, preserving `readonly`) and a `signal`, starts as the step that
