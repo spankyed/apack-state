@@ -432,10 +432,10 @@ await run([
     deepStrictEqual(saw, ['threw Error: no then', 'finally'])
   }],
 
-  ['callback form hands the work a bound AbortSignal, skips calling it once left, and turns sync throws into failures', async () => {
+  ['callback form hands the work a per-call linked AbortSignal, unlinks it on settle, skips calling it once left, and turns sync throws into failures', async () => {
     const signals: AbortSignal[] = []
     let skippedCalls = 0
-    let skippedDisposes = 0
+    let skippedReleases = 0
     const first = held<string>()
     const second = held<void>()
     let markInB!: () => void
@@ -466,10 +466,10 @@ await run([
                 return second.promise
               })
             } catch (error) {
-              // Calling outside((sig) => ...) after cancellation must reject without invoking the callback or dispose.
+              // Calling outside((sig) => ...) after cancellation must reject without invoking the callback or cleanup.
               let secondErr: unknown
               try {
-                await outside(() => { skippedCalls++; return Promise.resolve('never') }, { dispose: () => { skippedDisposes++ } })
+                await outside(() => { skippedCalls++; return Promise.resolve('never') }, { onCancel: () => { skippedReleases++ } })
               } catch (err) { secondErr = err }
               ok(secondErr instanceof Cancelled)
               throw error
@@ -488,25 +488,28 @@ await run([
     await inB
     strictEqual(sys.read(handle).at, 'b')
     strictEqual(sys.read(handle).data.got, 'ok')
-    // Signal of the finished `a` run aborts when `a` completes, and `b` gets a fresh live signal.
-    strictEqual(signals[0]!.aborted, true)
+    // Per-call signal unlinks from workSignal once its promise settles, so completed work is never falsely aborted later.
+    strictEqual(signals[0]!.aborted, false)
     strictEqual(signals.length, 2)
     strictEqual(signals[1]!.aborted, false)
     sys.send(handle, { type: 'LEAVE' })
     await rest()
+    strictEqual(signals[0]!.aborted, false)
     strictEqual(signals[1]!.aborted, true)
     strictEqual(skippedCalls, 0)
-    strictEqual(skippedDisposes, 0)
+    strictEqual(skippedReleases, 0)
     deepStrictEqual(failures, [])
 
-    // A synchronous throw inside the callback rejects at `await` and routes to `failed`.
+    // A synchronous throw inside the callback rejects at `await`, unlinks its signal, and routes to `failed`.
+    let throwSig!: AbortSignal
+    let rejectedCleanups = 0
     const throwing = state<{ data: { err: string }; states: { a: {} } }>()({
       data: { err: '' },
       initial: 'a',
       states: {
         a: {
           async run({ outside }) {
-            await outside(() => { throw new Error('sync boom') })
+            await outside((sig) => { throwSig = sig; throw new Error('sync boom') }, { defer: () => { rejectedCleanups++ } })
           },
           failed: (error) => ({ data: { err: String(error) } }),
         },
@@ -515,22 +518,103 @@ await run([
     const h2 = sys.start('th', throwing)
     await rest()
     strictEqual(sys.read(h2).data.err, 'Error: sync boom')
+    strictEqual(throwSig.aborted, false)
+    strictEqual(rejectedCleanups, 0)
   }],
 
-  ['dispose cleans up resources settled after exit, in the settle-to-resume gap, or left unawaited — and isolates dispose throws', async () => {
-    const disposed: string[] = []
-    let onDisposed = (): void => {}
-    const noteDisposed = (tag: string): void => { disposed.push(tag); onDisposed() }
-    const waitDisposed = (count: number): Promise<void> => reached(new Promise<void>((resolve) => {
-      const check = (): void => { if (disposed.length >= count) resolve() }
-      onDisposed = check
+  ['outside cleanup lifetimes (defer, onExit, onCancel) and scope.defer run LIFO, never leak across cancellation/gap, and isolate throws', async () => {
+    const events: string[] = []
+    let onEvent = (): void => {}
+    const note = (tag: string): void => { events.push(tag); onEvent() }
+    const waitEvents = (count: number): Promise<void> => reached(new Promise<void>((resolve) => {
+      const check = (): void => { if (events.length >= count) resolve() }
+      onEvent = check
       check()
     }))
     const defects: string[] = []
     let onDefectSaw = (): void => {}
     const sys = system({ side: 'window', onDefect: (d) => { defects.push(d.message); onDefectSaw() } })
 
-    // 1. Resolves AFTER state leaves (callback form + promise form when already aborted).
+    // 1. Work-scoped `{ defer }` + `scope.defer`: runs LIFO when `run` returns (state stays active!), and late `defer()` runs immediately while in-flight.
+    const workState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside, defer }) {
+            defer(() => { note('sync-defer-1') })
+            const conn = await outside(() => Promise.resolve('wconn'), { defer: (v) => { note(`outside-defer:${v}`) } })
+            note(`got:${conn}`)
+            defer(() => { note('sync-defer-2') })
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const hw = sys.start('work', workState)
+    await rest()
+    strictEqual(sys.read(hw).at, 'a')
+    // Already released LIFO when `run` finished, without leaving state `a`.
+    deepStrictEqual(events, ['got:wconn', 'sync-defer-2', 'outside-defer:wconn', 'sync-defer-1'])
+    sys.send(hw, { type: 'LEAVE' })
+    await rest()
+    // Leaving `a` does not double-close anything already closed by `defer`.
+    strictEqual(events.length, 4)
+
+    // 2. Late `scope.defer` after state exit runs immediately while `run` is still in flight, and is ignored once `run` has finished.
+    let lateDeferFn!: (fn: () => void) => void
+    const lateGate = held<void>()
+    const lateDeferState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ defer }) {
+            lateDeferFn = defer
+            await lateGate.promise
+            defer(() => { note('late-in-flight-defer') })
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const hld = sys.start('latedefer', lateDeferState)
+    sys.send(hld, { type: 'LEAVE' })
+    const sawLateDefer = waitEvents(5)
+    lateGate.resolve()
+    await sawLateDefer
+    await rest()
+    // After `run` has finished, stray `defer()` calls are ignored.
+    lateDeferFn(() => { note('stray-ignored') })
+    deepStrictEqual(events.slice(4), ['late-in-flight-defer'])
+
+    // 3. State-scoped `{ onExit }`: survives normal `run` completion, runs synchronously when state exits.
+    events.length = 0
+    const stateScoped = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            const pty = await outside(() => Promise.resolve('pty1'), { onExit: (v) => { note(`onExit:${v}`) } })
+            note(`open:${pty}`)
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const hs = sys.start('scoped', stateScoped)
+    await rest()
+    deepStrictEqual(events, ['open:pty1'])
+    sys.send(hs, { type: 'LEAVE' })
+    // Synchronous on exit — already closed right after `send`.
+    deepStrictEqual(events, ['open:pty1', 'onExit:pty1'])
+
+    // 4. Handoff-scoped `{ onCancel }`: runs on late cancel, already-aborted promise, settle-to-resume gap, or unawaited; NOT on normal handoff.
+    events.length = 0
     const lateCb = held<string>()
     const alreadyLeftPromise = held<string>()
     const lateState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
@@ -540,10 +624,9 @@ await run([
           on: { LEAVE: () => ({ at: 'left' }) },
           async run({ outside }) {
             try {
-              await outside(() => lateCb.promise, { dispose: (v) => { noteDisposed(`cb:${v}`) } })
+              await outside(() => lateCb.promise, { onCancel: (v) => { note(`cb:${v}`) } })
             } catch (error) {
-              // Promise form passed after already aborted still disposes when it settles later.
-              await outside(alreadyLeftPromise.promise, { dispose: (v) => { noteDisposed(`already:${v}`) } }).catch(() => {})
+              await outside(alreadyLeftPromise.promise, { onCancel: (v) => { note(`already:${v}`) } }).catch(() => {})
               throw error
             }
           },
@@ -555,13 +638,13 @@ await run([
     const h1 = sys.start('late', lateState)
     sys.send(h1, { type: 'LEAVE' })
     await rest()
-    const sawLateTwo = waitDisposed(2)
+    const sawLateTwo = waitEvents(2)
     lateCb.resolve('conn1')
     alreadyLeftPromise.resolve('conn2')
     await sawLateTwo
-    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2'])
+    deepStrictEqual(events, ['cb:conn1', 'already:conn2'])
 
-    // 2. Resolves in the settle-to-resume gap (same turn as LEAVE before later() delivers): disposed, never delivered.
+    // Settle-to-resume gap (same turn as LEAVE before later() delivers): cleaned up, never delivered.
     const gap = held<string>()
     let deliveredGap = false
     const gapState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
@@ -570,7 +653,7 @@ await run([
         a: {
           on: { LEAVE: () => ({ at: 'left' }) },
           async run({ outside }) {
-            await outside(() => gap.promise, { dispose: (v) => { noteDisposed(`gap:${v}`) } })
+            await outside(() => gap.promise, { onCancel: (v) => { note(`gap:${v}`) } })
             deliveredGap = true
           },
           failed: () => {},
@@ -579,49 +662,54 @@ await run([
       },
     })
     const h2 = sys.start('gap', gapState)
-    const sawGap = waitDisposed(3)
+    const sawGap = waitEvents(3)
     gap.resolve('conn3')
     sys.send(h2, { type: 'LEAVE' })
     await sawGap
     await rest()
     strictEqual(deliveredGap, false)
-    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2', 'gap:conn3'])
+    deepStrictEqual(events, ['cb:conn1', 'already:conn2', 'gap:conn3'])
 
-    // 3. Unawaited outside() that resolves while alive is disposed when run finishes; awaited one is NOT disposed.
+    // Unawaited `{ onCancel }` that resolves while alive is released when `run` finishes; awaited one is NOT released even on exit.
     const gate = held<void>()
     let markKept!: () => void
     const sawKept = reached(new Promise<void>((resolve) => { markKept = resolve }))
     let gotAwaited = ''
-    const unawaitedState = state<{ states: { a: {} } }>()({
-      initial: 'a',
-      states: {
-        a: {
-          async run({ outside }) {
-            void outside(() => Promise.resolve('dropped'), { dispose: (v) => { noteDisposed(`unawaited:${v}`) } })
-            gotAwaited = await outside(() => Promise.resolve('kept'), { dispose: (v) => { noteDisposed(`awaited:${v}`) } })
-            markKept()
-            await outside(() => gate.promise)
-          },
-          failed: () => {},
-        },
-      },
-    })
-    sys.start('unawaited', unawaitedState)
-    await sawKept
-    strictEqual(gotAwaited, 'kept')
-    gate.resolve()
-    await rest()
-    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2', 'gap:conn3', 'unawaited:dropped'])
-
-    // 4. A throwing dispose is isolated as a structured Defect.
-    const badDispose = held<string>()
-    const badState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+    const unawaitedState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
       initial: 'a',
       states: {
         a: {
           on: { LEAVE: () => ({ at: 'left' }) },
           async run({ outside }) {
-            await outside(() => badDispose.promise, { dispose: () => { throw new Error('close failed') } })
+            void outside(() => Promise.resolve('dropped'), { onCancel: (v) => { note(`unawaited:${v}`) } })
+            gotAwaited = await outside(() => Promise.resolve('kept'), { onCancel: (v) => { note(`awaited:${v}`) } })
+            markKept()
+            await outside(() => gate.promise)
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const hu = sys.start('unawaited', unawaitedState)
+    await sawKept
+    strictEqual(gotAwaited, 'kept')
+    gate.resolve()
+    await rest()
+    sys.send(hu, { type: 'LEAVE' })
+    await rest()
+    deepStrictEqual(events, ['cb:conn1', 'already:conn2', 'gap:conn3', 'unawaited:dropped'])
+
+    // 5. Throwing cleanup (both outside cleanup and scope.defer) is isolated as a structured Defect.
+    const badRelease = held<string>()
+    const badState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside, defer }) {
+            defer(() => { throw new Error('defer boom') })
+            await outside(() => badRelease.promise, { onCancel: () => { throw new Error('close failed') } })
           },
           failed: () => {},
         },
@@ -631,10 +719,11 @@ await run([
     const h4 = sys.start('bad', badState)
     sys.send(h4, { type: 'LEAVE' })
     await rest()
-    const sawDefect = reached(new Promise<void>((resolve) => { onDefectSaw = () => { if (defects.length > 0) resolve() } }))
-    badDispose.resolve('conn4')
+    ok(defects.some((m) => m.includes('a deferred release of bad') && m.includes('defer boom')), defects.join('; '))
+    const sawDefect = reached(new Promise<void>((resolve) => { onDefectSaw = () => { if (defects.some((m) => m.includes('close failed'))) resolve() } }))
+    badRelease.resolve('conn4')
     await sawDefect
-    ok(defects.some((m) => m.includes('disposing outside work of bad in a') && m.includes('close failed')), defects.join('; '))
+    ok(defects.some((m) => m.includes('releasing outside work of bad in a') && m.includes('close failed')), defects.join('; '))
   }],
 ], async (tally) => {
   await tally.every('outside work racing a leaving event under every ordering has its effect only while the state is the case', () =>
@@ -709,7 +798,7 @@ await run([
       }
     }).then((found) => { deepStrictEqual([...ended].sort(), endings); return found }))
 
-  await tally.every('a resource acquired by outside((signal) => ..., { dispose }) is either handed to run or disposed, under every ordering', () =>
+  await tally.every('a resource acquired by outside((signal) => ..., { defer }) is closed exactly once under every ordering without repeating cleanup', () =>
     explore((schedule) => {
       let opened = 0
       let closed = 0
@@ -719,16 +808,16 @@ await run([
         states: {
           connecting: {
             on: { LEAVE: () => ({ at: 'left' }) },
-            async run({ outside, onExit }) {
+            async run({ outside }) {
               const handle = await outside(
                 (signal) => {
                   opened++
                   return schedule.work('connecting', { id: opened, aborted: () => signal.aborted })
                 },
-                { dispose: () => { closed++ } },
+                { defer: () => { closed++ } },
               )
+              void handle
               handed++
-              onExit(() => { void handle; closed++ })
               return { at: 'open' }
             },
             failed: () => {},
@@ -744,9 +833,43 @@ await run([
         strictEqual(sys.idle(), true)
         strictEqual(sys.read(h).at, 'left')
         strictEqual(opened, 1)
-        // Whether connect settled before, during, or after LEAVE, the handle is closed exactly once — never leaked, never double-closed.
+        // Written once in `{ defer }`: closed exactly once whether connect settled before, during, or after LEAVE.
         strictEqual(closed, 1)
         ok(handed === 0 || handed === 1)
+      }
+    }))
+
+  await tally.every('a resource acquired by outside((signal) => ..., { onExit }) stays open until state exit and closes exactly once under every ordering', () =>
+    explore((schedule) => {
+      let opened = 0
+      let closed = 0
+      const acquiring = state<{ states: { open: {}; left: {} } }, { type: 'LEAVE' }>()({
+        initial: 'open',
+        states: {
+          open: {
+            on: { LEAVE: () => ({ at: 'left' }) },
+            async run({ outside }) {
+              await outside(
+                () => {
+                  opened++
+                  return schedule.work('opening pty', { id: opened })
+                },
+                { onExit: () => { closed++ } },
+              )
+            },
+            failed: () => {},
+          },
+          left: {},
+        },
+      })
+      const sys = system({ side: 'window', ...onSchedule(schedule, 'the window') })
+      const h = sys.start('p', acquiring)
+      schedule.does('the user', ['LEAVE', () => sys.send(h, { type: 'LEAVE' })])
+      return () => {
+        strictEqual(sys.idle(), true)
+        strictEqual(sys.read(h).at, 'left')
+        strictEqual(opened, 1)
+        strictEqual(closed, 1)
       }
     }))
 })

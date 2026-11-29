@@ -2054,7 +2054,9 @@ export const s = state<{ states: { a: {} } }>()({
     for (const owned of [
       `await outside(client.find('x', signal))`,
       `await outside((s) => client.find('x', s))`,
-      `await outside((s) => client.find('x', s), { dispose: () => {} })`,
+      `await outside((s) => client.find('x', s), { defer: () => {} })`,
+      `await outside((s) => client.find('x', s), { onExit: () => {} })`,
+      `await outside((s) => client.find('x', s), { onCancel: () => {} })`,
       `await scope.outside(client.find('x'))`,
       `await sleep(10)`,
       `await (outside(client.all()) as Promise<string[]>)`,

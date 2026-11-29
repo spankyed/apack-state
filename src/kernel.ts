@@ -806,8 +806,17 @@ export function system<N extends Net = Net>(host: {
   }
   const workScopeOf = (mine: Active, signal: AbortSignal, own: AbortSignal, workSignal: AbortSignal, chain?: readonly string[]) => {
     const began = activeStep
-    return Object.assign(eventScopeOf(mine, undefined, own), {
+    const base = eventScopeOf(mine, undefined, own)
+    const deferred: Array<() => void> = []
+    const runDeferred = (fn: () => void): void => { safely(`a deferred release of ${mine.top.ref}`, fn, mine.top.ref) }
+    workSignal.addEventListener('abort', () => { for (const cleanup of deferred.splice(0).reverse()) runDeferred(cleanup) })
+    const defer = (release: () => void): void => {
+      if (!workSignal.aborted) deferred.push(release)
+      else if (!own.aborted) runDeferred(release)
+    }
+    return Object.assign(base, {
       signal,
+      defer,
       ask: (to: string | { ref: string }, name: string, args: object, hears?: (updates: unknown[]) => void) => {
         const target = typeof to === 'string' && !workSignal.aborted ? resolveFor(mine.top, to) : to
         if (target === undefined) return Promise.resolve(refusal('failed', `Could not resolve ${to as string}`))
@@ -831,15 +840,20 @@ export function system<N extends Net = Net>(host: {
       waiting.catch(() => {})
       return waiting
     },
-    outside: <T,>(work: PromiseLike<T> | ((signal: AbortSignal) => PromiseLike<T> | T), options?: { readonly dispose?: (value: Awaited<T>) => void }): Promise<Awaited<T>> => {
+    outside: <T,>(
+      work: PromiseLike<T> | ((signal: AbortSignal) => PromiseLike<T> | T),
+      options?: { readonly defer?: (value: Awaited<T>) => void; readonly onExit?: (value: Awaited<T>) => void; readonly onCancel?: (value: Awaited<T>) => void },
+    ): Promise<Awaited<T>> => {
       const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
-      const dispose = options?.dispose
+      const onDefer = options?.defer
+      const onLeave = options?.onExit
+      const cleanup = onDefer ?? onLeave ?? options?.onCancel
       const waiting = new Waited<Awaited<T>>((resolve, reject) => {
         const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
-        const disposeIt = dispose && ((with_: unknown): void => { safely(`disposing outside work of ${where}`, () => dispose(with_ as Awaited<T>), mine.top.ref) })
+        const release = cleanup && ((with_: unknown): void => { safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref) })
         // It is always taken, so that work failing after its owner has gone is not a failure of the process.
         const failLate = (with_: unknown): void => { trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`) }
-        const onLate = (failed: boolean, with_: unknown): void => { if (failed) failLate(with_); else disposeIt?.(with_) }
+        const onLate = (failed: boolean, with_: unknown): void => { if (failed) failLate(with_); else release?.(with_) }
         // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
         // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
         // `Cancelled` here and its work does not go on.
@@ -848,25 +862,38 @@ export function system<N extends Net = Net>(host: {
           later(waits, () => {
             if (workSignal.aborted) { onLate(failed, with_); return }
             workSignal.removeEventListener(...left)
+            if (!failed && release) {
+              if (onDefer) defer(() => release(with_))
+              else if (onLeave) base.onExit(() => release(with_))
+              else workSignal.addEventListener('abort', () => { if (!waiting.heard) release(with_) })
+            }
             settle(with_)
-            // A failure or disposable resource nothing has waited for yet may still be: handled when its work ends with nothing having.
+            // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
             if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
-            else if (disposeIt) workSignal.addEventListener('abort', () => { if (!waiting.heard) disposeIt(with_) })
           })
         }
         if (workSignal.aborted) {
           left[1]()
-          if (typeof work !== 'function') Promise.resolve(work).then(disposeIt, failLate)
+          if (typeof work !== 'function') Promise.resolve(work).then(release, failLate)
           return
         }
         workSignal.addEventListener(...left)
         let started: Promise<Awaited<T>>
+        let unlink: (() => void) | undefined
         if (typeof work === 'function') {
-          try { started = Promise.resolve(work(workSignal)) } catch (error) { started = Promise.reject(error) }
+          // A per-call linked controller keeps forgotten abort listeners off the long-lived `workSignal` in loops.
+          const call = new AbortController()
+          const abortCall = (): void => { call.abort() }
+          workSignal.addEventListener('abort', abortCall)
+          unlink = () => { workSignal.removeEventListener('abort', abortCall) }
+          try { started = Promise.resolve(work(call.signal)) } catch (error) { started = Promise.reject(error) }
         } else {
           started = Promise.resolve(work)
         }
-        started.then(ended(resolve, false), ended(reject, true))
+        started.then(
+          (value) => { unlink?.(); ended(resolve, false)(value) },
+          (error) => { unlink?.(); ended(reject, true)(error) },
+        )
       })
       // One that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the
       // process. It is taken by a promise's own `then`, which does not count as having waited for it.

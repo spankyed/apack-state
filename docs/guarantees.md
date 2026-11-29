@@ -57,13 +57,18 @@ network) that already ran.
   `ask()` / `sleep()` calls reject with `Cancelled`.
 - **`outside((signal) => …)` / `outside(promise)`.** Work the kernel did not make, waited for through the scope, is
   bound to the work lifetime as `ask()` and `sleep()` are: it rejects with `Cancelled` when the state is left, the
-  asker goes, or the work finishes, and gives what the work ends with otherwise. With the callback form, `signal`
-  aborts with that work lifetime and the callback is not called at all if the owner has already gone. With `{ dispose }`,
-  a value that resolves after cancellation (including in the settle-to-resume gap) or without anyone waiting on it by
-  the time the work ends is passed to `dispose` under exception isolation so acquired handles are not leaked. A late
-  failure is traced, as work that fails after its state was left is, and is not an unhandled rejection. A failure that
-  arrives while the owner is there is thrown where it is awaited; one that nothing has waited for by the time its work
-  ends is traced then, and is not an unhandled rejection either.
+  asker goes, or the work finishes, and gives what the work ends with otherwise. With the callback form, a per-call
+  linked `signal` aborts with that work lifetime, unlinks on settlement (so loops stay O(1) in listeners), and the
+  callback is not called at all if the owner has already gone. Pass one of `{ defer }` (runs LIFO when `run`/`answers`
+  ends or cancels), `{ onExit }` (runs LIFO synchronously when the state exits or cancels), or `{ onCancel }` (runs
+  only if cancelled, including the settle-to-resume gap, or left unawaited) to close acquired handles under exception
+  isolation without duplicating cleanup. A late failure is traced, as work that fails after its state was left is, and
+  is not an unhandled rejection. A failure that arrives while the owner is there is thrown where it is awaited; one
+  that nothing has waited for by the time its work ends is traced then, and is not an unhandled rejection either.
+- **`scope.defer(release)`.** Work-scoped counterpart to `scope.onExit(release)`: runs registered callbacks in LIFO
+  order under exception isolation when `run` or an `answers` handler finishes (returns or throws) or when its owner
+  leaves, whichever comes first. If called from in-flight work after the owner has already left, `release` runs
+  immediately; stray calls after the work has already finished are ignored.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever
   else was queued in that turn still to run, and any of it may leave the state. So `outside()` does not end its wait
   there: it ends it on the system's next turn, by itself, when the only thing queued behind it is its work going on.

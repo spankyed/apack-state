@@ -345,14 +345,15 @@ system({ side: 'window', log: (step) => timeline.push(step) })
 - **An ask, a `sleep` or an `outside` whose owner has gone throws `Cancelled` where it is awaited**, so `finally` runs and what was held is let go.
 - **Work waits through its scope.** Work the kernel did not make is waited for with `outside((signal) => …)` (or
   `outside(promise)` for an existing promise), and then nothing after it runs for a state that was left. The callback
-  form hands the work a `signal` bound to the wait's lifetime and never starts it if the owner has already gone; pass
-  `{ dispose }` when acquiring a handle so a value that resolves after cancellation (including in the settle-to-resume
-  gap) or without being awaited is still cleaned up. What the work ends with is given on a later turn, when nothing is
-  queued between the wait ending and the work going on, so a state left after its outside work ended and before its
-  work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever it settles: what the
-  work then says through its scope does nothing, and what it does outside the kernel happens. One that fails with
-  nothing having waited for it by the time its work ends is traced. The graph check says where a `run` awaits bare and
-  goes on to what cannot be taken back.
+  form hands the work a per-call `signal` bound to the wait (unlinked on settlement so loops do not accumulate
+  listeners) and never starts it if the owner has already gone. Pass `{ defer }` (work-scoped, matching `scope.defer`),
+  `{ onExit }` (state-scoped, matching `scope.onExit`), or `{ onCancel }` (only if cancelled or unawaited) to bind
+  cleanup atomically without leaking across cancellation or the settle-to-resume gap. What the work ends with is given
+  on a later turn, when nothing is queued between the wait ending and the work going on, so a state left after its
+  outside work ended and before its work went on is `Cancelled` like any other. Awaited bare, a promise resumes the
+  work whenever it settles: what the work then says through its scope does nothing, and what it does outside the kernel
+  happens. One that fails with nothing having waited for it by the time its work ends is traced. The graph check says
+  where a `run` awaits bare and goes on to what cannot be taken back.
 - **Handlers are pure; work is not.** A handler's result depends only on its data, the event and the step's `now` (recorded in `StepLog.now`). In `run` or an ask's handler after an `await`, `now` reads the clock live and is not logged, so a decision that must be replayable belongs in the handler that receives the work's result.
 - **What is no longer held is not heard from.** What a view delivers, how a read or a write ended, what it said
   before it ended, and a timer's expiry reach a handler only while the state holds the very one they belong to. One
