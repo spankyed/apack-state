@@ -1029,24 +1029,15 @@ await run(
     ],
 
     [
-      'outside({ onCancel }) runs on late cancel and in the settle-to-resume gap without delivering',
+      'outside({ onCancel }) runs on late cancel after the state has left',
       async () => {
         const events: string[] = []
         let onEvent = (): void => {}
-        const note = (tag: string): void => {
-          events.push(tag)
-          onEvent()
-        }
-        const waitEvents = (count: number): Promise<void> =>
-          reached(
-            new Promise<void>((resolve) => {
-              const check = (): void => {
-                if (events.length >= count) resolve()
-              }
-              onEvent = check
-              check()
-            }),
-          )
+        const seen = reached(
+          new Promise<void>((resolve) => {
+            onEvent = resolve
+          }),
+        )
         const sys = system({ side: 'window' })
         const lateCb = held<string>()
         const lateState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
@@ -1055,7 +1046,12 @@ await run(
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
               async run({ outside }) {
-                await outside(() => lateCb.promise, { onCancel: (v) => note(`cb:${v}`) })
+                await outside(() => lateCb.promise, {
+                  onCancel: (v) => {
+                    events.push(`cb:${v}`)
+                    onEvent()
+                  },
+                })
               },
               failed: () => {},
             },
@@ -1065,11 +1061,23 @@ await run(
         const h1 = sys.start('late', lateState)
         sys.send(h1, { type: 'LEAVE' })
         await rest()
-        const sawLate = waitEvents(1)
         lateCb.resolve('conn1')
-        await sawLate
+        await seen
         deepStrictEqual(events, ['cb:conn1'])
+      },
+    ],
 
+    [
+      'outside({ onCancel }) releases without delivering when leaving in the settle-to-resume gap',
+      async () => {
+        const events: string[] = []
+        let onEvent = (): void => {}
+        const seen = reached(
+          new Promise<void>((resolve) => {
+            onEvent = resolve
+          }),
+        )
+        const sys = system({ side: 'window' })
         const gap = held<string>()
         let deliveredGap = false
         const gapState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
@@ -1078,7 +1086,12 @@ await run(
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
               async run({ outside }) {
-                await outside(() => gap.promise, { onCancel: (v) => note(`gap:${v}`) })
+                await outside(() => gap.promise, {
+                  onCancel: (v) => {
+                    events.push(`gap:${v}`)
+                    onEvent()
+                  },
+                })
                 deliveredGap = true
               },
               failed: () => {},
@@ -1087,13 +1100,12 @@ await run(
           },
         })
         const h2 = sys.start('gap', gapState)
-        const sawGap = waitEvents(2)
         gap.resolve('conn2')
         sys.send(h2, { type: 'LEAVE' })
-        await sawGap
+        await seen
         await rest()
         strictEqual(deliveredGap, false)
-        deepStrictEqual(events, ['cb:conn1', 'gap:conn2'])
+        deepStrictEqual(events, ['gap:conn2'])
       },
     ],
 
@@ -1188,7 +1200,33 @@ await run(
     ],
 
     [
-      'sync throws and rejected promises from defer, onExit, listen cleanup, and outside onCancel report structured defects',
+      'a synchronous throw from defer when run returns reports a structured defect',
+      async () => {
+        const defects: string[] = []
+        const sys = system({ side: 'window', onDefect: (d) => defects.push(d.message) })
+        const badReturnState = state<{ states: { a: {} } }>()({
+          initial: 'a',
+          states: {
+            a: {
+              run({ defer }) {
+                defer(() => {
+                  throw new Error('return defer boom')
+                })
+              },
+            },
+          },
+        })
+        sys.start('badret', badReturnState)
+        await rest()
+        ok(
+          defects.some((m) => m.includes('a release of badret') && m.includes('return defer boom')),
+          defects.join('; '),
+        )
+      },
+    ],
+
+    [
+      'sync throws and rejected promises from defer, onExit, listen cleanup, and outside onCancel on exit report structured defects',
       async () => {
         const defects: string[] = []
         let onDefectSaw = (): void => {}
@@ -1209,25 +1247,6 @@ await run(
             onDefectSaw()
           },
         })
-        const badReturnState = state<{ states: { a: {} } }>()({
-          initial: 'a',
-          states: {
-            a: {
-              run({ defer }) {
-                defer(() => {
-                  throw new Error('return defer boom')
-                })
-              },
-            },
-          },
-        })
-        sys.start('badret', badReturnState)
-        await rest()
-        ok(
-          defects.some((m) => m.includes('a release of badret') && m.includes('return defer boom')),
-          defects.join('; '),
-        )
-
         const badRelease = held<string>()
         const badState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
           initial: 'a',

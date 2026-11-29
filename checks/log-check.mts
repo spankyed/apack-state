@@ -764,7 +764,7 @@ await run([
   [
     'async ids correlate follow/view/unfollow and concurrent many asks across window and backend without leaking keys',
     async () => {
-      const { win, callerH, logs, stop } = await makeCausalHooksFixture()
+      const { backend, win, callerH, logs } = await makeCausalHooksFixture()
       win.send(callerH, { type: 'GO', tag: 'a' })
       win.send(callerH, { type: 'GO', tag: 'b' })
       await rest()
@@ -796,7 +796,7 @@ await run([
       win.stop()
       const unfollowSent = sentIn(logs.window).find((s) => s.kind === 'unfollow')!
       strictEqual(unfollowSent.id, followSent.id)
-      stop()
+      backend.stop()
     },
   ],
   [
@@ -833,7 +833,7 @@ await run([
   [
     'a subscriber defect during commit flush carries the committed step number while outside-step defects omit step',
     async () => {
-      const { backend, win, net, defects, logs, stop } = await makeCausalHooksFixture()
+      const { backend, win, net, defects, logs } = await makeCausalHooksFixture()
       let releaseLate!: () => void
       const latePromise = new Promise<void>((resolve) => {
         releaseLate = resolve
@@ -874,7 +874,7 @@ await run([
       await rest()
       const lateDefect = defects.find((d) => d.message.includes('outside-step-exit'))!
       strictEqual('step' in lateDefect, false)
-      stop()
+      backend.stop()
     },
   ],
   [

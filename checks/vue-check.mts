@@ -707,7 +707,7 @@ const either: Array<[string, () => Promise<void>]> = [
   [
     'Vue mirror pending and armed match kernel prototypes, stay read-only, and expose reactive shallow maps',
     async () => {
-      const { sys, handle, provide, useState } = makeProtoVueFixture()
+      const { sys, handle, provide, useState, defects } = makeProtoVueFixture()
       let capturedPending: unknown
       let capturedArmed: unknown
       const View = defineComponent({
@@ -752,6 +752,7 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(isReactive(work), true)
       strictEqual(isShallow(work), true)
       app.unmount()
+      deepStrictEqual(defects, [])
       sys.stop()
     },
   ],
@@ -865,7 +866,7 @@ const either: Array<[string, () => Promise<void>]> = [
   [
     'synchronous send inside an effect does not leak follow() key scans, and late-mounted mirrors show active __proto__ keys',
     async () => {
-      const { sys, handle, provide, useState } = makeProtoVueFixture()
+      const { sys, handle, provide, useState, defects } = makeProtoVueFixture()
       const DirectProto = defineComponent({
         setup() {
           const { state } = useState('form')
@@ -901,13 +902,14 @@ const either: Array<[string, () => Promise<void>]> = [
       await nextTick()
       strictEqual(shown(lateHost), '|pr:undefined:undefined')
       lateApp.unmount()
+      deepStrictEqual(defects, [])
       sys.stop()
     },
   ],
   [
     'Vue mirror updates transitions and data edits on states started under refs toString and __proto__',
     async () => {
-      const { sys, protoNet } = makeProtoVueFixture()
+      const { sys, protoNet, defects } = makeProtoVueFixture()
       const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'GO' } | { type: 'BUMP' }>()({
         data: { n: 0 },
         initial: 'a',
@@ -946,6 +948,7 @@ const either: Array<[string, () => Promise<void>]> = [
       await nextTick()
       strictEqual(shown(refHost), 'b:1|b:1')
       refApp.unmount()
+      deepStrictEqual(defects, [])
       sys.stop()
     },
   ],

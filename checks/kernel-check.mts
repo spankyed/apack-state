@@ -1767,7 +1767,7 @@ const moves: Array<[string, () => void]> = [
   [
     'null-prototype each maps, draft __proto__ writes, snapshot(), StepLog.changed, and subscribe() stay prototype-safe and frozen',
     () => {
-      const { psys, protoNet, protoLogs, subSeen } = makeProtoKernelFixture()
+      const { psys, protoNet, protoLogs, subSeen, protoDefects } = makeProtoKernelFixture()
       const protoState = protoNet<
         { data: { map: Record<string, unknown> }; calls: { work: 'each' }; arms: { t: 'each' } },
         { type: 'SET' } | { type: 'START'; key: string }
@@ -1833,13 +1833,14 @@ const moves: Array<[string, () => void]> = [
       strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.changes), null)
       strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
       strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
+      deepStrictEqual(protoDefects, [])
       psys.stop()
     },
   ],
   [
     'StepLog and subscribe report null-prototype dicts for states started under refs toString and __proto__',
     () => {
-      const { psys, protoNet, protoLogs, subSeen } = makeProtoKernelFixture()
+      const { psys, protoNet, protoLogs, subSeen, protoDefects } = makeProtoKernelFixture()
       const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'NEXT' } | { type: 'BUMP' }>()({
         data: { n: 0 },
         initial: 'a',
@@ -1886,6 +1887,7 @@ const moves: Array<[string, () => void]> = [
         at: '',
       })
       strictEqual(psys.snapshot()['__proto__'], undefined)
+      deepStrictEqual(protoDefects, [])
       psys.stop()
     },
   ],
@@ -1977,7 +1979,7 @@ const moves: Array<[string, () => void]> = [
   [
     'data fields named __proto__ remain own frozen properties across draft edits, replacements, and substate moves',
     () => {
-      const { psys, protoNet } = makeProtoKernelFixture()
+      const { psys, protoNet, protoDefects } = makeProtoKernelFixture()
       const protoField = protoNet<
         { data: { ['__proto__']: { leaked: number } }; states: { idle: {}; inner: { data: { nested: number } } } },
         { type: 'UPD' } | { type: 'REPLACE' } | { type: 'IN' } | { type: 'OUT' }
@@ -2009,6 +2011,7 @@ const moves: Array<[string, () => void]> = [
       strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
       psys.send(pfh, { type: 'OUT' })
       deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
+      deepStrictEqual(protoDefects, [])
       psys.stop()
     },
   ],
@@ -2157,9 +2160,15 @@ async function makeBadResolverFixture() {
     winSteps,
     askOutcome,
     capturedAsk,
-    brokenFollowUpdates,
-    brokenLoadArgs,
-    brokenLoadDone,
+    get brokenFollowUpdates() {
+      return brokenFollowUpdates
+    },
+    get brokenLoadArgs() {
+      return brokenLoadArgs
+    },
+    get brokenLoadDone() {
+      return brokenLoadDone
+    },
     stop: () => {
       win.stop()
       backend.stop()
