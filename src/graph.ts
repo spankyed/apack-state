@@ -439,7 +439,9 @@ export function analyseGraphs(
     const calledSymbol = (symbol: any, seen = new Set<any>()): any => {
       const named = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
       if (!named) return undefined
-      const impl = named.declarations?.find((d: any) => ts.isFunctionDeclaration(d) && d.body)
+      const impl = named.declarations?.find(
+        (d: any) => (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && d.body,
+      )
       if (impl) return impl
       const decl = named.valueDeclaration ?? named.declarations?.[0]
       if (!decl || seen.has(decl)) return undefined
@@ -497,11 +499,22 @@ export function analyseGraphs(
       if (ts.isArrayLiteralExpression(cur)) return cur.elements.some((e: any) => targetWritesSymbol(e, symbol))
       return false
     }
+    const isAmbientDecl = (decl: any): boolean => {
+      if (decl.getSourceFile?.().isDeclarationFile) return true
+      for (let cur = decl; cur; cur = cur.parent) {
+        if (
+          ts.canHaveModifiers?.(cur) &&
+          ts.getModifiers(cur)?.some((m: any) => m.kind === ts.SyntaxKind.DeclareKeyword)
+        )
+          return true
+      }
+      return false
+    }
     /** Collects a local mutable binding's initializer and every assignment to it inside `scope` (descending into closures, destructuring, and `for..of`/`for..in`). */
     const localAssignments = (symbol: any, decl: any, scope: any): { values: any[]; opaque: boolean } => {
       const values: any[] = []
-      let opaque = !ts.isVariableDeclaration(decl)
-      if (ts.isVariableDeclaration(decl) && decl.initializer) values.push(decl.initializer)
+      let opaque = false
+      if (decl.initializer) values.push(decl.initializer)
       const assignOps = new Set([
         ts.SyntaxKind.EqualsToken,
         ts.SyntaxKind.BarBarEqualsToken,
@@ -526,7 +539,8 @@ export function analyseGraphs(
         }
         ts.forEachChild(node, walk)
       }
-      if (scope?.body) ts.forEachChild(scope.body, walk)
+      const root = scope?.body ?? scope
+      if (root) walk(root)
       return { values, opaque }
     }
     /**
@@ -574,7 +588,8 @@ export function analyseGraphs(
         const callChanges = changeTypesOf(checker.getTypeAtLocation(callExpr), isChange)
         const sigChanges = changeTypesOf(checker.getReturnTypeOfSignature(helperSig), isChange)
         if (!callChanges.length && !sigChanges.length) return
-        if (!callChanges.some((c) => Boolean(c.getProperty?.('at')))) {
+        const resolvedSig = checker.getResolvedSignature(callExpr)
+        if (resolvedSig?.declaration !== helper || !callChanges.some((c) => Boolean(c.getProperty?.('at')))) {
           unexposedHelpers.add(helper)
           for (const tp of ownParams) exposedTypeParams.delete(tp)
           return
@@ -661,10 +676,19 @@ export function analyseGraphs(
         const decl = symbol?.valueDeclaration
         if (!decl || !isMutableDecl(decl)) return
         const owner = enclosingFunction(decl)
-        const local = Boolean(owner && (owner === scopeFn || isWithin(owner, fn)))
+        const local = Boolean(
+          owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
+        )
         if (!local) {
-          // An outer or module-level `let` may be reassigned elsewhere, so always use its declared type on every reference.
-          declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+          // An outer or module-level `let` only needs its declared type when ambient or reassigned in its declaring scope.
+          const outerScope = owner ?? decl.getSourceFile?.()
+          if (isAmbientDecl(decl) || !outerScope) {
+            declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+            return
+          }
+          const { values, opaque } = localAssignments(symbol, decl, outerScope)
+          if (opaque || values.length > (decl.initializer ? 1 : 0))
+            declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
           return
         }
         const { values, opaque } = localAssignments(symbol, decl, owner)
@@ -2059,13 +2083,14 @@ export function analyseGraphs(
       const ranges = ts.getLeadingCommentRanges(source.text, target.pos)
       if (!ranges?.length) return false
       let nextPos = target.getStart(source)
+      let sawNewline = false
       for (let i = ranges.length - 1; i >= 0; i--) {
         const range = ranges[i]!
         const gap = source.text.slice(range.end, nextPos)
-        // Must be on a preceding line (not inline same-line `/* @ts-expect-error */ export const ...`) with no blank line between.
-        if (i === ranges.length - 1 && !/\r?\n/.test(gap)) return false
         if (/\r?\n\s*\r?\n/.test(gap)) return false
-        if (isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
+        if (/\r?\n/.test(gap)) sawNewline = true
+        // Must sit on a preceding line (not inline same-line `/* @ts-expect-error */ export const ...`).
+        if (sawNewline && isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
         nextPos = range.pos
       }
       return false

@@ -2964,6 +2964,13 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
       )
       deepStrictEqual(outerLet.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
 
+      const unmutatedOuterLet = readLetGraph(
+        `return mode.at === 'a' ? mode : { at: 'a' }`,
+        `let mode: { at: 'a' } | { at: 'b' } = { at: 'a' }`,
+      )
+      deepStrictEqual(unmutatedOuterLet.moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+      deepStrictEqual(dead(messages(unmutatedOuterLet)), ['b is never entered', 'c is never entered'])
+
       const shorthandDestructure = readLetGraph(
         `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { ({ next } = { next: { at: 'b' } }) }; flip(); return next`,
       )
@@ -2986,7 +2993,37 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
     },
   ],
   [
-    'local and imported helpers with narrower return types are followed (functions, arrows, overloads, assertions, recursion, default export)',
+    'parameters, destructured defaults, and module-helper local lets keep narrowing precision and track closure writes',
+    () => {
+      const paramDefault = readLetGraph(`return helper()`, `function helper(next: Data = toB): Data { return next }`)
+      deepStrictEqual(paramDefault.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(dead(messages(paramDefault)), ['c is never entered'])
+
+      const bindingDefault = readLetGraph(`let { next = toB }: { next?: Data } = {}; return next`)
+      deepStrictEqual(bindingDefault.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+
+      const unmutatedParam = readLetGraph(
+        `return pick({ at: 'a' })`,
+        `function pick(next: { at: 'a' } | { at: 'b' }) { if (next.at === 'a') return next; return undefined }`,
+      )
+      deepStrictEqual(unmutatedParam.moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+      deepStrictEqual(dead(messages(unmutatedParam)), ['b is never entered', 'c is never entered'])
+
+      const reassignedParam = readLetGraph(
+        `return flipParam({ at: 'a' })`,
+        `function flipParam(next: { at: 'a' } | { at: 'b' }) { const f = () => { next = { at: 'b' } }; if (next.at === 'a') { f(); return next } return undefined }`,
+      )
+      deepStrictEqual(reassignedParam.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const moduleHelperLet = readLetGraph(
+        `return outerHelper()`,
+        `function outerHelper(): Data { let next: Data = { data: { n: 0 } }; const flip = () => { next = toB }; const getNext = () => next; flip(); return getNext() }`,
+      )
+      deepStrictEqual(moduleHelperLet.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+    },
+  ],
+  [
+    'local and imported helpers with narrower return types are followed (functions, arrows, overloads, assertions, recursion, IIFE, default export)',
     () => {
       for (const call of [
         'fnHelper()',
@@ -2994,6 +3031,7 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
         'typedArrow()',
         'assertedArrow()',
         'recHelper(2)',
+        '(((): Data => going)())',
         'importedHelper()',
         'overloaded(1)',
         'defaultHelper()',
@@ -3077,6 +3115,20 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
+    'generic helpers called through an overload, typed const, or assertion that hides a type parameter do not suppress hidden moves',
+    () => {
+      for (const call of [
+        `genericOverloadHide('c')`,
+        `genericTypedHide('c')`,
+        `genericAssertedHide('c')`,
+        `genericTwoParamHide('a', 'c', flag)`,
+      ]) {
+        const g = readHelperGraph(`on: { GO: () => ${call} }`)
+        deepStrictEqual(dead(messages(g)), [], call)
+      }
+    },
+  ],
+  [
     '@ts-expect-error inside a handler, in prose, after a blank line, or in multiline JSDoc does not skip the definition',
     () => {
       const gs = graphsIn(`
@@ -3118,6 +3170,7 @@ export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
       const gs = graphsIn(`
 type SkippedConst = { states: { a: {}; b: {} } }
 type SkippedStacked = { states: { a: {}; b: {} } }
+type SkippedInlineNote = { states: { a: {}; b: {} } }
 type SkippedDefault = { states: { a: {}; b: {} } }
 // @ts-expect-error directly targeting this definition
 export const skipped = state<SkippedConst, { type: 'GO' }>()({
@@ -3126,6 +3179,10 @@ export const skipped = state<SkippedConst, { type: 'GO' }>()({
 // @ts-expect-error stacked above a regular comment
 // still targets the definition below
 export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+// @ts-expect-error above a line with a same-line block comment
+/* note */ export const skippedInlineNote = state<SkippedInlineNote, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
 // @ts-expect-error targeting default export
@@ -3176,28 +3233,7 @@ export const built = makeFactory(1)`,
   [
     'kernel-vs-graph soundness: transitions made on the real kernel via closure lets and narrow helpers appear in the static graph',
     () => {
-      type Shape = { data: { n: number }; states: { a: {}; b: {} } }
-      type Data = { data: { n: number } }
-      const toB = { data: { n: 1 }, at: 'b' as const }
-      const helper = (): Data => toB
-      const make = state<Shape, { type: 'LET' } | { type: 'HELPER' }>()
-      const live = make({
-        data: { n: 0 },
-        initial: 'a',
-        on: {
-          LET: () => {
-            let next: { at: 'a' } | { at: 'b' } = { at: 'a' }
-            const flip = () => {
-              next = { at: 'b' }
-            }
-            flip()
-            return next
-          },
-          HELPER: () => helper(),
-        },
-        states: { a: {}, b: {} },
-      })
-      const observed = runKernelMoves(live, [{ type: 'LET' }, { type: 'HELPER' }])
+      const observed = runKernelMoves(soundnessState(), [{ type: 'LET' }, { type: 'HELPER' }])
       deepStrictEqual(observed, [
         { on: 'LET', to: 'b' },
         { on: 'HELPER', to: 'b' },
@@ -3266,6 +3302,12 @@ const genericHiddenParam = <T extends 'b'>(at: T): Data => ({ data: { n: 1 }, at
 function genericDual<T extends 'a' | 'b'>(at: T, hide: true): Data
 function genericDual<T extends 'a' | 'b'>(at: T, hide: false): { at: T }
 function genericDual<T extends 'a' | 'b'>(at: T, hide: boolean): Data | { at: T } { return hide ? { data: { n: 1 }, at } : { at } }
+function genericOverloadHide<T extends 'a' | 'b' | 'c'>(at: T): { at: 'a' } | Data
+function genericOverloadHide<T extends 'a' | 'b' | 'c'>(at: T): { at: T } | Data { const res = { data: { n: 1 }, at }; return res }
+const genericTypedHide: <T extends 'a' | 'b' | 'c'>(at: T) => { at: 'a' } | Data = <T extends 'a' | 'b' | 'c'>(at: T) => { const res = { data: { n: 1 }, at }; return res }
+const genericAssertedHide = (<T extends 'a' | 'b' | 'c'>(at: T) => ({ data: { n: 1 }, at })) as <T extends 'a' | 'b' | 'c'>(at: T) => { at: 'a' } | Data
+function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | Data
+function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | { data: { n: number }; at: B } { return useA ? { at: a } : { data: { n: 1 }, at: b } }
 let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
 const mutateShared = () => { shared = { at: 'b' } }
 export const s = state<Shape, { type: 'GO' }, Asks>()({
@@ -3275,6 +3317,30 @@ export const s = state<Shape, { type: 'GO' }, Asks>()({
 })`,
     beside,
   )[0]!
+}
+
+function soundnessState() {
+  type Shape = { data: { n: number }; states: { a: {}; b: {} } }
+  type Data = { data: { n: number } }
+  const toB = { data: { n: 1 }, at: 'b' as const }
+  const helper = (): Data => toB
+  const make = state<Shape, { type: 'LET' } | { type: 'HELPER' }>()
+  return make({
+    data: { n: 0 },
+    initial: 'a',
+    on: {
+      LET: () => {
+        let next: { at: 'a' } | { at: 'b' } = { at: 'a' }
+        const flip = () => {
+          next = { at: 'b' }
+        }
+        flip()
+        return next
+      },
+      HELPER: () => helper(),
+    },
+    states: { a: {}, b: {} },
+  })
 }
 
 function runKernelMoves(
