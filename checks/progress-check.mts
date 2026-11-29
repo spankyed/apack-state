@@ -3,9 +3,9 @@
 //
 //   npx vitest run progress
 import { deepStrictEqual, strictEqual } from 'node:assert'
-import { connect, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { given, forNet, type State } from '../src/index.ts'
-import { nextTurn } from '../src/turn.ts'
+import { waitFor } from '../src/testing.ts'
 
 type Step = { progress: string } | { note: string }
 type StreamAsks = {
@@ -40,12 +40,10 @@ const stream = state<{}, never, StreamAsks>()({
   },
 })
 
-const turns = (count: number): Promise<void> => new Promise((resolve) => { let left = count; const tick = (): void => { if (left-- <= 0) resolve(); else nextTurn(tick) }; tick() })
-
-/** Sends its progress and then takes a long while to answer, so the progress is left waiting for a frame. */
+/** Sends its progress and does not answer for as long as it runs, so the progress is left waiting for a frame. */
 const slowStream = state<{}, never, StreamAsks>()({
   answers: {
-    STREAM: async ({ steps }, { progress }) => { for (const step of steps) if ('progress' in step) progress(step.progress); await turns(40); return { sent: steps.length } },
+    STREAM: ({ steps }, { progress }) => { for (const step of steps) if ('progress' in step) progress(step.progress); return new Promise<{ sent: number }>(() => {}) },
     QUICK: ({ word }) => word.toUpperCase(),
   },
 })
@@ -94,10 +92,11 @@ const quick = (heard: string[]) => state<{ states: { idle: {}; asking: { data: {
 /** A backend and a window, where the window's frame comes only when the check says so. */
 const wired = (backendStream: State<{}, never, StreamAsks> = stream) => {
   const frames: Array<() => void> = []
+  let asked = (): void => {}
   const heard: string[] = []
   const backend = system({ side: 'backend' })
   backend.start('stream', backendStream)
-  const window = system({ side: 'window', frame: (run) => { frames.push(run) } })
+  const window = system({ side: 'window', frame: (run) => { frames.push(run); asked() } })
   connect(window, backend)
   const thePanel = window.start('panel', panel(heard))
   const theQuick = window.start('quick', quick(heard))
@@ -106,6 +105,10 @@ const wired = (backendStream: State<{}, never, StreamAsks> = stream) => {
     send: (event: PanelEvent): void => window.send(thePanel, event),
     askQuick: (word: string): void => window.send(theQuick, { type: 'ASK_QUICK', word }),
     framesWaiting: (): number => frames.length,
+    /** The window asking for a frame: progress has reached it, and waits there. */
+    frameAsked: (): Promise<void> => reached(new Promise<void>((resolve) => { asked = resolve })),
+    /** The quick ask answered, which is when the state asking it is idle again. */
+    quickAnswered: () => reached(waitFor(window, theQuick, (quickly) => quickly.at === 'idle')),
     frame: (): void => { for (const run of frames.splice(0)) run() },
     stop: (): void => { window.stop(); backend.stop() },
   }
@@ -115,7 +118,7 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['progress arrives as one list, and its own answer is not ahead of it', async () => {
     const it = wired()
     it.send({ type: 'GO', steps: [], burst: 200 })
-    await turns(6)
+    await rest()
     strictEqual(it.heard.length, 2)
     strictEqual(it.heard[0]!.split('+').length, 200)
     strictEqual(it.heard[1], 'answer:stream:200')
@@ -124,14 +127,15 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['a broadcast sent between two pieces of progress is heard between them', async () => {
     const it = wired()
     it.send({ type: 'GO', steps: [{ progress: 'a' }, { progress: 'b' }, { note: 'changed' }, { progress: 'c' }] })
-    await turns(8)
+    await rest()
     deepStrictEqual(it.heard, ['progress:a+b', 'note:changed', 'progress:c', 'answer:stream:4'])
     it.stop()
   }],
   ['something the user does while progress is waiting is handled after that progress, not before', async () => {
     const it = wired(slowStream)
+    const waiting = it.frameAsked()
     it.send({ type: 'GO', steps: [{ progress: 'a' }, { progress: 'b' }] })
-    await turns(6)
+    await waiting
     deepStrictEqual(it.heard, [])
     it.send({ type: 'CLICK', what: 'stop' })
     deepStrictEqual(it.heard, ['progress:a+b', 'click:stop'])
@@ -139,17 +143,19 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['the answer to another ask is not ahead of progress sent before it', async () => {
     const it = wired(slowStream)
+    const waiting = it.frameAsked()
     it.send({ type: 'GO', steps: [{ progress: 'a' }] })
-    await turns(6)
+    await waiting
     it.askQuick('hi')
-    await turns(8)
+    await it.quickAnswered()
     deepStrictEqual(it.heard, ['progress:a', 'answer:HI'])
     it.stop()
   }],
   ['a frame hands over what is waiting, when nothing else arrives first', async () => {
     const it = wired(slowStream)
+    const waiting = it.frameAsked()
     it.send({ type: 'GO', steps: [{ progress: 'a' }, { progress: 'b' }] })
-    await turns(6)
+    await waiting
     deepStrictEqual(it.heard, [])
     strictEqual(it.framesWaiting(), 1)
     it.frame()

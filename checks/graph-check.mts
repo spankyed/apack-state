@@ -3,25 +3,27 @@
 //
 //   npx vitest run graph
 import { spawnSync } from 'node:child_process'
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { analyseGraphs, formatGraphs, runGraphCli, type StateGraph } from '../src/graph.ts'
+import { formatGraphs, type StateGraph } from '../src/graph.ts'
+import { analyseGraphs, readWithoutEnd, runGraphCli } from './analyser.mts'
 import { run } from './checks.mts'
 
 const root = join(import.meta.dirname, '..')
-/** The tool as a process of its own, waited for: what it printed, and how it ended. */
+/** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
+const NEVER_ENDS = 300_000
+/**
+ * The tool as a process of its own, waited for: what it printed, and how it ended. It is stopped if it is still
+ * reading after `NEVER_ENDS`, so a reading that does not end fails its case and the cases after it are run. The
+ * process started is the one that reads, with nothing between that would be stopped in its place and leave it running.
+ */
 const graph = (...args: string[]): { out: string; err: string; status: number | null } => {
-  const ran = spawnSync(process.execPath, [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(root, 'tools', 'graph.mts'), ...args], { cwd: root, encoding: 'utf8' })
+  const ran = spawnSync(process.execPath, ['--import', 'tsx', join(root, 'tools', 'graph.mts'), ...args], { cwd: root, encoding: 'utf8', timeout: NEVER_ENDS, killSignal: 'SIGKILL' })
   return { out: ran.stdout, err: ran.stderr, status: ran.status }
 }
-const runCli = (...args: string[]): { out: string; err: string; status: number } => {
-  let out = ''
-  let err = ''
-  const status = runGraphCli(args, { out: (t) => { out += t }, err: (t) => { err += t } })
-  return { out, err, status }
-}
+const runCli = (...args: string[]): { out: string; err: string; status: number } => runGraphCli(args)
 
 /** A source as a file of its own, with the files it is written `beside`, for as long as `read` takes. */
 const written = <T,>(source: string, beside: Record<string, string>, read: (file: string) => T): T => {
@@ -41,17 +43,9 @@ const graphsIn = (source: string, beside: Record<string, string> = {}): readonly
 /** What the tool finds in each state a source declares, in the order they are written, with the files it is written `beside`. */
 const messages = (g: StateGraph): string[] => g.findings.map((f) => f.message)
 const findingsIn = (source: string, beside: Record<string, string> = {}): string[][] => graphsIn(source, beside).map(messages)
-/** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
-const NEVER_ENDS = 300_000
-/**
- * The tool run on a source as a process of its own, which is stopped if it is still reading after `NEVER_ENDS`: a
- * reading that does not end fails its case, and the cases after it are run. The process started is the one that
- * reads, with nothing between that would be stopped in its place and leave it running.
- */
-const graphOf = (source: string): { out: string; err: string; status: number | null } => written(source, {}, (file) => {
-  const ran = spawnSync(process.execPath, ['--import', 'tsx', join(root, 'tools', 'graph.mts'), '--tsconfig', join(root, 'tsconfig.json'), file], { cwd: root, encoding: 'utf8', timeout: NEVER_ENDS, killSignal: 'SIGKILL' })
-  return { out: ran.stdout, err: ran.stderr, status: ran.status }
-})
+/** The tool run on a source as a process of its own (`graph`). */
+const graphOf = (source: string): { out: string; err: string; status: number | null } =>
+  written(source, {}, (file) => graph('--tsconfig', join(root, 'tsconfig.json'), file))
 /**
  * A state with a timer of its own and a timer in each of two states beside each other, `inA` written in the first
  * and `inB` in the second.
@@ -256,6 +250,21 @@ await run([
     deepStrictEqual(graphs[1]!.reaches, ["tell 'host/settings'"])
     deepStrictEqual(graphs[1]!.findings, [])
     deepStrictEqual(graphs[2]!.findings, [])
+  }],
+  ['a reading that does not end fails the case it is read in, saying why and where it was, and the reading after it is answered', () => {
+    const bounds = { cpuCeilingMs: 2_000, idleMs: 2_000 }
+    throws(() => readWithoutEnd('spin', bounds), (error: Error) => {
+      ok(/^reading one that goes round without end spent \d+s of CPU without coming to an end\n {2}it was at:\n/.test(error.message), error.message)
+      ok(error.message.includes('analyser.mts'), error.message)
+      return true
+    })
+    throws(() => readWithoutEnd('block', bounds), /^Error: reading one that waits without end did no work for 2s: it is waiting on what never comes$/)
+    throws(() => analyseGraphs([join(root, 'does-not-exist.ts')]), (error: Error) => {
+      ok(error.message.includes('No such file'), error.message)
+      ok(error.stack?.includes('graph.ts'), error.stack)
+      return true
+    })
+    deepStrictEqual(runCli(), { out: '', err: 'Name a file to print its graphs, or give --tsconfig <path> <file...>.\n', status: 1 })
   }],
   ['--tsconfig resolves custom path aliases in external projects', () => {
     const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-'))
@@ -2015,5 +2024,222 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
     } finally {
       rmSync(work, { recursive: true, force: true })
     }
+  }],
+  ['work that goes on to what cannot be taken back, after a wait that is not its scope\'s to end, is said', () => {
+    /** What is found in a state whose `run` is this body, with a client beside it to wait on and something to do for its effect. */
+    const inWork = (body: string): string[] => findingsIn(`
+declare const client: { find(id: string, signal?: AbortSignal): Promise<string>; all(): Promise<string[]> }
+declare class Cancelled extends Error {}
+const note = (text: string): void => { void text }
+let seen = ''
+const ext: { k?: number; n: number } = { n: 0 }
+export const s = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  states: { a: { async run(scope) { const { ask, sleep, outside, signal, onExit } = scope; void ask; void sleep; void outside; void signal; void onExit; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
+})`)[0]!
+    const goesOn = (waited: string, to: string): string => `work in a awaits ${waited} outside its scope, and goes on to ${to}: wait for it with outside()`
+    const caught = (to: string): string => `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to ${to}: rethrow a Cancelled`
+
+    // A wait of its scope, however it is come by, ends with its state: what follows it is not done for one that was left.
+    for (const owned of [
+      `await outside(client.find('x', signal))`,
+      `await scope.outside(client.find('x'))`,
+      `await sleep(10)`,
+      `await (outside(client.all()) as Promise<string[]>)`,
+      `const found = outside(client.find('x')); await found`,
+      `await Promise.all([outside(client.find('x')), sleep(10)])`,
+      `await Promise.race([outside(client.find('x')), outside(client.find('y'))])`,
+      `await (signal.aborted ? sleep(1) : outside(client.find('x')))`,
+      `await outside(client.find('x')).then((found) => { void found })`,
+      `await outside(client.find('x')).finally(() => {})`,
+      `const { outside: wait } = scope; await wait(client.find('x'))`,
+      // What follows it is named, or is nothing, and gives no promise, without swallowing Cancelled.
+      `await outside(client.find('x')).then(String)`,
+      `await outside(client.find('x')).then(String, undefined)`,
+      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `await outside(client.find('x')).then(String, (e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `await outside(client.find('x')).then(() => sleep(10))`,
+      `await outside(client.find('x')).then((id) => outside(client.find(id)))`,
+      `await outside(client.find('x')).finally(() => sleep(10))`,
+      `await outside(client.find('x')).catch((e) => Promise.reject(e))`,
+      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) return Promise.reject(e); return 'none' })`,
+      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return outside(client.find('y')) })`,
+      `await Promise.any([outside(client.find('x')), sleep(10)])`,
+      `await Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (signal.aborted) throw e; return 'none' })`,
+      // Sibling branches sharing the same const wait do not collide on cycle tracking.
+      `const p = outside(client.find('x')); await Promise.all([p, p.then(String)])`,
+      // What is handed the scope, or one of its waits, waits through it.
+      `await (async (by: typeof scope): Promise<void> => { await by.sleep(1) })(scope)`,
+      `await ((wait: typeof outside): Promise<string> => wait(client.find('x')))(outside)`,
+    ]) deepStrictEqual(inWork(`${owned}; note('after')`), [], owned)
+
+    // Combinators or handlers that swallow Cancelled on a scope wait get the rethrow-Cancelled message (not outside()).
+    for (const swallowed of [
+      `outside(client.find('x')).catch(() => 'none')`,
+      `outside(client.find('x')).catch((e) => { if (seen) return 'none'; throw e })`,
+      `outside(client.find('x')).then(undefined, String)`,
+      `Promise.allSettled([outside(client.find('x'))])`,
+      `Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+    ]) deepStrictEqual(inWork(`await ${swallowed}; note('after')`), [caught(`note('after')`)], swallowed)
+    // Empty combinators, races with external waits, and callbacks returning external waits suggest outside().
+    for (const external of [
+      `Promise.all([])`,
+      `Promise.race([client.find('x'), sleep(10)])`,
+    ]) deepStrictEqual(inWork(`await ${external}; note('after')`), [goesOn(external, `note('after')`)], external)
+    deepStrictEqual(
+      inWork(`await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return client.find('y') }); note('after')`),
+      [goesOn(`outside(client.find('x')).catch((e) => { if (e instanceof C…`, `note('after')`)],
+    )
+
+    // Any other wait goes on when it ends, and what the work then does for its effect is said, the first of it.
+    deepStrictEqual(inWork(`await client.find('x', signal); note('found')`), [goesOn(`client.find('x', signal)`, `note('found')`)])
+    deepStrictEqual(inWork(`note(await client.find('x'))`), [goesOn(`client.find('x')`, `note(await client.find('x'))`)])
+    deepStrictEqual(inWork(`seen = await client.find('x')`), [goesOn(`client.find('x')`, `seen = await client.find('x')`)])
+    deepStrictEqual(inWork(`await client.all(); void note('a'); note('b')`), [goesOn('client.all()', `note('a')`)])
+    deepStrictEqual(inWork(`await Promise.resolve(); if (seen) { note('later') }`), [goesOn('Promise.resolve()', `note('later')`)])
+    deepStrictEqual(inWork(`if (await client.find('x')) return; note('y')`), [goesOn(`client.find('x')`, `note('y')`)])
+    deepStrictEqual(inWork(`const found = client.find('x'); await found; note('y')`), [goesOn('found', `note('y')`)])
+    deepStrictEqual(inWork(`let found = outside(client.find('x')); await found; note('y')`), [goesOn('found', `note('y')`)])
+    deepStrictEqual(inWork(`await Promise.all([outside(client.find('x')), client.all()]); note('y')`), [goesOn(`Promise.all([outside(client.find('x')), client.all()])`, `note('y')`)])
+    deepStrictEqual(inWork(`await outside(client.find('x')).then((x) => client.find(x)); note('y')`), [goesOn(`outside(client.find('x')).then((x) => client.find(x))`, `note('y')`)])
+    deepStrictEqual(inWork(`await outside(client.find('x')).then(async (x) => { void x }); note('y')`), [goesOn(`outside(client.find('x')).then(async (x) => { void x })`, `note('y')`)])
+    // A named function that gives a promise, or may give anything, waits for that.
+    deepStrictEqual(inWork(`const again = (x: string): Promise<string> => client.find(x); await outside(client.find('x')).then(again); note('y')`), [goesOn(`outside(client.find('x')).then(again)`, `note('y')`)])
+    deepStrictEqual(inWork(`const loose: any = String; await outside(client.find('x')).then(loose); note('y')`), [goesOn(`outside(client.find('x')).then(loose)`, `note('y')`)])
+    // What it waits for next, outside its scope, is something it does.
+    deepStrictEqual(inWork(`await client.all(); await client.find('y')`), [goesOn('client.all()', `client.find('y')`)])
+    deepStrictEqual(inWork(`await client.all(); note('a'); await client.find('y'); note('b')`), [goesOn('client.all()', `note('a')`), goesOn(`client.find('y')`, `note('b')`)])
+    // A loop comes round again to what is written before the wait.
+    deepStrictEqual(inWork(`for (const id of ['x', 'y']) { note(id); await client.find(id) }`), [goesOn('client.find(id)', 'note(id)')])
+    // What is long is cut short, on one line.
+    deepStrictEqual(inWork(`await client.find(\n  'a name that is long enough that all of it would not fit on the line it is said on'); note('y')`), [goesOn(`client.find( 'a name that is long enough that all of it wou…`, `note('y')`)])
+
+    // Nothing is said where nothing that cannot be taken back follows: it ends, says something through its scope,
+    // keeps a value, or writes to what is its own.
+    for (const harmless of [
+      `await client.all()`,
+      `void await client.all()`,
+      `(await client.all())`,
+      `await client.all() as string[]`,
+      `const found = await client.find('x'); void found`,
+      `const count = (await client.all()).map(String).length; void count`,
+      `await client.all(); onExit(() => {})`,
+      `await client.all(); scope.onExit(() => {})`,
+      `let own = ''; own = await client.find('x'); void own`,
+      `let count = 0; await client.all(); count++; void count`,
+      `const own: { found?: string } = { found: '' }; await client.all(); delete own.found`,
+      `const own = { found: '' }; own.found = await client.find('x')`,
+      `if (seen) { await client.all(); return } note('other way')`,
+      `for (const id of ['x', 'y']) { note(id); await client.find(id); break }`,
+    ]) deepStrictEqual(inWork(harmless), [], harmless)
+
+    // Nor where the work first asks whether it was left, or waits through its scope.
+    for (const guarded of [
+      `await client.all(); if (signal.aborted) return; note('y')`,
+      `await client.all(); if (scope.signal.aborted) { throw new Error('left') } note('y')`,
+      `await client.all(); signal.throwIfAborted(); note('y')`,
+      `await client.all(); await sleep(1); note('y')`,
+      `await client.all(); note(await outside(client.find('x')))`,
+      `await client.all(); if (await outside(client.find('x'))) note('y')`,
+      `for (const id of ['x', 'y']) { await sleep(1); note(id); await client.find(id) }`,
+    ]) deepStrictEqual(inWork(guarded), [], guarded)
+    // An `if` that asks something else, or leaves by one way only, guards nothing.
+    deepStrictEqual(inWork(`await client.all(); if (seen) return; note('y')`), [goesOn('client.all()', `note('y')`)])
+    deepStrictEqual(inWork(`await client.all(); if (signal.aborted) { void seen } note('y')`), [goesOn('client.all()', `note('y')`)])
+    // What is done inside an `if` that asks is done knowing, and what is handed something of the scope's does it through the scope.
+    for (const knowing of [
+      `await client.all(); if (!signal.aborted) note('y')`,
+      `await client.all(); if (signal.aborted) return; else note('y')`,
+      `const tell = (to: (release: () => void) => void): void => { to(() => {}) }; await client.all(); tell(onExit)`,
+      `const tell = (to: { onExit(release: () => void): void }): void => { to.onExit(() => {}) }; await client.all(); tell(scope)`,
+    ]) deepStrictEqual(inWork(knowing), [], knowing)
+    deepStrictEqual(inWork(`await client.all(); if (!signal.aborted) { void seen } note('y')`), [goesOn('client.all()', `note('y')`)])
+    // Handing it a read-only member like `signal`, `data`, `now`, or `snapshot` is not saying it through the scope.
+    deepStrictEqual(inWork(`const save = (_: unknown): void => {}; await client.all(); save(signal)`), [goesOn('client.all()', 'save(signal)')])
+    deepStrictEqual(inWork(`const save = (_: unknown): void => {}; await client.all(); save(scope.signal)`), [goesOn('client.all()', 'save(scope.signal)')])
+    deepStrictEqual(inWork(`const save = (_: unknown): void => {}; await client.all(); save(scope.data)`), [goesOn('client.all()', 'save(scope.data)')])
+    deepStrictEqual(inWork(`const save = (_: unknown): void => {}; await client.all(); save(scope.now)`), [goesOn('client.all()', 'save(scope.now)')])
+    deepStrictEqual(inWork(`const save = (_: unknown): void => {}; await client.all(); save(scope.snapshot)`), [goesOn('client.all()', 'save(scope.snapshot)')])
+
+    // Inverted aborted guards, comments, and short-circuited scope waits do not guard what follows.
+    deepStrictEqual(inWork(`await client.all(); if (!signal.aborted) return; note('y')`), [goesOn('client.all()', `note('y')`)])
+    deepStrictEqual(inWork(`await client.all(); if (/* aborted */ seen) return; note('y')`), [goesOn('client.all()', `note('y')`)])
+    deepStrictEqual(inWork(`await client.all(); if (seen && await sleep(1)) return; note('y')`), [goesOn('client.all()', `note('y')`)])
+    deepStrictEqual(inWork(`await client.all(); seen ? await sleep(1) : undefined; note('y')`), [goesOn('client.all()', `note('y')`)])
+
+    // Controlling-expression awaits, for-await, switch, try/catch, chained var awaits, delete, ++, and concise arrows.
+    deepStrictEqual(inWork(`if (await client.find('x')) { note('y') }`), [goesOn(`client.find('x')`, `note('y')`)])
+    deepStrictEqual(inWork(`for (const x of await client.all()) { note(x) }`), [goesOn('client.all()', 'note(x)')])
+    deepStrictEqual(inWork(`while (await client.find('x')) { note('y') }`), [goesOn(`client.find('x')`, `note('y')`)])
+    deepStrictEqual(inWork(`switch (await client.find('x')) { case 'a': note('y'); break }`), [goesOn(`client.find('x')`, `note('y')`)])
+    deepStrictEqual(inWork(`try { await client.find('x') } catch { note('err') }`), [goesOn(`client.find('x')`, `note('err')`)])
+    deepStrictEqual(inWork(`await client.all(); switch (seen) { case 'a': note('y'); break }`), [goesOn('client.all()', `note('y')`)])
+    // A read bound to a variable is not itself an effect; the second await is checked on its own for what follows it.
+    deepStrictEqual(inWork(`await client.all(); const next = await client.find('y'); void next`), [])
+    deepStrictEqual(inWork(`await client.all(); const next = await client.find('y'); note(next)`), [goesOn('client.all()', 'note(next)'), goesOn(`client.find('y')`, 'note(next)')])
+    // Promise.any rejects with AggregateError, not Cancelled: instanceof Cancelled in catch does not guard it, while signal.aborted does.
+    deepStrictEqual(inWork(`try { await Promise.any([outside(client.find('x')), sleep(10)]) } catch (e) { if (e instanceof Cancelled) throw e; note('err') }`), [`work in a catches what Promise.any over its scope ends with (AggregateError, not Cancelled), and goes on to note('err'): check signal.aborted or rethrow`])
+    deepStrictEqual(inWork(`try { await Promise.any([outside(client.find('x')), sleep(10)]) } catch { if (signal.aborted) return; note('err') }`), [])
+    deepStrictEqual(inWork(`let n = 0; void n; await client.all(); seen = 'a'`), [goesOn('client.all()', `seen = 'a'`)])
+    deepStrictEqual(inWork(`await client.all(); delete ext.k`), [goesOn('client.all()', 'delete ext.k')])
+    deepStrictEqual(inWork(`await client.all(); ext.n++`), [goesOn('client.all()', 'ext.n++')])
+    deepStrictEqual(inWork(`declare const stream: AsyncIterable<string>; for await (const item of stream) { note(item) }`), [goesOn('stream', 'note(item)')])
+    deepStrictEqual(inWork(`declare const stream: AsyncIterable<string>; for await (const item of stream) { if (signal.aborted) return; note(item) } note('done')`), [goesOn('stream', `note('done')`)])
+    deepStrictEqual(inWork(`declare const stream: AsyncIterable<string>; for await (const item of stream) { if (signal.aborted) return; note(item) } if (signal.aborted) return; note('done')`), [])
+    deepStrictEqual(findingsIn(`
+declare const client: { find(id: string): Promise<string> }
+const note = (text: string): void => { void text }
+export const s = state<{}>()({ run: async () => note(await client.find('x')), failed: () => {} })`)[0], [`work awaits client.find('x') outside its scope, and goes on to note(await client.find('x')): wait for it with outside()`])
+
+    // Imported sleep/outside/ask is not a scope wait; renamed Cancelled import is recognized.
+    deepStrictEqual(findingsIn(`
+import { Cancelled as C } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+declare const client: { find(id: string): Promise<string> }
+const note = (text: string): void => { void text }
+export const s = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  states: { a: { async run({ outside }) { try { await outside(client.find('x')) } catch (err) { if (err instanceof C) throw err; note('err') } }, failed: () => {} } },
+})`)[0], [])
+    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch { /* Cancelled */ note('err') }`), [caught(`note('err')`)])
+    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch (err) { if (!(err instanceof Cancelled)) note('err') } note('after')`), [caught(`note('after')`)])
+    deepStrictEqual(findingsIn(`
+import { system as sleep } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+const note = (text: string): void => { void text }
+export const s = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  states: { a: { async run() { await (sleep as unknown as (ms: number) => Promise<void>)(10); note('after') }, failed: () => {} } },
+})`)[0], [`work in a awaits (sleep as unknown as (ms: number) => Promise<void>)(10) outside its scope, and goes on to note('after'): wait for it with outside()`])
+
+    // What the work does as it ends is its own to do, and a function inside it has its own awaits.
+    deepStrictEqual(inWork(`try { await outside(client.find('x')) } finally { await client.all(); note('ended') }`), [])
+    deepStrictEqual(inWork(`try { await client.all() } finally { note('ended') }`), [])
+    deepStrictEqual(inWork(`const later = async (): Promise<void> => { await client.all(); note('y') }; void later; await sleep(1)`), [])
+
+    // A catch around a wait of its scope that tells no Cancelled from the rest, and is not left by every way through it.
+    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch { note('failed') }`), [caught(`note('failed')`)])
+    deepStrictEqual(inWork(`try { await outside(client.find('x')) } catch {} note('after')`), [caught(`note('after')`)])
+    deepStrictEqual(inWork(`for (const id of ['x']) { try { void (await outside(client.find(id))) } catch (error) { note(String(error)) } }`), [caught('note(String(error))')])
+    for (const told of [
+      `try { await outside(client.find('x')) } catch {}`,
+      `try { await outside(client.find('x')) } catch (error) { note('failed'); throw error }`,
+      `try { await outside(client.find('x')) } catch { return }`,
+      `try { await outside(client.find('x')) } catch (error) { if (signal.aborted) return; note(String(error)) }`,
+      `try { await outside(client.find('x')) } catch (error) { if (error instanceof Cancelled) throw error; note(String(error)) }`,
+      `try { void seen } catch { note('failed') }`,
+      `try { const later = async (): Promise<void> => { await outside(client.all()) }; void later } catch { note('failed') }`,
+    ]) deepStrictEqual(inWork(told), [], told)
+
+    // An ask's handler is not read for it: its state is still the case when whoever asked has gone.
+    deepStrictEqual(findingsIn(`
+declare const client: { all(): Promise<string[]> }
+const note = (text: string): void => { void text }
+type Asks = { LIST: { args: {}; answer: string[] } }
+export const s = state<{}, never, Asks>()({ answers: { LIST: async () => { const all = await client.all(); note('listed'); return all } } })`)[0], [])
+    // The work of a state with no states inside it is named alone, and a function named for the work is read where it is.
+    deepStrictEqual(findingsIn(`
+declare const client: { all(): Promise<string[]> }
+const note = (text: string): void => { void text }
+const working = async (): Promise<void> => { await client.all(); note('y') }
+export const s = state<{}>()({ run: working, failed: () => {} })`)[0], [`work awaits client.all() outside its scope, and goes on to note('y'): wait for it with outside()`])
   }],
 ])

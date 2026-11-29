@@ -3,7 +3,7 @@
 //
 //   npx vitest run failure
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { system as unlimited } from '../src/index.ts'
 import { given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
@@ -14,9 +14,13 @@ export const state = forNet<App>()
 
 const turns = (count: number): Promise<void> => new Promise((resolve) => { let left = count; const tick = (): void => { if (left-- <= 0) resolve(); else nextTurn(tick) }; tick() })
 
+/** Called when the backend begins to answer WAIT. */
+let began = (): void => {}
+/** The backend beginning to answer WAIT: from then, whoever asked it is mid-ask. */
+const waitBegins = (): Promise<void> => reached(new Promise<void>((resolve) => { began = resolve }))
 const slow = state<{}, never, SlowAsks>()({
   answers: {
-    WAIT: async ({ turns: count }) => { await turns(count); return 'done' },
+    WAIT: async ({ turns: count }) => { began(); await turns(count); return 'done' },
     BREAK: async () => { await turns(2); throw new Error('the answer broke') },
   },
 })
@@ -155,8 +159,9 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['a state left while it was asking has not failed: `failed` is not called', async () => {
     const it = wired()
+    const midAsk = waitBegins()
     it.send({ type: 'START', how: 'while asking' })
-    await turns(6)
+    await midAsk
     it.send({ type: 'LEAVE' })
     await rest()
     strictEqual(it.at(), 'idle')
@@ -687,7 +692,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     strictEqual(winDefects.length, 0)
 
     const abortedAsk = win.ask(localHandle as never, 'GO' as never, { n: 63, mode: 'abort' } as never)
-    await new Promise<void>((r) => { setTimeout(r, 10) })
     win.stop()
     abortGate()
     await abortedAsk
