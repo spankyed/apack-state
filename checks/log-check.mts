@@ -742,116 +742,13 @@ await run([
     },
   ],
   [
-    'causal hooks: Defect.step matches StepLog.number, Handled.ignored marks ignored events, and async ids correlate asks/progress/answers/done/follows',
+    'Handled.ignored marks unhandled, internal, and unknown-ref events while throwing handlers set Defect.step to StepLog.number',
     async () => {
-      const store = memory()
-      const defects: Defect[] = []
-      const logs = { backend: [] as StepLog[], window: [] as StepLog[] }
-      let releaseLate!: () => void
-      const latePromise = new Promise<void>((resolve) => {
-        releaseLate = resolve
-      })
-
-      type Net = {
-        systems: {
-          svc: {
-            events: { type: 'THROW' } | { type: 'PING' }
-            asks: { WORK: { args: { tag: string }; progress: string; answer: string } }
-          }
-        }
-        surfaces: {}
-        views: { threads: { count: { args: {}; result: number } } }
-      }
-      const net = forNet<Net>()
-      const svc = net<
-        {
-          states: { idle: {}; busy: {} }
-          internal: { type: 'SECRET' }
-        },
-        { type: 'THROW' } | { type: 'PING' },
-        Net['systems']['svc']['asks']
-      >()({
-        initial: 'idle',
-        internal: { SECRET: () => {} },
-        on: {
-          THROW: () => {
-            throw new Error('boom-in-step')
-          },
-        },
-        states: {
-          idle: {},
-          busy: { on: { PING: () => {} } },
-        },
-        answers: {
-          WORK: async ({ tag }, { progress }) => {
-            progress(`p:${tag}`)
-            await Promise.resolve()
-            return `done:${tag}`
-          },
-        },
-      })
-      const caller = net<
-        {
-          data: { count: number; results: string[] }
-          calls: { run: { many: { tag: string } } }
-        },
-        { type: 'GO'; tag: string }
-      >()({
-        data: { count: 0, results: [] },
-        follows: (follow) => ({
-          count: follow('threads', 'count', { updated: (u) => (u.ok ? { data: { count: u.value } } : undefined) }),
-        }),
-        calls: ({ many }) => ({
-          run: many('svc', 'WORK', {
-            args: ({ tag }) => ({ tag }),
-            progress: () => undefined,
-            done: (o, { data }) => (o.ok ? { data: { results: [...data.results, o.value] } } : undefined),
-          }),
-        }),
-        on: {
-          GO: ({ tag }, { call }) => {
-            call('run', { tag })
-          },
-        },
-      })
-      const lateExit = net<{}, never>()({
-        run: async ({ onExit }) => {
-          await latePromise
-          onExit(() => {
-            throw new Error('outside-step-exit')
-          })
-        },
-        failed: () => {},
-      })
-
-      const backend = system({
-        side: 'backend',
-        transact: store.transact,
-        views: countOf(store),
-        onDefect: (d) => defects.push(d),
-        log: (step) => logs.backend.push(step),
-      })
-      const win = system({
-        side: 'window',
-        onDefect: (d) => defects.push(d),
-        log: (step) => logs.window.push(step),
-      })
-      connect(win, backend)
-      const svcH = backend.start('svc', svc)
-      const callerH = win.start('caller', caller)
-      await rest()
-
-      // Ignored events: wrong substate (PING only in busy), internal-from-outside (SECRET), and non-running state.
+      const { backend, svcH, defects, logs, stop } = await makeCausalHooksFixture()
       backend.send(svcH, { type: 'PING' })
       backend.send(svcH, { type: 'SECRET' } as never)
       backend.send({ ref: 'ghost' } as never, { type: 'PING' } as never)
-      // Handled event throwing inside step carries Defect.step matching StepLog.number.
       backend.send(svcH, { type: 'THROW' })
-      // Two concurrent `many` calls get distinct monotonic ids that match across ask, progress, answer, and done.
-      win.send(callerH, { type: 'GO', tag: 'a' })
-      win.send(callerH, { type: 'GO', tag: 'b' })
-      await rest()
-
       const ignoredEvents = handledIn(logs.backend).filter((h) => h.kind === 'event' && h.ignored !== undefined)
       deepStrictEqual(
         ignoredEvents.map((h) => `${h.ref}:${h.name}`),
@@ -861,8 +758,16 @@ await run([
       strictEqual(throwStep.handled[0]?.ignored, undefined)
       const throwDefect = defects.find((d) => d.message.includes('boom-in-step'))!
       strictEqual(throwDefect.step, throwStep.number)
-
-      // Follow -> view -> unfollow share one id on the window, and unkeyed view/call entries omit `key`.
+      stop()
+    },
+  ],
+  [
+    'async ids correlate follow/view/unfollow and concurrent many asks across window and backend without leaking keys',
+    async () => {
+      const { win, callerH, logs, stop } = await makeCausalHooksFixture()
+      win.send(callerH, { type: 'GO', tag: 'a' })
+      win.send(callerH, { type: 'GO', tag: 'b' })
+      await rest()
       const followSent = sentIn(logs.window).find((s) => s.kind === 'follow')!
       ok(typeof followSent.id === 'number' && followSent.id > 0)
       const viewHandled = handledIn(logs.window).find((h) => h.kind === 'view' && h.name === 'count')!
@@ -873,7 +778,6 @@ await run([
       )!
       strictEqual('key' in callHandled, false)
 
-      // Concurrent `many` asks get strictly increasing positive ids correlated across window sent(ask) -> handled(progress/answer/done).
       const winAsks = sentIn(logs.window).filter((s) => s.kind === 'ask' && s.name === 'WORK')
       strictEqual(winAsks.length, 2)
       ok(typeof winAsks[0]!.id === 'number' && typeof winAsks[1]!.id === 'number')
@@ -883,16 +787,27 @@ await run([
         ok(handledIn(logs.window).some((h) => h.kind === 'answer' && h.id === askSent.id))
         ok(handledIn(logs.window).some((h) => h.kind === 'done' && h.id === askSent.id))
       }
-
-      // Backend ask -> progress -> answer share the same backend-local id.
       const backendAsks = handledIn(logs.backend).filter((h) => h.kind === 'ask' && h.name === 'WORK')
       strictEqual(backendAsks.length, 2)
       for (const askHandled of backendAsks) {
         ok(sentIn(logs.backend).some((s) => s.kind === 'progress' && s.id === askHandled.id))
         ok(sentIn(logs.backend).some((s) => s.kind === 'answer' && s.id === askHandled.id && s.outcome === 'ok'))
       }
-
-      // Same-system load preserves one increasing positive opId across ask, progress, answer, and done.
+      win.stop()
+      const unfollowSent = sentIn(logs.window).find((s) => s.kind === 'unfollow')!
+      strictEqual(unfollowSent.id, followSent.id)
+      stop()
+    },
+  ],
+  [
+    'same-system load preserves one increasing positive opId across ask, progress, answer, and done',
+    async () => {
+      const { backend, win, callerH, net, logs, stop } = await makeCausalHooksFixture()
+      win.send(callerH, { type: 'GO', tag: 'a' })
+      await rest()
+      const prevAskId = handledIn(logs.backend)
+        .filter((h) => h.kind === 'ask' && h.name === 'WORK')
+        .at(-1)!.id!
       const localLoader = net<{ data: { out: string } }, never>()({
         data: { out: '' },
         loads: (load) => ({
@@ -908,27 +823,40 @@ await run([
       const localDone = handledIn(logs.backend).find(
         (h) => h.kind === 'done' && h.ref === 'localLoader' && h.name === 'w',
       )!
-      ok(typeof localDone.id === 'number' && localDone.id > 0 && localDone.id > backendAsks.at(-1)!.id!)
+      ok(typeof localDone.id === 'number' && localDone.id > 0 && localDone.id > prevAskId)
       ok(handledIn(logs.backend).some((h) => h.kind === 'ask' && h.ref === 'svc' && h.id === localDone.id))
       ok(handledIn(logs.backend).some((h) => h.kind === 'progress' && h.ref === 'localLoader' && h.id === localDone.id))
       ok(sentIn(logs.backend).some((s) => s.kind === 'answer' && s.to === 'svc' && s.id === localDone.id))
-
-      // A defect thrown during commit flush (subscriber) carries the committed step's number.
+      stop()
+    },
+  ],
+  [
+    'a subscriber defect during commit flush carries the committed step number while outside-step defects omit step',
+    async () => {
+      const { backend, win, net, defects, logs, stop } = await makeCausalHooksFixture()
+      let releaseLate!: () => void
+      const latePromise = new Promise<void>((resolve) => {
+        releaseLate = resolve
+      })
+      const lateExit = net<{}, never>()({
+        run: async ({ onExit }) => {
+          await latePromise
+          onExit(() => {
+            throw new Error('outside-step-exit')
+          })
+        },
+        failed: () => {},
+      })
       const unsub = backend.subscribe(() => {
         throw new Error('flush-sub-boom')
       })
       backend.start('subTrigger', net<{ data: { x: number } }, never>()({ data: { x: 1 } }))
       const flushStep = logs.backend.at(-1)!
-      const flushDefect = defects.find((d) => d.message.includes('flush-sub-boom'))!
-      strictEqual(flushDefect.step, flushStep.number)
+      strictEqual(defects.find((d) => d.message.includes('flush-sub-boom'))!.step, flushStep.number)
       unsub()
 
-      // Stop unfollows with the exact same follow id; a failed start declaration (!handled throw) clears activeStep
-      // immediately so an outside-step defect right after it has no `step` field.
       win.start('late', lateExit)
       win.stop()
-      const unfollowSent = sentIn(logs.window).find((s) => s.kind === 'unfollow')!
-      strictEqual(unfollowSent.id, followSent.id)
       let threwStart = false
       try {
         win.start('badDecl', {
@@ -946,7 +874,7 @@ await run([
       await rest()
       const lateDefect = defects.find((d) => d.message.includes('outside-step-exit'))!
       strictEqual('step' in lateDefect, false)
-      backend.stop()
+      stop()
     },
   ],
   [
@@ -1422,3 +1350,87 @@ await run([
     },
   ],
 ])
+
+async function makeCausalHooksFixture() {
+  const store = memory()
+  const defects: Defect[] = []
+  const logs = { backend: [] as StepLog[], window: [] as StepLog[] }
+  type Net = {
+    systems: {
+      svc: {
+        events: { type: 'THROW' } | { type: 'PING' }
+        asks: { WORK: { args: { tag: string }; progress: string; answer: string } }
+      }
+    }
+    surfaces: {}
+    views: { threads: { count: { args: {}; result: number } } }
+  }
+  const net = forNet<Net>()
+  const svc = net<
+    { states: { idle: {}; busy: {} }; internal: { type: 'SECRET' } },
+    { type: 'THROW' } | { type: 'PING' },
+    Net['systems']['svc']['asks']
+  >()({
+    initial: 'idle',
+    internal: { SECRET: () => {} },
+    on: {
+      THROW: () => {
+        throw new Error('boom-in-step')
+      },
+    },
+    states: { idle: {}, busy: { on: { PING: () => {} } } },
+    answers: {
+      WORK: async ({ tag }, { progress }) => {
+        progress(`p:${tag}`)
+        await Promise.resolve()
+        return `done:${tag}`
+      },
+    },
+  })
+  const caller = net<
+    { data: { count: number; results: string[] }; calls: { run: { many: { tag: string } } } },
+    { type: 'GO'; tag: string }
+  >()({
+    data: { count: 0, results: [] },
+    follows: (follow) => ({
+      count: follow('threads', 'count', { updated: (u) => (u.ok ? { data: { count: u.value } } : undefined) }),
+    }),
+    calls: ({ many }) => ({
+      run: many('svc', 'WORK', {
+        args: ({ tag }) => ({ tag }),
+        progress: () => undefined,
+        done: (o, { data }) => (o.ok ? { data: { results: [...data.results, o.value] } } : undefined),
+      }),
+    }),
+    on: {
+      GO: ({ tag }, { call }) => {
+        call('run', { tag })
+      },
+    },
+  })
+  const backend = system({
+    side: 'backend',
+    transact: store.transact,
+    views: countOf(store),
+    onDefect: (d) => defects.push(d),
+    log: (step) => logs.backend.push(step),
+  })
+  const win = system({ side: 'window', onDefect: (d) => defects.push(d), log: (step) => logs.window.push(step) })
+  connect(win, backend)
+  const svcH = backend.start('svc', svc)
+  const callerH = win.start('caller', caller)
+  await rest()
+  return {
+    backend,
+    win,
+    svcH,
+    callerH,
+    net,
+    defects,
+    logs,
+    stop: () => {
+      win.stop()
+      backend.stop()
+    },
+  }
+}

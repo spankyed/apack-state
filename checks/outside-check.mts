@@ -998,7 +998,38 @@ await run(
     ],
 
     [
-      'outside cleanup lifetimes (defer, onExit, onCancel), zero leaked listeners on awaited waits, and async release defects',
+      'outside({ onExit }) survives normal run completion and runs synchronously on exit',
+      async () => {
+        const events: string[] = []
+        const sys = system({ side: 'window' })
+        const stateScoped = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+          initial: 'a',
+          states: {
+            a: {
+              on: { LEAVE: () => ({ at: 'left' }) },
+              async run({ outside }) {
+                const pty = await outside(() => Promise.resolve('pty1'), {
+                  onExit: (v) => {
+                    events.push(`onExit:${v}`)
+                  },
+                })
+                events.push(`open:${pty}`)
+              },
+              failed: () => {},
+            },
+            left: {},
+          },
+        })
+        const hs = sys.start('scoped', stateScoped)
+        await rest()
+        deepStrictEqual(events, ['open:pty1'])
+        sys.send(hs, { type: 'LEAVE' })
+        deepStrictEqual(events, ['open:pty1', 'onExit:pty1'])
+      },
+    ],
+
+    [
+      'outside({ onCancel }) runs on late cancel and in the settle-to-resume gap without delivering',
       async () => {
         const events: string[] = []
         let onEvent = (): void => {}
@@ -1016,53 +1047,7 @@ await run(
               check()
             }),
           )
-        const defects: string[] = []
-        let onDefectSaw = (): void => {}
-        const waitDefect = (needle: string): Promise<void> =>
-          reached(
-            new Promise<void>((resolve) => {
-              const check = (): void => {
-                if (defects.some((m) => m.includes(needle))) resolve()
-              }
-              onDefectSaw = check
-              check()
-            }),
-          )
-        const sys = system({
-          side: 'window',
-          onDefect: (d) => {
-            defects.push(d.message)
-            onDefectSaw()
-          },
-        })
-
-        // 1. State-scoped `{ onExit }`: survives normal `run` completion, runs synchronously on exit.
-        const stateScoped = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
-          initial: 'a',
-          states: {
-            a: {
-              on: { LEAVE: () => ({ at: 'left' }) },
-              async run({ outside }) {
-                const pty = await outside(() => Promise.resolve('pty1'), {
-                  onExit: (v) => {
-                    note(`onExit:${v}`)
-                  },
-                })
-                note(`open:${pty}`)
-              },
-              failed: () => {},
-            },
-            left: {},
-          },
-        })
-        const hs = sys.start('scoped', stateScoped)
-        await rest()
-        deepStrictEqual(events, ['open:pty1'])
-        sys.send(hs, { type: 'LEAVE' })
-        deepStrictEqual(events, ['open:pty1', 'onExit:pty1'])
-
-        // 2. `{ onCancel }`: runs on late cancel, settle-to-resume gap, or unawaited; NOT on normal handoff.
-        events.length = 0
+        const sys = system({ side: 'window' })
         const lateCb = held<string>()
         const lateState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
           initial: 'a',
@@ -1070,11 +1055,7 @@ await run(
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
               async run({ outside }) {
-                await outside(() => lateCb.promise, {
-                  onCancel: (v) => {
-                    note(`cb:${v}`)
-                  },
-                })
+                await outside(() => lateCb.promise, { onCancel: (v) => note(`cb:${v}`) })
               },
               failed: () => {},
             },
@@ -1089,7 +1070,6 @@ await run(
         await sawLate
         deepStrictEqual(events, ['cb:conn1'])
 
-        // Settle-to-resume gap (same turn as LEAVE before later() delivers): released, never delivered.
         const gap = held<string>()
         let deliveredGap = false
         const gapState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
@@ -1098,11 +1078,7 @@ await run(
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
               async run({ outside }) {
-                await outside(() => gap.promise, {
-                  onCancel: (v) => {
-                    note(`gap:${v}`)
-                  },
-                })
+                await outside(() => gap.promise, { onCancel: (v) => note(`gap:${v}`) })
                 deliveredGap = true
               },
               failed: () => {},
@@ -1118,8 +1094,14 @@ await run(
         await rest()
         strictEqual(deliveredGap, false)
         deepStrictEqual(events, ['cb:conn1', 'gap:conn2'])
+      },
+    ],
 
-        // Unawaited `{ onCancel }` that resolves while alive is released when `run` finishes; one awaited (either immediately or after settling) is NOT released.
+    [
+      'unawaited outside({ onCancel }) releases when run finishes while immediate and late awaits do not',
+      async () => {
+        const events: string[] = []
+        const sys = system({ side: 'window' })
         const gate = held<void>()
         let markKept!: () => void
         const sawKept = reached(
@@ -1135,24 +1117,15 @@ await run(
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
               async run({ outside }) {
-                void outside(() => Promise.resolve('dropped'), {
-                  onCancel: (v) => {
-                    note(`unawaited:${v}`)
-                  },
-                })
+                void outside(() => Promise.resolve('dropped'), { onCancel: (v) => void events.push(`unawaited:${v}`) })
                 const settledFirst = outside(() => Promise.resolve('kept-later'), {
-                  onCancel: (v) => {
-                    note(`late-awaited:${v}`)
-                  },
+                  onCancel: (v) => void events.push(`late-awaited:${v}`),
                 })
                 gotAwaited = await outside(() => Promise.resolve('kept'), {
-                  onCancel: (v) => {
-                    note(`awaited:${v}`)
-                  },
+                  onCancel: (v) => void events.push(`awaited:${v}`),
                 })
                 markKept()
                 await outside(() => gate.promise)
-                // By now `settledFirst` has already run its `later()` turn; awaiting it marks it heard so `onCancel` must not fire.
                 gotLateAwaited = await settledFirst
               },
               failed: () => {},
@@ -1168,9 +1141,14 @@ await run(
         strictEqual(gotLateAwaited, 'kept-later')
         sys.send(hu, { type: 'LEAVE' })
         await rest()
-        deepStrictEqual(events, ['cb:conn1', 'gap:conn2', 'unawaited:dropped'])
+        deepStrictEqual(events, ['unawaited:dropped'])
+      },
+    ],
 
-        // 3. Awaited `{ onCancel }` and awaited rejections attach zero lingering listeners on `workSignal`.
+    [
+      'awaited outside({ onCancel }) and awaited rejections leave zero lingering listeners on workSignal',
+      async () => {
+        const sys = system({ side: 'window' })
         let added = 0
         let removed = 0
         const loopState = state<{ states: { a: {} } }>()({
@@ -1206,8 +1184,31 @@ await run(
         await rest()
         strictEqual(added, 6)
         strictEqual(removed, 6)
+      },
+    ],
 
-        // 4. Both synchronous throws and rejected promises from `defer` (on return and on exit), `onExit`, and `outside` cleanup become structured Defects.
+    [
+      'sync throws and rejected promises from defer, onExit, listen cleanup, and outside onCancel report structured defects',
+      async () => {
+        const defects: string[] = []
+        let onDefectSaw = (): void => {}
+        const waitDefect = (needle: string): Promise<void> =>
+          reached(
+            new Promise<void>((resolve) => {
+              const check = (): void => {
+                if (defects.some((m) => m.includes(needle))) resolve()
+              }
+              onDefectSaw = check
+              check()
+            }),
+          )
+        const sys = system({
+          side: 'window',
+          onDefect: (d) => {
+            defects.push(d.message)
+            onDefectSaw()
+          },
+        })
         const badReturnState = state<{ states: { a: {} } }>()({
           initial: 'a',
           states: {
@@ -1233,9 +1234,7 @@ await run(
           states: {
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
-              listen() {
-                return () => Promise.reject(new Error('async listen cleanup boom'))
-              },
+              listen: () => () => Promise.reject(new Error('async listen cleanup boom')),
               async run({ outside, defer, onExit }) {
                 onExit(() => Promise.reject(new Error('async onExit boom')))
                 defer(() => {
@@ -1256,22 +1255,12 @@ await run(
         sys.send(h4, { type: 'LEAVE' })
         await sawAsyncExitDefects
         await rest()
-        ok(
-          defects.some((m) => m.includes('a release of bad') && m.includes('sync defer boom')),
-          defects.join('; '),
-        )
-        ok(
-          defects.some((m) => m.includes('a release of bad') && m.includes('async defer boom')),
-          defects.join('; '),
-        )
-        ok(
-          defects.some((m) => m.includes('a release of bad') && m.includes('async onExit boom')),
-          defects.join('; '),
-        )
-        ok(
-          defects.some((m) => m.includes('a release of bad') && m.includes('async listen cleanup boom')),
-          defects.join('; '),
-        )
+        for (const msg of ['sync defer boom', 'async defer boom', 'async onExit boom', 'async listen cleanup boom']) {
+          ok(
+            defects.some((m) => m.includes('a release of bad') && m.includes(msg)),
+            defects.join('; '),
+          )
+        }
         const sawOutsideDefect = waitDefect('async close failed')
         badRelease.resolve('conn4')
         await sawOutsideDefect
