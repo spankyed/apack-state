@@ -89,6 +89,15 @@ export type AskFailure<A = {}> =
 export type Outcome<V, F = AskFailure> = { readonly ok: true; readonly value: V } | { readonly ok: false; readonly failure: F }
 /** @internal */
 export type AnyOutcome = Outcome<unknown, { readonly kind: string; readonly message: string }>
+/**
+ * How a state's own work failed: it threw, or what it gave was a promise that rejected. `error` is what it threw, and
+ * `message` that said as text.
+ */
+export interface WorkFailure { readonly kind: 'failed'; readonly message: string; readonly error: unknown }
+/** What a state's own work is given beside what `args` made: `signal` aborts when what it is done for is no longer wanted. */
+export interface WorkScope { readonly signal: AbortSignal }
+/** Work of a state's own, done where an ask would be made: given what `args` made, it gives a value or a promise of one. */
+export type OwnWork<A, T> = (args: A, scope: WorkScope) => T | PromiseLike<T>
 /** What an ask says before it answers. */
 export type ProgressOf<A extends AskShape> = A extends { progress: infer P } ? P : never
 /** How an ask ends: its answer, or a failure of one of the kinds it may fail with. */
@@ -255,6 +264,17 @@ type AskOf<N extends Net, K extends SystemsOf<N>, Q extends keyof N['systems'][K
 type PeersOf<N extends Net> = N['peers'] extends Record<string, { events: AnyEvent }> ? keyof N['peers'] & string : never
 type PeerEventOf<N extends Net, K extends PeersOf<N>> = N['peers'] extends Record<string, { events: AnyEvent }> ? N['peers'][K]['events'] : never
 
+/**
+ * Cleanup option for `scope.outside()`, choosing one lifetime for a value acquired by the wait:
+ * - `defer`: released when `run` or the ask handler ends, or when its owner leaves, whichever comes first.
+ * - `onExit`: released when the state is left (surviving `run` finishing), or at once if the wait settles after its owner has gone.
+ * - `onCancel`: released only if the wait was cancelled (including after settling before work resumed) or was never awaited.
+ */
+export type OutsideOptions<T> =
+  | { readonly defer: (value: T) => void | PromiseLike<void>; readonly onExit?: never; readonly onCancel?: never }
+  | { readonly onExit: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onCancel?: never }
+  | { readonly onCancel: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onExit?: never }
+
 export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
   /** The data that exists here: this state's own and that of every state around it. */
   readonly data: Read<DataAt<R, H>>
@@ -342,10 +362,20 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>
   /**
-   * Released, last first, when this state exits. If called from in-flight work after the state has already exited,
-   * `release` runs immediately; stray calls after `run` or an ask has already finished are ignored.
+   * Released, last first alongside `defer`, when this state is left (invoked synchronously before the next state's
+   * `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). If called from in-flight
+   * work after the state has already been left, `release` runs at once; stray calls after `run` or an ask has already
+   * finished are ignored.
    */
-  onExit(release: () => void): void
+  onExit(release: () => void | PromiseLike<void>): void
+  /**
+   * Released, last first alongside `onExit`, when this `run` or ask handler ends (returns or throws) or when its owner
+   * leaves (the state is left or whoever asked goes), whichever comes first (invoked synchronously before the next
+   * state's `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). Returns a
+   * function that takes `release` back without running it. If called after the work or its owner has already ended,
+   * `release` runs at once.
+   */
+  defer(release: () => void | PromiseLike<void>): () => void
   /**
    * Waits `ms` milliseconds on the clock's monotonic timer. Rejects with `RangeError` if `ms` is non-finite (or
    * `Error` if no clock was given), and cancels with `Cancelled` when this state exits, when whoever asked has gone,
@@ -353,22 +383,25 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   sleep(ms: number): Promise<void>
   /**
-   * Waits for work the kernel did not start, and gives what it ends with. Cancels with `Cancelled` when this state
-   * exits, when whoever asked has gone, or when the work that called it finishes, so nothing after it runs for a
-   * state that was left. What the work ends with is given on a later turn, so a state left by anything queued behind
-   * the work's ending is `Cancelled` too. The work itself is not stopped: hand it `signal` for that. What it fails
-   * with once its owner has gone, or with nothing having waited for it by the time the work that called it finishes,
-   * is traced and goes nowhere.
+   * Calls `work` with a signal that aborts when this state is left, when whoever asked goes, or when the work that
+   * called it ends, and waits for what `work` gives. If the owner has already gone, `work` is not called and the wait
+   * ends with `Cancelled`. What `work` throws, at once or by rejecting, is thrown where `outside` is awaited. What it
+   * ends with is given on a later turn, so a state left by anything queued behind the work's ending is `Cancelled` too.
+   *
+   * Pass `{ defer }`, `{ onExit }`, or `{ onCancel }` to release a value acquired by the wait without losing it if the
+   * owner leaves before the work resumes. What `work` fails with once its owner has gone, or with nothing having waited
+   * for it by the time the work that called it ends, is traced and goes nowhere.
    */
-  outside<T>(work: PromiseLike<T>): Promise<Awaited<T>>
+  outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>
 }
 
 /**
- * What an event's handler is given: everything but `ask`, `sleep` and `outside`. A handler is synchronous and cannot await,
- * and an ask, a sleep or a wait it only started would end, if its state were left, with nothing around it to take that.
- * Asking, sleeping and waiting are for `run` and for an ask's handler, which the kernel is around.
+ * What an event's handler is given: everything but `ask`, `sleep`, `outside` and `defer`. A handler is synchronous
+ * and cannot await, and an ask, a sleep or a wait it only started would end, if its state were left, with nothing
+ * around it to take that. Asking, sleeping, waiting and work-scoped deferral are for `run` and for an ask's handler,
+ * which the kernel is around.
  */
-export type EventScope<R, H extends string, E extends AnyEvent, N extends Net> = Omit<Scope<R, H, E, N>, 'ask' | 'sleep' | 'outside'>
+export type EventScope<R, H extends string, E extends AnyEvent, N extends Net> = Omit<Scope<R, H, E, N>, 'ask' | 'sleep' | 'outside' | 'defer'>
 
 export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net, A extends AskShape> extends Scope<R, H, E, N> {
   /**
@@ -447,7 +480,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * until the state exits) without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit`
    * automatically.
    */
-  listen?: (scope: EventScope<R, H, E, N>) => (() => void) | void
+  listen?: (scope: EventScope<R, H, E, N>) => (() => void | PromiseLike<void>) | void
 } & Work<R, H, E, N> & ([keyof DataOf<S>] extends [never] ? { data?: never } : {
   /** Its own data: each field's starting value, or `given` for one whoever enters it has to give. */
   data: { [K in keyof DataOf<S>]-?: DataOf<S>[K] | Given }
@@ -582,19 +615,20 @@ type Keyed<Many> = [Many] extends [string] ? { readonly key: string } : {}
  * alone: `cond ? 'ids' : undefined` is then no field's name, and is refused as any other value that is none.
  */
 type EachOpt<Many> = [Many] extends [undefined] ? { each?: undefined } : { each: Exclude<Many, undefined> }
+type FromOpt<From> = undefined extends From
+  ? {
+      /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
+      from?: From
+    }
+  : {
+      /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
+      from: From
+    }
 type StandingArgsOpt<R, H extends string, From, Many, A> =
   ({} extends Read<A>
     ? { args?: (...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }
     : { args: (...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }
-  ) & (undefined extends From
-    ? {
-        /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
-        from?: From
-      }
-    : {
-        /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
-        from: From
-      })
+  ) & FromOpt<From>
 
 /** A view a state follows, as `follow` makes it. */
 export interface Followed<R, H extends string, E extends AnyEvent, N extends Net> {
@@ -638,26 +672,77 @@ type EachArgsOpt<D, A, I> =
     : { args: (key: string, input: Read<I>, data: Read<D>) => Read<A> }
 
 /** An imperative ask called one at a time, as `single` builds it. */
-export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'single'; readonly of: string; readonly ask: string; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
+export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'single'; readonly of?: string; readonly ask?: string; readonly work?: Function; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
 /** An imperative ask called per key, as `each` builds it. */
-export interface CalledEach<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'each'; readonly of: string; readonly ask: string; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
+export interface CalledEach<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'each'; readonly of?: string; readonly ask?: string; readonly work?: Function; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
 /** An imperative ask called concurrently without keys, as `many` builds it. */
-export interface CalledMany<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'many'; readonly of: string; readonly ask: string; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
-/** Declares an imperative ask called one at a time (deduped). `args` may be omitted when the ask accepts `{}` or `input` directly. */
-export type CallSingle<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+export interface CalledMany<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'many'; readonly of?: string; readonly ask?: string; readonly work?: Function; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
+type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledSingle<R, H, E, N, I>
-/** Declares an imperative ask called per key. `args` may be omitted for bare `'each'` when the ask accepts `{}`. */
-export type CallEach<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
+  <A, T, I = never>(options: {
+    args: [NoInfer<I>] extends [never] ? (data: Read<DataAt<R, H>>) => A : (input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+    work: OwnWork<A, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledSingle<R, H, E, N, I>
+  <T, I = never>(options: {
+    args?: undefined
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledSingle<R, H, E, N, I>
+}
+/**
+ * Declares an imperative ask called one at a time (deduped). `args` may be omitted when the ask accepts `{}` or `input` directly.
+ *
+ * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
+ */
+export type CallSingle<R, H extends string, E extends AnyEvent, N extends Net> = CallSingleWork<R, H, E, N> & CallSingleAsk<R, H, E, N>
+type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledEach<R, H, E, N, I>
-/** Declares an unkeyed concurrent imperative ask. `args` may be omitted when the ask accepts `{}` or `input` directly. */
-export type CallMany<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
+  <A, T, I = never>(options: {
+    args: [NoInfer<I>] extends [never] ? (key: string, data: Read<DataAt<R, H>>) => A : (key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+    work: OwnWork<A, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledEach<R, H, E, N, I>
+  <T, I = never>(options: {
+    args?: undefined
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledEach<R, H, E, N, I>
+}
+/**
+ * Declares an imperative ask called per key. `args` may be omitted for bare `'each'` when the ask accepts `{}`.
+ *
+ * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
+ */
+export type CallEach<R, H extends string, E extends AnyEvent, N extends Net> = CallEachWork<R, H, E, N> & CallEachAsk<R, H, E, N>
+type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledMany<R, H, E, N, I>
+type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
+  <A, T, I = never>(options: {
+    args: [NoInfer<I>] extends [never] ? (data: Read<DataAt<R, H>>) => A : (input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+    work: OwnWork<A, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledMany<R, H, E, N, I>
+  <T, I = never>(options: {
+    args?: undefined
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
+  }): CalledMany<R, H, E, N, I>
+}
+/**
+ * Declares an unkeyed concurrent imperative ask. `args` may be omitted when the ask accepts `{}` or `input` directly.
+ *
+ * In place of a system and an ask it may be given work of the state's own, as `load` may.
+ */
+export type CallMany<R, H extends string, E extends AnyEvent, N extends Net> = CallManyWork<R, H, E, N> & CallManyAsk<R, H, E, N>
 
 type ArmExpired<R, H extends string, E extends AnyEvent, N extends Net> = (scope: EventScope<R, H, E, N>) => Next<R, H> | void
 type ArmEachExpired<R, H extends string, E extends AnyEvent, N extends Net> = (scope: EventScope<R, H, E, N> & { readonly key: string }) => Next<R, H> | void
@@ -727,9 +812,39 @@ export type ArmEach<R, H extends string, E extends AnyEvent, N extends Net> = {
 
 /** A standing ask a state loads, as `load` makes it. */
 export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> {
-  readonly of: string; readonly ask: string; readonly each?: string; readonly from?: readonly string[]
+  readonly of?: string; readonly ask?: string; readonly work?: Function; readonly each?: string; readonly from?: readonly string[]
   readonly args?: Function; readonly done: Function; readonly progress?: Function
   readonly _?: { r: R; h: H; e: E; n: N }
+}
+type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
+  S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string,
+  K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+  // What `from` was written as: fields of the data, none of them the field `each` names, or `undefined`, which is no
+  // `from`. `K` is read only where the type arguments are given outright, and is then the fields it may name.
+  From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[],
+>(of: S, ask: Q, options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> & EachOpt<Many> & {
+  done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
+  progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
+}) => Loaded<R, H, E, N>
+type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
+  <
+    A, T,
+    K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[],
+  >(options: FromOpt<From> & EachOpt<Many> & {
+    args: (...given: Given_<R, H, From, Many>) => A | null | undefined | false
+    work: OwnWork<Exclude<A, null | undefined | false>, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
+  }): Loaded<R, H, E, N>
+  <
+    T,
+    K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[],
+  >(options: FromOpt<From> & EachOpt<Many> & {
+    args?: undefined
+    work: OwnWork<{}, T>
+    done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
+  }): Loaded<R, H, E, N>
 }
 /**
  * Declares a standing ask to load.
@@ -744,17 +859,15 @@ export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> 
  * that key cancelled. `args` may be omitted when the ask accepts `{}`.
  *
  * Outcomes go to `done`, and streamed progress to `progress` as a list at most once a frame.
+ *
+ * In place of a system and an ask it may be given options with `work` of the state's own, for work that is no system's
+ * to answer: a client's call, a file. It is given what `args` made (or `{}` when `args` is omitted) and a `signal`,
+ * starts when the step that asked for it commits, and what it gives or throws reaches `done` as an outcome: `ok` with
+ * its value, or a `failed` one with what it threw. Write `work` after `args` so TypeScript infers its parameter type
+ * from `args` (putting `work` first leaves the parameter `unknown`); when inferred, `readonly` is preserved on objects
+ * and arrays read from state data (an explicit mutable object annotation still compiles and fails at runtime).
  */
-export type Load<R, H extends string, E extends AnyEvent, N extends Net> = <
-  S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string,
-  K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-  // What `from` was written as: fields of the data, none of them the field `each` names, or `undefined`, which is no
-  // `from`. `K` is read only where the type arguments are given outright, and is then the fields it may name.
-  From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[],
->(of: S, ask: Q, options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> & EachOpt<Many> & {
-  done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
-  progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
-}) => Loaded<R, H, E, N>
+export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>
 
 /**
  * What a declaration that breaks a rule is held to, in place of `never`: nothing written can be it, and the compiler

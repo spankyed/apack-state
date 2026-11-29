@@ -78,6 +78,32 @@ beside `at` and `data`, as `pending`.
 | Push | `call('push')` |
 | Stop a push | `cancel('push')` |
 
+A read or a write need not be a system's to answer. In place of a system and an ask, a state may give options with
+`work` of its own: a function that is given what `args` made (or `{}` / the call's `input` when `args` is omitted) and
+a `signal`, and gives a value or a promise of one.
+
+```ts
+loads: (load) => ({
+  exists: load({
+    from: ['id'],
+    args: ({ id }) => id,
+    work: (id, { signal }) => client.entityExists(id, signal),
+    done: (outcome) => ({ data: outcome.ok ? { exists: outcome.value } : { error: outcome.failure.message } }),
+  }),
+}),
+```
+
+Write `work` after `args` in the options literal so TypeScript infers its parameter type from what `args` returns (or
+from the call's `input` when `args` is omitted); putting `work` before `args` leaves its parameter typed as `unknown`.
+When the parameter type is inferred, `readonly` is preserved on both objects and arrays read from state data (an
+explicit mutable object annotation such as `(box: { n: number }) => …` still compiles—a TypeScript assignability limit
+on `readonly` object properties—and throws at runtime against the frozen value). It is read again, given up, `pending`
+and `each` as an ask is. It starts as the step that asked for it commits, and not at all when that step is taken back,
+and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one whose `error` is what
+it threw. What follows it is a handler, which runs only while the state holds the very one it belongs to, so there is
+no code after an `await` to guard. Given up, its `signal` aborts; the work itself goes on if it does not listen, and
+what it ends with then goes nowhere.
+
 Keeping the two apart is what Elm does with subscriptions and commands, and TanStack Query with queries and
 mutations. It matters for three reasons: the kernel never changes a state's data, one thing owns the record of what
 is in flight, and restoring a state reads again but does not write again.
@@ -198,13 +224,16 @@ follows: (follow) => ({
 | What it is | Use |
 |---|---|
 | A value fetched for some arguments | `loads`, with `from` |
+| A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
 | A value fetched for each of many things | `loads`, with `each` |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
 | A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`) |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
+| A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask |
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
 | Something the surface is *in*, where what it accepts changes | A state with `run`, like `searching` |
-| Work outside the kernel that a state waits for (a client's call, a file) | `run`, waiting with `outside(work)` so that the wait ends with the state |
+| One long piece of work outside the kernel, waited for step by step | `run`, waiting with `outside((signal) => ...)` so that each wait ends with the state |
+| Cleanup when work ends, when a state exits, or async teardown that must finish first | `defer(release)` (work), `onExit(release)` (state), or a `closing` state whose `run` awaits teardown before moving on |
 | External push events (emitters, watchers, DOM listeners) | `listen` (state-lifetime scope, automatic cleanup, keeps `idle()` true) |
 | A thing with a life of its own, one for each id | `starts`, with `each` |
 | Data from the database that keeps changing | `follows` |
@@ -253,16 +282,36 @@ system({ side: 'window', log: (step) => timeline.push(step) })
 
 - **What began it, and everything after**: each thing handled in order, as its kind (an event, an ask, a view's
   result, how a read or write finished, what a state's work found), the state, and the name it was declared or sent by.
-  An event a state raised is marked `own`. When the system is given a `clock`, `now` stamps when the step began,
-  and every handler in the step reads that same `now`.
+  An event a state raised is marked `own`, and one nothing took `ignored`, with why: `internal` where it is one only
+  its state raises and it was sent from outside, `unhandled` otherwise. What moved its state says where to (`at`), so
+  a step that handled several things says which moved what. An event or an ask that came through the
+  system's port says where from (`across: 'window'` on a backend, `across: 'backend'` in a window); one sent, raised
+  or asked here says nothing. An ask, its progress, its answer and what is done with it carry one `id`, the system's
+  own, as do a state's own work and what is done with it, and a view's updates, so that what one step began is found
+  in the steps it led to. Everything else an earlier
+  step led to says which (`since`): a timer's expiry the step that armed it, what a state's work came to the step it
+  began in, and what work or a listener sent once its step was over the step that began it. What came from outside
+  any step, or was sent in the step that handled it, says nothing. When the system is given
+  a `clock`, `now` stamps when the step began, and every handler in the step reads that same `now`.
 - **What changed**: for each state that did, the fields of its data, whether it moved, where it is, and whether
   its pending calls or armed timers changed.
 - **Only what was taken.** A view's update, how a read or write finished, its progress, or a timer's expiry that is
   stale when its turn comes (the state no longer follows, awaits, has pending or has armed the one it belongs to) takes
   no step, so no log names it and the numbers have no gap for it.
 - **What was sent at the commit (`sent`)**, in order: answers, with `ok` or the failure's kind; progress; tells, peer tells (with
-  `dropped` when no peer has that name, or `failed` when its `tell` threw), asks, broadcasts, follows and
-  unfollows across a link; asks abandoned when their state ended. Each by kind, to whom, and name.
+  `dropped` when no peer has that name, or `failed` when its `tell` threw), asks, a state's own work started,
+  broadcasts; asks abandoned when their state ended, and asks or own work `cancelled`, given up by whoever made them
+  while they were under way (for own work, which has no separate answer entry, this includes when its result has
+  arrived but has not yet been taken). Each by kind, to whom, and name, with the `id` of the ask, own work, or view
+  it is of.
+- **What a state follows is said as it begins and as it ends**, wherever the view is served: `follow` and `unfollow`
+  in `sent`, by one `id`, for a view of the system's own as for one across a link. An unfollow is said once, whether
+  or not the link still held the view.
+- **What ends outside any step takes no step to be said.** A window that leaves its backend stops following at once,
+  and an ask is given up as the work that made it ends: neither is a step, so the next step logged says them first,
+  before what it sent itself.
+- **A step the kernel threw out of is in no log, and keeps its number.** A defect reported in it names that number
+  (`Defect.step`), and the next step is given the one after.
 - **How it finished (`status`)**: `committed`; `lost`, when its rows could not be kept and the system stopped; `halted`, when it
   ran away.
 - **Never what any of it carried.** An event's fields, a call's input, an ask's arguments, an answer, progress, a refusal's message and
@@ -298,13 +347,21 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   when `run` or an ask returns.
 - **An answer and the change it makes are one thing.** Whoever asked is never told of a change that was not made.
 - **An ask, a `sleep` or an `outside` whose owner has gone throws `Cancelled` where it is awaited**, so `finally` runs and what was held is let go.
-- **Work waits through its scope.** A promise the kernel did not make is waited for with `outside(work)`, and then
-  nothing after it runs for a state that was left. What the work ends with is given on a later turn, when nothing is
-  queued between the wait ending and the work going on, so a state left after its outside work ended and before its
-  work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever it settles: what the
-  work then says through its scope does nothing, and what it does outside the kernel happens. `outside` does not stop
-  the work it waits for, which is what handing it `signal` is for. One that fails with nothing having waited for it
-  by the time its work ends is traced.
+- **Work waits through its scope.** Work the kernel did not start is waited for with `outside((signal) => …)` (an
+  existing promise is `outside(() => ready)`), and then nothing after it runs for a state that was left. `outside`
+  hands the callback a signal that aborts when the state is left, whoever asked goes, or the work ends, and does not
+  call it at all if the owner has already gone. Pass `{ defer }` (released when the work ends or its owner leaves),
+  `{ onExit }` (released when the state is left, or at once if the wait settled after its owner left), or `{ onCancel }`
+  (released only if the wait was cancelled or never awaited) to release a value acquired by the wait without losing it
+  if the state is left before the work resumes. `defer(release)` (work lifetime, named after TC39
+  `DisposableStack.defer`; unlike TC39's, it returns a function that takes `release` back without running it) and
+  `onExit(release)` (state lifetime) share one last-first stack on state exit; the kernel invokes each release synchronously before the next state's `enter`, does
+  not await a returned promise, and isolates throwing and rejecting cleanups as defects. What the work ends with is given on a later
+  turn, when nothing is queued between the wait ending and the work going on, so a state left after its outside work
+  ended and before its work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever
+  it settles: what the work then says through its scope does nothing, and what it does outside the kernel happens. One
+  that fails with nothing having waited for it by the time its work ends is traced. The graph check says where a `run`
+  awaits bare and goes on to what cannot be taken back.
 - **Handlers are pure; work is not.** A handler's result depends only on its data, the event and the step's `now` (recorded in `StepLog.now`). In `run` or an ask's handler after an `await`, `now` reads the clock live and is not logged, so a decision that must be replayable belongs in the handler that receives the work's result.
 - **What is no longer held is not heard from.** What a view delivers, how a read or a write ended, what it said
   before it ended, and a timer's expiry reach a handler only while the state holds the very one they belong to. One

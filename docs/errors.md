@@ -127,6 +127,10 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | sleeping is for `run` and for an ask's handler |
 | `START: (_, { outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | waiting for outside work is for `run` and for an ask's handler |
+| `START: (_, { defer }) => { void defer },` | TS2339: Property 'defer' does not exist on type 'EventScope&lt;Timer, "", TimerEvent, Nothing>'. | work-scoped deferral is for `run` and for an ask's handler |
+| `await outside(Promise.resolve('bare'))` | TS2345: Argument of type 'Promise&lt;string>' is not assignable to parameter of type '(signal: AbortSignal) => unknown'. | outside takes a callback `(signal) => ...`, not a bare promise |
+| `await outside(() => Promise.resolve('both'), { defer: () => {}, onExit: () => {} })` | TS2322: Type '() => void' is not assignable to type 'undefined'. | choose one cleanup lifetime on outside: `defer`, `onExit`, or `onCancel` |
+| `await outside(() => Promise.resolve('empty'), {})` | TS2345: Argument of type '{}' is not assignable to parameter of type 'OutsideOptions&lt;string> \| undefined'. | outside cleanup options must name one of `defer`, `onExit`, or `onCancel` |
 
 ## What a handler is handed and what is read from a state: what cannot be written, and what can be handed on.
 
@@ -161,12 +165,12 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `total: follow('shop', 'total', { from: ['currency'], args: ({ currency }) => ({ id: cur…` | TS2322: Type '{ id: string; }' is not assignable to type 'false \| { readonly currency: string; } \| null \| undefined'. | the total is asked for a currency, not an id |
 | `price: follow('shop', 'price', { each: 'currency', args: (id) => ({ id }), updated: () …` | TS2322: Type '"currency"' is not assignable to type 'KeysField&lt;{ currency: string; total: number \| null; watching: string[]; prices: Record&lt;string, number>; note: string; problem: strin… | a currency is neither a list nor keyed, so it cannot say which prices to follow |
 | `noted: follow('shop', 'total', { from: ['currency'], args: ({ note }) => ({ currency: n…` | TS2339: Property 'note' does not exist on type '{ readonly currency: string; }'. | it reads the note, which it did not name: a field it does not name is not there to read |
-| `missing: follow('shop', 'total', { from: ['locale'], args: () => ({ currency: '' }), up…` | TS2322: Type '"locale"' is not assignable to type '"problem" \| "note" \| "total" \| "currency" \| "watching" \| "prices"'. | the shop has no such field to read from |
+| `missing: follow('shop', 'total', { from: ['locale'], args: () => ({ currency: '' }), up…` | TS2322: Type '"locale"' is not assignable to type '"note" \| "problem" \| "total" \| "currency" \| "watching" \| "prices"'. | the shop has no such field to read from |
 | `price: follow('shop', 'price', { each: 'watching', args: (id) => ({ id }), updated: (up…` | TS2322: Type '{ data: { note: number; }; } \| undefined' is not assignable to type 'void \| Next&lt;Shop, "">'. | a price is a number, so it cannot be put where the note goes |
-| `eachMissing: follow('shop', 'price', { each: 'watching', from: ['locale'], args: (id) =…` | TS2322: Type '"locale"' is not assignable to type '"problem" \| "note" \| "total" \| "currency" \| "prices"'. | one for each key is followed again from fields the shop has, and it has no locale |
+| `eachMissing: follow('shop', 'price', { each: 'watching', from: ['locale'], args: (id) =…` | TS2322: Type '"locale"' is not assignable to type '"note" \| "problem" \| "total" \| "currency" \| "prices"'. | one for each key is followed again from fields the shop has, and it has no locale |
 | `eachUnnamed: follow('shop', 'price', { each: 'watching', from: ['currency'], args: (id,…` | TS2339: Property 'note' does not exist on type '{ readonly currency: string; }'. | one for each key reads the note, which it did not name |
 | `eachAlone: follow('shop', 'price', { each: 'watching', args: (id, from) => ({ id: id + …` | TS2322: Type '(id: any, from: any) => { id: any; }' is not assignable to type '(key: string) => false \| { readonly id: string; } \| null \| undefined'. | one for each key that names no fields is given its key alone |
-| `eachTwice: follow('shop', 'price', { each: 'watching', from: ['watching'], args: (id) =…` | TS2322: Type '"watching"' is not assignable to type '"problem" \| "note" \| "total" \| "currency" \| "prices"'. | one for each key of a field is not also followed again from that same field |
+| `eachTwice: follow('shop', 'price', { each: 'watching', from: ['watching'], args: (id) =…` | TS2322: Type '"watching"' is not assignable to type '"note" \| "problem" \| "total" \| "currency" \| "prices"'. | one for each key of a field is not also followed again from that same field |
 | `eachMaybe: follow('shop', 'price', { each: Math.random() > 0.5 ? 'watching' : undefined…` | TS2322: Type '"watching" \| undefined' is not assignable to type '"watching"'. | whether there is one view or one for each key cannot go by a value |
 | `missingArgs: follow('items', 'list', { from: ['ids'], updated: () => {} }),` | TS2345: Argument of type '{ from: "ids"[]; updated: () => void; }' is not assignable to parameter of type '{ args: (from: { readonly ids: readonly string[]; }) => false \| { readonly ids… | `args` is required because `list` expects `{ ids: string[] }` |
 | `eachNoneRead: follow('items', 'list', { each: 'ids', from: [], args: (id, { rev }) => (…` | TS2339: Property 'rev' does not exist on type '{}'. | one for each key that names none of its fields has none of them to read |
@@ -206,7 +210,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Panel, "", PanelEvent, App>'. | asking is for `run` and for an ask's handler |
 
-## `listen` takes a state-lifetime `EventScope` (no `ask` or `sleep`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
+## `listen` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
 
 `type-tests/listen-and-stop.ts`
 
@@ -215,8 +219,10 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, {}>' is not assignable to parameter of type 'Handle&lt;unknown, never, Asks, any> &amp; { readonly _s… | child handles belong to their starter; change the starter's data to stop them |
 | `listen: ({ ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | asking is for `run` and for an ask's handler, not `listen` |
 | `listen: ({ sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | sleeping is for `run` and for an ask's handler, not `listen` |
-| `listen: () => ({ at: 'b' }),` | TS2322: Type '() => { at: string; }' is not assignable to type '(scope: EventScope&lt;Shape, "", Event, Net>) => void \| (() => void)'. | `listen` returns a cleanup function or nothing, never a transition |
-| `async listen() {},` | TS2322: Type '() => Promise&lt;void>' is not assignable to type '(scope: EventScope&lt;Shape, "", Event, Net>) => void \| (() => void)'. | `listen` must be synchronous (a Promise is not a cleanup function) |
+| `listen: ({ outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | waiting for outside work is for `run` and for an ask's handler, not `listen` |
+| `listen: ({ defer }) => { void defer },` | TS2339: Property 'defer' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | work-scoped deferral is for `run` and for an ask's handler, not `listen` |
+| `listen: () => ({ at: 'b' }),` | TS2322: Type '() => { at: string; }' is not assignable to type '(scope: EventScope&lt;Shape, "", Event, Net>) => void \| (() => void \| PromiseLike&lt;void>)'. | `listen` returns a cleanup function or nothing, never a transition |
+| `async listen() {},` | TS2322: Type '() => Promise&lt;void>' is not assignable to type '(scope: EventScope&lt;Shape, "", Event, Net>) => void \| (() => void \| PromiseLike&lt;void>)'. | `listen` must be synchronous (a Promise is not a cleanup function) |
 
 ## The reads a state loads: what can be asked, and what it is asked from.
 
@@ -253,6 +259,21 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `eachOutrightAloneRead: load<'svc', 'BATCH', never, 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type '(id: any, from: any) => { ids: string[]; }' is not assignable to type '(key: string) => false \| { readonly ids: readonly string[]; } \| null \| undefined'. | given its type arguments outright with no fields to name, it has none to be given |
 | `eachOutrightUndefined: load<'svc', 'BATCH', 'rev', 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type 'undefined' is not assignable to type 'readonly "rev"[]'. | given the fields it names outright, it is written with them: a `from` of `undefined` would be given none |
 | `maybeRead: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => …` | TS18048: 'rev' is possibly 'undefined'. | fields whose `from` may be `undefined` may each not be there |
+
+## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
+
+`type-tests/own-work.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `loads: (load) => ({ f: load('finder', 'FINDD', { from: ['id'], args: ({ id }) => ({ id …` | TS2345: Argument of type '"FINDD"' is not assignable to parameter of type '"FIND"'. | an ask nobody answers |
+| `loads: (load) => ({ f: load({ from: ['id'], args: ({ id }) => id, work: (n: number) => …` | TS2769: No overload matches this call. | args returns a string, not a number |
+| `loads: (load) => ({ f: load({ from: [], work: () => 1, done: (outcome) => (outcome.ok ?…` | TS2769: No overload matches this call. | the work gives a number |
+| `calls: ({ single }) => ({ save: single({ work: (n: number) => n, done: () => {} }) }),` | TS2769: No overload matches this call. | the work takes a number, and the input is not one |
+| `loads: (load) => ({ bad: load({ from: ['ids'], args: ({ ids }) => ids, work: (ids) => i…` | TS2339: Property 'push' does not exist on type 'readonly string[]'. | readonly string[] from data does not allow push |
+| `loads: (load) => ({ bad: load({ from: ['box'], args: ({ box }) => box, work: (box) => {…` | TS2540: Cannot assign to 'n' because it is a read-only property. | readonly object property from data cannot be assigned |
+| `calls: ({ single }) => ({ save: single({ work: (input) => { input.text = 'x' }, done: (…` | TS2540: Cannot assign to 'text' because it is a read-only property. | readonly input property cannot be assigned |
+| `calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} …` | TS2339: Property 'push' does not exist on type '{ readonly [x: number]: string; readonly length: number; readonly toString: () => string; readonly toLocaleString: { (): string; (locales… | readonly string[] input does not allow push |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 

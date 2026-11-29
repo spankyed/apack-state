@@ -3,7 +3,7 @@
 //
 //   npx vitest run leaving
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { given, Cancelled, forNet } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
 
@@ -26,15 +26,21 @@ const turns = (count: number): Promise<void> => new Promise((resolve) => { let l
 const thrown: unknown[] = []
 /** What the backend did, for the checks to read. */
 const backendSaw: string[] = []
+/** Told the name of each ask the backend begins to answer. */
+let began = (_ask: 'WAIT' | 'FETCH'): void => {}
+/** The backend beginning to answer `ask`: from then, whoever asked it is mid-ask. */
+const begins = (ask: 'WAIT' | 'FETCH'): Promise<void> => reached(new Promise<void>((resolve) => { began = (name) => { if (name === ask) resolve() } }))
 const slow = state<{}, never, SlowAsks>()({
   answers: {
     WAIT: async ({ turns: count }, { signal }) => {
       backendSaw.push('WAIT began')
+      began('WAIT')
       signal.addEventListener('abort', () => backendSaw.push('WAIT told its asker had gone'))
       await turns(count)
       return 'done'
     },
     FETCH: async ({ turns: count }, { signal }) => {
+      began('FETCH')
       for (let turn = 0; turn < count; turn++) { await turns(1); signal.throwIfAborted() }
       return 'done'
     },
@@ -198,11 +204,12 @@ const lingeringChecks: Array<[string, () => Promise<void>]> = [
 const checks: Array<[string, () => Promise<void>]> = [
   ['leaving mid-ask unwinds the code that asked: `finally` runs, what it held is let go, and nothing after the ask runs', async () => {
     const it = wired()
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'await' })
-    await turns(6)
+    await midAsk
     strictEqual(it.lock.held, true)
     it.send({ type: 'LEAVE' })
-    await turns(4)
+    await rest()
     deepStrictEqual(it.saw, ['unwound with Cancelled', 'finally ran'])
     strictEqual(it.lock.held, false)
     strictEqual(it.at(), 'idle')
@@ -210,27 +217,30 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['the kernel says an ask was left, and does not call the unwinding a failure', async () => {
     const it = wired()
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'await' })
-    await turns(6)
+    await midAsk
     it.send({ type: 'LEAVE' })
-    await turns(4)
+    await rest()
     strictEqual(it.traced.length, 1)
     ok(it.traced[0]!.includes('left unanswered'))
     it.stop()
   }],
   ['an ask combined with other work ends too, and does not hang', async () => {
     const it = wired()
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'all' })
-    await turns(6)
+    await midAsk
     it.send({ type: 'LEAVE' })
-    await turns(4)
+    await rest()
     deepStrictEqual(it.saw, ['unwound with Cancelled', 'finally ran'])
     it.stop()
   }],
   ['the backend is told, and a handler that was itself asking unwinds as well', async () => {
     const it = wired()
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'relay' })
-    await turns(8)
+    await midAsk
     it.send({ type: 'LEAVE' })
     await rest()
     ok(backendSaw.includes('RELAY unwound'))
@@ -239,8 +249,9 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['a handler that stops because its `signal` aborted has stopped, and is not reported as having failed', async () => {
     const it = wired()
+    const midAsk = begins('FETCH')
     it.send({ type: 'START', how: 'fetch' })
-    await turns(8)
+    await midAsk
     it.send({ type: 'LEAVE' })
     await rest()
     strictEqual(it.backendTraced.length, 1)
@@ -249,8 +260,9 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['an ask that was started and never awaited does not take the process down', async () => {
     const it = wired()
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'floating' })
-    await turns(6)
+    await midAsk
     it.send({ type: 'LEAVE' })
     await rest()
     // The code went on, since nothing it awaited was the ask. What it returned came after its state was left, and was dropped.
@@ -314,8 +326,9 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['what an ask that was left ends with is a Cancelled, which names the ask', async () => {
     const it = wired()
     thrown.length = 0
+    const midAsk = begins('WAIT')
     it.send({ type: 'START', how: 'await' })
-    await turns(6)
+    await midAsk
     it.send({ type: 'LEAVE' })
     await rest()
     const [left] = thrown as Error[]
@@ -342,9 +355,11 @@ const checks: Array<[string, () => Promise<void>]> = [
   }],
   ['what was said to an asker that has gone by the time it would be heard is not heard', async () => {
     const frames: Array<() => void> = []
-    const it = wired(true, (run) => { frames.push(run) })
+    let asked!: () => void
+    const frameAsked = reached(new Promise<void>((resolve) => { asked = resolve }))
+    const it = wired(true, (run) => { frames.push(run); asked() })
     it.send({ type: 'START', how: 'talks' })
-    for (let turn = 0; turn < 20 && frames.length === 0; turn++) await turns(1)
+    await frameAsked
     ok(frames.length > 0, 'nothing waited for a frame')
     it.stop()
     for (const run of frames.splice(0)) run()

@@ -359,8 +359,6 @@ const checks = ([, open]: Kept): Array<readonly [string, () => void | Promise<vo
     const { store, sys, handle } = made(open, undefined, () => new Promise((resolve) => { finish = resolve }))
     // Being answered: its handler wrote, and is waiting on a file.
     const importing = sys.ask(handle, 'IMPORT', { id: 'a', path: 'a.md' })
-    // It cannot come to rest while it waits on its file, so this is a turn and no more.
-    await new Promise<void>((resolve) => { nextTurn(resolve) })
     deepStrictEqual(store.get('import', 'a'), { state: 'reading' })
     store.failNext('the disk is full')
     const lost = await sys.ask(handle, 'CREATE', { id: 'b', topic: 'lost' })

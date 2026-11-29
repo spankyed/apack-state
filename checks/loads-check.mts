@@ -3,10 +3,10 @@
 //
 //   npx vitest run loads
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { commit, git, type CommitEvent } from '../examples/commit.mts'
 import { explore, sample, type Schedule } from '@apackdev/orderings'
-import { forNet, type PortOutcome, type StepLog } from '../src/index.ts'
+import { forNet, type Handled, type PortOutcome, type StepLog } from '../src/index.ts'
 import { onSchedule } from '../src/testing.ts'
 import { nextTurn } from '../src/turn.ts'
 
@@ -158,20 +158,33 @@ const diffs = (spinning = false) => beside<Diffs, DiffsEvent>()({
 
 /**
  * The diffs on a repository whose reads end when a check says: `end('a@0')`. A read under way is never at rest, so
- * these checks wait in turns: more than anything here takes to be asked or heard.
+ * `end` waits for the steps that take how each ended: the one the repository answers in, and, for a read that was
+ * not given up, the one its `done` is given it in.
  */
 const opened = (spinning = false) => {
   const did: string[] = []
   const defects: string[] = []
   const reading = new Map<string, () => void>()
-  const sys = system({ side: 'backend', trace: (line) => { if (line.startsWith('DEFECT')) defects.push(line) } })
+  const handled: Handled[] = []
+  let logged = (): void => {}
+  const sys = system({ side: 'backend', log: (step) => { handled.push(...step.handled); logged() }, trace: (line) => { if (line.startsWith('DEFECT')) defects.push(line) } })
   sys.start('repo', repo(did, (what) => new Promise<void>((resolve) => { reading.set(what.slice('reading '.length), resolve) })))
   const it = sys.start('diffs', diffs(spinning))
   return {
     did, defects,
     send: (event: DiffsEvent): void => sys.send(it, event),
     now: () => sys.read(it).data,
-    end: async (...which: string[]): Promise<void> => { for (const one of which) reading.get(one)!(); await turns(8) },
+    end: async (...which: string[]): Promise<void> => {
+      const from = handled.length
+      const heard = which.filter((one) => did.lastIndexOf(`read ${one}`) > did.lastIndexOf(`gave up ${one}`)).map((one) => one.slice(0, one.indexOf('@')))
+      const taken = (): boolean => {
+        const since = handled.slice(from)
+        return since.filter((one) => one.kind === 'answer').length === which.length && heard.every((key) => since.some((one) => one.kind === 'done' && one.key === key))
+      }
+      const ended = reached(new Promise<void>((resolve) => { logged = () => { if (taken()) resolve() } }))
+      for (const one of which) reading.get(one)!()
+      await ended
+    },
   }
 }
 
@@ -213,7 +226,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['a read asked again gives up the one before: the one answering is told, and only the last is taken', async () => {
     const { send, now, did } = wired()
     send({ type: 'SET_QUERY', query: 'first' })
-    await turns(1)
     send({ type: 'SET_QUERY', query: 'second' })
     await rest()
     strictEqual(now().found, 'SECOND')
@@ -240,7 +252,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['an item taken from the list gives up its read', async () => {
     const { send, now, did } = wired()
     send({ type: 'WATCH', ids: ['a', 'b'] })
-    await turns(1)
     send({ type: 'WATCH', ids: ['b'] })
     await rest()
     deepStrictEqual(did, ['lookup a', 'lookup b', 'gave up a'])
@@ -249,7 +260,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['leaving the state gives up what it was waiting on, and entering it again asks afresh', async () => {
     const { send, now, did } = wired()
     send({ type: 'SET_QUERY', query: 'apack' })
-    await turns(1)
     send({ type: 'TURN', on: false })
     await rest()
     deepStrictEqual({ did, found: now().found }, { did: ['lookup apack', 'gave up apack'], found: null })
@@ -284,13 +294,12 @@ const checks: Array<[string, () => Promise<void>]> = [
     deepStrictEqual(looked, [])
     send({ type: 'WATCH', ids: ['a'] })
     strictEqual(looked.length, 1)
-    await turns(8)
+    await rest()
   }],
   ['one is read for each key, at what the fields it names hold', async () => {
     const { send, now, did, end } = opened()
     send({ type: 'CHANGED' })
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     deepStrictEqual(did, ['read a@1', 'read b@1'])
     await end('b@1', 'a@1')
     deepStrictEqual(now().open, { a: 'a@1', b: 'b@1' })
@@ -298,9 +307,7 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['a field it names changing reads every key again, once each, and gives up the ones under way', async () => {
     const { send, now, did, end } = opened()
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     send({ type: 'CHANGED' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up a@0', 'gave up b@0', 'read a@1', 'read b@1'])
     // What was given up ends all the same, where whoever answers does not stop: it is not heard.
     await end('a@0', 'b@0')
@@ -313,7 +320,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     send({ type: 'OPEN', paths: ['a', 'b'] })
     await end('a@0')
     send({ type: 'CHANGED' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up b@0', 'read a@1', 'read b@1'])
     await end('a@1', 'b@1')
     deepStrictEqual(now().open, { a: 'a@1', b: 'b@1' })
@@ -323,26 +329,20 @@ const checks: Array<[string, () => Promise<void>]> = [
     send({ type: 'OPEN', paths: ['a'] })
     send({ type: 'OPEN', paths: ['b'] })
     send({ type: 'RENAME', title: 'Another' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0'])
     send({ type: 'CLOSE', path: 'a' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up a@0'])
   }],
   ['a key that appears in the step a named field changes is read once, with the rest', async () => {
     const { send, did } = opened()
     send({ type: 'OPEN', paths: ['a'] })
-    await turns(8)
     send({ type: 'OPEN', paths: ['b'], changed: true })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'gave up a@0', 'read a@1', 'read b@1'])
   }],
   ['a key that goes in the step a named field changes is given up and not read again', async () => {
     const { send, now, did, end } = opened()
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     send({ type: 'CLOSE', path: 'a', changed: true })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up a@0', 'gave up b@0', 'read b@1'])
     await end('a@0', 'b@1')
     deepStrictEqual(now().open, { b: 'b@1' })
@@ -350,7 +350,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['how one of many ended may not change a field they are read from round to itself: it comes to rest, reported', async () => {
     const { send, now, did, defects, end } = opened(true)
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     // How a's ended changes what b is read from, which is one read leading another. It is a's own that is refused.
     await end('a@0')
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up b@0', 'read b@1'])
@@ -365,44 +364,36 @@ const checks: Array<[string, () => Promise<void>]> = [
     ok(defects.some((line) => line.includes('diffs#diff/b delivered changed a field it is itself asked from')), defects.join('\n'))
     // One that was refused has seen what it was refused for: another key coming reads that key, and neither of these.
     send({ type: 'OPEN', paths: ['a', 'b', 'c'] })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'read b@0', 'gave up b@0', 'read b@1', 'read c@2'])
     strictEqual(defects.length, 3)
   }],
   ['one refused for leading round to itself is read again once a field it names changes', async () => {
     const { send, did, defects, end } = opened(true)
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     await end('a@0')
     await end('b@1')
     deepStrictEqual([did, defects.length], [['read a@0', 'read b@0', 'gave up b@0', 'read b@1'], 3])
     send({ type: 'CHANGED' })
-    await turns(8)
     deepStrictEqual([did.slice(4), defects.length], [['read a@3', 'read b@3'], 3])
   }],
   ['one refused for leading round to itself is read again once its key has gone and come back', async () => {
     const { send, did, defects, end } = opened(true)
     send({ type: 'OPEN', paths: ['a', 'b'] })
-    await turns(8)
     await end('a@0')
     await end('b@1')
     send({ type: 'CLOSE', path: 'a' })
     send({ type: 'OPEN', paths: ['a'] })
-    await turns(8)
     deepStrictEqual([did.slice(4), defects.length], [['read a@2'], 3])
   }],
   ['a read under way for a key there comes to be nothing to ask for is given up and never heard, and read again once there is', async () => {
     const { send, now, did, end } = opened()
     send({ type: 'OPEN', paths: ['a'] })
-    await turns(8)
     send({ type: 'ONLY', only: 'elsewhere' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'gave up a@0'])
     // Whoever answers ends it all the same: how it ended is not heard.
     await end('a@0')
     deepStrictEqual([now().open, now().ended], [{ a: null }, []])
     send({ type: 'ONLY', only: null })
-    await turns(8)
     deepStrictEqual(did, ['read a@0', 'gave up a@0', 'read a@0'])
     await end('a@0')
     deepStrictEqual([now().open, now().ended], [{ a: 'a@0' }, ['a@0']])
@@ -410,9 +401,7 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['a key whose read cannot be said while one is under way keeps that one: it is reported, not given up, and how it ends is heard', async () => {
     const { send, now, did, defects, end } = opened()
     send({ type: 'OPEN', paths: ['a'] })
-    await turns(8)
     send({ type: 'BREAK', path: 'a' })
-    await turns(8)
     deepStrictEqual(did, ['read a@0'])
     strictEqual(defects.length, 1)
     ok(defects[0]!.includes('diffs could not say what to ask diff/a for: a cannot be read'), defects[0])
@@ -422,35 +411,27 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['a key whose read could not be said is not asked what to read again until a field it names changes: how its own ended, and another key coming, report nothing more', async () => {
     const { send, did, defects, end } = opened()
     send({ type: 'OPEN', paths: ['a'] })
-    await turns(8)
     send({ type: 'BREAK', path: 'a' })
-    await turns(8)
     // How it ended is written into the field its keys come from, and so is the key that comes.
     await end('a@0')
     send({ type: 'OPEN', paths: ['b'] })
-    await turns(8)
     deepStrictEqual([did, defects.length], [['read a@0', 'read b@0'], 1])
     // A field it names changes, and it still cannot say: that is asked, and reported, once more.
     send({ type: 'CHANGED' })
-    await turns(8)
     deepStrictEqual([did, defects.length], [['read a@0', 'read b@0', 'gave up b@0', 'read b@1'], 2])
     // And once it can, it is read.
     send({ type: 'BREAK', path: null })
-    await turns(8)
     deepStrictEqual([did.slice(4), defects.length], [['gave up b@1', 'read a@1', 'read b@1'], 2])
   }],
   ['a key whose read could never be said is reported once, whatever comes and goes beside it, and again when a field it names changes', async () => {
     const { send, did, defects, end } = opened()
     send({ type: 'OPEN', paths: ['bad', 'a'] })
-    await turns(8)
     await end('a@0')
     send({ type: 'OPEN', paths: ['b'] })
     send({ type: 'RENAME', title: 'Another' })
-    await turns(8)
     deepStrictEqual([did, defects.length], [['read a@0', 'read b@0'], 1])
     ok(defects[0]!.includes('diffs could not say what to ask diff/bad for: bad cannot be read'), defects[0])
     send({ type: 'CHANGED' })
-    await turns(8)
     strictEqual(defects.length, 2)
   }],
   ['a read that cannot say what to ask for is reported once, not at each change to another field, and asked once it can', async () => {
@@ -703,7 +684,8 @@ const atDesk = (host: { limit?: number } = {}) => {
   const logs: StepLog[] = []
   const defects: string[] = []
   const frames: Array<() => void> = []
-  const sys = system({ side: 'window', ...host, frame: (run) => { frames.push(run) }, log: (step) => { logs.push(step) }, onDefect: (defect) => { defects.push(defect.message) } })
+  let logged = (): void => {}
+  const sys = system({ side: 'window', ...host, frame: (run) => { frames.push(run) }, log: (step) => { logs.push(step); logged() }, onDefect: (defect) => { defects.push(defect.message) } })
   sys.attach({
     tell: () => {},
     follow: () => ({ stop: () => {} }),
@@ -715,6 +697,8 @@ const atDesk = (host: { limit?: number } = {}) => {
     send: (event: FinderEvent): void => sys.send(it, event),
     now: () => sys.read(it).data,
     frame: (): void => { for (const run of frames.splice(0)) run() },
+    /** The next step this window takes: what a check waits for while a read is still awaited, and so nothing is at rest. */
+    step: (): Promise<void> => reached(new Promise<void>((resolve) => { logged = resolve })),
     /** What began each step, and what it handled after. */
     steps: (): string[] => logs.map((step) => step.handled.map((one) => `${one.kind} ${one.name}`).join(', ')),
     numbers: (): number[] => logs.map((step) => step.number),
@@ -731,20 +715,19 @@ const read = async (it: Desk): Promise<void> => {
   asked[0]!.says('one: half')
   it.frame()
   asked[0]!.ends(ok1('one'))
-  await turns(1)
+  await rest()
   // Asked again twice over: the one in between is heard from when it is no longer awaited.
   send({ type: 'QUERY', query: 'two' })
   send({ type: 'QUERY', query: 'three' })
   asked[1]!.says('two: half')
   it.frame()
   asked[1]!.ends(ok1('two'))
-  await turns(1)
   // In one read from the backend: the detail ends, and a suggestion is made. The suggestion is handed over first, and
   // has the detail asked again, so how the detail ended has its turn once it is no longer awaited.
   send({ type: 'SEED', seed: 's' })
   asked[2]!.ends(ok1('three'))
   asked[3]!.says('four')
-  await turns(1)
+  await it.step()
   it.frame()
   // The state is left, and behind that in one read comes what the detail said, and how it ended.
   let once = true
@@ -757,20 +740,18 @@ const read = async (it: Desk): Promise<void> => {
   })
   send({ type: 'NOTE', note: 'leaving' })
   stop()
-  await turns(1)
   it.frame()
   // Left: nothing it was awaiting is heard from.
   asked[3]!.says('five')
   it.frame()
   asked[3]!.ends(ok1(null))
-  await turns(1)
   // Back, it asks afresh, and that one is awaited.
   send({ type: 'TURN', on: true })
   asked[6]!.says('four: all')
   it.frame()
   asked[6]!.ends(ok1('four'))
   asked[5]!.ends(ok1(null))
-  await turns(1)
+  await rest()
   it.frame()
 }
 /** Every step `read` takes: one for each event, each answer from the backend, and each delivery of a read awaited. */
