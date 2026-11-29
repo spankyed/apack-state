@@ -44,6 +44,7 @@ import {
   type Value,
   type ViewHost,
   type ViewUpdate,
+  type WorkScope,
 } from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
 
@@ -197,15 +198,14 @@ const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
 
 type Plain = Record<string, unknown>
 type LooseArgs = (...args: unknown[]) => unknown
-type LooseWork = (args: unknown, scope: { signal: AbortSignal }) => unknown
-type LooseHandler = (payload: unknown, scope: object) => unknown
-type LooseEntry = Pick<LooseLoad, 'of' | 'ask' | 'work'>
-type LooseEntryBuilder = (of: string | object, ask?: string, options?: object) => LooseEntry
-type LooseCallBuilder = (
-  of: string | object,
+type LooseWork = (args: unknown, scope: WorkScope) => unknown
+type LooseHandler = (payload: object, scope: object) => unknown
+type LooseLoadBuilder = (of: string | LooseLoad, ask?: string, options?: Omit<LooseLoad, 'of' | 'ask'>) => LooseLoad
+type LooseCallBuilder<K extends LooseCall['kind'] = LooseCall['kind']> = (
+  of: string | Omit<LooseCall, 'kind'>,
   ask?: string,
-  options?: object,
-) => { kind: LooseCall['kind'] } & LooseEntry
+  options?: Omit<LooseCall, 'kind' | 'of' | 'ask'>,
+) => LooseCall & { kind: K }
 /** A state as `starts` names it: its definition, and how its bare names resolve. */
 type LooseState = { def: unknown; resolve?: (name: string) => string }
 /** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
@@ -216,7 +216,7 @@ type LooseFollow = {
   each?: string
   from?: readonly string[]
   args?: LooseArgs
-  updated: (update: unknown, scope: object) => unknown
+  updated: (update: ViewUpdate<unknown>, scope: object) => unknown
 }
 type LooseLoad = {
   of?: string
@@ -259,13 +259,13 @@ type LooseDef = {
     start: (state: LooseState, options: { each?: string; given: LooseArgs }) => LooseStart,
   ) => Record<string, LooseStart>
   follows?: (
-    follow: (feature: string, view: string, options: object) => { feature: string; view: string },
+    follow: (feature: string, view: string, options: Omit<LooseFollow, 'feature' | 'view'>) => LooseFollow,
   ) => Record<string, LooseFollow>
-  loads?: (load: LooseEntryBuilder) => Record<string, LooseLoad>
+  loads?: (load: LooseLoadBuilder) => Record<string, LooseLoad>
   calls?: (calls: {
-    single: LooseCallBuilder
-    each: LooseCallBuilder
-    many: LooseCallBuilder
+    single: LooseCallBuilder<'single'>
+    each: LooseCallBuilder<'each'>
+    many: LooseCallBuilder<'many'>
   }) => Record<string, LooseCall>
   arms?: (arms: {
     single: (options?: unknown) => LooseArm
@@ -1715,7 +1715,11 @@ export function system<N extends Net = Net>(host: {
     return { kind, after, whenArmed, expired }
   }
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf: LooseEntryBuilder = (of, ask, options) => (typeof of === 'object' ? of : { of, ask: ask!, ...options })
+  const entryOf = <T extends LooseLoad | Omit<LooseCall, 'kind'>>(
+    of: string | T,
+    ask?: string,
+    options?: Omit<T, 'of' | 'ask'>,
+  ): T => (typeof of === 'object' ? of : ({ of, ask: ask!, ...options } as T))
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
@@ -1745,8 +1749,8 @@ export function system<N extends Net = Net>(host: {
           }) ?? {},
         arms:
           def.arms?.({
-            single: (options?: unknown) => armEntry('single', options),
-            each: (options?: unknown) => armEntry('each', options),
+            single: (options) => armEntry('single', options),
+            each: (options) => armEntry('each', options),
           }) ?? {},
       }
       declared.set(def, found)
