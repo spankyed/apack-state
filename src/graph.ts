@@ -68,6 +68,7 @@ const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
   arm: true,
   disarm: true,
   onExit: true,
+  defer: true,
   sleep: true,
   outside: true,
 }
@@ -1080,7 +1081,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           const done = bodyDone !== undefined && !isControl(bodyDone) ? bodyDone : goesOnTo(node)
           if (done !== undefined && !isControl(done)) {
             unowned.push({
-              message: `${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside()`,
+              message: `${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside((signal) => ...)`,
               node,
             })
           }
@@ -1093,7 +1094,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
               unowned.push({
                 message: kind === 'swallowed'
                   ? `${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}: rethrow a Cancelled`
-                  : `${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside()`,
+                  : `${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside((signal) => ...)`,
                 node,
               })
             }

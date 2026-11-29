@@ -107,13 +107,13 @@ not a wrong effect.
 One method on the work scope, `outside` ([the design](../design.md), When to use which).
 
 ```ts
-// Ends with `Cancelled` where it is awaited when the work's owner goes, as `ask` and `sleep` do.
-outside<T>(work: PromiseLike<T>): Promise<Awaited<T>>
+// Hands `work` the work's signal and ends with `Cancelled` where it is awaited when its owner goes, as `ask` and `sleep` do.
+outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>
 ```
 
-It makes an outside promise a wait the kernel owns: every row of the first table then holds at every `await` that
-goes through the scope. It adds no export, no kind of thing and no state: it is `sleep` with a promise where the
-clock was.
+It makes outside work a wait the kernel owns: every row of the first table then holds at every `await` that goes
+through the scope, and `scope.defer(release)` (along with `{ defer }` / `{ onExit }` / `{ onCancel }` on `outside`)
+ties resource release to the work or state lifetime without leaking across cancellation.
 
 The shell's entity opening, as it is at that pin and as it reads with `outside`:
 
@@ -124,7 +124,7 @@ if (!exists) { refuse(request, '…'); … }
 ```
 
 ```ts
-const exists = await outside(client.entityExists(request.id, signal));
+const exists = await outside((signal) => client.entityExists(request.id, signal));
 if (!exists) { refuse(request, '…'); … }
 ```
 
@@ -132,13 +132,12 @@ if (!exists) { refuse(request, '…'); … }
 |---|---|---|
 | Entity opening, `unreachable` | One guard each, before an effect the kernel cannot stop | No guard. The effect cannot happen for a state left before the work ended |
 | Pack frontends | Seven guards in one body | None. A pack's frontend is not loaded for a state that was left |
-| The terminal's `awaitRestore` | An 18-line helper with its own listener, throwing its own `Error('Cancelled')` | `await outside(restore.ready)` at its 8 callers |
+| The terminal's `awaitRestore` | An 18-line helper with its own listener, throwing its own `Error('Cancelled')` | `await outside(() => restore.ready)` at its 8 callers |
 | Brain's step | A promise built around a callback, settled by the signal, 6 guards | Unchanged: what it waits on is a callback, not a promise |
 
-What it does not do: it does not stop the outside work, which still needs the signal handed to it, and it does not
-undo what that work already did. A state left after the work ended and before the body resumed is covered: what the
-work ends with is given on a later turn, with nothing queued ahead of the body going on
-([guarantees](../guarantees.md)).
+What it does not do: it does not undo what outside work already did, and outside work still needs to honour the signal
+handed to it. A state left after the work ended and before the body resumed is covered: what the work ends with is
+given on a later turn, with nothing queued ahead of the body going on ([guarantees](../guarantees.md)).
 
 ## What would make them worth starting
 

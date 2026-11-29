@@ -264,6 +264,17 @@ type AskOf<N extends Net, K extends SystemsOf<N>, Q extends keyof N['systems'][K
 type PeersOf<N extends Net> = N['peers'] extends Record<string, { events: AnyEvent }> ? keyof N['peers'] & string : never
 type PeerEventOf<N extends Net, K extends PeersOf<N>> = N['peers'] extends Record<string, { events: AnyEvent }> ? N['peers'][K]['events'] : never
 
+/**
+ * Cleanup option for `scope.outside()`, choosing one lifetime for a value acquired by the wait:
+ * - `defer`: released when `run` or the ask handler ends, or when its owner leaves, whichever comes first.
+ * - `onExit`: released when the state is left (surviving `run` finishing), or at once if the wait settles after its owner has gone.
+ * - `onCancel`: released only if the wait was cancelled (including after settling before work resumed) or was never awaited.
+ */
+export type OutsideOptions<T> =
+  | { readonly defer: (value: T) => void | PromiseLike<void>; readonly onExit?: never; readonly onCancel?: never }
+  | { readonly onExit: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onCancel?: never }
+  | { readonly onCancel: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onExit?: never }
+
 export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
   /** The data that exists here: this state's own and that of every state around it. */
   readonly data: Read<DataAt<R, H>>
@@ -351,10 +362,20 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>
   /**
-   * Released, last first, when this state exits. If called from in-flight work after the state has already exited,
-   * `release` runs immediately; stray calls after `run` or an ask has already finished are ignored.
+   * Released, last first alongside `defer`, when this state is left (invoked synchronously before the next state's
+   * `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). If called from in-flight
+   * work after the state has already been left, `release` runs at once; stray calls after `run` or an ask has already
+   * finished are ignored.
    */
-  onExit(release: () => void): void
+  onExit(release: () => void | PromiseLike<void>): void
+  /**
+   * Released, last first alongside `onExit`, when this `run` or ask handler ends (returns or throws) or when its owner
+   * leaves (the state is left or whoever asked goes), whichever comes first (invoked synchronously before the next
+   * state's `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). Returns a
+   * function that takes `release` back without running it. If called after the work or its owner has already ended,
+   * `release` runs at once.
+   */
+  defer(release: () => void | PromiseLike<void>): () => void
   /**
    * Waits `ms` milliseconds on the clock's monotonic timer. Rejects with `RangeError` if `ms` is non-finite (or
    * `Error` if no clock was given), and cancels with `Cancelled` when this state exits, when whoever asked has gone,
@@ -362,22 +383,25 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   sleep(ms: number): Promise<void>
   /**
-   * Waits for work the kernel did not start, and gives what it ends with. Cancels with `Cancelled` when this state
-   * exits, when whoever asked has gone, or when the work that called it finishes, so nothing after it runs for a
-   * state that was left. What the work ends with is given on a later turn, so a state left by anything queued behind
-   * the work's ending is `Cancelled` too. The work itself is not stopped: hand it `signal` for that. What it fails
-   * with once its owner has gone, or with nothing having waited for it by the time the work that called it finishes,
-   * is traced and goes nowhere.
+   * Calls `work` with a signal that aborts when this state is left, when whoever asked goes, or when the work that
+   * called it ends, and waits for what `work` gives. If the owner has already gone, `work` is not called and the wait
+   * ends with `Cancelled`. What `work` throws, at once or by rejecting, is thrown where `outside` is awaited. What it
+   * ends with is given on a later turn, so a state left by anything queued behind the work's ending is `Cancelled` too.
+   *
+   * Pass `{ defer }`, `{ onExit }`, or `{ onCancel }` to release a value acquired by the wait without losing it if the
+   * owner leaves before the work resumes. What `work` fails with once its owner has gone, or with nothing having waited
+   * for it by the time the work that called it ends, is traced and goes nowhere.
    */
-  outside<T>(work: PromiseLike<T>): Promise<Awaited<T>>
+  outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>
 }
 
 /**
- * What an event's handler is given: everything but `ask`, `sleep` and `outside`. A handler is synchronous and cannot await,
- * and an ask, a sleep or a wait it only started would end, if its state were left, with nothing around it to take that.
- * Asking, sleeping and waiting are for `run` and for an ask's handler, which the kernel is around.
+ * What an event's handler is given: everything but `ask`, `sleep`, `outside` and `defer`. A handler is synchronous
+ * and cannot await, and an ask, a sleep or a wait it only started would end, if its state were left, with nothing
+ * around it to take that. Asking, sleeping, waiting and work-scoped deferral are for `run` and for an ask's handler,
+ * which the kernel is around.
  */
-export type EventScope<R, H extends string, E extends AnyEvent, N extends Net> = Omit<Scope<R, H, E, N>, 'ask' | 'sleep' | 'outside'>
+export type EventScope<R, H extends string, E extends AnyEvent, N extends Net> = Omit<Scope<R, H, E, N>, 'ask' | 'sleep' | 'outside' | 'defer'>
 
 export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net, A extends AskShape> extends Scope<R, H, E, N> {
   /**
@@ -456,7 +480,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * until the state exits) without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit`
    * automatically.
    */
-  listen?: (scope: EventScope<R, H, E, N>) => (() => void) | void
+  listen?: (scope: EventScope<R, H, E, N>) => (() => void | PromiseLike<void>) | void
 } & Work<R, H, E, N> & ([keyof DataOf<S>] extends [never] ? { data?: never } : {
   /** Its own data: each field's starting value, or `given` for one whoever enters it has to give. */
   data: { [K in keyof DataOf<S>]-?: DataOf<S>[K] | Given }
