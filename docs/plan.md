@@ -5,7 +5,7 @@ in apack runs on it: what exists is the kernel in [`src/`](../src/) with its che
 and this record of the design it reached, what proves it, and the work it implies. Paths under `packages/` are
 apack's. What moving the app onto it changes in apack's tree, and what is already done there, is apack's own plan:
 `docs/plans/apack-state.md` in spankyed/apack (spankyed/apack#626). What is left out of this one on purpose is in
-[deferred/](deferred/).
+[deferred/](deferred/) (not built yet) and [wont-do/](wont-do/) (declined or tried and taken back).
 
 **The design on one page, with a complete example: [design.md](design.md).** This file is
 the longer record, in this order: why, the design and its rules, rows and the database, every decision with what it
