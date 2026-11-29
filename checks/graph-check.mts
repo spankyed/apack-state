@@ -3122,6 +3122,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         `genericTypedHide('c')`,
         `genericAssertedHide('c')`,
         `genericTwoParamHide('a', 'c', flag)`,
+        `genericConditionalCollapse('c', 'a')`,
       ]) {
         const g = readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(dead(messages(g)), [], call)
@@ -3308,6 +3309,7 @@ const genericTypedHide: <T extends 'a' | 'b' | 'c'>(at: T) => { at: 'a' } | Data
 const genericAssertedHide = (<T extends 'a' | 'b' | 'c'>(at: T) => ({ data: { n: 1 }, at })) as <T extends 'a' | 'b' | 'c'>(at: T) => { at: 'a' } | Data
 function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | Data
 function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: B, useA: boolean): { at: A } | { data: { n: number }; at: B } { return useA ? { at: a } : { data: { n: 1 }, at: b } }
+function genericConditionalCollapse<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | ({ at: T } & (K extends 'a' ? never : unknown)) { void k; const res = { data: { n: 1 }, at }; return res }
 let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
 const mutateShared = () => { shared = { at: 'b' } }
 export const s = state<Shape, { type: 'GO' }, Asks>()({

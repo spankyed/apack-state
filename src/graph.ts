@@ -446,7 +446,6 @@ export function analyseGraphs(
       const decl = named.valueDeclaration ?? named.declarations?.[0]
       if (!decl || seen.has(decl)) return undefined
       seen.add(decl)
-      if (ts.isMethodDeclaration(decl)) return decl.body ? decl : undefined
       if (ts.isPropertyAssignment(decl)) return calledFunction(decl.initializer, seen)
       if (ts.isShorthandPropertyAssignment(decl))
         return calledSymbol(checker.getShorthandAssignmentValueSymbol(decl), seen)
@@ -597,6 +596,13 @@ export function analyseGraphs(
         if (unexposedHelpers.has(helper)) return
         const ownSet = new Set<Type>(ownParams)
         for (const each of sigChanges) {
+          // A union member intersected with an instantiable type (e.g. a conditional collapsing to `never`) may vanish at the call site.
+          if (
+            sigChanges.length > 1 &&
+            each.isIntersection?.() &&
+            each.types.some((part: Type) => Boolean(part.flags & ts.TypeFlags.Instantiable))
+          )
+            continue
           const next = each.getProperty?.('at')
           if (!next) continue
           for (const member of real(typeOf(next))) {
