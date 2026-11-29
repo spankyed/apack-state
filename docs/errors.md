@@ -261,12 +261,13 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | What was written | What TypeScript says | Why |
 |---|---|---|
 | `loads: (load) => ({ f: load('finder', 'FINDD', { from: ['id'], args: ({ id }) => ({ id …` | TS2345: Argument of type '"FINDD"' is not assignable to parameter of type '"FIND"'. | an ask nobody answers |
-| `loads: (load) => ({ f: load((n: number) => n, { from: ['id'], args: ({ id }) => id, don…` | TS2322: Type 'string' is not assignable to type 'number \| false \| null \| undefined'. | args must make what the work takes |
-| `loads: (load) => ({ f: load(() => 1, { from: [], done: (outcome) => (outcome.ok ? { dat…` | TS2322: Type '{ data: { name: number; }; } \| undefined' is not assignable to type 'void \| { at?: undefined; data: Change&lt;{ name: string; }>; }'. | the work gives a number |
-| `calls: ({ single }) => ({ save: single((n: number) => n, { done: () => {} }) }),` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly text: string; }, data: { readonly n: number; }) => number; } &amp; { done… | the work takes a number, and the input is not one |
-| `loads: (load) => ({ e: load((id) => exists(id), { from: ['id'], args: ({ id }) => id, d…` | TS2345: Argument of type 'unknown' is not assignable to parameter of type 'string'. | the parameter is written with no type, so it is unknown and not a string |
-| `loads: (load) => ({ bad: load((ids: string[]) => ids.push('x'), { from: ['ids'], args: …` | TS2322: Type 'readonly string[]' is not assignable to type 'false \| string[] \| null \| undefined'. | readonly string[] from data is not assignable to mutable string[] |
-| `calls: ({ single }) => ({ batch: single((ids: string[]) => ids.push('x'), { done: () =>…` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly [x: number]: string; readonly length: number; readonly toString: () =… | readonly string[] input cannot be omitted into mutable string[] |
+| `loads: (load) => ({ f: load({ from: ['id'], args: ({ id }) => id, work: (n: number) => …` | TS2769: No overload matches this call. | args returns a string, not a number |
+| `loads: (load) => ({ f: load({ from: [], work: () => 1, done: (outcome) => (outcome.ok ?…` | TS2769: No overload matches this call. | the work gives a number |
+| `calls: ({ single }) => ({ save: single({ work: (n: number) => n, done: () => {} }) }),` | TS2769: No overload matches this call. | the work takes a number, and the input is not one |
+| `loads: (load) => ({ bad: load({ from: ['ids'], args: ({ ids }) => ids, work: (ids) => i…` | TS2339: Property 'push' does not exist on type 'readonly string[]'. | readonly string[] from data does not allow push |
+| `loads: (load) => ({ bad: load({ from: ['box'], args: ({ box }) => box, work: (box) => {…` | TS2540: Cannot assign to 'n' because it is a read-only property. | readonly object property from data cannot be assigned |
+| `calls: ({ single }) => ({ save: single({ work: (input) => { input.text = 'x' }, done: (…` | TS2540: Cannot assign to 'text' because it is a read-only property. | readonly input property cannot be assigned |
+| `calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} …` | TS2339: Property 'push' does not exist on type '{ readonly [x: number]: string; readonly length: number; readonly toString: () => string; readonly toLocaleString: { (): string; (locales… | readonly string[] input does not allow push |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 

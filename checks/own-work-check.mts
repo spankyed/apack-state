@@ -37,9 +37,10 @@ const reading = (work: (id: string, scope: { signal: AbortSignal }) => string | 
     open: {
       on: { SELECT: ({ id }) => ({ data: { id } }), SHUT: () => ({ at: 'shut' }) },
       loads: (load) => ({
-        found: load(work, {
+        found: load({
           from: ['id'],
           args: ({ id }) => id,
+          work,
           done: (outcome) => (outcome.ok
             ? { data: { found: outcome.value, failure: null } }
             : { data: { failure: `${outcome.failure.kind}: ${outcome.failure.message}`, error: outcome.failure.error } }),
@@ -119,7 +120,7 @@ await run([
     const writing = state<{ data: { saved: number }; calls: { save: { single: { text: string } } } }, { type: 'SAVE'; text: string } | { type: 'STOP' }>()({
       data: { saved: 0 },
       calls: ({ single }) => ({
-        save: single(it.work, { done: (outcome, { input }) => { saw.push(`${input.text} ${outcome.ok ? outcome.value : outcome.failure.message}`); return outcome.ok ? { data: { saved: outcome.value } } : undefined } }),
+        save: single({ work: it.work, done: (outcome, { input }) => { saw.push(`${input.text} ${outcome.ok ? outcome.value : outcome.failure.message}`); return outcome.ok ? { data: { saved: outcome.value } } : undefined } }),
       }),
       on: { SAVE: ({ text }, { call }) => { call('save', { text }) }, STOP: (_, { cancel }) => { cancel('save') } },
     })
@@ -149,8 +150,8 @@ await run([
     const sent = held<{ to: string }, string>()
     const both = state<{ data: { ids: string[]; seen: string[] }; calls: { send: { many: { to: string } } } }, { type: 'SEND'; to: string }>()({
       data: { ids: ['x', 'y'], seen: [] },
-      loads: (load) => ({ open: load(opened.work, { each: 'ids', args: (key) => key, done: (outcome, { key }) => ({ data: (d) => { d.seen.push(`${key}:${outcome.ok ? outcome.value : '?'}`) } }) }) }),
-      calls: ({ many }) => ({ send: many(sent.work, { done: (outcome) => ({ data: (d) => { d.seen.push(`sent ${outcome.ok ? outcome.value : '?'}`) } }) }) }),
+      loads: (load) => ({ open: load({ each: 'ids', args: (key) => key, work: opened.work, done: (outcome, { key }) => ({ data: (d) => { d.seen.push(`${key}:${outcome.ok ? outcome.value : '?'}`) } }) }) }),
+      calls: ({ many }) => ({ send: many({ work: sent.work, done: (outcome) => ({ data: (d) => { d.seen.push(`sent ${outcome.ok ? outcome.value : '?'}`) } }) }) }),
       on: { SEND: ({ to }, { call }) => { call('send', { to }) } },
     })
     const sys = system({ side: 'window' })
@@ -170,7 +171,7 @@ await run([
     const it = held<{ text: string }, number>()
     const throwing = state<{ data: { n: number }; calls: { save: { single: { text: string } } } }, { type: 'SAVE' } | { type: 'SAVE_AND_THROW' }>()({
       data: { n: 0 },
-      calls: ({ single }) => ({ save: single(it.work, { done: () => {} }) }),
+      calls: ({ single }) => ({ save: single({ work: it.work, done: () => {} }) }),
       on: {
         SAVE: (_, { call }) => { call('save', { text: 'kept' }); strictEqual(it.started.length, 0, 'started before the step committed') },
         SAVE_AND_THROW: (_, { call }) => { call('save', { text: 'taken back' }); throw new Error('no') },
@@ -194,7 +195,7 @@ await run([
       initial: 'open',
       states: {
         open: {
-          calls: ({ single }) => ({ save: single(it.work, { done: () => {} }) }),
+          calls: ({ single }) => ({ save: single({ work: it.work, done: () => {} }) }),
           on: { SAVE_AND_GO: (_, { call, raise }) => { call('save', { text: 'unwanted' }); raise({ type: 'GO' }) }, GO: () => ({ at: 'shut' }) },
         },
         shut: {},
@@ -222,7 +223,7 @@ await run([
     const logs: StepLog[] = []
     const both = state<{ data: { n: number }; calls: { save: { single: { text: string } } } }, { type: 'CALL_AND_CANCEL' }>()({
       data: { n: 0 },
-      calls: ({ single }) => ({ save: single(it.work, { done: () => {} }) }),
+      calls: ({ single }) => ({ save: single({ work: it.work, done: () => {} }) }),
       on: { CALL_AND_CANCEL: (_, { call, cancel }) => { call('save', { text: 'gone' }); cancel('save') } },
     })
     const sys = system({ side: 'window', log: (step) => { logs.push(step) } })
@@ -239,9 +240,10 @@ await run([
       data: { arg: 0, got: [] },
       on: { SET: ({ arg }) => ({ data: { arg } }) },
       loads: (load) => ({
-        read: load((value: number | string) => { seen.push(value); return value }, {
+        read: load({
           from: ['arg'],
           args: ({ arg }) => arg,
+          work: (value) => { seen.push(value); return value },
           done: (outcome) => (outcome.ok ? { data: (d) => { d.got.push(outcome.value) } } : undefined),
         }),
       }),
@@ -257,7 +259,7 @@ await run([
     deepStrictEqual(sys.read(handle).data.got, [0, '', 0, ''])
   }],
 
-  ['rejecting with a non-stringifiable value still settles pending and idle', async () => {
+  ['rejecting with a non-stringifiable or hostile value still settles pending and idle', async () => {
     const nullProto = Object.create(null) as unknown
     const badToString = { toString() { throw new Error('cannot stringify') } }
     for (const thrown of [nullProto, badToString]) {
@@ -266,6 +268,20 @@ await run([
       await rest()
       strictEqual(sys.idle(), true)
       strictEqual(sys.read(handle).data.failure, 'failed: [object Object]')
+      strictEqual(sys.read(handle).data.error, thrown)
+    }
+    const hostileTag = {
+      toString() { throw new Error('no string') },
+      get [Symbol.toStringTag]() { throw new Error('no tag') },
+    }
+    const hostileError = new Error('ignored')
+    Object.defineProperty(hostileError, 'message', { get() { throw new Error('no message') } })
+    for (const thrown of [hostileTag, hostileError]) {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('r', reading(() => Promise.reject(thrown)))
+      await rest()
+      strictEqual(sys.idle(), true)
+      strictEqual(sys.read(handle).data.failure, 'failed: [unprintable error]')
       strictEqual(sys.read(handle).data.error, thrown)
     }
   }],
@@ -283,7 +299,8 @@ await run([
     const caller = state<{ data: { last: string }; calls: { go: { single: boolean } } }, { type: 'GO'; ok: boolean }>()({
       data: { last: '' },
       calls: ({ single }) => ({
-        go: single((okFlag: boolean, scope) => observe(okFlag)(okFlag, scope), {
+        go: single({
+          work: (okFlag, scope) => observe(okFlag)(okFlag, scope),
           done: (outcome) => ({ data: { last: outcome.ok ? outcome.value : outcome.failure.message } }),
         }),
       }),
@@ -313,8 +330,8 @@ await run([
           initial: 'inner',
           states: {
             inner: {
-              loads: (load) => ({ item: load((id: string) => `got:${id}`, { from: ['id'], args: ({ id }) => id, done: (outcome) => (outcome.ok ? { data: { loaded: outcome.value } } : undefined) }) }),
-              calls: ({ each }) => ({ open: each(opened.work, { args: (key) => key, done: (outcome, { key }) => (outcome.ok ? { data: (d) => { d.opened.push(`${key}=${outcome.value}`) } } : undefined) }) }),
+              loads: (load) => ({ item: load({ from: ['id'], args: ({ id }) => id, work: (id) => `got:${id}`, done: (outcome) => (outcome.ok ? { data: { loaded: outcome.value } } : undefined) }) }),
+              calls: ({ each }) => ({ open: each({ args: (key) => key, work: opened.work, done: (outcome, { key }) => (outcome.ok ? { data: (d) => { d.opened.push(`${key}=${outcome.value}`) } } : undefined) }) }),
               on: { OPEN: ({ key }, { call }) => { call('open', key) }, STOP: ({ key }, { cancel }) => { cancel('open', key) } },
             },
           },
@@ -346,7 +363,7 @@ await run([
         states: {
           open: {
             on: { SHUT: () => ({ at: 'shut' }) },
-            loads: (load) => ({ found: load(() => schedule.work('reading', 'found'), { from: [], done: (outcome) => { done.push(outcome.ok ? outcome.value : 'failed'); return outcome.ok ? { data: { found: outcome.value } } : undefined } }) }),
+            loads: (load) => ({ found: load({ from: [], work: () => schedule.work('reading', 'found'), done: (outcome) => { done.push(outcome.ok ? outcome.value : 'failed'); return outcome.ok ? { data: { found: outcome.value } } : undefined } }) }),
           },
           shut: {},
         },

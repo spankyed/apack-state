@@ -78,25 +78,28 @@ beside `at` and `data`, as `pending`.
 | Push | `call('push')` |
 | Stop a push | `cancel('push')` |
 
-A read or a write need not be a system's to answer. Where a system and an ask go, a state may give work of its own:
-a function that is given what `args` made and a `signal`, and gives a value or a promise of one.
+A read or a write need not be a system's to answer. In place of a system and an ask, a state may give options with
+`work` of its own: a function that is given what `args` made (or `{}` / the call's `input` when `args` is omitted) and
+a `signal`, and gives a value or a promise of one.
 
 ```ts
 loads: (load) => ({
-  exists: load((id: string, { signal }) => client.entityExists(id, signal), {
+  exists: load({
     from: ['id'],
     args: ({ id }) => id,
+    work: (id, { signal }) => client.entityExists(id, signal),
     done: (outcome) => ({ data: outcome.ok ? { exists: outcome.value } : { error: outcome.failure.message } }),
   }),
 }),
 ```
 
-What it takes is read off its parameter, so the parameter is written with its type; it is not worked out from `args`.
-It is read again, given up, `pending` and `each` as an ask is. It starts as the step that asked for it commits, and not
-at all when that step is taken back, and what it gives or throws reaches `done` as an outcome: `ok` with its value, or
-a `failed` one whose `error` is what it threw. What follows it is a handler, which runs only while the state holds
-the very one it belongs to, so there is no code after an `await` to guard. Given up, its `signal` aborts; the work
-itself goes on if it does not listen, and what it ends with then goes nowhere.
+Because `work` sits after `args`, its parameter type is inferred from what `args` returns (or from the call's `input`
+when `args` is omitted), preserving `readonly` on fields read from state data. It is read again, given up, `pending`
+and `each` as an ask is. It starts as the step that asked for it commits, and not at all when that step is taken back,
+and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one whose `error` is what
+it threw. What follows it is a handler, which runs only while the state holds the very one it belongs to, so there is
+no code after an `await` to guard. Given up, its `signal` aborts; the work itself goes on if it does not listen, and
+what it ends with then goes nowhere.
 
 Keeping the two apart is what Elm does with subscriptions and commands, and TanStack Query with queries and
 mutations. It matters for three reasons: the kernel never changes a state's data, one thing owns the record of what

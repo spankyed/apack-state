@@ -695,10 +695,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           }
           scan(entry.initializer, here)
           const given = entry.initializer.arguments
-          // A read or a write of the state's own is a function where the system and the ask go, and its options after it.
-          const own = name !== 'follows' && given.length === 2 && given[0] && !ts.isStringLiteralLike(unwrapConst(given[0])) && ts.isObjectLiteralExpression(unwrapParens(given[1]))
-          const [first, second, opts] = own ? [given[0], undefined, unwrapParens(given[1])] : given
-          if (!first || (!own && !second) || !opts || !ts.isObjectLiteralExpression(opts)) {
+          // A read or a write of the state's own is given as a single options object holding `work`.
+          const own = name !== 'follows' && given.length === 1 && ts.isObjectLiteralExpression(unwrapParens(given[0]))
+          const [first, second, opts] = own ? [undefined, undefined, unwrapParens(given[0])] : given
+          if ((!own && (!first || !second)) || !opts || !ts.isObjectLiteralExpression(opts)) {
             uncertain.add(`could not statically read ${where(path, `${name}.${entryName}`)}`)
             unreadHandler(here)
             continue

@@ -87,10 +87,14 @@ export const WROTE_TO_WHAT_WAS_READ = 'That is what a write to data read from a 
  * @internal
  */
 export const said = (error: unknown): string => {
-  if (!(error instanceof Error)) {
+  try {
+    if (error instanceof Error) {
+      return error instanceof TypeError && WRITE_TO_FROZEN.test(error.message) ? `${error.message}. ${WROTE_TO_WHAT_WAS_READ}` : error.message
+    }
     try { return String(error) } catch { return Object.prototype.toString.call(error) }
+  } catch {
+    return '[unprintable error]'
   }
-  return error instanceof TypeError && WRITE_TO_FROZEN.test(error.message) ? `${error.message}. ${WROTE_TO_WHAT_WAS_READ}` : error.message
 }
 class Refusal extends Error { constructor(readonly kind: string, message: string, readonly data?: object) { super(message) } }
 class Question {
@@ -975,20 +979,20 @@ export function system<N extends Net = Net>(host: {
   }
   /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
   const declared = new WeakMap<LooseDef, { starts: ReturnType<NonNullable<LooseDef['starts']>>; follows: ReturnType<NonNullable<LooseDef['follows']>>; loads: ReturnType<NonNullable<LooseDef['loads']>>; calls: ReturnType<NonNullable<LooseDef['calls']>>; arms: ReturnType<NonNullable<LooseDef['arms']>> }>()
-  /** A read or a write as its builder was given it: a system and an ask, or work of the state's own and its options. */
-  const entryOf = (of: string | Function, ask: string | object, options: object): { of?: string; ask?: string; work?: Function } =>
-    typeof of === 'function' ? { work: of, ...(ask as object) } : { of, ask: ask as string, ...options }
+  /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
+  const entryOf = (of: string | object, ask?: string, options?: object): { of?: string; ask?: string; work?: Function } =>
+    typeof of === 'object' ? of : { of, ask: ask!, ...options }
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
       found = {
         starts: def.starts?.((state: unknown, options: { each?: string; given: Function }) => ({ each: options.each, state, given: options.given })) ?? {},
         follows: def.follows?.((feature: string, view: string, options: object) => ({ feature, view, ...options })) ?? {},
-        loads: def.loads?.((of: string | Function, ask: string | object, options: object) => entryOf(of, ask, options)) ?? {},
+        loads: def.loads?.((of: string | object, ask?: string, options?: object) => entryOf(of, ask, options)) ?? {},
         calls: def.calls?.({
-          single: (of: string | Function, ask: string | object, options: object) => ({ kind: 'single', ...entryOf(of, ask, options) }),
-          each: (of: string | Function, ask: string | object, options: object) => ({ kind: 'each', ...entryOf(of, ask, options) }),
-          many: (of: string | Function, ask: string | object, options: object) => ({ kind: 'many', ...entryOf(of, ask, options) }),
+          single: (of: string | object, ask?: string, options?: object) => ({ kind: 'single', ...entryOf(of, ask, options) }),
+          each: (of: string | object, ask?: string, options?: object) => ({ kind: 'each', ...entryOf(of, ask, options) }),
+          many: (of: string | object, ask?: string, options?: object) => ({ kind: 'many', ...entryOf(of, ask, options) }),
         }) ?? {},
         arms: def.arms?.({
           single: (options?: unknown) => armEntry('single', options),
