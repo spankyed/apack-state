@@ -2028,7 +2028,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         `        await client.all()`,
         `        note('after-await')`,
         `        for await (const item of stream) { note(item) }`,
-        `        try { await outside(client.all()) }`,
+        `        try { await outside(() => client.all()) }`,
         `        catch { note('swallowed') }`,
         `      },`,
         `      failed: () => {},`,
@@ -2050,8 +2050,8 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         { message: 'spread in definition could not be statically read', file, line: 23, column: 3 },
       ])
       deepStrictEqual(third!.findings, [
-        { message: `work in a awaits client.all() outside its scope, and goes on to note('after-await'): wait for it with outside()`, file, line: 37, column: 9 },
-        { message: `work in a awaits stream outside its scope, and goes on to note(item): wait for it with outside()`, file, line: 39, column: 9 },
+        { message: `work in a awaits client.all() outside its scope, and goes on to note('after-await'): wait for it with outside((signal) => ...)`, file, line: 37, column: 9 },
+        { message: `work in a awaits stream outside its scope, and goes on to note(item): wait for it with outside((signal) => ...)`, file, line: 39, column: 9 },
         { message: `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to note('swallowed'): rethrow a Cancelled`, file, line: 41, column: 9 },
       ])
     } finally {
