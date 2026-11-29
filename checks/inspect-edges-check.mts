@@ -256,7 +256,33 @@ await run([
     one.deliver(one.up) // one's earlier PING arrives: must NOT get a false edge to two
     deepStrictEqual(t.came('backend', 'PING'), [[]])
 
-    // 2. Clearing while a tell, ask, or broadcast is still in flight suppresses stale pre-clear edges,
+    // 2. Single-window clear while a tell, ask, and broadcast are in flight: delivering them BEFORE
+    // any post-clear send must produce no stale pre-clear edges, and fresh sends after recover exact edges.
+    const singleClear = createInspector()
+    const sc = byHand(singleClear)
+    const sw = sc.window('sw')
+    sw.send({ type: 'TELL' })
+    sw.send({ type: 'ASK', key: 'a' })
+    sc.backend.send(sc.made, { type: 'SHOUT' })
+    singleClear.clear()
+    // Deliver pre-clear messages while waiting === 1 (single system, single broadcast): must NOT emit stale edges.
+    sw.deliver(sw.up, 2)
+    sw.deliver(sw.down, 2)
+    deepStrictEqual(sc.came('backend', 'PING'), [[]])
+    deepStrictEqual(sc.came('backend', 'WORK'), [[]])
+    deepStrictEqual(sc.came('sw', 'NOTE'), [[]])
+    // Once drained, fresh post-clear messages from the same window get exact edges again.
+    const scTell = sw.send({ type: 'TELL' })
+    const scAsk = sw.send({ type: 'ASK', key: 'b' })
+    sc.backend.send(sc.made, { type: 'SHOUT' })
+    const scShout = singleClear.steps.at(-1)!.log.number
+    sw.deliver(sw.up, 2)
+    sw.deliver(sw.down, 2)
+    deepStrictEqual(sc.came('backend', 'PING').at(-1), [`tell sw#${scTell}`])
+    deepStrictEqual(sc.came('backend', 'WORK').at(-1), [`ask sw#${scAsk}`])
+    deepStrictEqual(sc.came('sw', 'NOTE').at(-1), [`broadcast backend#${scShout}`])
+
+    // 2a. Multi-window clear while a tell, ask, or broadcast is still in flight suppresses stale pre-clear edges,
     // and edges recover cleanly once the in-flight messages drain.
     const midClear = createInspector()
     const c = byHand(midClear)

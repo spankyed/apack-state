@@ -252,7 +252,10 @@ interface Op {
   deaf?: true
 }
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message || error.name : String(error))
+const errorText = (error: unknown): string => {
+  if (error instanceof Error) return error.message || error.name
+  try { return String(error) } catch { return Object.prototype.toString.call(error) }
+}
 
 /** A count someone gave: the whole number at or below it, no less than `least`, and `least` for what is not a number. */
 const countOf = (given: number, least: number): number => (Number.isNaN(given) ? least : Math.max(least, Math.floor(given)))
@@ -444,7 +447,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const shoutsOf = (key: string): Shouts | undefined => {
     if (shoutsOverflowed) return undefined
     const existing = shouts.get(key)
-    if (existing) { shouts.delete(key); shouts.set(key, existing); return existing }
+    if (existing) return existing
     if (shouts.size >= limit) return blindShouts()
     const created: Shouts = { sent: 0, last: new Map(), heard: new Map() }
     shouts.set(key, created)
@@ -827,9 +830,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       let selected = steps
       if (opts.system !== undefined) selected = selected.filter((s) => s.system === opts.system)
       if (opts.ref !== undefined) selected = selected.filter((s) => stepTouchesRef(s, opts.ref!))
-      selected = selected.slice(selected.length - Math.min(selected.length, countOf(opts.last ?? Infinity, 0)))
+      const keep = countOf(opts.last ?? Infinity, 0)
+      selected = selected.slice(selected.length - Math.min(selected.length, keep))
       const minSeq = selected.length && (opts.last !== undefined || droppedSeq > 0) ? selected[0]!.seq : undefined
-      const selectedDefects = opts.last !== undefined && minSeq === undefined
+      const selectedDefects = opts.last !== undefined && minSeq === undefined && (droppedSeq > 0 || keep === 0)
         ? []
         : defects.filter((d) =>
             (opts.system === undefined || d.system === opts.system)

@@ -1944,11 +1944,11 @@ export function system<N extends Net = Net>(host: {
     outside.push({ kind: 'run', fn, stopping })
     pump()
   }
-  const arrive = (item: Item): void => { handOver(); outside.push(item); pump() }
+  const arrive = (item: Item): void => { leading = undefined; handOver(); outside.push(item); pump() }
   /** What is queued within a step is handled in it. Queued outside one, it is led to by the step that began what queued it. */
   const enqueue = (item: Item): void => {
     if (stepping) inside.push(item)
-    else { const from = leading; leading = undefined; item.since = from; arrive(item) }
+    else { item.since = leading; arrive(item) }
   }
 
   const port: Port = {

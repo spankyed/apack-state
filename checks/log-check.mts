@@ -795,5 +795,24 @@ await run([
     await rest()
     const runAskStep = logs.findLast((s) => s.handled.some((h) => h.kind === 'ask' && h.ref === 'worker'))!
     strictEqual(runAskStep.handled.find((h) => h.kind === 'ask')!.since, startStep)
+
+    // Out-of-step tell({ peer }) goes through out() -> arrive(): leading must be cleared before peer callbacks run.
+    type PeerNet = {
+      systems: { w: { events: never; asks: { RUN: { args: {}; answer: void } } } }
+      surfaces: {}
+      views: {}
+      peers: { audit: { events: { type: 'LOG' } } }
+    }
+    const peerLogs: StepLog[] = []
+    const peerSys = system<PeerNet>({ side: 'backend', log: (step) => { peerLogs.push(step) } })
+    const peerNet = forNet<PeerNet>()
+    const peerWorker = peerSys.start('w', peerNet<{}, never, PeerNet['systems']['w']['asks']>()({ answers: { RUN: () => {} } }))
+    let sendPeer!: () => void
+    peerSys.start('l', peerNet<{}, never>()({ listen: ({ tell }) => { sendPeer = () => tell({ peer: 'audit' }, { type: 'LOG' }) } }))
+    peerSys.peer('audit', () => { void peerSys.ask(peerWorker, 'RUN', {}) })
+    sendPeer()
+    await rest()
+    const peerAskStep = peerLogs.find((s) => s.handled.some((h) => h.kind === 'ask' && h.ref === 'w'))!
+    strictEqual(peerAskStep.handled[0]!.since, undefined)
   }],
 ])

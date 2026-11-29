@@ -1814,12 +1814,17 @@ await run([
       ['win (3)', { who: 'win3' }],
     ])
 
-    // 3. format() without `last` shows earlier defects (e.g. from an unlogged thrown step) when no steps were evicted; `last` still scopes them while keeping defects after the window start.
+    // 3. format() shows pre-step defects with or without `last > 0` when no steps were evicted (`last: 0` still hides them);
+    // once a later step logs, `last` scopes defects to that window. Non-stringifiable defect errors do not crash errorText().
     const fmtInsp = createInspector()
     const fh = fmtInsp.hooks('sys')
-    fh.onDefect({ message: 'step 1 threw out', step: 1 })
+    fh.onDefect({ message: 'step 1 threw out', step: 1, error: Object.create(null) })
+    strictEqual(fmtInsp.defects[0]!.error, '[object Object]')
+    ok(fmtInsp.format({ last: 20 }).includes('step 1 threw out'), fmtInsp.format({ last: 20 }))
+    strictEqual(fmtInsp.format({ last: 0 }), '(no steps recorded)')
     fh.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [] })
-    fh.onDefect({ message: 'after step 2' })
+    fh.onDefect({ message: 'after step 2', error: { toString() { throw new Error('no string') } } })
+    strictEqual(fmtInsp.defects[1]!.error, '[object Object]')
     ok(fmtInsp.format().includes('step 1 threw out'), fmtInsp.format())
     strictEqual(fmtInsp.format({ last: 1 }).includes('step 1 threw out'), false)
     ok(fmtInsp.format({ last: 1 }).includes('after step 2'), fmtInsp.format({ last: 1 }))
