@@ -389,8 +389,6 @@ export function system<N extends Net = Net>(host: {
 }): System<N> {
   const trace = (line: string): void => { try { host.trace?.(line) } catch {} }
   let activeStep: number | undefined
-  /** While something a step began sends from outside any step: that step. */
-  let leading: number | undefined
   const defect = (message: string, ref?: string, error?: unknown): void => {
     trace(`DEFECT: ${message}`)
     if (!host.onDefect) return
@@ -573,11 +571,11 @@ export function system<N extends Net = Net>(host: {
   /** A name is a backend system: here on the backend, across the link from a window. A handle is always here. */
   const isAcross = (to: string | { ref: string }): boolean => typeof to === 'string' && host.side === 'window'
 
-  const tell = (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent): void => {
+  const tell = (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent, since?: number): void => {
     if (isSurface(to)) {
       // A surface is in a window, and is told there. The backend has one of it in every window, and broadcasts.
       if (host.side !== 'window') { defect(`${called} told the surface ${to.surface} ${event.type}. A surface is told from its own window, and broadcast to from the backend`); return }
-      enqueue({ kind: 'event', ref: to.surface, event })
+      enqueue({ kind: 'event', ref: to.surface, event }, since)
       return
     }
     if (isPeer(to)) {
@@ -593,7 +591,7 @@ export function system<N extends Net = Net>(host: {
       return
     }
     const ref = refOf(to)
-    if (!isAcross(to)) { enqueue({ kind: 'event', ref, event }); return }
+    if (!isAcross(to)) { enqueue({ kind: 'event', ref, event }, since); return }
     const mine = up
     if (!mine) { trace(`nothing to tell ${ref}: not connected`); return }
     out(() => mine.tell(ref, event), { kind: 'tell', to: ref, name: event.type })
@@ -621,7 +619,7 @@ export function system<N extends Net = Net>(host: {
 
   /** An ask is under way from when it is made until it ends, however it ends. */
   const asked = <T,>(made: Promise<T>): Promise<T> => { under(made, () => {}, () => {}); return made }
-  const ask = (to: string | { ref: string }, name: string, args: object, signal: AbortSignal | undefined, onProgress: ((updates: unknown[]) => void) | undefined, opId = ++causalSeq, chain?: readonly string[]): Promise<never> => asked(new Promise((resolve, reject) => {
+  const ask = (to: string | { ref: string }, name: string, args: object, signal: AbortSignal | undefined, onProgress: ((updates: unknown[]) => void) | undefined, opId = ++causalSeq, chain?: readonly string[], since?: number): Promise<never> => asked(new Promise((resolve, reject) => {
     const ref = refOf(to)
     const progress = onProgress && gather(onProgress, signal)
     // Whoever asked has gone: the ask ends where it is awaited, with `Cancelled`, so the code that asked unwinds.
@@ -636,7 +634,7 @@ export function system<N extends Net = Net>(host: {
     if (signal?.aborted) { left(); return }
     signal?.addEventListener('abort', givenUp, { once: true })
     // In the same system the asker's own signal tells the answerer; across a link, the port does.
-    if (!isAcross(to)) { enqueue({ kind: 'ask', ref, name, args, question, progress, gone: signal, chain }); return }
+    if (!isAcross(to)) { enqueue({ kind: 'ask', ref, name, args, question, progress, gone: signal, chain }, since); return }
     const peer = up
     if (!peer) { question.end(refusal('disconnected', `Not connected, so ${ref} cannot be asked`)); return }
     // Only a state asks across a link, so it always has a signal.
@@ -714,9 +712,6 @@ export function system<N extends Net = Net>(host: {
     return target
   }
 
-  /** Runs `send` with `leading` bound to the step that created the scope, for work/listeners sending outside a step. */
-  const led = <T,>(began: number | undefined, send: () => T): T => { const was = leading; leading = began; try { return send() } finally { leading = was } }
-
   const eventScopeOf = (mine: Active, key?: string, own?: AbortSignal) => {
     const alive = (): boolean => !mine.controller.signal.aborted && !own?.aborted
     const ref = mine.top.ref
@@ -727,20 +722,20 @@ export function system<N extends Net = Net>(host: {
       get snapshot() { return valueOf(mine.top) },
       get now() { return stepNow ?? readNow() },
       signal: mine.controller.signal,
-      raise: (event: AnyEvent) => { if (alive()) led(began, () => enqueue({ kind: 'event', ref, event, own: true })) },
+      raise: (event: AnyEvent) => { if (alive()) enqueue({ kind: 'event', ref, event, own: true }, began) },
       tell: (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent) => {
         if (!alive()) return
         if (typeof to === 'string') {
           const target = resolveFor(mine.top, to)
-          if (target !== undefined) led(began, () => tell(target, event))
+          if (target !== undefined) tell(target, event, began)
           return
         }
         if (isSurface(to)) {
           const target = resolveFor(mine.top, to.surface)
-          if (target !== undefined) led(began, () => tell({ surface: target }, event))
+          if (target !== undefined) tell({ surface: target }, event, began)
           return
         }
-        led(began, () => tell(to, event))
+        tell(to, event, began)
       },
       broadcast: (to: string, event: AnyEvent) => {
         if (!alive()) return
@@ -754,20 +749,20 @@ export function system<N extends Net = Net>(host: {
         const key = kind === 'each' ? rest[0] as string : undefined
         const hasInput = kind === 'each' ? rest.length > 1 : rest.length > 0
         const input = hasInput ? freeze(kind === 'each' ? rest[1] : rest[0]) : undefined
-        led(began, () => enqueue({ kind: 'call', of: mine, name, key, hasInput, input }))
+        enqueue({ kind: 'call', of: mine, name, key, hasInput, input }, began)
       },
-      cancel: (name: string, k?: string) => { if (alive()) led(began, () => enqueue({ kind: 'cancel', of: mine, name, key: k })) },
+      cancel: (name: string, k?: string) => { if (alive()) enqueue({ kind: 'cancel', of: mine, name, key: k }, began) },
       arm: (name: string, ...rest: unknown[]) => {
         if (!alive()) return
         const each = mine.top.arms.get(name) === 'each'
-        led(began, () => enqueue({ kind: 'arm', of: mine, name, key: each ? rest[0] as string : undefined, ms: (each ? rest[1] : rest[0]) as number | undefined }))
+        enqueue({ kind: 'arm', of: mine, name, key: each ? rest[0] as string : undefined, ms: (each ? rest[1] : rest[0]) as number | undefined }, began)
       },
-      disarm: (name: string, k?: string) => { if (alive()) led(began, () => enqueue({ kind: 'disarm', of: mine, name, key: k })) },
+      disarm: (name: string, k?: string) => { if (alive()) enqueue({ kind: 'disarm', of: mine, name, key: k }, began) },
       report: (event: AnyEvent) => {
         if (!alive()) return
         const starter = mine.top.starter
         if (!starter) { trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`); return }
-        led(began, () => enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }))
+        enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }, began)
       },
       read: (target: { ref: string }) => { const found = running.get(target.ref); return found ? valueOf(found) : undefined },
       child: (name: string, k?: string) => ({ ref: k === undefined ? `${ref}/${name}` : `${ref}/${name}/${k}` }),
@@ -794,7 +789,7 @@ export function system<N extends Net = Net>(host: {
           defect(message, mine.top.ref)
           return Promise.resolve(refusal('failed', message))
         }
-        const asked = led(began, () => ask(target, name, args, workSignal, hears, undefined, chain))
+        const asked = ask(target, name, args, workSignal, hears, undefined, chain, began)
         // An ask that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
         asked.catch(() => {})
         return asked
@@ -1944,11 +1939,11 @@ export function system<N extends Net = Net>(host: {
     outside.push({ kind: 'run', fn, stopping })
     pump()
   }
-  const arrive = (item: Item): void => { leading = undefined; handOver(); outside.push(item); pump() }
+  const arrive = (item: Item): void => { handOver(); outside.push(item); pump() }
   /** What is queued within a step is handled in it. Queued outside one, it is led to by the step that began what queued it. */
-  const enqueue = (item: Item): void => {
+  const enqueue = (item: Item, since?: number): void => {
     if (stepping) inside.push(item)
-    else { item.since = leading; arrive(item) }
+    else { item.since = since; arrive(item) }
   }
 
   const port: Port = {

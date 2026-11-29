@@ -1825,6 +1825,8 @@ await run([
     fh.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [] })
     fh.onDefect({ message: 'after step 2', error: { toString() { throw new Error('no string') } } })
     strictEqual(fmtInsp.defects[1]!.error, '[object Object]')
+    fh.onDefect({ message: 'hostile', error: { toString() { throw new Error('no string') }, get [Symbol.toStringTag]() { throw new Error('no tag') } } })
+    strictEqual(fmtInsp.defects[2]!.error, '[unprintable error]')
     ok(fmtInsp.format().includes('step 1 threw out'), fmtInsp.format())
     strictEqual(fmtInsp.format({ last: 1 }).includes('step 1 threw out'), false)
     ok(fmtInsp.format({ last: 1 }).includes('after step 2'), fmtInsp.format({ last: 1 }))

@@ -253,8 +253,12 @@ interface Op {
 }
 
 const errorText = (error: unknown): string => {
-  if (error instanceof Error) return error.message || error.name
-  try { return String(error) } catch { return Object.prototype.toString.call(error) }
+  try {
+    if (error instanceof Error) return error.message || error.name
+    try { return String(error) } catch { return Object.prototype.toString.call(error) }
+  } catch {
+    return '[unprintable error]'
+  }
 }
 
 /** A count someone gave: the whole number at or below it, no less than `least`, and `least` for what is not a number. */
