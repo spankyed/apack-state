@@ -19,7 +19,7 @@ type Request =
 type Reply =
   | { readonly kind: 'analysed'; readonly graphs: ReadonlyArray<readonly [string, readonly StateGraph[]]> }
   | { readonly kind: 'ran'; readonly out: string; readonly err: string; readonly status: number }
-  | { readonly kind: 'threw'; readonly message: string }
+  | { readonly kind: 'threw'; readonly message: string; readonly stack?: string; readonly fatal?: true }
 
 /**
  * The most CPU one reading may spend. The slowest reading the check makes spends a small part of it on the slowest
@@ -59,10 +59,17 @@ const stop = (): void => {
 }
 const workDone = (): number => { const used = process.cpuUsage(); return (used.user + used.system) / 1000 }
 /** Where the reading thread is, from the report Node makes of each thread; only asked of one that is running. */
-const whereItIs = (): string => {
-  const report = process.report.getReport() as { workers?: Array<{ javascriptStack?: { stack?: string[] } }> }
-  const stack = report.workers?.find((one) => one.javascriptStack?.stack?.length)?.javascriptStack?.stack ?? []
+const whereItIs = (threadId: number): string => {
+  const report = process.report.getReport() as { workers?: Array<{ header?: { threadId?: number }; javascriptStack?: { stack?: string[] } }> }
+  const match = report.workers?.find((one) => one.header?.threadId === threadId) ?? report.workers?.find((one) => one.javascriptStack?.stack?.length)
+  const stack = match?.javascriptStack?.stack ?? []
   return stack.length ? `\n  it was at:\n    ${stack.slice(0, 12).join('\n    ')}` : ''
+}
+
+const rethrow = (reply: Extract<Reply, { kind: 'threw' }>): never => {
+  const error = new Error(reply.message)
+  if (reply.stack) error.stack = reply.stack
+  throw error
 }
 
 /** One reading, waited for on this thread, as `what` says it. */
@@ -76,10 +83,14 @@ const read = (what: string, request: Request, bounds = BOUNDS): Reply => {
   let lastWorked = Date.now()
   for (;;) {
     Atomics.wait(answered, 0, 0, LOOK_MS)
-    if (Atomics.load(answered, 0) === 1) return receiveMessageOnPort(replies)!.message as Reply
+    if (Atomics.load(answered, 0) === 1) {
+      const reply = receiveMessageOnPort(replies)!.message as Reply
+      if (reply.kind === 'threw' && reply.fatal) stop()
+      return reply
+    }
     const now = workDone()
     if (now - began > bounds.cpuCeilingMs) {
-      const at = whereItIs()
+      const at = whereItIs(worker.threadId)
       stop()
       throw new Error(`reading ${what} spent ${Math.round((now - began) / 1000)}s of CPU without coming to an end${at}`)
     }
@@ -98,7 +109,7 @@ export const readWithoutEnd = (kind: 'spin' | 'block', bounds: Bounds): Reply =>
 /** `analyseGraphs`, read on the thread. */
 export const analyseGraphs = (files: readonly string[], options?: GraphOptions): ReadonlyMap<string, readonly StateGraph[]> => {
   const reply = read(files.join(', '), { kind: 'analyse', files, ...(options ? { options } : {}) })
-  if (reply.kind === 'threw') throw new Error(reply.message)
+  if (reply.kind === 'threw') rethrow(reply)
   if (reply.kind !== 'analysed') throw new Error(`analyseGraphs was answered ${reply.kind}`)
   return new Map(reply.graphs)
 }
@@ -106,14 +117,32 @@ export const analyseGraphs = (files: readonly string[], options?: GraphOptions):
 /** `runGraphCli`, run on the thread: what it printed to each, and the code it ended with. */
 export const runGraphCli = (argv: readonly string[]): { out: string; err: string; status: number } => {
   const reply = read(`the CLI given ${argv.join(' ') || 'nothing'}`, { kind: 'cli', argv })
-  if (reply.kind === 'threw') throw new Error(reply.message)
+  if (reply.kind === 'threw') rethrow(reply)
   if (reply.kind !== 'ran') throw new Error(`runGraphCli was answered ${reply.kind}`)
   return { out: reply.out, err: reply.err, status: reply.status }
 }
 
+const failReply = (error: unknown, fatal?: true): Reply => ({
+  kind: 'threw',
+  message: error instanceof Error ? error.message : String(error),
+  ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
+  ...(fatal ? { fatal } : {}),
+})
+const sendReply = (replies: MessagePort, answered: Int32Array, reply: Reply): void => {
+  replies.postMessage(reply)
+  Atomics.store(answered, 0, 1)
+  Atomics.notify(answered, 0)
+}
+
 if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyser) {
   const { answered, replies } = workerData as { answered: Int32Array; replies: MessagePort }
-  const graph = await import('../src/graph.ts')
+  let graph: typeof import('../src/graph.ts')
+  try {
+    graph = await import('../src/graph.ts')
+  } catch (error) {
+    sendReply(replies, answered, failReply(error, true))
+    throw error
+  }
   parentPort!.on('message', (request: Request) => {
     let reply: Reply
     try {
@@ -134,10 +163,8 @@ if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyse
           for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
       }
     } catch (error) {
-      reply = { kind: 'threw', message: error instanceof Error ? error.message : String(error) }
+      reply = failReply(error)
     }
-    replies.postMessage(reply)
-    Atomics.store(answered, 0, 1)
-    Atomics.notify(answered, 0)
+    sendReply(replies, answered, reply)
   })
 }

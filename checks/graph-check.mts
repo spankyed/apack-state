@@ -258,6 +258,11 @@ await run([
       return true
     })
     throws(() => readWithoutEnd('block', bounds), /^Error: reading one that waits without end did no work for 2s: it is waiting on what never comes$/)
+    throws(() => analyseGraphs([join(root, 'does-not-exist.ts')]), (error: Error) => {
+      ok(error.message.includes('No such file'), error.message)
+      ok(error.stack?.includes('graph.ts'), error.stack)
+      return true
+    })
     deepStrictEqual(runCli(), { out: '', err: 'Name a file to print its graphs, or give --tsconfig <path> <file...>.\n', status: 1 })
   }],
   ['--tsconfig resolves custom path aliases in external projects', () => {
