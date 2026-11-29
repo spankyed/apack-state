@@ -394,4 +394,43 @@ await run([
     whB.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'A', across: 'backend' }], changed: {}, sent: [] })
     deepStrictEqual(overHear.steps.at(-1)!.causes, [])
   }],
+  ['finished local and across-link asks are evicted from ops so they cannot crowd out an answered ask still awaiting done', () => {
+    // 1. Local finished asks (deleted on `done`): with limit=1 (ops cap 4), five finished asks after ask #1 is answered
+    //    must not evict ask #1 before its `done` arrives.
+    const localDone = createInspector({ limit: 1 })
+    const h1 = localDone.hooks('sys')
+    let step = 0
+    h1.log({ number: ++step, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'ask', id: 1, to: 'svc', name: 'Q' }] })
+    h1.log({ number: ++step, status: 'committed', handled: [{ kind: 'answer', ref: 'caller', name: 'Q', id: 1 }], changed: {}, sent: [] })
+    const answeredLocal = step
+    for (let id = 2; id <= 6; id++) {
+      h1.log({ number: ++step, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'ask', id, to: 'svc', name: 'Q' }] })
+      h1.log({ number: ++step, status: 'committed', handled: [{ kind: 'answer', ref: 'caller', name: 'Q', id }], changed: {}, sent: [] })
+      h1.log({ number: ++step, status: 'committed', handled: [{ kind: 'done', ref: 'caller', name: 'Q', id }], changed: {}, sent: [] })
+    }
+    h1.log({ number: ++step, status: 'committed', handled: [{ kind: 'done', ref: 'caller', name: 'Q', id: 1 }], changed: {}, sent: [] })
+    deepStrictEqual(
+      localDone.steps.at(-1)!.causes.map((e) => `${e.kind}:${e.fromStep}:${e.opId}`),
+      [`done:${answeredLocal}:1`],
+    )
+
+    // 2. Across-link asks (deleted on answer/abandoned): same-system ask #1 is answered locally (kept until `done`),
+    //    then five across-link asks arrive and are answered. The across-link asks must be deleted on answer so they
+    //    never evict ask #1, while ask #1 itself (not `across`) must NOT be deleted on its answer.
+    const acrossDone = createInspector({ limit: 1 })
+    const hb = acrossDone.hooks('backend')
+    step = 0
+    hb.log({ number: ++step, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'ask', id: 1, to: 'svc', name: 'LOCAL' }] })
+    hb.log({ number: ++step, status: 'committed', handled: [{ kind: 'ask', ref: 'svc', name: 'LOCAL', id: 1 }], changed: {}, sent: [{ kind: 'answer', id: 1, to: 'svc', name: 'LOCAL' }] })
+    hb.log({ number: ++step, status: 'committed', handled: [{ kind: 'answer', ref: 'caller', name: 'LOCAL', id: 1 }], changed: {}, sent: [] })
+    const answeredSame = step
+    for (let id = 2; id <= 6; id++) {
+      hb.log({ number: ++step, status: 'committed', handled: [{ kind: 'ask', ref: 'svc', name: 'REMOTE', id, across: 'window' }], changed: {}, sent: [{ kind: 'answer', id, to: 'svc', name: 'REMOTE' }] })
+    }
+    hb.log({ number: ++step, status: 'committed', handled: [{ kind: 'done', ref: 'caller', name: 'LOCAL', id: 1 }], changed: {}, sent: [] })
+    deepStrictEqual(
+      acrossDone.steps.at(-1)!.causes.map((e) => `${e.kind}:${e.fromStep}:${e.opId}`),
+      [`done:${answeredSame}:1`],
+    )
+  }],
 ])
