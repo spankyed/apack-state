@@ -32,10 +32,11 @@ type Type = any
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
 /** The waits a state's work is given: each ends with its owner. */
 const WAITS = new Set(['ask', 'sleep', 'outside'])
-/** What gives one promise for several. */
-const TOGETHER = new Set(['all', 'allSettled', 'any', 'race'])
-/** What gives a promise for what follows another. */
-const FOLLOWED = new Set(['then', 'catch', 'finally'])
+/** Scope members that speak through the kernel (ignored after state exit), excluding read-only accessors like `signal`, `data`, `now`, `snapshot`, `read`, `child`. */
+const SCOPE_ACTIONS = new Set(['raise', 'tell', 'broadcast', 'call', 'cancel', 'arm', 'disarm', 'report', 'onExit', 'ask', 'sleep', 'outside'])
+const SIGNAL_ONLY = new Set(['signal'])
+/** What gives one promise for several without swallowing rejection (`allSettled` swallows `Cancelled`). */
+const TOGETHER = new Set(['all', 'any', 'race'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
 /** What a state's work is listed under, where it goes by what it returns. */
@@ -107,7 +108,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           ? (ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName) ? decl.propertyName.text : decl.propertyName.getText())
           : expr.text
         if (among.has(key)) return key
-      } else if (!decl && among.has(expr.text)) {
+      } else if (!sym?.declarations?.length && among.has(expr.text)) {
         return expr.text
       }
     }
@@ -551,10 +552,11 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       if (ts.isPropertyAccessExpression(named)) return isScopeReceiver(named.expression)
       return ts.isIdentifier(named) && isScopeBinding(checker.getSymbolAtLocation(named)?.valueDeclaration)
     }
+    const isNullishLiteral = (expr: any): boolean => isUndefined(expr) || expr.kind === ts.SyntaxKind.NullKeyword
     /**
      * Whether what is awaited is a wait of the work's own scope: an `ask`, a `sleep` or an `outside`, a call handed the
-     * scope or one of its waits, a `const` that is one, several of them together, either of two, or one followed by
-     * what waits for nothing.
+     * scope or one of its waits, a `const` that is one, several of them together (`all`, `any`, `race`), either of two,
+     * or one followed by `.finally(...)` or 1-arg `.then(...)` that waits for nothing without swallowing `Cancelled`.
      */
     const ownWait = (written: any, seen = new Set<any>()): boolean => {
       const expr = bare(written)
@@ -562,8 +564,9 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       if (ts.isIdentifier(expr)) {
         const decl = constOf(expr)
         if (!decl?.initializer || seen.has(decl)) return false
-        seen.add(decl)
-        return ownWait(decl.initializer, seen)
+        const next = new Set(seen)
+        next.add(decl)
+        return ownWait(decl.initializer, next)
       }
       if (!ts.isCallExpression(expr)) return false
       if (memberOf(bare(expr.expression), WAITS)) return true
@@ -574,9 +577,14 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       const of = bare(called.expression)
       if (ts.isIdentifier(of) && of.text === 'Promise' && TOGETHER.has(called.name.text)) {
         const list = expr.arguments[0] && bare(expr.arguments[0])
-        return Boolean(list && ts.isArrayLiteralExpression(list) && list.elements.every((one: any) => !ts.isSpreadElement(one) && ownWait(one, seen)))
+        return Boolean(list && ts.isArrayLiteralExpression(list) && list.elements.length > 0 && list.elements.every((one: any) => !ts.isSpreadElement(one) && ownWait(one, seen)))
       }
-      return FOLLOWED.has(called.name.text) && ownWait(of, seen) && expr.arguments.every(atOnce)
+      if (called.name.text === 'finally') return ownWait(of, seen) && expr.arguments.every(atOnce)
+      if (called.name.text === 'then') {
+        const hasReject = expr.arguments.length > 1 && !isNullishLiteral(bare(expr.arguments[1]))
+        return !hasReject && ownWait(of, seen) && (expr.arguments.length === 0 || atOnce(expr.arguments[0]))
+      }
+      return false
     }
     /** Whether a block is left by every way through it: it ends in a `throw` or a `return`, or in an `if` both of whose sides do. */
     const leaves = (statement: any): boolean => {
@@ -590,18 +598,59 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       return text.length > 60 ? `${text.slice(0, 59)}…` : text
     }
     /**
-     * Whether what is handed this says what it says through the scope: the scope, or one of its members other than
-     * `signal`, which says nothing and only tells of a cancelling.
+     * Whether what is handed this says what it says through the scope: the scope itself, or one of its action/wait
+     * methods (excluding read-only accessors like `signal`, `data`, `now`, `snapshot`, `read`, `child`).
      */
-    const speaksThrough = (given: any): boolean => {
-      if (isScopeReceiver(given)) return true
-      const named = bare(given)
-      if (!ofScope(named)) return false
-      const name = ts.isPropertyAccessExpression(named) ? named.name.text : checker.getSymbolAtLocation(named)?.valueDeclaration?.propertyName?.getText() ?? named.getText()
-      return name !== 'signal'
+    const speaksThrough = (given: any): boolean => isScopeReceiver(given) || Boolean(memberOf(bare(given), SCOPE_ACTIONS))
+    const isSignalExpr = (expr: any): boolean => {
+      const e = bare(expr)
+      return memberOf(e, SIGNAL_ONLY) === 'signal' || checker.getTypeAtLocation(e)?.symbol?.name === 'AbortSignal'
+    }
+    const isSignalAborted = (expr: any): boolean => {
+      const e = bare(expr)
+      return ts.isPropertyAccessExpression(e) && e.name.text === 'aborted' && isSignalExpr(e.expression)
+    }
+    const isThrowIfAborted = (expr: any): boolean => {
+      const e = bare(expr)
+      return ts.isCallExpression(e) && ts.isPropertyAccessExpression(bare(e.expression))
+        && bare(e.expression).name.text === 'throwIfAborted' && isSignalExpr(bare(e.expression).expression)
+    }
+    const isCancelledClass = (expr: any): boolean => {
+      const sym = checker.getSymbolAtLocation(bare(expr))
+      if (!sym) return false
+      const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym
+      return target.name === 'Cancelled'
+    }
+    type Polarity = 'positive' | 'negative' | 'mixed' | undefined
+    const polarityOf = (expr: any, leaf: (node: any) => boolean): Polarity => {
+      const e = bare(expr)
+      if (leaf(e)) return 'positive'
+      if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+        const inner = polarityOf(e.operand, leaf)
+        return inner === 'positive' ? 'negative' : inner === 'negative' ? 'positive' : inner
+      }
+      if (ts.isBinaryExpression(e)) {
+        if (e.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+          const l = polarityOf(e.left, leaf), r = polarityOf(e.right, leaf)
+          if ((l === 'positive' || r === 'positive') && l !== 'negative' && r !== 'negative') return 'positive'
+          if (l === 'negative' && r === 'negative') return 'negative'
+          return l || r ? 'mixed' : undefined
+        }
+        if (e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          const l = polarityOf(e.left, leaf), r = polarityOf(e.right, leaf)
+          if ((l === 'negative' || r === 'negative') && l !== 'positive' && r !== 'positive') return 'negative'
+          if (l === 'positive' && r === 'positive') return 'positive'
+          return l || r ? 'mixed' : undefined
+        }
+      }
+      return undefined
     }
     /** After this nothing of the work is done for a state that was left: it is left itself, or waits through its scope. */
     const SAFE = Symbol('safe')
+    /** Leaves the immediately enclosing loop or switch without wrapping around (`break`). */
+    const BREAK = Symbol('break')
+    /** Stops scanning dead statements in the current block while still wrapping around the enclosing loop (`continue`). */
+    const CONTINUE = Symbol('continue')
     /**
      * What a state's work, written out, does that the kernel cannot take back after a wait that is not its scope's to
      * end. An `await` of anything but a wait of its scope goes on when what it waited for ends, whether or not the
@@ -613,12 +662,41 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
      * What it does in a `finally` is what it does as it ends and is not said, and a function inside it has its own.
      */
     const waitsOf = (fn: any, who: string): void => {
-      const inside = (node: any): boolean => node.pos >= fn.pos && node.end <= fn.end
-      /** Whether a wait of the scope's own is awaited somewhere in this, outside any function written in it. */
-      const waitsOwn = (node: any): boolean => {
+      const inside = (node: any): boolean => node.getSourceFile() === fn.getSourceFile() && node.pos >= fn.pos && node.end <= fn.end
+      /** Whether a wait of the scope's own may be awaited somewhere in this, outside any function written in it. */
+      const mayWaitOwn = (node: any): boolean => {
         if (ts.isFunctionLike(node)) return false
         if (ts.isAwaitExpression(node) && ownWait(node.expression)) return true
-        return Boolean(ts.forEachChild(node, (child: any) => waitsOwn(child) || undefined))
+        return Boolean(ts.forEachChild(node, (child: any) => mayWaitOwn(child) || undefined))
+      }
+      /** Whether this unconditionally awaits a wait of the scope's own (does not treat short-circuited branches as unconditional). */
+      const mustWaitOwn = (node: any): boolean => {
+        if (ts.isFunctionLike(node)) return false
+        if (ts.isAwaitExpression(node)) return ownWait(node.expression) || mustWaitOwn(node.expression)
+        if (ts.isConditionalExpression(node)) return mustWaitOwn(node.condition) || (mustWaitOwn(node.whenTrue) && mustWaitOwn(node.whenFalse))
+        if (ts.isBinaryExpression(node) && (
+          node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+          || node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken
+          || node.operatorToken.kind === ts.SyntaxKind.BarBarEqualsToken
+          || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken
+        )) return mustWaitOwn(node.left)
+        if (ts.isIfStatement(node)) return mustWaitOwn(node.expression) || (mustWaitOwn(node.thenStatement) && Boolean(node.elseStatement && mustWaitOwn(node.elseStatement)))
+        if (ts.isIterationStatement(node, false)) return ts.isDoStatement(node) ? mustWaitOwn(node.statement) : Boolean(node.expression && mustWaitOwn(node.expression))
+        if (ts.isSwitchStatement(node)) return mustWaitOwn(node.expression)
+        return Boolean(ts.forEachChild(node, (child: any) => mustWaitOwn(child) || undefined))
+      }
+      const unownedAwaitIn = (node: any): any => {
+        if (ts.isFunctionLike(node)) return undefined
+        if (ts.isAwaitExpression(node) && !ownWait(node.expression)) return bare(node.expression)
+        return ts.forEachChild(node, (child: any) => unownedAwaitIn(child))
+      }
+      const isLocalTarget = (target: any): boolean => {
+        let root = bare(target)
+        while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = bare(root.expression)
+        const declared = ts.isIdentifier(root) ? checker.getSymbolAtLocation(root)?.declarations ?? [] : []
+        return Boolean(declared.length && declared.every(inside))
       }
       /** What an expression written as a statement is done for, where that is something the kernel cannot take back. */
       const doneFor = (written: any): any => {
@@ -627,61 +705,137 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         // What is handed something of the scope's does what it does through the scope.
         if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) return ofScope(expr.expression) || expr.arguments?.some(speaksThrough) ? undefined : expr
         if (ts.isBinaryExpression(expr) && expr.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && expr.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-          let root = bare(expr.left)
-          while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = bare(root.expression)
-          const declared = ts.isIdentifier(root) ? checker.getSymbolAtLocation(root)?.declarations ?? [] : []
-          return declared.length && declared.every(inside) ? undefined : expr
+          return isLocalTarget(expr.left) ? undefined : expr
+        }
+        if (ts.isDeleteExpression(expr)) return isLocalTarget(expr.expression) ? undefined : expr
+        if ((ts.isPrefixUnaryExpression(expr) || ts.isPostfixUnaryExpression(expr))
+          && (expr.operator === ts.SyntaxKind.PlusPlusToken || expr.operator === ts.SyntaxKind.MinusMinusToken)) {
+          return isLocalTarget(expr.operand) ? undefined : expr
         }
         return undefined
       }
+      const isControl = (value: any): boolean => value === SAFE || value === BREAK || value === CONTINUE
       /** The first thing these statements do that cannot be taken back, `SAFE` where nothing after them can be, or neither. */
-      const first = (statements: readonly any[]): any => {
+      const first = (statements: readonly any[], catchSym?: any): any => {
         for (const statement of statements) {
-          const found = within(statement)
+          const found = within(statement, catchSym)
+          if (found === BREAK) return BREAK
+          if (found === CONTINUE) return undefined
           if (found !== undefined) return found
         }
         return undefined
       }
-      const within = (statement: any): any => {
-        if (ts.isBlock(statement)) return first(statement.statements)
+      const cancelledLeaf = (catchSym: any) => (node: any): boolean =>
+        ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword
+        && isCancelledClass(node.right)
+        && (!catchSym || checker.getSymbolAtLocation(bare(node.left)) === catchSym)
+      const within = (statement: any, catchSym?: any): any => {
+        if (ts.isBlock(statement)) return first(statement.statements, catchSym)
+        if (ts.isBreakStatement(statement)) return BREAK
+        if (ts.isContinueStatement(statement)) return CONTINUE
         if (ts.isIfStatement(statement)) {
-          if (waitsOwn(statement.expression)) return SAFE
-          // An `if` that asks whether the work was `aborted` has asked: what is in it is done knowing, and one that
-          // leaves when it was is where the work is left.
-          if (/\baborted\b/.test(statement.expression.getText())) return !statement.elseStatement && leaves(statement.thenStatement) ? SAFE : undefined
-          const then = within(statement.thenStatement)
-          const otherwise = statement.elseStatement ? within(statement.elseStatement) : undefined
-          if (then !== undefined && then !== SAFE) return then
-          if (otherwise !== undefined && otherwise !== SAFE) return otherwise
+          if (mustWaitOwn(statement.expression)) return SAFE
+          const aborted = polarityOf(statement.expression, isSignalAborted)
+          if (aborted === 'positive') return leaves(statement.thenStatement) ? SAFE : undefined
+          if (aborted === 'negative') return statement.elseStatement && leaves(statement.elseStatement) ? SAFE : undefined
+          if (aborted === 'mixed') return undefined
+          if (catchSym !== undefined) {
+            const cancelled = polarityOf(statement.expression, cancelledLeaf(catchSym))
+            if (cancelled === 'positive') return leaves(statement.thenStatement) ? SAFE : undefined
+            if (cancelled === 'negative') return statement.elseStatement && leaves(statement.elseStatement) ? SAFE : undefined
+          }
+          const then = within(statement.thenStatement, catchSym)
+          const otherwise = statement.elseStatement ? within(statement.elseStatement, catchSym) : undefined
+          if (then !== undefined && !isControl(then)) return then
+          if (otherwise !== undefined && !isControl(otherwise)) return otherwise
           return then === SAFE && otherwise === SAFE ? SAFE : undefined
         }
-        if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return SAFE
-        if (ts.isTryStatement(statement)) return within(statement.tryBlock)
-        if (ts.isIterationStatement(statement, false)) {
-          const done = within(statement.statement)
-          return done === SAFE ? undefined : done
+        if (ts.isSwitchStatement(statement)) {
+          if (mustWaitOwn(statement.expression)) return SAFE
+          let hasDefault = false
+          let allSafe = true
+          for (const clause of statement.caseBlock.clauses) {
+            if (ts.isDefaultClause(clause)) hasDefault = true
+            const found = first(clause.statements, catchSym)
+            if (found !== undefined && !isControl(found)) return found
+            if (clause.statements.length > 0 && found !== SAFE) allSafe = false
+          }
+          return hasDefault && allSafe ? SAFE : undefined
         }
-        if (waitsOwn(statement)) return SAFE
+        if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return SAFE
+        if (ts.isTryStatement(statement)) {
+          const tried = within(statement.tryBlock, catchSym)
+          if (tried !== undefined && !isControl(tried)) return tried
+          const caught = statement.catchClause ? within(statement.catchClause.block, catchSym) : undefined
+          if (caught !== undefined && !isControl(caught)) return caught
+          return tried === SAFE && (!statement.catchClause || caught === SAFE) ? SAFE : undefined
+        }
+        if (ts.isIterationStatement(statement, false)) {
+          if (mustWaitOwn(statement)) return SAFE
+          const done = within(statement.statement, catchSym)
+          return isControl(done) ? undefined : done
+        }
+        if (ts.isVariableStatement(statement)) {
+          if (mustWaitOwn(statement)) return SAFE
+          for (const decl of statement.declarationList.declarations) {
+            if (!decl.initializer) continue
+            const awaited = unownedAwaitIn(decl.initializer)
+            if (awaited) return awaited
+            const mut = doneFor(decl.initializer)
+            if (mut && !ts.isCallExpression(mut) && !ts.isNewExpression(mut)) return mut
+          }
+          return undefined
+        }
+        if (mustWaitOwn(statement)) return SAFE
         if (!ts.isExpressionStatement(statement)) return undefined
         // `signal.throwIfAborted()` leaves the work, as an `if` that asks does.
-        return /\bthrowIfAborted\s*\(/.test(statement.expression.getText()) ? SAFE : doneFor(statement.expression)
+        return isThrowIfAborted(statement.expression) ? SAFE : doneFor(statement.expression)
       }
       /** What the work goes on to do after a place in it, that cannot be taken back. */
       const goesOnTo = (from: any): any => {
+        const awaitedExpr = ts.isAwaitExpression(from) ? bare(from.expression) : bare(from)
+        let broke = false
         for (let node = from; node !== fn && node.parent; node = node.parent) {
           const parent = node.parent
+          // Concise arrow body: `async () => note(await client.find('x'))`.
+          if (parent === fn && !ts.isBlock(fn.body) && node !== from) {
+            const done = doneFor(fn.body)
+            if (done && done !== awaitedExpr) return done
+          }
           // What the wait is handed to is done after it.
-          if (ts.isExpressionStatement(parent) && node !== from) { const done = doneFor(parent.expression); if (done && done !== bare(from)) return done }
+          if (ts.isExpressionStatement(parent) && node !== from) {
+            const done = doneFor(parent.expression)
+            if (done && done !== awaitedExpr) return done
+          }
+          if (ts.isIfStatement(parent) && node === parent.expression) {
+            const then = within(parent.thenStatement)
+            if (then !== undefined && !isControl(then)) return then
+            const otherwise = parent.elseStatement ? within(parent.elseStatement) : undefined
+            if (otherwise !== undefined && !isControl(otherwise)) return otherwise
+            if (then === SAFE && otherwise === SAFE) return undefined
+          }
+          if (ts.isSwitchStatement(parent) && node === parent.expression) {
+            const found = within(parent)
+            if (found === SAFE) return undefined
+            if (found !== undefined && !isControl(found)) return found
+          }
+          if (ts.isTryStatement(parent) && node === parent.tryBlock && parent.catchClause) {
+            const caught = within(parent.catchClause.block)
+            if (caught !== undefined && !isControl(caught)) return caught
+          }
           const list: readonly any[] | undefined = ts.isBlock(parent) || ts.isCaseClause(parent) || ts.isDefaultClause(parent) ? parent.statements : undefined
-          if (list) {
+          if (list && !broke) {
             const found = first(list.slice(list.indexOf(node) + 1))
             if (found === SAFE) return undefined
-            if (found !== undefined) return found
+            if (found === BREAK) broke = true
+            else if (found !== undefined) return found
           }
-          // A loop comes round again to what is written before it.
-          if (ts.isIterationStatement(parent, false) && node === parent.statement) {
+          if (ts.isSwitchStatement(parent) && broke) { broke = false; continue }
+          // A loop body runs after its controlling expression, and comes round again to what is written before the wait unless broken out of.
+          if (ts.isIterationStatement(parent, false)) {
+            if (broke) { broke = false; continue }
             const found = within(parent.statement)
-            if (found !== undefined && found !== SAFE) return found
+            if (found !== undefined && !isControl(found)) return found
           }
           // What a `finally` does is done as the work ends.
           if (ts.isTryStatement(parent) && node === parent.finallyBlock) return undefined
@@ -694,15 +848,23 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           visit(node.tryBlock, ending)
           if (node.catchClause) {
             visit(node.catchClause, ending)
-            // One that tells no `Cancelled` from the rest and is not left by every way through it goes on past its own cancelling.
-            if (waitsOwn(node.tryBlock) && !/\bCancelled\b/.test(node.catchClause.getText()) && !leaves(node.catchClause.block)) {
-              const caught = within(node.catchClause.block)
-              const done = caught !== undefined ? caught : goesOnTo(node)
-              if (done !== undefined && done !== SAFE) unowned.push(`${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}: rethrow a Cancelled`)
+            // One that does not rethrow `Cancelled` and is not left by every way through it goes on past its own cancelling.
+            if (mayWaitOwn(node.tryBlock) && !leaves(node.catchClause.block)) {
+              const catchSym = node.catchClause.variableDeclaration && ts.isIdentifier(node.catchClause.variableDeclaration.name)
+                ? checker.getSymbolAtLocation(node.catchClause.variableDeclaration.name)
+                : undefined
+              const caught = within(node.catchClause.block, catchSym)
+              const done = caught === SAFE ? SAFE : (caught !== undefined && !isControl(caught) ? caught : goesOnTo(node))
+              if (done !== undefined && !isControl(done)) unowned.push(`${who} catches what a wait of its scope ends with, Cancelled among it, and goes on to ${shown(done)}: rethrow a Cancelled`)
             }
           }
           if (node.finallyBlock) visit(node.finallyBlock, true)
           return
+        }
+        if (ts.isForOfStatement(node) && node.awaitModifier && !ending) {
+          const bodyDone = within(node.statement)
+          const done = bodyDone !== undefined && !isControl(bodyDone) ? bodyDone : goesOnTo(node)
+          if (done !== undefined && !isControl(done)) unowned.push(`${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside()`)
         }
         if (ts.isAwaitExpression(node) && !ending && !ownWait(node.expression)) {
           const done = goesOnTo(node)
