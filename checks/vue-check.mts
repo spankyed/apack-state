@@ -705,54 +705,9 @@ const either: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'Vue mirror tracks and clears each keys, declared names, data fields, and refs for __proto__, hasOwnProperty, toString, constructor, and valueOf',
+    'Vue mirror pending and armed match kernel prototypes, stay read-only, and expose reactive shallow maps',
     async () => {
-      type ProtoNet = {
-        systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
-        surfaces: {}
-        views: {}
-      }
-      const protoNet = forNet<ProtoNet>()
-      const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
-        answers: { WORK: () => new Promise(() => {}) },
-      })
-      const form = protoNet<
-        {
-          calls: { work: 'each' }
-          arms: { t: 'each' }
-        },
-        { type: 'START'; key: string } | { type: 'STOP'; key: string }
-      >()({
-        calls: ({ each }) => ({
-          work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }),
-        }),
-        arms: ({ each }) => ({
-          t: each({ after: 10_000 }),
-        }),
-        on: {
-          START: ({ key }, { call, arm }) => {
-            call('work', key)
-            arm('t', key)
-          },
-          STOP: ({ key }, { cancel, disarm }) => {
-            cancel('work', key)
-            disarm('t', key)
-          },
-        },
-      })
-      const defects: string[] = []
-      const sys = system<ProtoNet>({
-        side: 'backend',
-        clock: { now: () => 0, after: () => () => {} },
-        onDefect: (d) => defects.push(d.message),
-      })
-      sys.start('svc', svc)
-      const handle = sys.start('form', form)
-      const { provide, useState } = vueBinding<{ form: typeof form }>()
-      let listRenders = 0
-      let directToStringRenders = 0
-      let directProtoRenders = 0
-      let directHasOwnRenders = 0
+      const { sys, handle, provide, useState, defects } = makeProtoVueFixture()
       let capturedPending: unknown
       let capturedArmed: unknown
       const View = defineComponent({
@@ -760,6 +715,60 @@ const either: Array<[string, () => Promise<void>]> = [
           const { state } = useState('form')
           capturedPending = state.value.pending
           capturedArmed = state.value.armed
+          return () => h('div', Object.keys(state.value.pending.work).join(','))
+        },
+      })
+      const host = node('root')
+      const app = createApp(View)
+      provide(app, sys)
+      app.mount(host)
+      const snap = sys.read(handle)
+      strictEqual(Object.getPrototypeOf(capturedPending), Object.getPrototypeOf(snap.pending))
+      strictEqual(Object.getPrototypeOf(capturedArmed), Object.getPrototypeOf(snap.armed))
+      const work = (capturedPending as { work: Record<string, boolean> }).work
+      strictEqual(Object.getPrototypeOf(work), null)
+      strictEqual(Object.getPrototypeOf((capturedArmed as { t: object }).t), null)
+      throws(() => {
+        work['__proto__'] = true
+      }, TypeError)
+      throws(() => {
+        delete work['a']
+      }, TypeError)
+      throws(() => {
+        Object.defineProperty(work, 'x', { value: true })
+      }, TypeError)
+      throws(() => {
+        Object.setPrototypeOf(work, Object.prototype)
+      }, TypeError)
+      throws(() => {
+        Object.preventExtensions(work)
+      }, TypeError)
+      throws(() => {
+        Object.freeze(work)
+      }, TypeError)
+      deepStrictEqual(Object.keys(work), [])
+      strictEqual(isReactive(capturedPending), true)
+      strictEqual(isShallow(capturedPending), false)
+      strictEqual(isReactive(work), true)
+      strictEqual(isShallow(work), true)
+      app.unmount()
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'Vue mirror tracks and clears each keys (__proto__, hasOwnProperty, toString) with per-key granularity',
+    async () => {
+      const { sys, handle, provide, useState, defects } = makeProtoVueFixture()
+      let listRenders = 0
+      let directToStringRenders = 0
+      let directProtoRenders = 0
+      let directHasOwnRenders = 0
+      let capturedPending: unknown
+      const View = defineComponent({
+        setup() {
+          const { state } = useState('form')
+          capturedPending = state.value.pending
           return () => {
             listRenders++
             const p = state.value.pending.work
@@ -771,105 +780,42 @@ const either: Array<[string, () => Promise<void>]> = [
           }
         },
       })
-      const DirectToString = defineComponent({
-        setup() {
-          const { state } = useState('form')
-          return () => {
-            directToStringRenders++
-            return h(
-              'span',
-              `|ts:${String(state.value.pending.work['toString'])}:${String(state.value.armed.t['toString'])}`,
-            )
-          }
-        },
-      })
-      const DirectProto = defineComponent({
-        setup() {
-          const { state } = useState('form')
-          return () => {
-            directProtoRenders++
-            return h(
-              'span',
-              `|pr:${String(state.value.pending.work['__proto__'])}:${String(state.value.armed.t['__proto__'])}`,
-            )
-          }
-        },
-      })
-      const DirectHasOwn = defineComponent({
-        setup() {
-          const { state } = useState('form')
-          return () => {
-            directHasOwnRenders++
-            return h(
-              'span',
-              `|ho:${String(state.value.pending.work['hasOwnProperty'])}:${String(state.value.armed.t['hasOwnProperty'])}`,
-            )
-          }
-        },
-      })
+      const direct = (label: string, key: 'toString' | '__proto__' | 'hasOwnProperty', bump: () => void) =>
+        defineComponent({
+          setup() {
+            const { state } = useState('form')
+            return () => {
+              bump()
+              return h('span', `|${label}:${String(state.value.pending.work[key])}:${String(state.value.armed.t[key])}`)
+            }
+          },
+        })
+      const DirectToString = direct('ts', 'toString', () => directToStringRenders++)
+      const DirectProto = direct('pr', '__proto__', () => directProtoRenders++)
+      const DirectHasOwn = direct('ho', 'hasOwnProperty', () => directHasOwnRenders++)
       const host = node('root')
       const app = createApp(
         defineComponent(() => () => h('section', [h(View), h(DirectToString), h(DirectProto), h(DirectHasOwn)])),
       )
       provide(app, sys)
       app.mount(host)
-
-      // Prototype parity with kernel snapshots and strict read-only enforcement.
-      const snap = sys.read(handle)
-      strictEqual(Object.getPrototypeOf(capturedPending), Object.getPrototypeOf(snap.pending))
-      strictEqual(Object.getPrototypeOf(capturedArmed), Object.getPrototypeOf(snap.armed))
-      strictEqual(Object.getPrototypeOf((capturedPending as { work: object }).work), null)
-      strictEqual(Object.getPrototypeOf((capturedArmed as { t: object }).t), null)
-      throws(() => {
-        ;(capturedPending as { work: Record<string, boolean> }).work['__proto__'] = true
-      }, TypeError)
-      throws(() => {
-        delete (capturedPending as { work: Record<string, boolean> }).work['a']
-      }, TypeError)
-      throws(() => {
-        Object.defineProperty((capturedPending as { work: object }).work, 'x', { value: true })
-      }, TypeError)
-      throws(() => {
-        Object.setPrototypeOf((capturedPending as { work: object }).work, Object.prototype)
-      }, TypeError)
-      throws(() => {
-        Object.preventExtensions((capturedPending as { work: object }).work)
-      }, TypeError)
-      throws(() => {
-        Object.freeze((capturedPending as { work: object }).work)
-      }, TypeError)
-      deepStrictEqual(Object.keys((capturedPending as { work: object }).work), [])
-
-      // Vue watch(), isReactive(), and isShallow() work cleanly on mirrored views.
-      strictEqual(isReactive(capturedPending), true)
-      strictEqual(isShallow(capturedPending), false)
-      strictEqual(isReactive((capturedPending as { work: object }).work), true)
-      strictEqual(isShallow((capturedPending as { work: object }).work), true)
       let pendingWatchFires = 0
       const stopPendingWatch = watch(capturedPending as object, () => {
         pendingWatchFires++
       })
-
       strictEqual(
         shown(host),
         'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 1)
-      strictEqual(directToStringRenders, 1)
-      strictEqual(directProtoRenders, 1)
-      strictEqual(directHasOwnRenders, 1)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [1, 1, 1, 1])
 
-      // Verify each key directly and in isolation (per-key granularity — siblings must NOT re-render).
       sys.send(handle, { type: 'START', key: 'toString' })
       await nextTick()
       strictEqual(
         shown(host),
         'p:toString:false:false|a:toString:false:false|ts:true:true|pr:undefined:undefined|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 2)
-      strictEqual(directToStringRenders, 2)
-      strictEqual(directProtoRenders, 1)
-      strictEqual(directHasOwnRenders, 1)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [2, 2, 1, 1])
 
       sys.send(handle, { type: 'START', key: '__proto__' })
       await nextTick()
@@ -877,10 +823,7 @@ const either: Array<[string, () => Promise<void>]> = [
         shown(host),
         'p:__proto__,toString:true:false|a:__proto__,toString:true:false|ts:true:true|pr:true:true|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 3)
-      strictEqual(directToStringRenders, 2)
-      strictEqual(directProtoRenders, 2)
-      strictEqual(directHasOwnRenders, 1)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [3, 2, 2, 1])
 
       sys.send(handle, { type: 'START', key: 'hasOwnProperty' })
       await nextTick()
@@ -888,10 +831,7 @@ const either: Array<[string, () => Promise<void>]> = [
         shown(host),
         'p:__proto__,hasOwnProperty,toString:true:true|a:__proto__,hasOwnProperty,toString:true:true|ts:true:true|pr:true:true|ho:true:true',
       )
-      strictEqual(listRenders, 4)
-      strictEqual(directToStringRenders, 2)
-      strictEqual(directProtoRenders, 2)
-      strictEqual(directHasOwnRenders, 2)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [4, 2, 2, 2])
 
       sys.send(handle, { type: 'STOP', key: 'hasOwnProperty' })
       await nextTick()
@@ -899,10 +839,7 @@ const either: Array<[string, () => Promise<void>]> = [
         shown(host),
         'p:__proto__,toString:true:false|a:__proto__,toString:true:false|ts:true:true|pr:true:true|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 5)
-      strictEqual(directToStringRenders, 2)
-      strictEqual(directProtoRenders, 2)
-      strictEqual(directHasOwnRenders, 3)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [5, 2, 2, 3])
 
       sys.send(handle, { type: 'STOP', key: '__proto__' })
       await nextTick()
@@ -910,10 +847,7 @@ const either: Array<[string, () => Promise<void>]> = [
         shown(host),
         'p:toString:false:false|a:toString:false:false|ts:true:true|pr:undefined:undefined|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 6)
-      strictEqual(directToStringRenders, 2)
-      strictEqual(directProtoRenders, 3)
-      strictEqual(directHasOwnRenders, 3)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [6, 2, 3, 3])
 
       sys.send(handle, { type: 'STOP', key: 'toString' })
       await nextTick()
@@ -921,14 +855,31 @@ const either: Array<[string, () => Promise<void>]> = [
         shown(host),
         'p::false:false|a::false:false|ts:undefined:undefined|pr:undefined:undefined|ho:undefined:undefined',
       )
-      strictEqual(listRenders, 7)
-      strictEqual(directToStringRenders, 3)
-      strictEqual(directProtoRenders, 3)
-      strictEqual(directHasOwnRenders, 3)
+      deepStrictEqual([listRenders, directToStringRenders, directProtoRenders, directHasOwnRenders], [7, 3, 3, 3])
       strictEqual(pendingWatchFires, 6)
       stopPendingWatch()
-
-      // Synchronous send inside an effect must not subscribe that effect to follow()'s internal key scan.
+      app.unmount()
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'synchronous send inside an effect does not leak follow() key scans, and late-mounted mirrors show active __proto__ keys',
+    async () => {
+      const { sys, handle, provide, useState, defects } = makeProtoVueFixture()
+      const DirectProto = defineComponent({
+        setup() {
+          const { state } = useState('form')
+          return () =>
+            h(
+              'span',
+              `|pr:${String(state.value.pending.work['__proto__'])}:${String(state.value.armed.t['__proto__'])}`,
+            )
+        },
+      })
+      const mountApp = createApp(DirectProto)
+      provide(mountApp, sys)
+      mountApp.mount(node('active'))
       let leakRuns = 0
       const leakRunner = effect(() => {
         leakRuns++
@@ -939,9 +890,8 @@ const either: Array<[string, () => Promise<void>]> = [
       sys.send(handle, { type: 'STOP', key: 'sync-b' })
       strictEqual(leakRuns, 1)
       stop(leakRunner)
-      app.unmount()
+      mountApp.unmount()
 
-      // Mounting a fresh mirror when '__proto__' is already active shows it immediately and clears it on STOP.
       sys.send(handle, { type: 'START', key: '__proto__' })
       const lateHost = node('late')
       const lateApp = createApp(DirectProto)
@@ -952,8 +902,14 @@ const either: Array<[string, () => Promise<void>]> = [
       await nextTick()
       strictEqual(shown(lateHost), '|pr:undefined:undefined')
       lateApp.unmount()
-
-      // Non-data transitions, data-only edits, and stop/restart on refs 'toString' / '__proto__'.
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'Vue mirror updates transitions and data edits on states started under refs toString and __proto__',
+    async () => {
+      const { sys, protoNet, defects } = makeProtoVueFixture()
       const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'GO' } | { type: 'BUMP' }>()({
         data: { n: 0 },
         initial: 'a',
@@ -992,9 +948,14 @@ const either: Array<[string, () => Promise<void>]> = [
       await nextTick()
       strictEqual(shown(refHost), 'b:1|b:1')
       refApp.unmount()
-
-      // Declared call/arm names '__proto__', 'hasOwnProperty', 'toString', 'valueOf' — isolated per component & per step,
-      // reactive, read-only, and zero pollution of Object.prototype or Vue internals.
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'Vue mirror isolates declared call and arm names __proto__, hasOwnProperty, toString, and valueOf per component',
+    async () => {
+      const { sys, protoNet, defects } = makeProtoVueFixture()
       const protoNamed = protoNet<
         {
           calls: { ['__proto__']: 'each'; hasOwnProperty: 'single' }
@@ -1031,65 +992,29 @@ const either: Array<[string, () => Promise<void>]> = [
       const namedBind = vueBinding<{ named: typeof protoNamed }>()
       const counts = { pa: 0, ha: 0, ta: 0, va: 0, pc: 0, hc: 0 }
       let namedState!: ReturnType<typeof namedBind.useState<'named'>>['state']
-      const ProtoArm = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          namedState = state
-          return () => {
-            counts.pa++
-            return h('span', `pa:${String(state.value.armed['__proto__'].k1)}`)
-          }
-        },
-      })
-      const HasOwnArm = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          return () => {
-            counts.ha++
-            return h('span', `|ha:${String(state.value.armed.hasOwnProperty.k2)}`)
-          }
-        },
-      })
-      const ToStringArm = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          return () => {
-            counts.ta++
-            return h('span', `|ta:${String(state.value.armed.toString.k3)}`)
-          }
-        },
-      })
-      const ValueOfArm = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          return () => {
-            counts.va++
-            return h('span', `|va:${String(state.value.armed.valueOf)}`)
-          }
-        },
-      })
-      const ProtoCall = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          return () => {
-            counts.pc++
-            return h('span', `|pc:${String(state.value.pending['__proto__'].c1)}`)
-          }
-        },
-      })
-      const HasOwnCall = defineComponent({
-        setup() {
-          const { state } = namedBind.useState('named')
-          return () => {
-            counts.hc++
-            return h('span', `|hc:${String(state.value.pending.hasOwnProperty)}`)
-          }
-        },
-      })
+      const slot = (key: keyof typeof counts, render: (s: typeof namedState) => string, capture = false) =>
+        defineComponent({
+          setup() {
+            const { state } = namedBind.useState('named')
+            if (capture) namedState = state
+            return () => {
+              counts[key]++
+              return h('span', render(state))
+            }
+          },
+        })
       const namedHost = node('named')
       const namedApp = createApp(
         defineComponent(
-          () => () => h('div', [h(ProtoArm), h(HasOwnArm), h(ToStringArm), h(ValueOfArm), h(ProtoCall), h(HasOwnCall)]),
+          () => () =>
+            h('div', [
+              h(slot('pa', (s) => `pa:${String(s.value.armed['__proto__'].k1)}`, true)),
+              h(slot('ha', (s) => `|ha:${String(s.value.armed.hasOwnProperty.k2)}`)),
+              h(slot('ta', (s) => `|ta:${String(s.value.armed.toString.k3)}`)),
+              h(slot('va', (s) => `|va:${String(s.value.armed.valueOf)}`)),
+              h(slot('pc', (s) => `|pc:${String(s.value.pending['__proto__'].c1)}`)),
+              h(slot('hc', (s) => `|hc:${String(s.value.pending.hasOwnProperty)}`)),
+            ]),
         ),
       )
       namedBind.provide(namedApp, sys)
@@ -1097,7 +1022,6 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(namedHost), 'pa:undefined|ha:undefined|ta:undefined|va:false|pc:undefined|hc:false')
       deepStrictEqual(counts, { pa: 1, ha: 1, ta: 1, va: 1, pc: 1, hc: 1 })
 
-      // Each proto-named call/arm triggers ONLY its own component.
       sys.send(namedHandle, { type: 'ACT', which: 'protoArm' })
       await nextTick()
       strictEqual(shown(namedHost), 'pa:true|ha:undefined|ta:undefined|va:false|pc:undefined|hc:false')
@@ -1143,8 +1067,14 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual('k2' in Object.prototype.hasOwnProperty, false)
       strictEqual('k3' in Object.prototype.toString, false)
       namedApp.unmount()
-
-      // Data fields named '__proto__' and 'hasOwnProperty' are reactive and read-only in Vue mirrors.
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'Vue mirror keeps __proto__ and hasOwnProperty data fields reactive, shallow, and read-only',
+    async () => {
+      const { sys, protoNet, defects } = makeProtoVueFixture()
       const protoData = protoNet<{ data: { ['__proto__']: number; hasOwnProperty: string } }, { type: 'INC' }>()({
         data: { ['__proto__']: 1, hasOwnProperty: 'init' },
         on: {
@@ -1191,7 +1121,6 @@ const either: Array<[string, () => Promise<void>]> = [
         Object.freeze(pdData)
       }, TypeError)
       deepStrictEqual(Object.keys(pdData).sort(), ['__proto__', 'hasOwnProperty'])
-      // Object.keys(data) tracks key additions/removals only, not value edits; watch(data) fires on value edits.
       let keysEffectRuns = 0
       const keysRunner = effect(() => {
         keysEffectRuns++
@@ -1210,12 +1139,50 @@ const either: Array<[string, () => Promise<void>]> = [
       stop(keysRunner)
       stopDataWatch()
       pdApp.unmount()
-
       deepStrictEqual(defects, [])
       sys.stop()
     },
   ],
 ]
+
+function makeProtoVueFixture() {
+  type ProtoNet = {
+    systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
+    surfaces: {}
+    views: {}
+  }
+  const protoNet = forNet<ProtoNet>()
+  const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
+    answers: { WORK: () => new Promise(() => {}) },
+  })
+  const form = protoNet<
+    { calls: { work: 'each' }; arms: { t: 'each' } },
+    { type: 'START'; key: string } | { type: 'STOP'; key: string }
+  >()({
+    calls: ({ each }) => ({ work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }) }),
+    arms: ({ each }) => ({ t: each({ after: 10_000 }) }),
+    on: {
+      START: ({ key }, { call, arm }) => {
+        call('work', key)
+        arm('t', key)
+      },
+      STOP: ({ key }, { cancel, disarm }) => {
+        cancel('work', key)
+        disarm('t', key)
+      },
+    },
+  })
+  const defects: string[] = []
+  const sys = system<ProtoNet>({
+    side: 'backend',
+    clock: { now: () => 0, after: () => () => {} },
+    onDefect: (d) => defects.push(d.message),
+  })
+  sys.start('svc', svc)
+  const handle = sys.start('form', form)
+  const { provide, useState } = vueBinding<{ form: typeof form }>()
+  return { protoNet, sys, handle, provide, useState, defects }
+}
 
 const written_as = (form: typeof written, list: typeof checks): typeof checks =>
   list.map(([name, check]) => [

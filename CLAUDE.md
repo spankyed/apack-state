@@ -38,6 +38,9 @@ The state primitive apack is to be built on. `README.md` says what it is; this i
 - **No dependencies at run time.** Vue is a peer of the Vue binding alone, and elmdb is here only to check rows.
 - **A check says what holds, not how.** A case every rewrite that keeps the behaviour would fail is a case about
   the code. A mutation check is run on a copy.
+- **Small, single-purpose checks.** Keep each check case small and focused (~20–40 lines) on one behaviour. Extract
+  shared fixtures when several cases reuse the same state or system setup rather than piling unrelated scenarios into
+  one multi-assertion case.
 - **The plan is the record.** A decision that changes the design changes `docs/plan.md` and `docs/design.md` in
   the same change.
 
