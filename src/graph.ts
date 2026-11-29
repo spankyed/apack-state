@@ -542,6 +542,111 @@ export function analyseGraphs(
       if (root) walk(root)
       return { values, opaque }
     }
+    const propChain = (node: any): { symbol: any; decl: any; props: string[] } | undefined => {
+      const props: string[] = []
+      let cur = unwrapParens(node)
+      while (cur) {
+        if (ts.isPropertyAccessExpression(cur)) {
+          props.push(cur.name.text)
+          cur = unwrapParens(cur.expression)
+        } else if (ts.isElementAccessExpression(cur) && ts.isStringLiteralLike(cur.argumentExpression)) {
+          props.push(cur.argumentExpression.text)
+          cur = unwrapParens(cur.expression)
+        } else break
+      }
+      if (!props.length || !cur || !ts.isIdentifier(cur)) return undefined
+      const raw = checker.getSymbolAtLocation(cur)
+      const symbol = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
+      const decl = symbol?.valueDeclaration
+      if (!decl) return undefined
+      return { symbol, decl, props: props.reverse() }
+    }
+    const declaredPropType = (rootType: Type, props: readonly string[]): Type | undefined => {
+      let cur: Type = rootType
+      for (const prop of props) {
+        const nonEmpty = real(cur)
+        const host = nonEmpty.length === 1 ? nonEmpty[0] : cur
+        const propSym = host?.getProperty?.(prop)
+        if (!propSym) return undefined
+        cur = typeOf(propSym)
+      }
+      return cur
+    }
+    const propWriteKind = (lhs: any, symbol: any, props: readonly string[]): 'exact' | 'opaque' | 'none' => {
+      const cur = unwrapParens(lhs)
+      if (!cur) return 'none'
+      if (ts.isIdentifier(cur)) {
+        const raw = checker.getSymbolAtLocation(cur)
+        const resolved = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
+        return resolved === symbol ? 'opaque' : 'none'
+      }
+      if (ts.isElementAccessExpression(cur) && !ts.isStringLiteralLike(cur.argumentExpression)) {
+        const base = unwrapParens(cur.expression)
+        if (ts.isIdentifier(base)) {
+          const raw = checker.getSymbolAtLocation(base)
+          const resolved = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
+          return resolved === symbol ? 'opaque' : 'none'
+        }
+        const baseChain = propChain(base)
+        if (
+          baseChain &&
+          baseChain.symbol === symbol &&
+          baseChain.props.length < props.length &&
+          baseChain.props.every((p, i) => p === props[i])
+        )
+          return 'opaque'
+        return 'none'
+      }
+      const chain = propChain(cur)
+      if (!chain || chain.symbol !== symbol || chain.props.length > props.length) return 'none'
+      if (!chain.props.every((p, i) => p === props[i])) return 'none'
+      return chain.props.length === props.length ? 'exact' : 'opaque'
+    }
+    const targetWritesProp = (pat: any, symbol: any, props: readonly string[]): boolean => {
+      const cur = unwrapParens(pat)
+      if (!cur) return false
+      if (propWriteKind(cur, symbol, props) !== 'none') return true
+      if (ts.isPropertyAssignment(cur)) return targetWritesProp(cur.initializer, symbol, props)
+      if (ts.isBinaryExpression(cur)) return targetWritesProp(cur.left, symbol, props)
+      if (ts.isSpreadAssignment(cur) || ts.isSpreadElement(cur)) return targetWritesProp(cur.expression, symbol, props)
+      if (ts.isObjectLiteralExpression(cur)) return cur.properties.some((p: any) => targetWritesProp(p, symbol, props))
+      if (ts.isArrayLiteralExpression(cur)) return cur.elements.some((e: any) => targetWritesProp(e, symbol, props))
+      return false
+    }
+    /** Collects assignments to `symbol`'s property chain `props` inside `scope` (including inside closures, destructuring, `for..of`/`for..in`, and dynamic element writes). */
+    const propAssignments = (symbol: any, props: readonly string[], scope: any): { values: any[]; opaque: boolean } => {
+      const values: any[] = []
+      let opaque = false
+      const assignOps = new Set([
+        ts.SyntaxKind.EqualsToken,
+        ts.SyntaxKind.BarBarEqualsToken,
+        ts.SyntaxKind.QuestionQuestionEqualsToken,
+        ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+      ])
+      const walk = (node: any): void => {
+        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
+          const lhs = unwrapParens(node.left)
+          const kind = propWriteKind(lhs, symbol, props)
+          if (kind === 'exact') values.push(node.right)
+          else if (kind === 'opaque') opaque = true
+          else if (
+            (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
+            targetWritesProp(lhs, symbol, props)
+          )
+            opaque = true
+        } else if (
+          (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+          !ts.isVariableDeclarationList(node.initializer) &&
+          targetWritesProp(node.initializer, symbol, props)
+        ) {
+          opaque = true
+        }
+        ts.forEachChild(node, walk)
+      }
+      const root = scope?.body ?? scope
+      if (root) walk(root)
+      return { values, opaque }
+    }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
      * do, whether it is given or worked out from them (of two values, one with a move and one that is the same
@@ -568,6 +673,7 @@ export function analyseGraphs(
       const declaredTypes = new Map<any, Type>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
+      const seenProps: [Set<string>, Set<string>] = [new Set<string>(), new Set<string>()]
       /** Maps each followed generic helper's own type parameters to the concrete call-site type arguments (TS 5.9+); unmapped params fall back to `anywhere()`. */
       const substitutedParams = new Map<Type, Type[]>()
       const unmappedParams = new Set<Type>()
@@ -650,6 +756,8 @@ export function analyseGraphs(
             // One a loop gives a value each time round is a name like any other, read by its type.
             else if (kept && ts.isVariableStatement(kept.parent.parent)) keptElsewhere.add(expression)
             else if (ts.isIdentifier(expression)) followMutableVar(expression, change, scopeFn)
+            else if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
+              followMutableProp(expression, change, scopeFn)
           }
         }
       }
@@ -692,6 +800,38 @@ export function analyseGraphs(
         const bucket = seenVars[change ? 1 : 0]
         if (bucket.has(decl)) return
         bucket.add(decl)
+        for (const assigned of values) value(assigned, change, owner)
+      }
+      const followMutableProp = (expression: any, change: boolean, scopeFn: any): void => {
+        const chain = propChain(expression)
+        if (!chain) return
+        const { symbol, decl, props } = chain
+        const owner = enclosingFunction(decl)
+        const local = Boolean(
+          owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
+        )
+        const propType = (): Type | undefined =>
+          declaredPropType(checker.getTypeOfSymbolAtLocation(symbol, decl), props)
+        if (!local) {
+          const outerScope = isAmbientDecl(decl) ? source : (owner ?? decl.getSourceFile?.())
+          if (!outerScope) return
+          const { values, opaque } = propAssignments(symbol, props, outerScope)
+          if (opaque || values.length) {
+            const declaredProp = propType()
+            if (declaredProp) declaredTypes.set(expression, declaredProp)
+          }
+          return
+        }
+        const { values, opaque } = propAssignments(symbol, props, owner)
+        if (!opaque && !values.length) return
+        if (opaque) {
+          const declaredProp = propType()
+          if (declaredProp) declaredTypes.set(expression, declaredProp)
+        }
+        const key = `${decl.pos}:${props.join('.')}`
+        const bucket = seenProps[change ? 1 : 0]
+        if (bucket.has(key)) return
+        bucket.add(key)
         for (const assigned of values) value(assigned, change, owner)
       }
       gatherFrom(fn, false)

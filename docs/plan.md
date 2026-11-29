@@ -418,7 +418,9 @@ points at.
     package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
     variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
-    destructuring or `for..of`/`for..in`, and a call to a helper written in source (function, overload implementation,
+    destructuring or `for..of`/`for..in`, and a property access on a mutated object (`box.next`, `a.b.next`, or
+    `box['next']`) is read the same way when written in its enclosing function or declaring scope. A call to a helper
+    written in source (function, overload implementation,
     `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
     called directly through its own signature, its type parameters in `at` are substituted with the call site's type
     arguments when the compiler exposes them, falling back to anywhere otherwise). An outer or imported

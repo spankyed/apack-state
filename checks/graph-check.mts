@@ -3024,6 +3024,65 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
     },
   ],
   [
+    'returned object property tracks closure assignments, nested paths, and narrow values without losing precision on unmutated properties',
+    () => {
+      const closureProp = readLetGraph(
+        `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const flip = () => { box.next = { at: 'b' } }; if (box.next.at === 'a') { flip(); return box.next }`,
+      )
+      deepStrictEqual(closureProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(closureProp)), ['c is never entered'])
+
+      const narrowProp = readLetGraph(
+        `const box: { next: Data } = { next: { data: { n: 0 } } }; const flip = () => { box.next = toB }; flip(); return box.next`,
+      )
+      deepStrictEqual(narrowProp.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(dead(messages(narrowProp)), ['c is never entered'])
+
+      const nestedProp = readLetGraph(
+        `const box: { inner: { next: { at: 'a' } | { at: 'b' } } } = { inner: { next: { at: 'a' } } }; const flip = () => { box.inner['next'] = { at: 'b' } }; if (box.inner.next.at === 'a') { flip(); return box.inner.next }`,
+      )
+      deepStrictEqual(nestedProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const unmutatedProp = readLetGraph(
+        `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; return box.next.at === 'a' ? box.next : { at: 'a' }`,
+      )
+      deepStrictEqual(unmutatedProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+      deepStrictEqual(dead(messages(unmutatedProp)), ['b is never entered', 'c is never entered'])
+    },
+  ],
+  [
+    'mutated outer properties, destructuring, for-of, dynamic element writes, and root reassignment fall back to declared property type',
+    () => {
+      const outerProp = readLetGraph(
+        `shared.next = { at: 'a' }; mutate(); return shared.next`,
+        `const shared: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const mutate = () => { shared.next = { at: 'b' } }`,
+      )
+      deepStrictEqual(outerProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const unmutatedOuterProp = readLetGraph(
+        `return fixed.next.at === 'a' ? fixed.next : { at: 'a' }`,
+        `const fixed: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }`,
+      )
+      deepStrictEqual(unmutatedOuterProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+      deepStrictEqual(dead(messages(unmutatedOuterProp)), ['b is never entered', 'c is never entered'])
+
+      const destructuredProp = readLetGraph(
+        `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const flip = () => { ({ next: box.next } = { next: { at: 'b' } }) }; if (box.next.at === 'a') { flip(); return box.next }`,
+      )
+      deepStrictEqual(destructuredProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const forOfProp = readLetGraph(
+        `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const items: Array<{ at: 'a' } | { at: 'b' }> = [{ at: 'b' }]; const flip = () => { for (box.next of items) {} }; if (box.next.at === 'a') { flip(); return box.next }`,
+      )
+      deepStrictEqual(forOfProp.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const rootReassigned = readLetGraph(
+        `let box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const flip = () => { box = { next: { at: 'b' } } }; if (box.next.at === 'a') { flip(); return box.next }`,
+      )
+      deepStrictEqual(rootReassigned.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+    },
+  ],
+  [
     'local and imported helpers with narrower return types are followed (functions, arrows, overloads, assertions, recursion, IIFE, default export)',
     () => {
       for (const call of [
