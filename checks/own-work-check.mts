@@ -217,6 +217,125 @@ await run([
     ok(logs.some((step) => step.handled.some((one) => one.kind === 'done' && one.name === 'found')))
   }],
 
+  ['work aborted before its step commits is neither started nor logged as sent', async () => {
+    const it = held<{ text: string }, number>()
+    const logs: StepLog[] = []
+    const both = state<{ data: { n: number }; calls: { save: { single: { text: string } } } }, { type: 'CALL_AND_CANCEL' }>()({
+      data: { n: 0 },
+      calls: ({ single }) => ({ save: single(it.work, { done: () => {} }) }),
+      on: { CALL_AND_CANCEL: (_, { call, cancel }) => { call('save', { text: 'gone' }); cancel('save') } },
+    })
+    const sys = system({ side: 'window', log: (step) => { logs.push(step) } })
+    const handle = sys.start('c', both)
+    sys.send(handle, { type: 'CALL_AND_CANCEL' })
+    await rest()
+    strictEqual(it.started.length, 0)
+    deepStrictEqual(logs.flatMap((step) => step.sent).filter((one) => one.kind === 'work'), [])
+  }],
+
+  ['falsy primitive args (0 and empty string) run local loads while null, undefined, and false skip them', async () => {
+    const seen: unknown[] = []
+    const falsy = state<{ data: { arg: number | string | null | undefined | false; got: unknown[] } }, { type: 'SET'; arg: number | string | null | undefined | false }>()({
+      data: { arg: 0, got: [] },
+      on: { SET: ({ arg }) => ({ data: { arg } }) },
+      loads: (load) => ({
+        read: load((value: number | string) => { seen.push(value); return value }, {
+          from: ['arg'],
+          args: ({ arg }) => arg,
+          done: (outcome) => (outcome.ok ? { data: (d) => { d.got.push(outcome.value) } } : undefined),
+        }),
+      }),
+    })
+    const sys = system({ side: 'window' })
+    const handle = sys.start('f', falsy)
+    await rest()
+    for (const arg of ['', null, 0, undefined, '', false] as const) {
+      sys.send(handle, { type: 'SET', arg })
+      await rest()
+    }
+    deepStrictEqual(seen, [0, '', 0, ''])
+    deepStrictEqual(sys.read(handle).data.got, [0, '', 0, ''])
+  }],
+
+  ['rejecting with a non-stringifiable value still settles pending and idle', async () => {
+    const nullProto = Object.create(null) as unknown
+    const badToString = { toString() { throw new Error('cannot stringify') } }
+    for (const thrown of [nullProto, badToString]) {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('r', reading(() => Promise.reject(thrown)))
+      await rest()
+      strictEqual(sys.idle(), true)
+      strictEqual(sys.read(handle).data.failure, 'failed: [object Object]')
+      strictEqual(sys.read(handle).data.error, thrown)
+    }
+  }],
+
+  ['settling local work removes its abort listener from the signal', async () => {
+    const removed: string[] = []
+    const observe = (succeed: boolean) => (_: unknown, { signal }: { signal: AbortSignal }): Promise<string> => {
+      const orig = signal.removeEventListener.bind(signal)
+      signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+        removed.push(type)
+        return orig(type, listener, opts)
+      }) as typeof signal.removeEventListener
+      return succeed ? Promise.resolve('ok') : Promise.reject(new Error('nope'))
+    }
+    const caller = state<{ data: { last: string }; calls: { go: { single: boolean } } }, { type: 'GO'; ok: boolean }>()({
+      data: { last: '' },
+      calls: ({ single }) => ({
+        go: single((okFlag: boolean, scope) => observe(okFlag)(okFlag, scope), {
+          done: (outcome) => ({ data: { last: outcome.ok ? outcome.value : outcome.failure.message } }),
+        }),
+      }),
+      on: { GO: ({ ok: okFlag }, { call }) => { call('go', okFlag) } },
+    })
+    const sys = system({ side: 'window' })
+    const handle = sys.start('c', caller)
+    sys.send(handle, { type: 'GO', ok: true })
+    await rest()
+    sys.send(handle, { type: 'GO', ok: false })
+    await rest()
+    deepStrictEqual(removed, ['abort', 'abort'])
+    strictEqual(sys.read(handle).data.last, 'nope')
+  }],
+
+  ['calls.each and nested states support local work', async () => {
+    const opened = held<string, string>()
+    type HostShape = {
+      data: { id: string; loaded: string; opened: string[] }
+      states: { outer: { states: { inner: { calls: { open: 'each' } } } } }
+    }
+    const host = state<HostShape, { type: 'OPEN'; key: string } | { type: 'STOP'; key: string }>()({
+      data: { id: 'p1', loaded: '', opened: [] },
+      initial: 'outer',
+      states: {
+        outer: {
+          initial: 'inner',
+          states: {
+            inner: {
+              loads: (load) => ({ item: load((id: string) => `got:${id}`, { from: ['id'], args: ({ id }) => id, done: (outcome) => (outcome.ok ? { data: { loaded: outcome.value } } : undefined) }) }),
+              calls: ({ each }) => ({ open: each(opened.work, { args: (key) => key, done: (outcome, { key }) => (outcome.ok ? { data: (d) => { d.opened.push(`${key}=${outcome.value}`) } } : undefined) }) }),
+              on: { OPEN: ({ key }, { call }) => { call('open', key) }, STOP: ({ key }, { cancel }) => { cancel('open', key) } },
+            },
+          },
+        },
+      },
+    })
+    const sys = system({ side: 'window' })
+    const handle = sys.start('h', host)
+    await rest()
+    strictEqual(sys.read(handle).data.loaded, 'got:p1')
+    sys.send(handle, { type: 'OPEN', key: 'k1' })
+    sys.send(handle, { type: 'OPEN', key: 'k2' })
+    await opened.startedAt(2)
+    sys.send(handle, { type: 'STOP', key: 'k2' })
+    opened.started[0]!.end('v1')
+    opened.started[1]!.end('v2')
+    await rest()
+    strictEqual(opened.started[1]!.signal.aborted, true)
+    deepStrictEqual(sys.read(handle).data.opened, ['k1=v1'])
+  }],
+
 ], async (tally) => {
   await tally.every('work of the state\'s own racing a leaving, under every ordering, reaches done only while the state holds it', () =>
     explore((schedule) => {

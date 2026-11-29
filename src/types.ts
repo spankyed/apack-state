@@ -604,6 +604,19 @@ type StandingArgsOpt<R, H extends string, From, Many, A> =
         /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
         from: From
       })
+type WorkStandingArgsOpt<R, H extends string, From, Many, A> =
+  ({} extends A
+    ? { args?: (...given: Given_<R, H, From, Many>) => A | null | undefined | false }
+    : { args: (...given: Given_<R, H, From, Many>) => A | null | undefined | false }
+  ) & (undefined extends From
+    ? {
+        /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
+        from?: From
+      }
+    : {
+        /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
+        from: From
+      })
 
 /** A view a state follows, as `follow` makes it. */
 export interface Followed<R, H extends string, E extends AnyEvent, N extends Net> {
@@ -646,6 +659,17 @@ type EachArgsOpt<D, A, I> =
     ? ({} extends Read<A> ? { args?: (key: string, data: Read<D>) => Read<A> } : { args: (key: string, data: Read<D>) => Read<A> })
     : { args: (key: string, input: Read<I>, data: Read<D>) => Read<A> }
 
+type WorkUnkeyedArgsOpt<D, A, I> =
+  [I] extends [never]
+    ? ({} extends A ? { args?: (data: Read<D>) => A } : { args: (data: Read<D>) => A })
+    : ([Read<I>] extends [A]
+        ? { args?: (input: Read<I>, data: Read<D>) => A }
+        : { args: (input: Read<I>, data: Read<D>) => A })
+type WorkEachArgsOpt<D, A, I> =
+  [I] extends [never]
+    ? ({} extends A ? { args?: (key: string, data: Read<D>) => A } : { args: (key: string, data: Read<D>) => A })
+    : { args: (key: string, input: Read<I>, data: Read<D>) => A }
+
 /** An imperative ask called one at a time, as `single` builds it. */
 export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends Net, I = never> { readonly kind: 'single'; readonly of?: string; readonly ask?: string; readonly work?: Function; readonly args?: Function; readonly done: Function; readonly progress?: Function; readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I } }
 /** An imperative ask called per key, as `each` builds it. */
@@ -656,7 +680,7 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S 
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledSingle<R, H, E, N, I>
-type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: UnkeyedArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
+type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: WorkUnkeyedArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
   done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledSingle<R, H, E, N, I>
 /**
@@ -669,7 +693,7 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S ex
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledEach<R, H, E, N, I>
-type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: EachArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
+type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: WorkEachArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
   done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledEach<R, H, E, N, I>
 /**
@@ -682,7 +706,7 @@ type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <S ex
   done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
   progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledMany<R, H, E, N, I>
-type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: UnkeyedArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
+type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = <A, T, I = never>(work: OwnWork<A, T>, options: WorkUnkeyedArgsOpt<DataAt<R, H>, A, NoInfer<I>> & {
   done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void
 }) => CalledMany<R, H, E, N, I>
 /**
@@ -778,7 +802,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = <
   A, T,
   K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined,
   From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[],
->(work: OwnWork<A, T>, options: StandingArgsOpt<R, H, From, Many, A> & EachOpt<Many> & {
+>(work: OwnWork<A, T>, options: WorkStandingArgsOpt<R, H, From, Many, A> & EachOpt<Many> & {
   done: (outcome: Outcome<Awaited<T>, WorkFailure>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
 }) => Loaded<R, H, E, N>
 /**
@@ -799,7 +823,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = <
  * answer: a client's call, a file. It is given what `args` made and a `signal`, starts when the step that asked for it
  * commits, and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one with what
  * it threw. It is read and given up as an ask is. What it takes is read off its parameter, which is written with its
- * type: it is not worked out from `args`, and left unwritten it is `unknown`.
+ * type: it is not worked out from `args`; a plain parameter left unwritten is `unknown`, and a destructured one should
+ * be annotated too so its fields are not `any`.
  */
 export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>
 

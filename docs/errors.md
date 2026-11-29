@@ -265,6 +265,8 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `loads: (load) => ({ f: load(() => 1, { from: [], done: (outcome) => (outcome.ok ? { dat…` | TS2322: Type '{ data: { name: number; }; } \| undefined' is not assignable to type 'void \| { at?: undefined; data: Change&lt;{ name: string; }>; }'. | the work gives a number |
 | `calls: ({ single }) => ({ save: single((n: number) => n, { done: () => {} }) }),` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly text: string; }, data: { readonly n: number; }) => number; } &amp; { done… | the work takes a number, and the input is not one |
 | `loads: (load) => ({ e: load((id) => exists(id), { from: ['id'], args: ({ id }) => id, d…` | TS2345: Argument of type 'unknown' is not assignable to parameter of type 'string'. | the parameter is written with no type, so it is unknown and not a string |
+| `loads: (load) => ({ bad: load((ids: string[]) => ids.push('x'), { from: ['ids'], args: …` | TS2322: Type 'readonly string[]' is not assignable to type 'false \| string[] \| null \| undefined'. | readonly string[] from data is not assignable to mutable string[] |
+| `calls: ({ single }) => ({ batch: single((ids: string[]) => ids.push('x'), { done: () =>…` | TS2345: Argument of type '{ done: () => void; }' is not assignable to parameter of type '{ args: (input: { readonly [x: number]: string; readonly length: number; readonly toString: () =… | readonly string[] input cannot be omitted into mutable string[] |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 
