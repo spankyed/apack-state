@@ -38,8 +38,7 @@ interface BranchScope {
   sibling failed in `all`, or its attempt ended) as well as when the work's owner goes. A signal alone would not do
   this: an `ask` or a `sleep` made through the work's own scope inside a branch would run until `run` ends.
 - A branch given up ends inside with `Cancelled`, and the combinator takes it: it never reaches the code that awaited
-  the combinator. `Cancelled` stays the one way a wait ends because its owner went
-  ([async-run-excellence.md](async-run-excellence.md), What this does not change).
+  the combinator. `Cancelled` stays the one way a wait ends because its owner went ([the plan](../plan.md)).
 
 ### The combinators
 

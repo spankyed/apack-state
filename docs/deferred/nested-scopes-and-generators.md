@@ -6,8 +6,8 @@ make either worth starting, and two additions to `run` that are declined. It is 
 purpose.
 
 Since the survey, nested scopes have a design waiting on the call sites below:
-[run-combinators.md](../planned/run-combinators.md). The signal handed to outside work, and cleanup tied to the work,
-are planned in [async-run-excellence.md](../planned/async-run-excellence.md).
+[run-combinators.md](../planned/run-combinators.md). The signal handed to outside work (`outside((signal) => …, options?)`)
+and cleanup tied to the work (`defer(release)`) are built ([design.md](../design.md), [guarantees.md](../guarantees.md)).
 
 ## What they are
 
