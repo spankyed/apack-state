@@ -67,10 +67,12 @@ network) that already ran.
   is, and is not an unhandled rejection. A failure that arrives while the owner is there is thrown where it is awaited;
   one that nothing has waited for by the time its work ends is traced then, and is not an unhandled rejection either.
 - **`scope.defer(release)`.** Work-scoped counterpart to `scope.onExit(release)`: runs registered callbacks last first
-  alongside `onExit` (after in-flight waits abort and before the next state's `enter`) when `run` or an `answers`
-  handler ends or its owner leaves, whichever comes first. Returns a function that takes `release` back without running
-  it. If called after the work or its owner has already ended, `release` runs at once. Throwing or rejecting releases
-  (in `defer` or `onExit`) report a `Defect` and the remaining releases still run.
+  alongside `onExit` when `run` or an `answers` handler ends or its owner leaves, whichever comes first. On state exit
+  each release is invoked synchronously after in-flight waits abort and before the next state's `enter`; the kernel
+  does not await a returned promise (so async work after a release's first `await` is not ordered before the next
+  `enter`). Returns a function that takes `release` back without running it. If called after the work or its owner has
+  already ended, `release` runs at once. Throwing or rejecting releases (in `defer`, `onExit`, or `listen` cleanup)
+  report a `Defect` and the remaining releases still run.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever
   else was queued in that turn still to run, and any of it may leave the state. So `outside()` does not end its wait
   there: it ends it on the system's next turn, by itself, when the only thing queued behind it is its work going on.
@@ -92,8 +94,7 @@ network) that already ran.
   lifetime has already ended), and cooperative code should check `scope.signal.aborted`.
 - **Late `onExit()` while work is still in flight.** If the state is left *while* async `run()` is still running (before
   `run()` returns), any subsequent `onExit(release)` registered before `run()` exits executes `release()` immediately under
-  exception isolation so acquired resources are not leaked. While the state is active, `onExit(release)` returns a
-  function that takes `release` back without running it (matching `defer(release)`).
+  exception isolation so acquired resources are not leaked.
 - **`listen` vs. `run()`.** `listen` runs synchronously on entry (before `run()`) with a state-lifetime `EventScope` (no
   `ask`, `sleep`, `outside`, or `defer`) and does not block `sys.idle()`. If it returns a cleanup function, that function is registered with
   `onExit` and runs LIFO on exit (returning a non-function non-`undefined` value reports a `Defect`). Any late callback

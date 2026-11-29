@@ -29,8 +29,7 @@ const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>
     raise({ type: 'GO' })
     tell('svc', { type: 'PING' })
     broadcast('panel', { type: 'FLASH' })
-    const disarm: () => void = onExit(async () => {})
-    disarm()
+    onExit(async () => {})
     return async () => {}
   },
   on: { GO: () => ({ at: 'b' }) },

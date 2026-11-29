@@ -398,8 +398,7 @@ points at.
     handed the scope or one of its waits, a `const` bound to one, a non-empty `Promise.all` / `Promise.race` /
     `Promise.any` over only scope waits, a ternary whose branches are both scope waits, or one followed by `.finally`
     or 1-arg `.then` (or `.catch` / 2-arg `.then` that rethrows on cancel) whose callbacks return no promise or return
-    only scope waits / `Promise.reject(...)`. Calling `defer(...)` with its disarm return dropped or `outside(..., { defer })`
-    inside a loop without leaving the loop after it is also flagged, since `defer` holds releases until the work ends. What the
+    only scope waits / `Promise.reject(...)`. What the
     work does in a `finally` is what it does as it ends, and is not said. A function inside the work has its own
     awaits, and one the work calls is not read, so this finds what is written in the `run` and no more. An ask's
     handler is not read for it: its state is still the case when whoever asked has gone, and what it goes on to do
@@ -1461,8 +1460,9 @@ projects. Each would loosen the fit to this app.
   outside work the work lifetime's signal (never calling it once its owner has gone), turns synchronous throws into
   rejections at `await`, ends with `Cancelled` when its owner goes, and takes an optional cleanup lifetime (`{ defer }`,
   `{ onExit }`, or `{ onCancel }`) so acquired resources do not leak if the state is left before the work resumes.
-  `scope.defer(release)` registers work-scoped cleanup that runs last first alongside `onExit` (both returning a
-  function that takes `release` back without running it); throwing or rejecting cleanups become `Defect`s. Nested scopes with
+  `scope.defer(release)` registers work-scoped cleanup that runs last first alongside `onExit` (returning a function
+  that takes `release` back without running it); releases start synchronously before the next `enter`, returned
+  promises are not awaited, and throwing or rejecting cleanups become `Defect`s. Nested scopes with
   `all`, `race` and `timeout`, and work written as a generator, are [deferred](deferred/nested-scopes-and-generators.md).
 - **A read or a write of the state's own.** `load`, `single`, `each` and `many` take an options object with `work` in
   place of a system and an ask, for work that is no system's to answer. It is given what `args` made (with its

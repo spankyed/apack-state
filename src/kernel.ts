@@ -808,14 +808,9 @@ export function system<N extends Net = Net>(host: {
       },
       read: (target: { ref: string }) => { const found = running.get(target.ref); return found ? valueOf(found) : undefined },
       child: (name: string, k?: string) => ({ ref: k === undefined ? `${ref}/${name}` : `${ref}/${name}/${k}` }),
-      onExit: (release: () => void | PromiseLike<void>): (() => void) => {
-        if (alive()) {
-          const entry = (): unknown => release()
-          mine.releases.add(entry)
-          return () => { mine.releases.delete(entry) }
-        }
-        if (mine.controller.signal.aborted && !own?.aborted) safely(`a release of ${ref}`, release, ref)
-        return () => {}
+      onExit: (release: () => void | PromiseLike<void>) => {
+        if (alive()) mine.releases.add(() => release())
+        else if (mine.controller.signal.aborted && !own?.aborted) safely(`a release of ${ref}`, release, ref)
       },
     }
     return key === undefined ? scope : Object.assign(scope, { key })

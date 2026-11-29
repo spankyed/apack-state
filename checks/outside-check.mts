@@ -603,14 +603,11 @@ await run([
           on: { LEAVE: () => ({ at: 'left' }) },
           async run({ outside, defer, onExit }) {
             onExit(() => { note('onExit-1') })
-            const disarmOnExit = onExit(() => { note('onExit-disarmed') })
             const disarmFirst = defer(() => { note('defer-1') })
             const disarmEarly = defer(() => { note('disarmed-early') })
             const conn = await outside(() => Promise.resolve('wconn'), { defer: (v) => { note(`outside-defer:${v}`) } })
             onExit(() => { note('onExit-2') })
             defer(() => { note('defer-2'); disarmFirst() })
-            disarmOnExit()
-            disarmOnExit() // idempotent
             disarmEarly()
             disarmEarly() // idempotent
             note(`got:${conn}`)
@@ -671,34 +668,35 @@ await run([
     bsys.send(hSvc, { type: 'SHUT' })
     deepStrictEqual(events, ['svc-defer', 'svc-onExit'])
 
-    // 4. Late `defer()` runs immediately whether state exited OR `run` already returned, and returns a no-op disarm; late/stray `onExit()` also returns a no-op disarm.
+    // 4. Late `defer()` runs immediately whether state exited OR `run` already returned, and returns a no-op disarm; concise `listen: ({ onExit }) => onExit(...)` runs its release cleanly.
     events.length = 0
     const detachedGate = held<void>()
     let savedDefer!: (fn: () => void) => () => void
-    let savedOnExit!: (fn: () => void) => () => void
-    const lateDeferState = state<{ states: { a: {} } }>()({
+    const lateDeferState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
       initial: 'a',
       states: {
         a: {
-          run({ defer, onExit }) {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          listen: ({ onExit }) => onExit(() => { note('concise-listen-onExit') }),
+          run({ defer }) {
             savedDefer = defer
-            savedOnExit = onExit
             void detachedGate.promise.then(() => {
               const disarm = defer(() => { note('after-return-defer') })
               disarm()
             })
           },
         },
+        left: {},
       },
     })
-    sys.start('ld', lateDeferState)
+    const hld = sys.start('ld', lateDeferState)
     await rest()
     const sawAfterReturn = waitEvents(1)
     detachedGate.resolve()
     await sawAfterReturn
     savedDefer(() => { note('direct-late-defer') })()
-    savedOnExit(() => { note('stray-onExit-ignored') })()
-    deepStrictEqual(events, ['after-return-defer', 'direct-late-defer'])
+    sys.send(hld, { type: 'LEAVE' })
+    deepStrictEqual(events, ['after-return-defer', 'direct-late-defer', 'concise-listen-onExit'])
   }],
 
   ['outside cleanup lifetimes (defer, onExit, onCancel), zero leaked listeners on awaited waits, and async release defects', async () => {

@@ -352,9 +352,10 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   call it at all if the owner has already gone. Pass `{ defer }` (released when the work ends or its owner leaves),
   `{ onExit }` (released when the state is left, or at once if the wait settled after its owner left), or `{ onCancel }`
   (released only if the wait was cancelled or never awaited) to release a value acquired by the wait without losing it
-  if the state is left before the work resumes. `defer(release)` (work lifetime, as in TC39 `DisposableStack.defer`)
-  and `onExit(release)` (state lifetime) share one last-first stack on state exit, both return a function that takes
-  `release` back without running it, and both isolate throwing and rejecting cleanups as defects. What the work ends with is given on a later
+  if the state is left before the work resumes. `defer(release)` (work lifetime, as in TC39 `DisposableStack.defer`,
+  returning a function that takes `release` back without running it) and `onExit(release)` (state lifetime) share one
+  last-first stack on state exit; the kernel invokes each release synchronously before the next state's `enter`, does
+  not await a returned promise, and isolates throwing and rejecting cleanups as defects. What the work ends with is given on a later
   turn, when nothing is queued between the wait ending and the work going on, so a state left after its outside work
   ended and before its work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever
   it settles: what the work then says through its scope does nothing, and what it does outside the kernel happens. One

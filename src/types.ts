@@ -362,15 +362,18 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>
   /**
-   * Released, last first alongside `defer`, when this state is left. Returns a function that takes `release` back
-   * without running it. If called from in-flight work after the state has already been left, `release` runs at once;
-   * stray calls after `run` or an ask has already finished are ignored.
+   * Released, last first alongside `defer`, when this state is left (invoked synchronously before the next state's
+   * `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). If called from in-flight
+   * work after the state has already been left, `release` runs at once; stray calls after `run` or an ask has already
+   * finished are ignored.
    */
-  onExit(release: () => void | PromiseLike<void>): () => void
+  onExit(release: () => void | PromiseLike<void>): void
   /**
    * Released, last first alongside `onExit`, when this `run` or ask handler ends (returns or throws) or when its owner
-   * leaves (the state is left or whoever asked goes), whichever comes first. Returns a function that takes `release`
-   * back without running it. If called after the work or its owner has already ended, `release` runs at once.
+   * leaves (the state is left or whoever asked goes), whichever comes first (invoked synchronously before the next
+   * state's `enter`; a returned promise is not awaited, and its rejection is reported as a `Defect`). Returns a
+   * function that takes `release` back without running it. If called after the work or its owner has already ended,
+   * `release` runs at once.
    */
   defer(release: () => void | PromiseLike<void>): () => void
   /**
