@@ -411,15 +411,75 @@ export function analyseGraphs(
       return values
     }
 
+    const unwrapParens = (node: any): any => {
+      let cur = node
+      while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression
+      return cur
+    }
+    const isInlineFn = (node: any): boolean => {
+      const cur = unwrapParens(node)
+      return Boolean(cur && (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)))
+    }
+    /** Resolves a called expression to its concrete function body when written in source (including typed const arrows and IIFEs). */
+    const calledFunction = (expr: any, seen = new Set<any>()): any => {
+      const cur = unwrapParens(expr)
+      if (!cur) return undefined
+      if (isInlineFn(cur)) return cur
+      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
+      const symbol = checker.getSymbolAtLocation(cur)
+      const named = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+      const decl = named?.valueDeclaration
+      if (!decl || seen.has(decl)) return undefined
+      seen.add(decl)
+      if (ts.isFunctionDeclaration(decl)) return decl.body ? decl : undefined
+      if (!ts.isVariableDeclaration(decl) || !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer)
+        return undefined
+      return calledFunction(decl.initializer, seen)
+    }
+    /** The nearest enclosing function-like node of a declaration, or undefined if module-scoped. */
+    const enclosingFunction = (node: any): any => {
+      let cur = node?.parent
+      while (cur && !ts.isFunctionLike(cur)) cur = cur.parent
+      return cur
+    }
+    /** Collects a local `let`/`var`'s initializer and every direct assignment to it inside `scope` (descending into closures). */
+    const localAssignments = (symbol: any, decl: any, scope: any): { values: any[]; opaque: boolean } => {
+      const values: any[] = []
+      let opaque = false
+      if (decl.initializer) values.push(decl.initializer)
+      const assignOps = new Set([
+        ts.SyntaxKind.EqualsToken,
+        ts.SyntaxKind.BarBarEqualsToken,
+        ts.SyntaxKind.QuestionQuestionEqualsToken,
+        ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+      ])
+      const walk = (node: any): void => {
+        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
+          const lhs = unwrapParens(node.left)
+          if (ts.isIdentifier(lhs) && checker.getSymbolAtLocation(lhs) === symbol) values.push(node.right)
+          else if (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) {
+            const checkDestructure = (pat: any): void => {
+              if (ts.isIdentifier(pat) && checker.getSymbolAtLocation(pat) === symbol) opaque = true
+              else ts.forEachChild(pat, checkDestructure)
+            }
+            checkDestructure(lhs)
+          }
+        }
+        ts.forEachChild(node, walk)
+      }
+      if (scope?.body) ts.forEachChild(scope.body, walk)
+      return { values, opaque }
+    }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
      * do, whether it is given or worked out from them (of two values, one with a move and one that is the same
      * without it, the type worked out is the one without), and a move it leaves out is still made. Each value
-     * returned is read for itself: each one a return may be, under a type it is said to be, and what a `const` it
-     * names was given, in this file or another. A `const` whose value is not written where it can be read (one only
-     * declared) may be more than its type says: it goes where its type says, and anywhere where its type does not
-     * say. What a function inside it returns is not what it returns. What one of `answers` returns is its answer, and
-     * goes somewhere only as an answer that comes with a change: the change `answered` is given is read as a value
+     * returned is read for itself: each one a return may be, under a type it is said to be, what a `const` it names
+     * was given (in this file or another), what a local `let` is assigned (including inside closures), and what a
+     * named helper function returns. A `const` whose value is not written where it can be read (one only declared) may
+     * be more than its type says: it goes where its type says, and anywhere where its type does not say. What a
+     * function inside it returns is not what it returns. What one of `answers` returns is its answer, and goes
+     * somewhere only as an answer that comes with a change: the change `answered` is given is read as a value
      * returned is.
      */
     const readWritten = (fn: any, at: Site, path: string, on: string, table: string): void => {
@@ -433,25 +493,40 @@ export function analyseGraphs(
       /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
-      const value = (expression: any, change: boolean): void => {
+      const declaredTypes = new Map<any, Type>()
+      const seenFns = new Set<any>([fn])
+      const seenVars = new Set<any>()
+      const gatherFrom = (targetFn: any, change: boolean): void => {
+        const gather = (node: any): void => {
+          if (ts.isReturnStatement(node)) {
+            if (node.expression) value(node.expression, change, targetFn)
+            return
+          }
+          if (ts.isFunctionLike(node)) return
+          ts.forEachChild(node, gather)
+        }
+        if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, gather)
+        else value(targetFn.body, change, targetFn)
+      }
+      const value = (expression: any, change: boolean, scopeFn: any): void => {
         if (returned.has(expression)) return
-        if (ts.isParenthesizedExpression(expression)) value(expression.expression, change)
+        if (ts.isParenthesizedExpression(expression)) value(expression.expression, change, scopeFn)
         else if (ts.isConditionalExpression(expression)) {
-          value(expression.whenTrue, change)
-          value(expression.whenFalse, change)
+          value(expression.whenTrue, change, scopeFn)
+          value(expression.whenFalse, change, scopeFn)
         } else if (
           ts.isBinaryExpression(expression) &&
           [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(expression.operatorToken.kind)
         ) {
-          value(expression.left, change)
-          value(expression.right, change)
+          value(expression.left, change, scopeFn)
+          value(expression.right, change, scopeFn)
         }
         // What is left of `&&` is given back only when it is nothing, and what is left of a comma never.
         else if (
           ts.isBinaryExpression(expression) &&
           [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken].includes(expression.operatorToken.kind)
         )
-          value(expression.right, change)
+          value(expression.right, change, scopeFn)
         else {
           returned.add(expression)
           if (change) changes.add(expression)
@@ -461,29 +536,46 @@ export function analyseGraphs(
             ts.isSatisfiesExpression(expression) ||
             ts.isNonNullExpression(expression)
           )
-            value(expression.expression, change)
+            value(expression.expression, change, scopeFn)
           else if (ts.isCallExpression(expression)) {
-            if (expression.arguments[1] && isAnswered(expression.expression)) value(expression.arguments[1], true)
+            if (expression.arguments[1] && isAnswered(expression.expression))
+              value(expression.arguments[1], true, scopeFn)
+            else {
+              const helper = calledFunction(expression.expression)
+              if (helper && !seenFns.has(helper)) {
+                seenFns.add(helper)
+                gatherFrom(helper, change)
+              }
+            }
           } else {
             // A `const` is what it was given, whatever type it was given beside.
             const given = unwrapConst(expression)
             const kept = constOf(expression)
-            if (given !== expression) value(given, change)
+            if (given !== expression) value(given, change, scopeFn)
             // One a loop gives a value each time round is a name like any other, read by its type.
             else if (kept && ts.isVariableStatement(kept.parent.parent)) keptElsewhere.add(expression)
+            else if (ts.isIdentifier(expression)) followMutableVar(expression, change, scopeFn)
           }
         }
       }
-      const gather = (node: any): void => {
-        if (ts.isReturnStatement(node)) {
-          if (node.expression) value(node.expression, false)
+      const followMutableVar = (expression: any, change: boolean, scopeFn: any): void => {
+        const raw = checker.getSymbolAtLocation(expression)
+        const symbol = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
+        const decl = symbol?.valueDeclaration
+        if (!decl || !ts.isVariableDeclaration(decl) || ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) return
+        if (seenVars.has(decl)) return
+        seenVars.add(decl)
+        const owner = enclosingFunction(decl)
+        if (owner && owner === scopeFn) {
+          const { values, opaque } = localAssignments(symbol, decl, owner)
+          for (const assigned of values) value(assigned, change, owner)
+          if (opaque) declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
           return
         }
-        if (ts.isFunctionLike(node)) return
-        ts.forEachChild(node, gather)
+        // An outer or module-level `let` may be reassigned elsewhere, so use its declared type rather than TS's narrowed type.
+        declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
       }
-      if (ts.isBlock(fn.body)) ts.forEachChild(fn.body, gather)
-      else value(fn.body, false)
+      gatherFrom(fn, false)
       const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean): void => {
         if (each.flags & ts.TypeFlags.Any) {
           anywhere()
@@ -505,7 +597,8 @@ export function analyseGraphs(
         // What a type that is no object says is all there is; any other may be said of a value that is more.
         const mayBeMore = (type: Type): boolean =>
           keptElsewhere.has(expression) && !(type.flags & ts.TypeFlags.Primitive)
-        for (const made of unwrap(checker.getTypeAtLocation(expression))) {
+        const exprType = declaredTypes.get(expression) ?? checker.getTypeAtLocation(expression)
+        for (const made of unwrap(exprType)) {
           if (made.flags & ts.TypeFlags.Any) {
             anywhere()
             continue
@@ -687,15 +780,6 @@ export function analyseGraphs(
     }
     /** Whether what is written there is `undefined`, however it is written. */
     const isUndefined = (node: any): boolean => Boolean(checker.getTypeAtLocation(node).flags & ts.TypeFlags.Undefined)
-    const unwrapParens = (node: any): any => {
-      let cur = node
-      while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression
-      return cur
-    }
-    const isInlineFn = (node: any): boolean => {
-      const cur = unwrapParens(node)
-      return Boolean(cur && (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)))
-    }
     /**
      * The one function a name is, where that is read off its own code: a function declared with its body, or a
      * `const` given no type that is a function written out, or the name of one. A type written beside a name may
@@ -1867,22 +1951,54 @@ export function analyseGraphs(
     }
   }
 
+  const EXPECT_ERROR_DIRECTIVE = /^\s*(?:\/\/|\/\*[\s*]*)\s*@ts-expect-error\b/
+  /** Whether a `@ts-expect-error` directive is attached directly above `node` (or its single-declaration `const` statement), never inspecting inside its body. */
+  const hasLeadingExpectError = (source: any, node: any): boolean => {
+    const checkTarget = (target: any): boolean => {
+      const ranges = ts.getLeadingCommentRanges(source.text, target.pos)
+      if (!ranges?.length) return false
+      const last = ranges.at(-1)!
+      return (
+        EXPECT_ERROR_DIRECTIVE.test(source.text.slice(last.pos, last.end)) &&
+        !/\r?\n\s*\r?\n/.test(source.text.slice(last.end, target.getStart(source)))
+      )
+    }
+    if (checkTarget(node)) return true
+    const parent = node.parent
+    if (
+      parent &&
+      ts.isVariableDeclaration(parent) &&
+      parent.initializer === node &&
+      parent.parent?.declarations?.length === 1 &&
+      ts.isVariableStatement(parent.parent.parent)
+    )
+      return checkTarget(parent.parent.parent)
+    return false
+  }
+  /** Whether a 1-arg call returning `State` is calling the curried builder returned by `state()` / `forNet()` (not a user factory like `makeCounter(1)`). */
+  const isStateBuilderCall = (node: any, stateFile: any): boolean => {
+    if (!stateFile) return ts.isCallExpression(node.expression)
+    const sig = checker.getResolvedSignature(node)
+    return sig?.declaration?.getSourceFile() === stateFile
+  }
   const results = new Map<string, readonly StateGraph[]>()
   for (const file of resolved) {
     const graphs: StateGraph[] = []
     const source = program.getSourceFile(file)
     const visit = (node: any): void => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isCallExpression(node.expression) &&
-        node.arguments.length === 1 &&
-        !node.getFullText().includes('@ts-expect-error')
-      ) {
+      if (ts.isCallExpression(node) && node.arguments.length === 1 && !hasLeadingExpectError(source, node)) {
         const returned = checker.getTypeAtLocation(node)
-        if (returned.symbol?.name === 'State' && returned.getProperty('def') && returned.getProperty('_')) {
+        const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
+        if (
+          returned.symbol?.name === 'State' &&
+          returned.getProperty('def') &&
+          returned.getProperty('_') &&
+          isStateBuilderCall(node, stateFile)
+        ) {
           const [shapeType, eventType, askType] = checker.getTypeArguments(returned)
           if (shapeType) {
-            const titleNode = node.expression.typeArguments?.[0]
+            const builder = unwrapConst(node.expression)
+            const titleNode = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
             const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
             const events = eventType
               ? members(eventType).flatMap((m: Type) => {
@@ -1900,7 +2016,7 @@ export function analyseGraphs(
                 asks,
                 checker.getTypeAtLocation(arg),
                 arg,
-                returned.symbol.declarations?.[0]?.getSourceFile(),
+                stateFile,
                 file,
                 source,
                 node,
