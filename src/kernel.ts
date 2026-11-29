@@ -394,8 +394,95 @@ export function system<N extends Net = Net>(host: {
    */
   limit?: number
 }): System<N> {
-  const trace = (line: string): void => { try { host.trace?.(line) } catch {} }
+  const called = host.name ?? host.side
+  const putOff = host.later ?? ((_: Lane, run: () => void): void => { nextTurn(run) })
+  const frames: Lane = { label: `${called}'s frame` }
+  const waits: Lane = { label: `${called}'s outside work` }
+
+  // ── System state (lifetime of this system) ───────────────────────────────────
+  const running = new Map<string, Running>()
+  /** Refs whose `start()` is queued behind an active flush, until `begin()` runs. */
+  const starting = new Set<string>()
+  const committed = new Map<string, unknown>()
+  const listeners: Array<(changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void> = []
+  /** A window's attached backend port. */
+  let up: Port | undefined
+  /** A backend's attached window ports. */
+  const down = new Set<Port>()
+  /** This system's non-window peers, by name. */
+  const peers = new Map<string, PeerPort>()
+  /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
+  const declared = new WeakMap<LooseDef, { starts: ReturnType<NonNullable<LooseDef['starts']>>; follows: ReturnType<NonNullable<LooseDef['follows']>>; loads: ReturnType<NonNullable<LooseDef['loads']>>; calls: ReturnType<NonNullable<LooseDef['calls']>>; arms: ReturnType<NonNullable<LooseDef['arms']>> }>()
+  /** For each ask a state here was asked, which it was: what its answer is said to be to. */
+  const askedOf = new WeakMap<Question, { readonly ref: string; readonly name: string; readonly id: number }>()
+  /** The state answering each ask it answers later, until the answer is taken; and each ask it left unanswered. */
+  const answeringOf = new WeakMap<Question, Active>()
+  const abandoned = new WeakSet<Question>()
+  /** How many things are under way: work, asks, and what was put off. Nothing is, when this is nought. */
+  let pending = 0
+  /** Deterministic counter for unkeyed concurrent (`many`) calls. */
+  let manySeq = 0
+  /** Monotonic per-system id correlating async asks, answers, progress, done, and follows in `StepLog`. */
+  let causalSeq = 0
+  let logged = 0
+  let steps = 0
+  let lastNow: number | undefined
+  /** Set when a step's rows could not be kept. The states are ahead of the rows then, and no more steps are taken. */
+  let broken = false
+  let spent = false
+
+  // ── Step queues & frame batching ─────────────────────────────────────────────
+  const outside = new Queue<Queued>()
+  const inside = new Queue<Item>()
+  /** What was sent in this step to a state that is not running, until the step's match says whether it is to be. */
+  const held: Array<Extract<Item, { ref: string }>> = []
+  /**
+   * What leaves when the step commits: answers, progress, what crosses a link, and word to subscribers. `anyway` is
+   * the kernel's own word, which leaves whether or not what it was said while handling was made. `unsaid` is what
+   * taking one back has to end: an ask that will now never cross the link.
+   */
+  const leaving: Array<(() => void) & { lost?: () => void; said?: Said; anyway?: true; unsaid?: () => void }> = []
+  /**
+   * Progress gathered for this system, in the order it arrived: each entry is one ask's updates that came in a row.
+   *
+   * One change per update is quadratic for a collection that grows, and nothing reads a state faster than a frame, so
+   * progress is handed over once a frame, as a list. **It is the only thing that waits.** And it never waits behind
+   * anything: whatever else arrives here hands over what was gathered first (`handOver`), so progress is merged only
+   * with progress that came straight after it, and its order against every other message is the order it was sent in.
+   */
+  const gathered: Array<{ hears: (updates: unknown[]) => void; signal: AbortSignal | undefined; updates: unknown[] }> = []
+  let due = false
+
+  // ── Step scratch (cleared at commit, rollback, or step exit) ─────────────────
+  const changed = new Set<string>()
+  /** Running states that were committed before this step and started afresh within it, so commit diffs them against their prior snapshot. */
+  const restarted = new Set<string>()
+  /** For each running state that changed in this step, the fields of its data that did. */
+  const fields = new Map<string, Set<string>>()
+  /**
+   * The running states that changed since what they start and follow was last matched to their data, and which of
+   * their fields did: all of them, where a state moved or has only begun.
+   */
+  const stale = new Map<string, Set<string> | 'all'>()
+  /** Whether each moved, and whether its pending calls or armed timers changed, in this step. */
+  const places = new Map<string, { moved: boolean; pending: boolean; armed: boolean }>()
   let activeStep: number | undefined
+  let stepNow: number | undefined
+  /**
+   * The view whose delivery this step began with, and the views whose deliveries led to it being asked what it is.
+   * Everything in the step follows from that delivery. Whatever it leads to being asked is asked because of it, and
+   * it may not lead back to itself or to any of those: what views ask for may not depend on each other in a circle.
+   */
+  let hearing: { readonly id: string; readonly because: ReadonlySet<string> } | undefined
+  /** The step being logged: what it has handled, and, once it finishes, what changed and what was sent. */
+  let logging: { now?: number; handled: Handled[]; changed: StepLog['changed']; sent: Sent[]; status: StepLog['status'] } | undefined
+
+  // ── Reentrancy flags ─────────────────────────────────────────────────────────
+  let stepping = false
+  let settling = false
+  let flushing = false
+
+  const trace = (line: string): void => { try { host.trace?.(line) } catch {} }
   const defect = (message: string, ref?: string, error?: unknown): void => {
     trace(`DEFECT: ${message}`)
     if (!host.onDefect) return
@@ -407,22 +494,12 @@ export function system<N extends Net = Net>(host: {
     }
     try { host.onDefect(entry) } catch {}
   }
-  const called = host.name ?? host.side
-  /** How many things are under way: work, asks, and what was put off. Nothing is, when this is nought. */
-  let pending = 0
-  /** Deterministic counter for unkeyed concurrent (`many`) calls. */
-  let manySeq = 0
-  /** Monotonic per-system id correlating async asks, answers, progress, done, and follows in `StepLog`. */
-  let causalSeq = 0
   /** Counts a promise as under way until it settles, and whatever its settling does is done. */
   const under = <T,>(made: Promise<T>, done: (value: T) => void, failed: (error: unknown) => void): void => {
     pending++
     made.then((value) => { try { done(value) } finally { pending-- } }, (error) => { try { failed(error) } finally { pending-- } })
   }
-  const putOff = host.later ?? ((_: Lane, run: () => void): void => { nextTurn(run) })
   const later = (lane: Lane, run: () => void): void => { pending++; putOff(lane, () => { pending--; run() }) }
-  const frames: Lane = { label: `${called}'s frame` }
-  const waits: Lane = { label: `${called}'s outside work` }
   const frame = host.frame ?? ((run: () => void): void => later(frames, run))
   /** Code that is not the kernel's, called where its throwing must not stop the step it is in. */
   const safely = (what: string, call: () => unknown, ref?: string): void => {
@@ -433,28 +510,11 @@ export function system<N extends Net = Net>(host: {
       }
     } catch (error) { defect(`${what} threw: ${said(error)}`, ref, error) }
   }
-  const running = new Map<string, Running>()
-  const outside = new Queue<Queued>()
-  const inside = new Queue<Item>()
-  /**
-   * What leaves when the step commits: answers, progress, what crosses a link, and word to subscribers. `anyway` is
-   * the kernel's own word, which leaves whether or not what it was said while handling was made. `unsaid` is what
-   * taking one back has to end: an ask that will now never cross the link.
-   */
-  const leaving: Array<(() => void) & { lost?: () => void; said?: Said; anyway?: true; unsaid?: () => void }> = []
   const recordSent = (told: typeof logging, said: Said | undefined, lostAnswer?: true): void => {
     if (!told || !said) return
     const entry = typeof said === 'function' ? said() : said
     if (entry) told.sent.push(lostAnswer && entry.kind === 'answer' ? { ...entry, outcome: 'failed' } : entry)
   }
-  /** For each ask a state here was asked, which it was: what its answer is said to be to. */
-  const askedOf = new WeakMap<Question, { readonly ref: string; readonly name: string; readonly id: number }>()
-  /** The state answering each ask it answers later, until the answer is taken; and each ask it left unanswered. */
-  const answeringOf = new WeakMap<Question, Active>()
-  const abandoned = new WeakSet<Question>()
-  /** The step being logged: what it has handled, and, once it finishes, what changed and what was sent. */
-  let logging: { now?: number; handled: Handled[]; changed: StepLog['changed']; sent: Sent[]; status: StepLog['status'] } | undefined
-  let logged = 0
   /** Thrown inside a unit to have what it wrote undone, and caught around it. */
   const UNDONE = Symbol('undone')
   /**
@@ -463,8 +523,6 @@ export function system<N extends Net = Net>(host: {
    */
   const MADE = true
   const NOT_MADE = false
-  /** Set when a step's rows could not be kept. The states are ahead of the rows then, and no more steps are taken. */
-  let broken = false
   const TAKEN_BACK = 'What made this ask was not made, so it was never asked'
   /** Where what has been said in this step stands: what is waiting to be handled in it, and what is waiting to leave. */
   const sayings = (): { readonly inside: number; readonly leaving: number } => ({ inside: inside.mark(), leaving: leaving.length })
@@ -490,24 +548,12 @@ export function system<N extends Net = Net>(host: {
     const said: Sent = { kind: 'answer', ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}), outcome: outcome.ok ? 'ok' : outcome.failure.kind }
     leaving.push(Object.assign(() => question.end(outcome), { lost: () => question.end(refusal('failed', 'What this step wrote could not be kept, so nothing was changed')), said, anyway: true as const }))
   }
-  const changed = new Set<string>()
-  /** Running states that were committed before this step and started afresh within it, so commit diffs them against their prior snapshot. */
-  const restarted = new Set<string>()
-  /** For each running state that changed in this step, the fields of its data that did. */
-  const fields = new Map<string, Set<string>>()
-  /**
-   * The running states that changed since what they start and follow was last matched to their data, and which of
-   * their fields did: all of them, where a state moved or has only begun.
-   */
-  const stale = new Map<string, Set<string> | 'all'>()
   const mark = (ref: string, field?: string): void => {
     changed.add(ref)
     const now = stale.get(ref)
     if (field === undefined) stale.set(ref, 'all'); else if (now !== 'all') stale.set(ref, (now ?? new Set<string>()).add(field))
   }
   const touch = (ref: string, field: string): void => { mark(ref, field); fields.set(ref, (fields.get(ref) ?? new Set()).add(field)) }
-  /** Whether each moved, and whether its pending calls or armed timers changed, in this step. */
-  const places = new Map<string, { moved: boolean; pending: boolean; armed: boolean }>()
   const placesOf = (ref: string) => places.get(ref) ?? places.set(ref, { moved: false, pending: false, armed: false }).get(ref)!
   /** What a state has pending changed. That is not its data, so nothing it starts, follows or loads is looked at again. */
   const pendingChanged = (top: Running): void => { changed.add(top.ref); placesOf(top.ref).pending = true }
@@ -524,17 +570,6 @@ export function system<N extends Net = Net>(host: {
       if (Object.hasOwn(was, field) !== Object.hasOwn(top.data, field) || !Object.is(was[field], top.data[field])) touch(top.ref, field)
     }
   }
-  const listeners: Array<(changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void> = []
-  const committed = new Map<string, unknown>()
-  let stepping = false
-  let flushing = false
-
-  /** A window's attached backend port. */
-  let up: Port | undefined
-  /** A backend's attached window ports. */
-  const down = new Set<Port>()
-  /** This system's non-window peers, by name. */
-  const peers = new Map<string, PeerPort>()
 
   const innermost = (top: Running): Active => { let active = top.root; while (active.inside) active = active.inside; return active }
   const valueOf = (top: Running): Plain => {
@@ -613,16 +648,6 @@ export function system<N extends Net = Net>(host: {
     out(() => mine.tell(ref, event), { kind: 'tell', to: ref, name: event.type })
   }
 
-  /**
-   * Progress gathered for this system, in the order it arrived: each entry is one ask's updates that came in a row.
-   *
-   * One change per update is quadratic for a collection that grows, and nothing reads a state faster than a frame, so
-   * progress is handed over once a frame, as a list. **It is the only thing that waits.** And it never waits behind
-   * anything: whatever else arrives here hands over what was gathered first (`handOver`), so progress is merged only
-   * with progress that came straight after it, and its order against every other message is the order it was sent in.
-   */
-  const gathered: Array<{ hears: (updates: unknown[]) => void; signal: AbortSignal | undefined; updates: unknown[] }> = []
-  let due = false
   const handOver = (): void => {
     due = false
     for (const each of gathered.splice(0)) if (!each.signal?.aborted) safely('what hears progress', () => each.hears(each.updates))
@@ -676,8 +701,6 @@ export function system<N extends Net = Net>(host: {
     }, { kind: 'ask', to: ref, name, id: opId }, () => abandon(question))
   }))
 
-  let lastNow: number | undefined
-  let stepNow: number | undefined
   const readNow = (): number => {
     if (!host.clock) throw new Error(`${called} was given no clock; pass clock to system()`)
     const raw = host.clock.now()
@@ -1086,8 +1109,6 @@ export function system<N extends Net = Net>(host: {
     }
     return { kind, after, whenArmed, expired }
   }
-  /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
-  const declared = new WeakMap<LooseDef, { starts: ReturnType<NonNullable<LooseDef['starts']>>; follows: ReturnType<NonNullable<LooseDef['follows']>>; loads: ReturnType<NonNullable<LooseDef['loads']>>; calls: ReturnType<NonNullable<LooseDef['calls']>>; arms: ReturnType<NonNullable<LooseDef['arms']>> }>()
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
   const entryOf = (of: string | object, ask?: string, options?: object): { of?: string; ask?: string; work?: Function } =>
     typeof of === 'object' ? of : { of, ask: ask!, ...options }
@@ -1122,12 +1143,6 @@ export function system<N extends Net = Net>(host: {
     const found = frame?.match(/([^/\\(\s?]+\.[cm]?[jt]s)(?:\?[^:\s)]*)?:(\d+)/)
     return found ? ` (${found[1]}:${found[2]})` : ''
   }
-  /**
-   * The view whose delivery this step began with, and the views whose deliveries led to it being asked what it is.
-   * Everything in the step follows from that delivery. Whatever it leads to being asked is asked because of it, and
-   * it may not lead back to itself or to any of those: what views ask for may not depend on each other in a circle.
-   */
-  let hearing: { readonly id: string; readonly because: ReadonlySet<string> } | undefined
 
   /**
    * Makes what a running state has started, and the views it follows, match what it declares and the data it holds
@@ -1921,8 +1936,6 @@ export function system<N extends Net = Net>(host: {
   }
 
   /** One step: something from outside, then everything it caused inside, then the commit. */
-  let steps = 0
-  let spent = false
   const step = (first: () => void, stopping = false): void => {
     if (!stopping && host.limit !== undefined && steps >= host.limit) {
       if (!spent) { spent = true; defect(`${called} took ${host.limit} steps and takes no more: something leads to something else without end`) }
@@ -2002,10 +2015,6 @@ export function system<N extends Net = Net>(host: {
       flushing = false
     }
   }
-  /** What was sent in this step to a state that is not running, until the step's match says whether it is to be. */
-  const held: Array<Extract<Item, { ref: string }>> = []
-  let settling = false
-  const starting = new Set<string>()
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
    * or has armed it, or has begun it again, so that what is held under its name is another.
