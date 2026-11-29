@@ -36,8 +36,22 @@ export interface FlowBlueprint {
 }
 
 export type RunHistoryEvent =
-  | { readonly type: 'NODE_STARTED'; readonly id: string; readonly parentId?: string; readonly kind: 'flow' | 'event' | 'step'; readonly label: string; readonly at: number }
-  | { readonly type: 'NODE_FINISHED'; readonly id: string; readonly status: 'completed' | 'failed'; readonly result?: unknown; readonly error?: string; readonly at: number }
+  | {
+      readonly type: 'NODE_STARTED'
+      readonly id: string
+      readonly parentId?: string
+      readonly kind: 'flow' | 'event' | 'step'
+      readonly label: string
+      readonly at: number
+    }
+  | {
+      readonly type: 'NODE_FINISHED'
+      readonly id: string
+      readonly status: 'completed' | 'failed'
+      readonly result?: unknown
+      readonly error?: string
+      readonly at: number
+    }
   | { readonly type: 'STOP_ACTIVE'; readonly under?: string; readonly at: number }
 
 export type BrainSurfaceEvent =
@@ -60,7 +74,13 @@ export type StepExecutor = (step: StepDef, payload: unknown, signal: AbortSignal
 // Step state: runs one step action, cancelling via scope.signal if its flow stops
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
-type StepReport = { readonly type: 'STEP_DONE'; readonly runNodeId: string; readonly stepId: string; readonly result?: unknown; readonly error?: string }
+type StepReport = {
+  readonly type: 'STEP_DONE'
+  readonly runNodeId: string
+  readonly stepId: string
+  readonly result?: unknown
+  readonly error?: string
+}
 
 interface StepShape {
   data: {
@@ -76,49 +96,85 @@ interface StepShape {
   }
 }
 
-export const makeStepState = (execute: StepExecutor) => state<StepShape, never>()({
-  data: { runNodeId: given, step: given, payload: given },
-  initial: 'executing',
-  states: {
-    executing: {
-      async run({ data, signal, sleep }) {
-        if (data.step.delayMs !== undefined) await sleep(data.step.delayMs)
-        const result = await execute(data.step, data.payload, signal)
-        return { at: 'completed', data: { result } }
+export const makeStepState = (execute: StepExecutor) =>
+  state<StepShape, never>()({
+    data: { runNodeId: given, step: given, payload: given },
+    initial: 'executing',
+    states: {
+      executing: {
+        async run({ data, signal, sleep }) {
+          if (data.step.delayMs !== undefined) await sleep(data.step.delayMs)
+          const result = await execute(data.step, data.payload, signal)
+          return { at: 'completed', data: { result } }
+        },
+        failed: (error) => ({ at: 'failed', data: { error: error instanceof Error ? error.message : String(error) } }),
       },
-      failed: (error) => ({ at: 'failed', data: { error: error instanceof Error ? error.message : String(error) } }),
-    },
-    completed: {
-      data: { result: given },
-      run({ data, now, tell, report }) {
-        tell({ peer: 'runHistory' }, { type: 'NODE_FINISHED', id: data.runNodeId, status: 'completed', result: data.result, at: now })
-        report({ type: 'STEP_DONE', runNodeId: data.runNodeId, stepId: data.step.id, result: data.result })
+      completed: {
+        data: { result: given },
+        run({ data, now, tell, report }) {
+          tell(
+            { peer: 'runHistory' },
+            { type: 'NODE_FINISHED', id: data.runNodeId, status: 'completed', result: data.result, at: now },
+          )
+          report({ type: 'STEP_DONE', runNodeId: data.runNodeId, stepId: data.step.id, result: data.result })
+        },
+      },
+      failed: {
+        data: { error: given },
+        run({ data, now, tell, report }) {
+          tell(
+            { peer: 'runHistory' },
+            { type: 'NODE_FINISHED', id: data.runNodeId, status: 'failed', error: data.error, at: now },
+          )
+          report({ type: 'STEP_DONE', runNodeId: data.runNodeId, stepId: data.step.id, error: data.error })
+        },
       },
     },
-    failed: {
-      data: { error: given },
-      run({ data, now, tell, report }) {
-        tell({ peer: 'runHistory' }, { type: 'NODE_FINISHED', id: data.runNodeId, status: 'failed', error: data.error, at: now })
-        report({ type: 'STEP_DONE', runNodeId: data.runNodeId, stepId: data.step.id, error: data.error })
-      },
-    },
-  },
-})
+  })
 
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 // Flow state (recursive): starts steps and subflows, dispatches dynamic triggers via one declared TRIGGER event
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
-type ActiveStep = { readonly runNodeId: string; readonly step: StepDef; readonly payload: unknown; readonly trackId: string }
-type ActiveSubflow = { readonly runNodeId: string; readonly flowId: string; readonly blueprint: FlowBlueprint; readonly stepId: string; readonly trackId: string }
+type ActiveStep = {
+  readonly runNodeId: string
+  readonly step: StepDef
+  readonly payload: unknown
+  readonly trackId: string
+}
+type ActiveSubflow = {
+  readonly runNodeId: string
+  readonly flowId: string
+  readonly blueprint: FlowBlueprint
+  readonly stepId: string
+  readonly trackId: string
+}
 type TrackState = { readonly live: number; readonly eventType: string; readonly failed?: boolean }
 
 export type FlowEvent =
   | { readonly type: 'TRIGGER'; readonly eventType: string; readonly payload: unknown; readonly targetFlowId?: string }
-  | { readonly type: 'STEP_DONE'; readonly from: string; readonly runNodeId: string; readonly stepId: string; readonly result?: unknown; readonly error?: string }
-  | { readonly type: 'FLOW_DONE'; readonly from: string; readonly runNodeId: string; readonly result?: unknown; readonly error?: string }
+  | {
+      readonly type: 'STEP_DONE'
+      readonly from: string
+      readonly runNodeId: string
+      readonly stepId: string
+      readonly result?: unknown
+      readonly error?: string
+    }
+  | {
+      readonly type: 'FLOW_DONE'
+      readonly from: string
+      readonly runNodeId: string
+      readonly result?: unknown
+      readonly error?: string
+    }
 
-type FlowReport = { readonly type: 'FLOW_DONE'; readonly runNodeId: string; readonly result?: unknown; readonly error?: string }
+type FlowReport = {
+  readonly type: 'FLOW_DONE'
+  readonly runNodeId: string
+  readonly result?: unknown
+  readonly error?: string
+}
 
 interface FlowShape {
   data: {
@@ -165,7 +221,13 @@ export const makeFlowState = (
     if (step.kind === 'subflow') {
       const subBlueprint = blueprints[step.subflowId!]!
       const runNodeId = `${draft.runNodeId}.sub.${seq}`
-      draft.activeSubflows[runNodeId] = { runNodeId, flowId: subBlueprint.id, blueprint: subBlueprint, stepId: step.id, trackId }
+      draft.activeSubflows[runNodeId] = {
+        runNodeId,
+        flowId: subBlueprint.id,
+        blueprint: subBlueprint,
+        stepId: step.id,
+        trackId,
+      }
       tellPeer({ type: 'NODE_STARTED', id: runNodeId, parentId, kind: 'flow', label: subBlueprint.label, at: now })
     } else {
       const runNodeId = `${draft.runNodeId}.step.${seq}`
@@ -187,7 +249,9 @@ export const makeFlowState = (
     const trackFailed = Boolean(track?.failed) || failed
     const hasPersistent = data.blueprint.triggers.some((t) => t.persistent)
     const allDrained = Object.entries(data.tracks).every(([id, t]) => (id === trackId ? nextLive : t.live) === 0)
-    const anyTrackFailed = Object.entries(data.tracks).some(([id, t]) => (id === trackId ? trackFailed : Boolean(t.failed)))
+    const anyTrackFailed = Object.entries(data.tracks).some(([id, t]) =>
+      id === trackId ? trackFailed : Boolean(t.failed),
+    )
     const shouldComplete = !failed && (Boolean(step?.final) || (!hasPersistent && allDrained && !anyTrackFailed))
     const shouldFail = !shouldComplete && !hasPersistent && allDrained && anyTrackFailed
     return { nextStep, nextLive, shouldComplete, shouldFail }
@@ -205,18 +269,34 @@ export const makeFlowState = (
     tellPeer: (event: RunHistoryEvent) => void,
   ): void => {
     const failed = error !== undefined
-    const { nextStep, nextLive, shouldComplete, shouldFail } = nextOutcome({ blueprint, tracks: draft.tracks }, stepId, trackId, failed)
+    const { nextStep, nextLive, shouldComplete, shouldFail } = nextOutcome(
+      { blueprint, tracks: draft.tracks },
+      stepId,
+      trackId,
+      failed,
+    )
     const track = draft.tracks[trackId]
     const trackFailed = Boolean(track?.failed) || failed
     if (error !== undefined && draft.finalError === undefined) draft.finalError = error
     if (track) draft.tracks[trackId] = { ...track, live: nextLive, ...(trackFailed ? { failed: true } : {}) }
-    if (nextLive === 0) tellPeer({ type: 'NODE_FINISHED', id: trackId, status: trackFailed ? 'failed' : 'completed', at: now })
-    if (shouldComplete) { draft.finalResult = result; draft.finalError = undefined; return }
-    if (shouldFail) { draft.finalError ??= 'flow failed'; return }
+    if (nextLive === 0)
+      tellPeer({ type: 'NODE_FINISHED', id: trackId, status: trackFailed ? 'failed' : 'completed', at: now })
+    if (shouldComplete) {
+      draft.finalResult = result
+      draft.finalError = undefined
+      return
+    }
+    if (shouldFail) {
+      draft.finalError ??= 'flow failed'
+      return
+    }
     if (nextStep) spawnChild(draft, nextStep, result, trackId, parentId, now, tellPeer)
   }
 
-  const flowState: State<FlowShape, FlowEvent, {}, 'runNodeId' | 'flowId' | 'blueprint' | 'isRoot'> = state<FlowShape, FlowEvent>()({
+  const flowState: State<FlowShape, FlowEvent, {}, 'runNodeId' | 'flowId' | 'blueprint' | 'isRoot'> = state<
+    FlowShape,
+    FlowEvent
+  >()({
     data: {
       runNodeId: given,
       flowId: given,
@@ -249,7 +329,8 @@ export const makeFlowState = (
           }),
         }),
         run({ data, raise }) {
-          if (!data.isRoot) raise({ type: 'TRIGGER', eventType: 'flow.entry', payload: undefined, targetFlowId: data.runNodeId })
+          if (!data.isRoot)
+            raise({ type: 'TRIGGER', eventType: 'flow.entry', payload: undefined, targetFlowId: data.runNodeId })
         },
         on: {
           TRIGGER: (event, { data, now, tell, child }) => {
@@ -262,7 +343,9 @@ export const makeFlowState = (
             if (event.targetFlowId && event.targetFlowId !== data.runNodeId) return undefined
             const matches = data.blueprint.triggers.filter((t) => t.eventType === event.eventType)
             if (!matches.length) return undefined
-            const tellPeer = (e: RunHistoryEvent): void => { tell({ peer: 'runHistory' }, e) }
+            const tellPeer = (e: RunHistoryEvent): void => {
+              tell({ peer: 'runHistory' }, e)
+            }
             return {
               data: (d) => {
                 for (const trigger of matches) {
@@ -270,7 +353,14 @@ export const makeFlowState = (
                   if (!firstStep) continue
                   const trackId = `${d.runNodeId}.ev.${++d.nextSeq}`
                   d.tracks[trackId] = { live: 1, eventType: trigger.eventType }
-                  tellPeer({ type: 'NODE_STARTED', id: trackId, parentId: d.runNodeId, kind: 'event', label: trigger.eventType, at: now })
+                  tellPeer({
+                    type: 'NODE_STARTED',
+                    id: trackId,
+                    parentId: d.runNodeId,
+                    kind: 'event',
+                    label: trigger.eventType,
+                    at: now,
+                  })
                   spawnChild(d, firstStep, event.payload, trackId, trackId, now, tellPeer)
                 }
               },
@@ -279,31 +369,46 @@ export const makeFlowState = (
           STEP_DONE: ({ from, runNodeId, stepId, result, error }, { data, now, tell }) => {
             const active = data.activeSteps[from]
             if (!active) return undefined
-            const tellPeer = (e: RunHistoryEvent): void => { tell({ peer: 'runHistory' }, e) }
+            const tellPeer = (e: RunHistoryEvent): void => {
+              tell({ peer: 'runHistory' }, e)
+            }
             const { shouldComplete, shouldFail } = nextOutcome(data, stepId, active.trackId, error !== undefined)
             const edit = (d: FlowShape['data']): void => {
               delete d.activeSteps[from]
               settleChild(d, data.blueprint, stepId, active.trackId, runNodeId, result, error, now, tellPeer)
             }
-            return shouldComplete ? { at: 'completed', data: edit } : shouldFail ? { at: 'failed', data: edit } : { data: edit }
+            return shouldComplete
+              ? { at: 'completed', data: edit }
+              : shouldFail
+                ? { at: 'failed', data: edit }
+                : { data: edit }
           },
           FLOW_DONE: ({ from, runNodeId, result, error }, { data, now, tell }) => {
             const active = data.activeSubflows[from]
             if (!active) return undefined
-            const tellPeer = (e: RunHistoryEvent): void => { tell({ peer: 'runHistory' }, e) }
+            const tellPeer = (e: RunHistoryEvent): void => {
+              tell({ peer: 'runHistory' }, e)
+            }
             const { shouldComplete, shouldFail } = nextOutcome(data, active.stepId, active.trackId, error !== undefined)
             const edit = (d: FlowShape['data']): void => {
               delete d.activeSubflows[from]
               settleChild(d, data.blueprint, active.stepId, active.trackId, runNodeId, result, error, now, tellPeer)
             }
-            return shouldComplete ? { at: 'completed', data: edit } : shouldFail ? { at: 'failed', data: edit } : { data: edit }
+            return shouldComplete
+              ? { at: 'completed', data: edit }
+              : shouldFail
+                ? { at: 'failed', data: edit }
+                : { data: edit }
           },
         },
       },
       completed: {
         run({ data, now, tell, report }) {
           tell({ peer: 'runHistory' }, { type: 'STOP_ACTIVE', under: data.runNodeId, at: now })
-          tell({ peer: 'runHistory' }, { type: 'NODE_FINISHED', id: data.runNodeId, status: 'completed', result: data.finalResult, at: now })
+          tell(
+            { peer: 'runHistory' },
+            { type: 'NODE_FINISHED', id: data.runNodeId, status: 'completed', result: data.finalResult, at: now },
+          )
           report({ type: 'FLOW_DONE', runNodeId: data.runNodeId, result: data.finalResult })
         },
       },
@@ -328,8 +433,19 @@ export const makeFlowState = (
 export type BrainEvent =
   | { readonly type: 'START_BRAIN'; readonly rootFlowId: string }
   | { readonly type: 'KILL_BRAIN' }
-  | { readonly type: 'TRIGGER_BRAIN_EVENT'; readonly eventType: string; readonly payload: unknown; readonly targetFlowId?: string }
-  | { readonly type: 'FLOW_DONE'; readonly from: string; readonly runNodeId: string; readonly result?: unknown; readonly error?: string }
+  | {
+      readonly type: 'TRIGGER_BRAIN_EVENT'
+      readonly eventType: string
+      readonly payload: unknown
+      readonly targetFlowId?: string
+    }
+  | {
+      readonly type: 'FLOW_DONE'
+      readonly from: string
+      readonly runNodeId: string
+      readonly result?: unknown
+      readonly error?: string
+    }
 
 interface BrainShape {
   data: { runSeq: number }
@@ -355,7 +471,10 @@ export const makeBrainState = (blueprints: Readonly<Record<string, FlowBlueprint
             if (!blueprint) return undefined
             const seq = data.runSeq + 1
             const rootRunNodeId = `run-${seq}`
-            tell({ peer: 'runHistory' }, { type: 'NODE_STARTED', id: rootRunNodeId, kind: 'flow', label: blueprint.label, at: now })
+            tell(
+              { peer: 'runHistory' },
+              { type: 'NODE_STARTED', id: rootRunNodeId, kind: 'flow', label: blueprint.label, at: now },
+            )
             broadcast('brain', { type: 'BRAIN_STARTED', rootFlowId })
             return { at: 'running', data: { runSeq: seq, rootRunNodeId, rootFlowId, rootBlueprint: blueprint } }
           },
@@ -365,7 +484,12 @@ export const makeBrainState = (blueprints: Readonly<Record<string, FlowBlueprint
         data: { rootRunNodeId: given, rootFlowId: given, rootBlueprint: given },
         starts: (start) => ({
           rootFlow: start(flowState, {
-            given: (data) => ({ runNodeId: data.rootRunNodeId, flowId: data.rootFlowId, blueprint: data.rootBlueprint, isRoot: true }),
+            given: (data) => ({
+              runNodeId: data.rootRunNodeId,
+              flowId: data.rootFlowId,
+              blueprint: data.rootBlueprint,
+              isRoot: true,
+            }),
           }),
         }),
         on: {
@@ -391,12 +515,38 @@ export const makeBrainState = (blueprints: Readonly<Record<string, FlowBlueprint
 
 export interface RunHistoryStore {
   readonly peer: PeerPort
-  readonly nodes: Map<string, { id: string; parentId?: string; kind: string; label: string; status: 'active' | 'completed' | 'failed' | 'stopped'; startedAt: number; finishedAt?: number; result?: unknown; error?: string }>
+  readonly nodes: Map<
+    string,
+    {
+      id: string
+      parentId?: string
+      kind: string
+      label: string
+      status: 'active' | 'completed' | 'failed' | 'stopped'
+      startedAt: number
+      finishedAt?: number
+      result?: unknown
+      error?: string
+    }
+  >
   readonly events: RunHistoryEvent[]
 }
 
 export const makeRunHistory = (): RunHistoryStore => {
-  const nodes = new Map<string, { id: string; parentId?: string; kind: string; label: string; status: 'active' | 'completed' | 'failed' | 'stopped'; startedAt: number; finishedAt?: number; result?: unknown; error?: string }>()
+  const nodes = new Map<
+    string,
+    {
+      id: string
+      parentId?: string
+      kind: string
+      label: string
+      status: 'active' | 'completed' | 'failed' | 'stopped'
+      startedAt: number
+      finishedAt?: number
+      result?: unknown
+      error?: string
+    }
+  >()
   const events: RunHistoryEvent[] = []
   const peer: PeerPort = {
     tell: (to, raw) => {
@@ -404,8 +554,16 @@ export const makeRunHistory = (): RunHistoryStore => {
       const event = raw as RunHistoryEvent
       events.push(event)
       if (event.type === 'NODE_STARTED') {
-        if (event.parentId) ok(nodes.has(event.parentId), `parent ${event.parentId} must exist before child ${event.id}`)
-        nodes.set(event.id, { id: event.id, ...(event.parentId ? { parentId: event.parentId } : {}), kind: event.kind, label: event.label, status: 'active', startedAt: event.at })
+        if (event.parentId)
+          ok(nodes.has(event.parentId), `parent ${event.parentId} must exist before child ${event.id}`)
+        nodes.set(event.id, {
+          id: event.id,
+          ...(event.parentId ? { parentId: event.parentId } : {}),
+          kind: event.kind,
+          label: event.label,
+          status: 'active',
+          startedAt: event.at,
+        })
       } else if (event.type === 'NODE_FINISHED') {
         const node = nodes.get(event.id)
         ok(node, `finished node ${event.id} must exist`)
@@ -464,19 +622,31 @@ if (globalThis.process?.argv?.[1]?.endsWith('brain.mts')) {
     backend.peer('runHistory', history.peer)
     const brain = backend.start('brain', makeBrainState(blueprints, execute))
 
-    schedule.does('app',
+    schedule.does(
+      'app',
       ['start brain', () => backend.send(brain, { type: 'START_BRAIN', rootFlowId: 'root' })],
-      ['user message', () => backend.send(brain, { type: 'TRIGGER_BRAIN_EVENT', eventType: 'threads.user_msg', payload: { threadId: 't1' } })],
+      [
+        'user message',
+        () =>
+          backend.send(brain, {
+            type: 'TRIGGER_BRAIN_EVENT',
+            eventType: 'threads.user_msg',
+            payload: { threadId: 't1' },
+          }),
+      ],
     )
 
     return () => {
       strictEqual(backend.idle(), true)
       strictEqual(backend.read(brain).at, 'running')
       const finishedSteps = [...history.nodes.values()].filter((n) => n.kind === 'step' && n.status === 'completed')
-      deepStrictEqual(finishedSteps.map((n) => [n.label, n.result]), [
-        ['Generate Reply', { text: 'hello from subflow' }],
-        ['Summarize', { summary: 'HELLO FROM SUBFLOW' }],
-      ])
+      deepStrictEqual(
+        finishedSteps.map((n) => [n.label, n.result]),
+        [
+          ['Generate Reply', { text: 'hello from subflow' }],
+          ['Summarize', { summary: 'HELLO FROM SUBFLOW' }],
+        ],
+      )
       const subflow = [...history.nodes.values()].find((n) => n.label === 'Reply Subflow')
       strictEqual(subflow?.status, 'completed')
       strictEqual(subflow?.startedAt, 0)
@@ -487,7 +657,9 @@ if (globalThis.process?.argv?.[1]?.endsWith('brain.mts')) {
   // Also verify kill cancels in-flight step actions cleanly.
   let cancelled = 0
   const killExecute: StepExecutor = (step, payload, signal) => {
-    signal.addEventListener('abort', () => { cancelled++ })
+    signal.addEventListener('abort', () => {
+      cancelled++
+    })
     return execute(step, payload, signal)
   }
   let now = 1_000
@@ -497,7 +669,9 @@ if (globalThis.process?.argv?.[1]?.endsWith('brain.mts')) {
     after: (ms, fn) => {
       const entry = { at: now + ms, run: fn, cancelled: false }
       timers.push(entry)
-      return () => { entry.cancelled = true }
+      return () => {
+        entry.cancelled = true
+      }
     },
   }
   const history = makeRunHistory()
@@ -511,7 +685,10 @@ if (globalThis.process?.argv?.[1]?.endsWith('brain.mts')) {
   backend.send(brain, { type: 'KILL_BRAIN' })
   strictEqual(backend.read(brain).at, 'stopped')
   strictEqual(timers.filter((t) => !t.cancelled).length, 0)
-  strictEqual([...history.nodes.values()].every((n) => n.status === 'stopped'), true)
+  strictEqual(
+    [...history.nodes.values()].every((n) => n.status === 'stopped'),
+    true,
+  )
   strictEqual(cancelled, 0, 'generate had not started yet while sleeping')
   backend.stop()
   console.log('examples/brain.mts: all checks passed')

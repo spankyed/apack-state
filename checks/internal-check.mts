@@ -32,12 +32,21 @@ export const list = state<List, ListEvent>()({
   data: { picked: null, ticks: 0 },
   on: {
     // Tells the surface beside it, in this window.
-    PICK: ({ id }, { tell }) => { tell({ surface: 'detail' }, { type: 'SHOW', id }); return { data: { picked: id } } },
-    REFRESH: (_, { raise }) => { raise({ type: 'TICK' }) },
+    PICK: ({ id }, { tell }) => {
+      tell({ surface: 'detail' }, { type: 'SHOW', id })
+      return { data: { picked: id } }
+    },
+    REFRESH: (_, { raise }) => {
+      raise({ type: 'TICK' })
+    },
     // What others may send it, it may raise too.
-    PICK_AGAIN: (_, { data, raise }) => { raise({ type: 'PICK', id: `${data.picked} again` }) },
+    PICK_AGAIN: (_, { data, raise }) => {
+      raise({ type: 'PICK', id: `${data.picked} again` })
+    },
     // A name alone is a backend system, though a surface here is called the same.
-    TELL_THE_STORE: ({ id }, { tell }) => { tell('detail', { type: 'SAVE', id }) },
+    TELL_THE_STORE: ({ id }, { tell }) => {
+      tell('detail', { type: 'SAVE', id })
+    },
   },
   internal: {
     TICK: (_, { data }) => ({ data: { ticks: data.ticks + 1 } }),
@@ -54,21 +63,36 @@ const detailSystem = state<{ data: { saved: string[] } }, DetailSystemEvent>()({
   on: {
     SAVE: ({ id }, { data }) => ({ data: { saved: [...data.saved, id] } }),
     // A surface is in a window: the backend cannot tell one, only broadcast to it.
-    SHOW_FROM_HERE: (_, { tell }) => { tell({ surface: 'detail' }, { type: 'SHOW', id: 'from the backend' }) },
+    SHOW_FROM_HERE: (_, { tell }) => {
+      tell({ surface: 'detail' }, { type: 'SHOW', id: 'from the backend' })
+    },
   },
 })
 
 const wired = (connected = false) => {
   const traced: string[] = []
-  const window = system({ side: 'window', trace: (line) => { traced.push(line) } })
+  const window = system({
+    side: 'window',
+    trace: (line) => {
+      traced.push(line)
+    },
+  })
   const theList = window.start('list', list)
   const theDetail = window.start('detail', detail)
   const backendTraced: string[] = []
-  const backend = system({ side: 'backend', trace: (line) => { backendTraced.push(line) } })
+  const backend = system({
+    side: 'backend',
+    trace: (line) => {
+      backendTraced.push(line)
+    },
+  })
   const theSystem = backend.start('detail', detailSystem)
   if (connected) connect(window, backend)
   return {
-    window, theList, traced, backendTraced,
+    window,
+    theList,
+    traced,
+    backendTraced,
     send: (event: ListEvent): void => window.send(theList, event),
     list: () => window.read(theList).data,
     shown: () => window.read(theDetail).data.shown,
@@ -78,45 +102,69 @@ const wired = (connected = false) => {
 }
 
 const checks: Array<[string, () => Promise<void> | void]> = [
-  ['what a state raises is taken by its internal handler', () => {
-    const it = wired()
-    it.send({ type: 'REFRESH' })
-    strictEqual(it.list().ticks, 1)
-  }],
-  ['the same event from outside is not taken, and that is said', () => {
-    const it = wired()
-    // The types refuse this, which is why it is cast: the check is what the kernel does with one that gets through.
-    it.window.send(it.theList, { type: 'TICK' } as never)
-    strictEqual(it.list().ticks, 0)
-    ok(it.traced.some((line) => line.includes('list was sent TICK from outside, which only it raises')), it.traced.join(' / '))
-  }],
-  ['what others may send a state, it may raise too', () => {
-    const it = wired()
-    it.send({ type: 'PICK', id: 'a' })
-    it.send({ type: 'PICK_AGAIN' })
-    strictEqual(it.list().picked, 'a again')
-  }],
-  ['one surface tells another in its own window, with no backend there to go through', () => {
-    const it = wired()
-    it.send({ type: 'PICK', id: 'a' })
-    strictEqual(it.shown(), 'a')
-    deepStrictEqual(it.saved(), [])
-  }],
-  ['a surface and a backend system called the same are told apart by how each is named', async () => {
-    const it = wired(true)
-    it.send({ type: 'PICK', id: 'a' })
-    it.send({ type: 'TELL_THE_STORE', id: 'b' })
-    await rest()
-    strictEqual(it.shown(), 'a')
-    deepStrictEqual(it.saved(), ['b'])
-  }],
-  ['from the backend a surface is not told: it is reported, and nothing is sent', async () => {
-    const it = wired(true)
-    it.tellSystem({ type: 'SHOW_FROM_HERE' })
-    await rest()
-    strictEqual(it.shown(), null)
-    ok(it.backendTraced.some((line) => line.startsWith('DEFECT') && line.includes('told the surface detail SHOW')), it.backendTraced.join(' / '))
-  }],
+  [
+    'what a state raises is taken by its internal handler',
+    () => {
+      const it = wired()
+      it.send({ type: 'REFRESH' })
+      strictEqual(it.list().ticks, 1)
+    },
+  ],
+  [
+    'the same event from outside is not taken, and that is said',
+    () => {
+      const it = wired()
+      // The types refuse this, which is why it is cast: the check is what the kernel does with one that gets through.
+      it.window.send(it.theList, { type: 'TICK' } as never)
+      strictEqual(it.list().ticks, 0)
+      ok(
+        it.traced.some((line) => line.includes('list was sent TICK from outside, which only it raises')),
+        it.traced.join(' / '),
+      )
+    },
+  ],
+  [
+    'what others may send a state, it may raise too',
+    () => {
+      const it = wired()
+      it.send({ type: 'PICK', id: 'a' })
+      it.send({ type: 'PICK_AGAIN' })
+      strictEqual(it.list().picked, 'a again')
+    },
+  ],
+  [
+    'one surface tells another in its own window, with no backend there to go through',
+    () => {
+      const it = wired()
+      it.send({ type: 'PICK', id: 'a' })
+      strictEqual(it.shown(), 'a')
+      deepStrictEqual(it.saved(), [])
+    },
+  ],
+  [
+    'a surface and a backend system called the same are told apart by how each is named',
+    async () => {
+      const it = wired(true)
+      it.send({ type: 'PICK', id: 'a' })
+      it.send({ type: 'TELL_THE_STORE', id: 'b' })
+      await rest()
+      strictEqual(it.shown(), 'a')
+      deepStrictEqual(it.saved(), ['b'])
+    },
+  ],
+  [
+    'from the backend a surface is not told: it is reported, and nothing is sent',
+    async () => {
+      const it = wired(true)
+      it.tellSystem({ type: 'SHOW_FROM_HERE' })
+      await rest()
+      strictEqual(it.shown(), null)
+      ok(
+        it.backendTraced.some((line) => line.startsWith('DEFECT') && line.includes('told the surface detail SHOW')),
+        it.backendTraced.join(' / '),
+      )
+    },
+  ],
 ]
 
 await run(checks)

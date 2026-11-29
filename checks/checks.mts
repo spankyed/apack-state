@@ -22,7 +22,13 @@ let inFlight = 0
 const tracked: Pick<Schedule, 'later'> = {
   later: (_lane, run) => {
     inFlight++
-    queueMicrotask(() => { try { run() } finally { inFlight-- } })
+    queueMicrotask(() => {
+      try {
+        run()
+      } finally {
+        inFlight--
+      }
+    })
   },
 }
 /** More steps than this in one check is a kernel that does not come to rest. */
@@ -34,14 +40,22 @@ export const system: typeof kernel = (host) => {
   return one
 }
 /** Joins a window and a backend across a real `@apackdev/link`, closed when the check ends. */
-export const connect = (window: System, backend: System, schedule?: Pick<Schedule, 'later'>, name?: string): Connected => {
+export const connect = (
+  window: System,
+  backend: System,
+  schedule?: Pick<Schedule, 'later'>,
+  name?: string,
+): Connected => {
   const joined = connectOverLink(window, backend, schedule ?? tracked, name)
   links.push(joined)
   return joined
 }
 /** More turns than this without coming to rest is waiting on what never comes. */
 const TURNS = 5_000
-const turn = (): Promise<void> => new Promise<void>((resolve) => { nextTurn(resolve) })
+const turn = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    nextTurn(resolve)
+  })
 
 /**
  * Waits until everything a check started has come to rest: every system it made has nothing under way and no link
@@ -73,7 +87,16 @@ export function reached<T>(fact: Promise<T>): Promise<T> {
       if (left-- <= 0) reject(never)
       else nextTurn(tick)
     }
-    fact.then((value) => { waiting = false; resolve(value) }, (error: unknown) => { waiting = false; reject(error) })
+    fact.then(
+      (value) => {
+        waiting = false
+        resolve(value)
+      },
+      (error: unknown) => {
+        waiting = false
+        reject(error)
+      },
+    )
     tick()
   })
   // A check that fails before it awaits this has failed already: what this would say is not a second failure.
@@ -82,8 +105,20 @@ export function reached<T>(fact: Promise<T>): Promise<T> {
 }
 
 const stopAll = (): void => {
-  for (const one of made.splice(0).reverse()) { try { one.stop() } catch { /* it was stopping anyway */ } }
-  for (const joined of links.splice(0).reverse()) { try { joined.close() } catch { /* it was closing anyway */ } }
+  for (const one of made.splice(0).reverse()) {
+    try {
+      one.stop()
+    } catch {
+      /* it was stopping anyway */
+    }
+  }
+  for (const joined of links.splice(0).reverse()) {
+    try {
+      joined.close()
+    } catch {
+      /* it was closing anyway */
+    }
+  }
 }
 
 /** The first lines of what was thrown, which is what a failure says. */
@@ -101,15 +136,31 @@ export interface Tally {
  * left a rejection unhandled. A case runs after the ones before it have ended, so one may read what an earlier one
  * left. Each case stops every system it made, however it ends.
  */
-export async function run(checks: ReadonlyArray<readonly [string, () => void | Promise<void>]>, more?: (tally: Tally) => Promise<void>): Promise<void> {
+export async function run(
+  checks: ReadonlyArray<readonly [string, () => void | Promise<void>]>,
+  more?: (tally: Tally) => Promise<void>,
+): Promise<void> {
   const unhandled: unknown[] = []
-  const heard = (reason: unknown): void => { unhandled.push(reason) }
+  const heard = (reason: unknown): void => {
+    unhandled.push(reason)
+  }
   // Node says so to the process, and a window to itself.
-  const inWindow = (event: Event): void => { heard((event as PromiseRejectionEvent).reason) }
+  const inWindow = (event: Event): void => {
+    heard((event as PromiseRejectionEvent).reason)
+  }
   const node = typeof process !== 'undefined' && typeof process.on === 'function'
-  beforeAll(() => { if (node) process.on('unhandledRejection', heard); else globalThis.addEventListener('unhandledrejection', inWindow) })
+  beforeAll(() => {
+    if (node) process.on('unhandledRejection', heard)
+    else globalThis.addEventListener('unhandledrejection', inWindow)
+  })
   const check = (name: string, body: () => void | Promise<void>): Promise<void> => {
-    it(name, async () => { try { await body() } finally { stopAll() } })
+    it(name, async () => {
+      try {
+        await body()
+      } finally {
+        stopAll()
+      }
+    })
     return Promise.resolve()
   }
   for (const [name, body] of checks) await check(name, body)
@@ -119,19 +170,28 @@ export async function run(checks: ReadonlyArray<readonly [string, () => void | P
       it(name, async ({ annotate }) => {
         try {
           const found = await explored()
-          if (found.failure) throw new Error(`${said(found.failure.error, 6)}\n  after: ${found.failure.taken.join(' → ')}\n  replay: [${found.failure.choices.join(', ')}]`)
+          if (found.failure)
+            throw new Error(
+              `${said(found.failure.error, 6)}\n  after: ${found.failure.taken.join(' → ')}\n  replay: [${found.failure.choices.join(', ')}]`,
+            )
           // An exploration that stopped at its limit proved only what it ran, and says so by failing.
-          if (how === 'all' && !found.complete) throw new Error(`stopped at ${found.orderings} orderings with more to run`)
+          if (how === 'all' && !found.complete)
+            throw new Error(`stopped at ${found.orderings} orderings with more to run`)
           if (found.orderings < 2) throw new Error('there was only one ordering, so nothing was explored')
-          await annotate(`${found.orderings} orderings${how === 'all' ? ', all there are' : ' from one seed, of more than can all be run'}`)
-        } finally { stopAll() }
+          await annotate(
+            `${found.orderings} orderings${how === 'all' ? ', all there are' : ' from one seed, of more than can all be run'}`,
+          )
+        } finally {
+          stopAll()
+        }
       })
       return Promise.resolve()
     },
   })
   it('none of it left a rejection unhandled', async () => {
     await new Promise<void>((resolve) => nextTurn(resolve))
-    if (node) process.off('unhandledRejection', heard); else globalThis.removeEventListener('unhandledrejection', inWindow)
+    if (node) process.off('unhandledRejection', heard)
+    else globalThis.removeEventListener('unhandledrejection', inWindow)
     if (unhandled.length) throw new Error(said(unhandled[0], 8))
   })
 }

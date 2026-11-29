@@ -344,7 +344,9 @@ export interface Failure {
 // Warning: (ae-forgotten-export) The symbol "EachOpt" needs to be exported by the entry point index.d.ts
 //
 // @public
-export type Follow<R, H extends string, E extends AnyEvent, N extends Net> = <F extends keyof N['views'] & string, V extends keyof N['views'][F] & string, K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined, From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[]>(feature: F, view: V, options: StandingArgsOpt<R, H, From, Many, N['views'][F][V]['args']> & EachOpt<Many> & {
+export type Follow<R, H extends string, E extends AnyEvent, N extends Net> = <F extends keyof N['views'] & string, V extends keyof N['views'][F] & string, K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined, From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [
+K
+] extends [never] ? undefined : readonly Exclude<K, Many>[]>(feature: F, view: V, options: StandingArgsOpt<R, H, From, Many, N['views'][F][V]['args']> & EachOpt<Many> & {
     updated: (update: ViewUpdate<N['views'][F][V]['result']>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
 }) => Followed<R, H, E, N>;
 
@@ -693,9 +695,9 @@ export interface System<N extends Net = Net> {
     attach(port: Port): () => void;
     child<C, K extends keyof C & string>(of: Handle<unknown, any, any, C>, name: K, ...key: C[K] extends Each<any> ? [key: string] : []): HandleOf<C[K]>;
     idle(): boolean;
-    peer<K extends NonNullable<N['peers']> extends Record<string, {
+    peer<K extends (NonNullable<N['peers']> extends Record<string, {
         events: AnyEvent;
-    }> ? keyof NonNullable<N['peers']> & string : never>(name: K, peer: TypedPeer<NonNullable<N['peers']> extends Record<string, {
+    }> ? keyof NonNullable<N['peers']> & string : never)>(name: K, peer: TypedPeer<NonNullable<N['peers']> extends Record<string, {
         events: AnyEvent;
     }> ? NonNullable<N['peers']>[K]['events'] : never>): () => void;
     readonly port: Port;
@@ -820,11 +822,11 @@ export interface WorkScope {
 // .temp/api-types/types.d.ts:658:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:789:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:789:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1016:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1021:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1021:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1021:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1021:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1012:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

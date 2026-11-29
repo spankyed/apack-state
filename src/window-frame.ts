@@ -20,10 +20,14 @@ export interface WindowFrames {
 export function windowFrame(env: WindowFrames): (run: () => void) => void {
   /** What is waiting to run. Each runs once, whichever of the frame and the turn reaches it first. */
   const waiting = new Set<() => void>()
-  env.onHidden(() => { for (const once of [...waiting]) env.later(once) })
+  env.onHidden(() => {
+    for (const once of [...waiting]) env.later(once)
+  })
 
   return (run) => {
-    const once = (): void => { if (waiting.delete(once)) run() }
+    const once = (): void => {
+      if (waiting.delete(once)) run()
+    }
     waiting.add(once)
     if (env.hidden()) env.later(once)
     else env.frame(once)

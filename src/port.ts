@@ -5,9 +5,14 @@
 // returns passes straight to `system.attach(port)`, with no adapter and a single hold owned by the link.
 
 /** Why an ask or a view ended without a result. */
-export interface Failure { readonly kind: string; readonly message: string }
+export interface Failure {
+  readonly kind: string
+  readonly message: string
+}
 /** How an ask ended across a port. */
-export type PortOutcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly failure: Failure }
+export type PortOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly failure: Failure }
 /** A view being followed across a port. */
 export interface Following {
   stop(): void
@@ -22,9 +27,21 @@ export interface Port {
   /** Something happened. Nobody waits. */
   tell(to: string, event: unknown): void
   /** Asks. `progress` takes what is said before the answer, `done` how it finished. Returns what to call when whoever asked has gone. */
-  ask(to: string, name: string, args: unknown, progress: (update: unknown) => void, done: (outcome: PortOutcome) => void): () => void
+  ask(
+    to: string,
+    name: string,
+    args: unknown,
+    progress: (update: unknown) => void,
+    done: (outcome: PortOutcome) => void,
+  ): () => void
   /** Follows a view. `updated` takes its result and each changed result after it, `failed` that it has failed and why. */
-  follow(feature: string, view: string, args: unknown, updated: (update: unknown) => void, failed: (failure: Failure) => void): Following
+  follow(
+    feature: string,
+    view: string,
+    args: unknown,
+    updated: (update: unknown) => void,
+    failed: (failure: Failure) => void,
+  ): Following
 }
 /** A tell-only port for a named non-window peer: matches a full `@apackdev/link` `Port` or a one-method sink. */
 export type PeerPort = Pick<Port, 'tell'>
@@ -33,7 +50,9 @@ export type PeerPort = Pick<Port, 'tell'>
  * lane keeps its order, as messages on one socket do. What is in two lanes can come in either order, and that is the
  * whole of what a schedule may choose.
  */
-export interface Lane { readonly label: string }
+export interface Lane {
+  readonly label: string
+}
 /**
  * A clock a system takes its time and delays from. Matches `@apackdev/clock`'s `controller.clock` and
  * `@apackdev/orderings`'s `schedule.clock` structurally with no runtime dependency on either package.

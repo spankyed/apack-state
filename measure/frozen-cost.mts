@@ -8,19 +8,28 @@ import { reading } from './record.mts'
 // Each figure is the least of several rounds, since a busy machine can only make a round slower.
 
 type Row = { id: string; title: string; unread: number }
-const rows = (size: number): Row[] => Array.from({ length: size }, (_, index) => ({ id: `row-${index}`, title: `Row ${index}`, unread: index % 7 }))
+const rows = (size: number): Row[] =>
+  Array.from({ length: size }, (_, index) => ({ id: `row-${index}`, title: `Row ${index}`, unread: index % 7 }))
 
 const WAYS: Record<string, (list: readonly Row[]) => unknown> = {
-  'spread': list => [...list],
-  'slice': list => list.slice(),
-  'toSpliced': list => list.toSpliced(list.length >> 1, 1),
-  'with': list => list.with(list.length >> 1, list[0]!),
-  'filter': list => list.filter(row => row.unread > 3),
-  'map': list => list.map(row => row.id),
-  'find, last': list => list.find(row => row.id === `row-${list.length - 1}`),
-  'for of': list => { let sum = 0; for (const row of list) sum += row.unread; return sum },
-  'by index': list => { let sum = 0; for (let index = 0; index < list.length; index++) sum += list[index]!.unread; return sum },
-  'spread, sort': list => [...list].sort((a, b) => a.unread - b.unread),
+  spread: (list) => [...list],
+  slice: (list) => list.slice(),
+  toSpliced: (list) => list.toSpliced(list.length >> 1, 1),
+  with: (list) => list.with(list.length >> 1, list[0]!),
+  filter: (list) => list.filter((row) => row.unread > 3),
+  map: (list) => list.map((row) => row.id),
+  'find, last': (list) => list.find((row) => row.id === `row-${list.length - 1}`),
+  'for of': (list) => {
+    let sum = 0
+    for (const row of list) sum += row.unread
+    return sum
+  },
+  'by index': (list) => {
+    let sum = 0
+    for (let index = 0; index < list.length; index++) sum += list[index]!.unread
+    return sum
+  },
+  'spread, sort': (list) => [...list].sort((a, b) => a.unread - b.unread),
 }
 
 let kept: unknown
@@ -43,7 +52,10 @@ for (const size of [100, 5_000]) {
   // The rows of the unfrozen list are frozen too, so that the two differ in the list alone
   for (const row of plain) Object.freeze(row)
   const calls = Math.max(20, Math.round(400_000 / size))
-  for (const way of Object.values(WAYS)) { cost(way, plain, calls); cost(way, frozen, calls) }
+  for (const way of Object.values(WAYS)) {
+    cost(way, plain, calls)
+    cost(way, frozen, calls)
+  }
   console.log(`\n${size} rows, nanoseconds a call`)
   console.log('way'.padEnd(14) + 'unfrozen'.padStart(12) + 'frozen'.padStart(12) + 'times'.padStart(8))
   for (const [name, way] of Object.entries(WAYS)) {
@@ -51,7 +63,9 @@ for (const size of [100, 5_000]) {
     const b = cost(way, frozen, calls)
     reading(`${size} rows, ${name}, unfrozen`, a, 'ns')
     reading(`${size} rows, ${name}, frozen`, b, 'ns')
-    console.log(name.padEnd(14) + a.toFixed(0).padStart(12) + b.toFixed(0).padStart(12) + (b / a).toFixed(1).padStart(8))
+    console.log(
+      name.padEnd(14) + a.toFixed(0).padStart(12) + b.toFixed(0).padStart(12) + (b / a).toFixed(1).padStart(8),
+    )
   }
 }
 void kept

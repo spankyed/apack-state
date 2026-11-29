@@ -19,7 +19,9 @@ if (process.argv[2] === '--install') {
   const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'inherit' })
   git('config', 'merge.mutants-list.name', 'mutants.allowed.json, entry by entry')
   git('config', 'merge.mutants-list.driver', 'node scripts/mutants-merge.mjs %O %A %B')
-  console.log('git merges mutants.allowed.json entry by entry in this checkout. `git config --unset-all merge.mutants-list.driver` stops it.')
+  console.log(
+    'git merges mutants.allowed.json entry by entry in this checkout. `git config --unset-all merge.mutants-list.driver` stops it.',
+  )
   process.exit(0)
 }
 
@@ -29,7 +31,9 @@ const read = (file) => {
   try {
     const entries = JSON.parse(fs.readFileSync(file, 'utf8'))
     return Array.isArray(entries) ? entries : undefined
-  } catch { return undefined }
+  } catch {
+    return undefined
+  }
 }
 const [base, ours, theirs] = [read(baseFile) ?? [], read(oursFile), read(theirsFile)]
 // What is not a list is not merged here: git is left its own conflict to show.
@@ -44,9 +48,15 @@ for (const [name, entry] of mine) {
   const was = before.get(name)
   const now = other.get(name)
   // Theirs took it off, and ours had it as it was
-  if (was && !now) { if (entry.why !== was.why) conflicts.push(`${name}: theirs took it off, ours changed its why`); else continue }
+  if (was && !now) {
+    if (entry.why !== was.why) conflicts.push(`${name}: theirs took it off, ours changed its why`)
+    else continue
+  }
   if (was && now && now.why !== was.why) {
-    if (entry.why === was.why) { merged.push(now); continue }
+    if (entry.why === was.why) {
+      merged.push(now)
+      continue
+    }
     if (entry.why !== now.why) conflicts.push(`${name}: its why was changed on both sides`)
   }
   if (!was && now && entry.why !== now.why) conflicts.push(`${name}: added on both sides with different why`)
@@ -56,13 +66,24 @@ for (const [name, entry] of other) {
   if (mine.has(name)) continue
   const was = before.get(name)
   // Ours took it off: gone, unless theirs changed it
-  if (was) { if (entry.why !== was.why) { conflicts.push(`${name}: ours took it off, theirs changed its why`); merged.push(entry) } continue }
+  if (was) {
+    if (entry.why !== was.why) {
+      conflicts.push(`${name}: ours took it off, theirs changed its why`)
+      merged.push(entry)
+    }
+    continue
+  }
   merged.push(entry)
 }
 
 if (conflicts.length) {
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
-  const sorted = (entries) => listText([...entries].map(({ key, original, why }) => ({ key, original, why })).sort((a, b) => cmp(a.key, b.key) || cmp(a.original, b.original)))
+  const sorted = (entries) =>
+    listText(
+      [...entries]
+        .map(({ key, original, why }) => ({ key, original, why }))
+        .sort((a, b) => cmp(a.key, b.key) || cmp(a.original, b.original)),
+    )
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mutants-merge-'))
   try {
     const baseTmp = path.join(tmp, 'base.json')
@@ -71,7 +92,9 @@ if (conflicts.length) {
     fs.writeFileSync(baseTmp, sorted(base))
     fs.writeFileSync(oursTmp, sorted(ours))
     fs.writeFileSync(theirsTmp, sorted(theirs))
-    spawnSync('git', ['merge-file', '-L', 'ours', '-L', 'base', '-L', 'theirs', oursTmp, baseTmp, theirsTmp], { encoding: 'utf8' })
+    spawnSync('git', ['merge-file', '-L', 'ours', '-L', 'base', '-L', 'theirs', oursTmp, baseTmp, theirsTmp], {
+      encoding: 'utf8',
+    })
     fs.writeFileSync(oursFile, fs.readFileSync(oursTmp, 'utf8'))
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

@@ -20,12 +20,12 @@
     "why": "A held draft whose base is no longer what its parent holds happens only after the parent was itself placed elsewhere in the same edit, which settles it into one object shared by both places. Handing out the old draft then differs only in which of two aliases a later edit reaches, which no state can rely on either way"
   },
   {
-    "key": "src/types.ts | BooleanLiteral | export function answered<V, X>(answer: V, next: X): Answered<V, X> { return { [ANSWERED]: true, answer, next } } | false",
+    "key": "src/types.ts | BooleanLiteral | return { [ANSWERED]: true, answer, next } | false",
     "original": "true",
     "why": "The kernel tells an answer that changes something by whether the mark is there (ANSWERED in made), never by its value, so true and false mark it alike"
   },
   {
-    "key": "src/vue.ts | ConditionalExpression | if (getCurrentScope()) onScopeDispose(() => { | true",
+    "key": "src/vue.ts | ConditionalExpression | if (getCurrentScope()) | true",
     "original": "getCurrentScope()",
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
@@ -120,7 +120,7 @@
     "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | out(() => { for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event)) }, { kind: 'broadcast', to: target, name: event.type }) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event)) | \"\"",
     "original": "'what is sent to a window'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
@@ -130,7 +130,7 @@
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | leaving.push(() => { for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where)) }) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where)) | \"\"",
     "original": "'a subscriber'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
@@ -175,12 +175,12 @@
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const key of keysNow(at.following, name, declared.each, from, 'follow')) followed(`${name}/${key}`, key, [key, ...read], () => (declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {})) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const key of keysNow(at.following, name, declared.each, from, 'follow')) | \"\"",
     "original": "'follow'",
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const key of keysNow(at.awaiting, name, declared.each, from, 'await')) awaited(`${name}/${key}`, key, [key, ...read], () => (declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {})) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const key of keysNow(at.awaiting, name, declared.each, from, 'await')) | \"\"",
     "original": "'await'",
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
@@ -200,7 +200,7 @@
     "why": "A question is ended by resolving a promise, here or across a link to one; a second end resolves it again, which a promise ignores, so whether the guard holds is seen by nothing"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | const trace = (line: string): void => { try { host.trace?.(line) } catch {} } | host.trace(line)",
+    "key": "src/kernel.ts | OptionalChaining | host.trace?.(line) | host.trace(line)",
     "original": "host.trace?.(line)",
     "why": "Inside try/catch, calling undefined host.trace(line) throws TypeError which is caught and ignored, so omitting ?. is unobservable"
   },
@@ -265,7 +265,7 @@
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index]))) return | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index]))) | true",
     "original": "now.seen.length === seen.length",
     "why": "The values a view or read is compared with are taken from the same declared fields each time, so the two lists are always the same length"
   },
@@ -295,12 +295,12 @@
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) }) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) | true",
     "original": "mine()",
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) }, () => {}) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) | true",
     "original": "mine()",
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
   },
@@ -325,12 +325,7 @@
     "why": "manySeq is a strictly internal uniqueness counter for unkeyed many calls and is never exposed in pending, scope.key, or StepLog, so counting up or down produces unique ids alike"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId }) }) | true",
-    "original": "mine()",
-    "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
-  },
-  {
-    "key": "src/kernel.ts | ConditionalExpression | made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId }) }, () => {}) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (mine()) | true",
     "original": "mine()",
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
   },
@@ -395,7 +390,7 @@
     "why": "What was asked for is kept in seen only to compare a standing read or view with the data; a call is invoked, not compared, and never reads it"
   },
   {
-    "key": "src/kernel.ts | Regex | const WRITE_TO_FROZEN = /^Cannot (assign to read only property|add property|delete property|define property|redefine property)\\b/ | /Cannot (assign to read only property|add property|delete property|define property|redefine property)\\b/",
+    "key": "src/kernel.ts | Regex | /^Cannot (assign to read only property|add property|delete property|define property|redefine property)\\b/ | /Cannot (assign to read only property|add property|delete property|define property|redefine property)\\b/",
     "original": "/^Cannot (assign to read only property|add property|delete property|define property|redefine property)\\b/",
     "why": "A write to something frozen throws a TypeError whose message begins with what it could not do, in Node and in each browser the checks run in: matched anywhere or from the start, these messages match alike"
   },
@@ -425,7 +420,7 @@
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
-    "key": "src/testing.ts | StringLiteral | export function connect(window: System, backend: System, schedule?: Pick<Schedule, 'later'>, name = 'the window'): Connected { | \"\"",
+    "key": "src/testing.ts | StringLiteral | name = 'the window', | \"\"",
     "original": "'the window'",
     "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
   },
@@ -450,7 +445,7 @@
     "why": "Two mutants on this line share this key. 'window' as the side is killed: the state is run in a window, and a surface it tells there is told. 'the window' names that system's frames in a list of what was run, and fromEvents reports a failure by its seed and the events it sent, not by what was run, so the name is never seen"
   },
   {
-    "key": "src/testing.ts | StringLiteral | schedule.does('the user', ...events.map((event) => [event.type, () => { | \"\"",
+    "key": "src/testing.ts | StringLiteral | 'the user', | \"\"",
     "original": "'the user'",
     "why": "The lane the events are sent from is named in a list of what was run, which fromEvents does not report: a failure says its seed and the events it sent"
   },
@@ -475,12 +470,12 @@
     "why": "Work that returns no deferred move pushes a result of undefined, which apply takes as no change, the same as pushing nothing"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | if (item.kind === 'ask') safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED))) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED))) | \"\"",
     "original": "'answering an ask that will not be taken'",
     "why": "The label passed to safely is traced only if Question.end throws; Question.end only resolves a promise and never throws"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (host.limit !== undefined && steps >= host.limit) throw new Error(`${called} cannot start ${ref}: ${LIMIT_REACHED}`) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (host.limit !== undefined && steps >= host.limit) | true",
     "original": "host.limit !== undefined",
     "why": "With no limit, counting steps compares a number with undefined, which is never greater, so the first half of the test decides nothing the second does not"
   },
@@ -500,22 +495,22 @@
     "why": "Skipping the shallow copy when a state declares no data fields only avoids an allocation; copying produces an identical data object"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | try { made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) } catch (error) { | false",
+    "key": "src/kernel.ts | BooleanLiteral | made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) | false",
     "original": "true",
     "why": "topLevel only skips deep path construction and JSON.stringify; the kernel only reads path[0], so touched fields are identical either way"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const item of items) if (item.kind === 'ask') safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why))) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why))) | \"\"",
     "original": "'answering an ask that will not be taken'",
     "why": "The label passed to safely is traced only if Question.end throws; Question.end only resolves a promise and never throws"
   },
   {
-    "key": "src/testing.ts | StringLiteral | const handle = (running.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>)('under test', options.state, options.given) | \"\"",
+    "key": "src/testing.ts | StringLiteral | )('under test', options.state, options.given) | \"\"",
     "original": "'under test'",
     "why": "The ref is internal to fromEvents: nothing outside reads it, so any name runs the state the same"
   },
   {
-    "key": "src/inspect.ts | EqualityOperator | && (minSeq === undefined || d.seq >= minSeq), | d.seq > minSeq",
+    "key": "src/inspect.ts | EqualityOperator | (minSeq === undefined || d.seq >= minSeq), | d.seq > minSeq",
     "original": "d.seq >= minSeq",
     "why": "Steps and defects are numbered from one count, so no defect has the number of the first step shown: at or after it and after it are the same defects"
   }

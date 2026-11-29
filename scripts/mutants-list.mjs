@@ -25,7 +25,10 @@ if (args.length === 0) {
 const fromRun = (id) => {
   const into = fs.mkdtempSync(path.join(os.tmpdir(), `mutants-${id}-`))
   execFileSync('gh', ['run', 'download', id, '--pattern', 'mutants-*', '--dir', into], { stdio: 'inherit' })
-  return fs.readdirSync(into).map((name) => path.join(into, name, 'mutation.json')).filter((file) => fs.existsSync(file))
+  return fs
+    .readdirSync(into)
+    .map((name) => path.join(into, name, 'mutation.json'))
+    .filter((file) => fs.existsSync(file))
 }
 const reports = args.length === 1 && /^\d+$/.test(args[0]) ? fromRun(args[0]) : args
 if (reports.length === 0) {
@@ -64,9 +67,22 @@ const removed = gone.filter((entry) => !rewritten.has(shapeOf(entry.key, entry.o
 
 fs.writeFileSync(LIST, listText([...kept, ...added]))
 
-const say = (title, items) => { if (items.length) console.log(`${title}\n${items.map((line) => `  ${line}`).join('\n')}\n`) }
-say(`Taken off, as surviving in none of ${reports.length} reports:`, removed.map((entry) => `${entry.key}, changing ${entry.original}`))
-say('Their line was rewritten; given the why they had, to be read again:', carried.map((one) => `${one.key}, changing ${one.original}`))
+const say = (title, items) => {
+  if (items.length) console.log(`${title}\n${items.map((line) => `  ${line}`).join('\n')}\n`)
+}
+say(
+  `Taken off, as surviving in none of ${reports.length} reports:`,
+  removed.map((entry) => `${entry.key}, changing ${entry.original}`),
+)
+say(
+  'Their line was rewritten; given the why they had, to be read again:',
+  carried.map((one) => `${one.key}, changing ${one.original}`),
+)
 const whyless = added.filter((entry) => !entry.why)
-say('Added, each needing its why, or a spec that kills it:', whyless.map((entry) => `${entry.key}, changing ${entry.original}`))
-console.log(`mutants.allowed.json: ${kept.length + added.length} entries (${removed.length} taken off, ${carried.length} carried over, ${whyless.length} added without why)`)
+say(
+  'Added, each needing its why, or a spec that kills it:',
+  whyless.map((entry) => `${entry.key}, changing ${entry.original}`),
+)
+console.log(
+  `mutants.allowed.json: ${kept.length + added.length} entries (${removed.length} taken off, ${carried.length} carried over, ${whyless.length} added without why)`,
+)

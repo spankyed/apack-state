@@ -9,14 +9,24 @@ import { basename, join as joinPath, resolve } from 'node:path'
 import { analyseGraphs, formatGraphs, runGraphCli } from '../src/graph.ts'
 
 const root = resolve(import.meta.dirname, '..')
-const EXAMPLES = readdirSync(joinPath(root, 'examples')).filter((name) => name.endsWith('.mts')).sort().map((name) => joinPath(root, 'examples', name))
+const EXAMPLES = readdirSync(joinPath(root, 'examples'))
+  .filter((name) => name.endsWith('.mts'))
+  .sort()
+  .map((name) => joinPath(root, 'examples', name))
 const argv = process.argv.slice(2)
 const writing = argv.includes('--write')
 const checking = argv.includes('--check')
 
-const readFileOr = (at: string): string | undefined => { try { return readFileSync(at, 'utf8') } catch { return undefined } }
+const readFileOr = (at: string): string | undefined => {
+  try {
+    return readFileSync(at, 'utf8')
+  } catch {
+    return undefined
+  }
+}
 const recorded = (file: string): string => joinPath(root, 'etc', 'graphs', `${basename(file, '.mts')}.txt`)
-const HEADER = '# Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.\n\n'
+const HEADER =
+  '# Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.\n\n'
 
 if (writing || checking) {
   const all = analyseGraphs(EXAMPLES, { tsconfig: joinPath(root, 'tsconfig.json') })

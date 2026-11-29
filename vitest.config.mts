@@ -7,7 +7,17 @@ const checks = ['checks/*-check.mts', 'checks/rows-property.mts']
  * What needs Node and is not run in a window: elmdb's binding (rows, the rows property, the views on elmdb) and
  * running the examples as processes.
  */
-const nodeOnly = ['checks/rows-check.mts', 'checks/rows-property.mts', 'checks/views-check.mts', 'checks/examples-check.mts', 'checks/graph-check.mts', 'checks/inspect-graph-check.mts', 'checks/refusals-check.mts', 'checks/mutants-check.mts', 'checks/style-check.mts', 'checks/master-status-check.mts']
+const nodeOnly = [
+  'checks/rows-check.mts',
+  'checks/rows-property.mts',
+  'checks/views-check.mts',
+  'checks/examples-check.mts',
+  'checks/graph-check.mts',
+  'checks/inspect-graph-check.mts',
+  'checks/refusals-check.mts',
+  'checks/mutants-check.mts',
+  'checks/master-status-check.mts',
+]
 
 /** What every run of the checks is given. */
 export const shared = {
@@ -43,7 +53,13 @@ export default defineConfig({
           // renders between its turns.
           fileParallelism: false,
           // A check that fails says why in what it throws; a picture of a page the checks draw nothing on says nothing.
-          browser: { enabled: true, provider: playwright(), headless: true, screenshotFailures: false, instances: [{ browser: 'chromium' }] },
+          browser: {
+            enabled: true,
+            provider: playwright(),
+            headless: true,
+            screenshotFailures: false,
+            instances: [{ browser: 'chromium' }],
+          },
         },
       },
     ],

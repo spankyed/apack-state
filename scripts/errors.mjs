@@ -13,16 +13,27 @@ const root = resolve(import.meta.dirname, '..')
 const ts = createRequire(join(root, 'package.json'))('typescript')
 const out = join(root, 'docs', 'errors.md')
 const folder = join(root, 'type-tests')
-const files = readdirSync(folder).filter((name) => name.endsWith('.ts')).sort().map((name) => join(folder, name))
+const files = readdirSync(folder)
+  .filter((name) => name.endsWith('.ts'))
+  .sort()
+  .map((name) => join(folder, name))
 const DIRECTIVE = /^(\s*)\/\/ @ts-expect-error (.*)$/
 
-const config = ts.getParsedCommandLineOfConfigFile(join(root, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })
+const config = ts.getParsedCommandLineOfConfigFile(
+  join(root, 'tsconfig.json'),
+  {},
+  { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} },
+)
 const host = ts.createCompilerHost(config.options)
 const read = host.getSourceFile.bind(host)
 // A type test's directives become empty comments of the same line, so each error lands on the line it was held to.
 host.getSourceFile = (name, version, onError, fresh) => {
   if (!files.includes(resolve(name))) return read(name, version, onError, fresh)
-  const text = readFileSync(name, 'utf8').replaceAll('\r\n', '\n').split('\n').map((line) => (DIRECTIVE.test(line) ? line.replace(DIRECTIVE, '$1//') : line)).join('\n')
+  const text = readFileSync(name, 'utf8')
+    .replaceAll('\r\n', '\n')
+    .split('\n')
+    .map((line) => (DIRECTIVE.test(line) ? line.replace(DIRECTIVE, '$1//') : line))
+    .join('\n')
   return ts.createSourceFile(name, text, version)
 }
 const program = ts.createProgram(files, config.options, host)
@@ -60,14 +71,23 @@ for (const file of files) {
       return
     }
     const why = directive[2].trim()
-    const own = diagnostics.filter((d) => d.file && resolve(d.file.fileName) === file && d.file.getLineAndCharacterOfPosition(d.start).line === at + 1)
+    const own = diagnostics.filter(
+      (d) =>
+        d.file && resolve(d.file.fileName) === file && d.file.getLineAndCharacterOfPosition(d.start).line === at + 1,
+    )
     const wrote = (lines[at + 1] ?? '').trim()
     if (!own.length) unexplained++
     // Met, among the errors of its line, by a name that is not there: whatever else it says, that one is a mistake.
-    for (const missing of own.filter((d) => MISSING.has(d.code))) vacuous.push(`type-tests/${basename(file)}:${at + 2}: ${said(missing)}`)
-    rows.push(`| \`${cell(wrote.length > 90 ? `${wrote.slice(0, 87)}…` : wrote)}\` | ${own.length ? cell(plain(said(own[0]))) : '**nothing: this line compiles**'} | ${cell(why)} |`)
+    for (const missing of own.filter((d) => MISSING.has(d.code)))
+      vacuous.push(`type-tests/${basename(file)}:${at + 2}: ${said(missing)}`)
+    rows.push(
+      `| \`${cell(wrote.length > 90 ? `${wrote.slice(0, 87)}…` : wrote)}\` | ${own.length ? cell(plain(said(own[0]))) : '**nothing: this line compiles**'} | ${cell(why)} |`,
+    )
   })
-  if (rows.length) sections.push(`## ${topic}\n\n\`type-tests/${basename(file)}\`\n\n| What was written | What TypeScript says | Why |\n|---|---|---|\n${rows.join('\n')}\n`)
+  if (rows.length)
+    sections.push(
+      `## ${topic}\n\n\`type-tests/${basename(file)}\`\n\n| What was written | What TypeScript says | Why |\n|---|---|---|\n${rows.join('\n')}\n`,
+    )
 }
 const text = `# What a compile error means
 
@@ -79,17 +99,27 @@ change in wording shows here. A template's mistakes, which \`vue-tsc\` reports i
 
 ${sections.join('\n')}`
 if (unread.length) {
-  console.error(`Each directive is written \`// @ts-expect-error <what is wrong, and what to write>\`; these are not, and say nothing here:\n  ${unread.join('\n  ')}`)
+  console.error(
+    `Each directive is written \`// @ts-expect-error <what is wrong, and what to write>\`; these are not, and say nothing here:\n  ${unread.join('\n  ')}`,
+  )
   process.exit(1)
 }
 if (vacuous.length) {
-  console.error(`These cases fail for a name that is not there, not for the mistake they name, and hold nothing:\n  ${vacuous.join('\n  ')}`)
+  console.error(
+    `These cases fail for a name that is not there, not for the mistake they name, and hold nothing:\n  ${vacuous.join('\n  ')}`,
+  )
   process.exit(1)
 }
 if (unexplained) {
-  console.error(`${unexplained} type tests compile without their directive, so they say nothing here: npm run typecheck names them`)
+  console.error(
+    `${unexplained} type tests compile without their directive, so they say nothing here: npm run typecheck names them`,
+  )
   process.exit(1)
 }
-if (process.argv.includes('--write')) { writeFileSync(out, text); console.log('docs/errors.md written') }
-else if (!existsSync(out) || readFileSync(out, 'utf8').replaceAll('\r\n', '\n') !== text) { console.error('docs/errors.md is not what the compiler says: run npm run errors:update and commit it'); process.exit(1) }
-else console.log(`docs/errors.md as the compiler says, ${sections.length} topics`)
+if (process.argv.includes('--write')) {
+  writeFileSync(out, text)
+  console.log('docs/errors.md written')
+} else if (!existsSync(out) || readFileSync(out, 'utf8').replaceAll('\r\n', '\n') !== text) {
+  console.error('docs/errors.md is not what the compiler says: run npm run errors:update and commit it')
+  process.exit(1)
+} else console.log(`docs/errors.md as the compiler says, ${sections.length} topics`)

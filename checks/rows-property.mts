@@ -32,8 +32,16 @@ type Op = { readonly how: 'told' | 'asked' | 'asked, and it waits'; readonly doe
 
 // --- what the rule says -------------------------------------------------------------------------------------------
 
-interface Model { rows: Map<string, number>; count: number }
-const write = (rows: Map<string, number>, writes: readonly Write[]): void => { for (const [id, value] of writes) { if (value === null) rows.delete(id); else rows.set(id, value) } }
+interface Model {
+  rows: Map<string, number>
+  count: number
+}
+const write = (rows: Map<string, number>, writes: readonly Write[]): void => {
+  for (const [id, value] of writes) {
+    if (value === null) rows.delete(id)
+    else rows.set(id, value)
+  }
+}
 /**
  * Events, each handled in the order it was sent: what its handler wrote and what it told itself are kept if it was
  * made, and what it told itself waits its turn behind what was sent before. One that was not made told itself nothing.
@@ -43,7 +51,10 @@ const told = (model: Model, ...first: readonly Does[]): void => {
   for (let does = waiting.shift(); does; does = waiting.shift()) {
     const before = new Map(model.rows)
     write(model.rows, does.writes)
-    if (does.ends === 'made') { model.count += does.adds; waiting.push(...does.sends) } else model.rows = before
+    if (does.ends === 'made') {
+      model.count += does.adds
+      waiting.push(...does.sends)
+    } else model.rows = before
   }
 }
 /**
@@ -90,9 +101,14 @@ const follow = (trace: readonly Handled[]): Model => {
     }
     write(model.rows, does.writes)
     if (entry.what === 'began waiting') continue
-    if (entry.what === 'told') { if (does.ends === 'made') model.count += does.adds; else model.rows = before; continue }
+    if (entry.what === 'told') {
+      if (does.ends === 'made') model.count += does.adds
+      else model.rows = before
+      continue
+    }
     // An ask that does not wait: undone now unless it goes on to its change, which is the next thing handled.
-    if (does.ends === 'made') asking = before; else model.rows = before
+    if (does.ends === 'made') asking = before
+    else model.rows = before
   }
   return model
 }
@@ -100,18 +116,37 @@ const follow = (trace: readonly Handled[]): Model => {
 // --- the same, done by states -------------------------------------------------------------------------------------
 
 type Events = { type: 'DO'; does: Does }
-type Asks = { RUN: { args: { does: Does }; answer: number; refuses: 'no' }; WAIT: { args: { does: Does }; answer: number; refuses: 'no' } }
+type Asks = {
+  RUN: { args: { does: Does }; answer: number; refuses: 'no' }
+  WAIT: { args: { does: Does }; answer: number; refuses: 'no' }
+}
 const state = forNet()
 /** What was handled, as it was: an event, an ask, an ask that waits as it begins, or the change that came with an answer. */
-type Handled = { readonly what: 'told' | 'asked' | 'began waiting'; readonly does: Does } | { readonly what: 'changed'; readonly does: Does; readonly waited: boolean }
+type Handled =
+  | { readonly what: 'told' | 'asked' | 'began waiting'; readonly does: Does }
+  | { readonly what: 'changed'; readonly does: Does; readonly waited: boolean }
 interface Watched {
   /** Told of each thing as it is handled, in the order it is. */
   handled?(entry: Handled): void
   /** What an ask that waits waits for. A turn of the event loop, unless a schedule is to say when. */
   wait?(does: Does): Promise<unknown>
 }
-const subject = (store: Rows, { handled, wait = () => new Promise<void>((resolve) => { nextTurn(resolve) }) }: Watched = {}) => {
-  const put = (writes: readonly Write[]): void => { for (const [id, value] of writes) { if (value === null) store.remove('thread', id); else store.put('thread', id, { value }) } }
+const subject = (
+  store: Rows,
+  {
+    handled,
+    wait = () =>
+      new Promise<void>((resolve) => {
+        nextTurn(resolve)
+      }),
+  }: Watched = {},
+) => {
+  const put = (writes: readonly Write[]): void => {
+    for (const [id, value] of writes) {
+      if (value === null) store.remove('thread', id)
+      else store.put('thread', id, { value })
+    }
+  }
   return state<{ data: { count: number } }, Events, Asks>()({
     data: { count: 0 },
     on: {
@@ -132,13 +167,15 @@ const subject = (store: Rows, { handled, wait = () => new Promise<void>((resolve
         if (does.ends === 'throws') throw new Error('the handler threw')
         if (does.ends === 'refuses') throw refuse('no', 'the handler refused')
         if (does.ends === 'stray') return answered(does.adds, { data: { nothing: 1 } } as never)
-        return answered(does.adds, { data: (draft) => {
-          handled?.({ what: 'changed', does, waited: false })
-          put(does.inChange)
-          if (does.changeEnds === 'throws' || does.changeEnds === 'stray') throw new Error('the change threw')
-          if (does.changeEnds === 'refuses') throw refuse('no', 'the change refused')
-          draft.count += does.adds
-        } })
+        return answered(does.adds, {
+          data: (draft) => {
+            handled?.({ what: 'changed', does, waited: false })
+            put(does.inChange)
+            if (does.changeEnds === 'throws' || does.changeEnds === 'stray') throw new Error('the change threw')
+            if (does.changeEnds === 'refuses') throw refuse('no', 'the change refused')
+            draft.count += does.adds
+          },
+        })
       },
       WAIT: async ({ does }, { raise, refuse }) => {
         handled?.({ what: 'began waiting', does })
@@ -147,13 +184,15 @@ const subject = (store: Rows, { handled, wait = () => new Promise<void>((resolve
         await wait(does)
         if (does.ends === 'throws' || does.ends === 'stray') throw new Error('the handler threw')
         if (does.ends === 'refuses') throw refuse('no', 'the handler refused')
-        return answered(does.adds, { data: (draft) => {
-          handled?.({ what: 'changed', does, waited: true })
-          put(does.inChange)
-          if (does.changeEnds === 'throws' || does.changeEnds === 'stray') throw new Error('the change threw')
-          if (does.changeEnds === 'refuses') throw refuse('no', 'the change refused')
-          draft.count += does.adds
-        } })
+        return answered(does.adds, {
+          data: (draft) => {
+            handled?.({ what: 'changed', does, waited: true })
+            put(does.inChange)
+            if (does.changeEnds === 'throws' || does.changeEnds === 'stray') throw new Error('the change threw')
+            if (does.changeEnds === 'refuses') throw refuse('no', 'the change refused')
+            draft.count += does.adds
+          },
+        })
       },
     },
   })
@@ -174,8 +213,12 @@ const numbers = (seed: number) => {
 const generate = (seed: number, length: number): Op[] => {
   const next = numbers(seed)
   const below = (count: number): number => Math.floor(next() * count)
-  const writes = (most: number): Write[] => Array.from({ length: below(most + 1) }, () => [IDS[below(IDS.length)]!, next() < 0.25 ? null : below(9)] as const)
-  const ends = (): Ends => { const roll = next(); return roll < 0.6 ? 'made' : roll < 0.75 ? 'throws' : roll < 0.9 ? 'refuses' : 'stray' }
+  const writes = (most: number): Write[] =>
+    Array.from({ length: below(most + 1) }, () => [IDS[below(IDS.length)]!, next() < 0.25 ? null : below(9)] as const)
+  const ends = (): Ends => {
+    const roll = next()
+    return roll < 0.6 ? 'made' : roll < 0.75 ? 'throws' : roll < 0.9 ? 'refuses' : 'stray'
+  }
   const does = (depth: number): Does => ({
     writes: writes(3),
     sends: depth >= 2 ? [] : Array.from({ length: below(3) }, () => does(depth + 1)),
@@ -197,26 +240,42 @@ const holds = async (seed: number, open: () => Rows): Promise<void> => {
     const handle = sys.start('subject', subject(store))
     // Nobody is told of a step while its rows are still being written.
     let toldWhileWriting = 0
-    sys.subscribe(() => { if (store.writing) toldWhileWriting++ })
+    sys.subscribe(() => {
+      if (store.writing) toldWhileWriting++
+    })
     const model: Model = { rows: new Map(), count: 0 }
     const answers: boolean[] = []
     const expected: boolean[] = []
     for (const [at, { how, does }] of ops.entries()) {
       failedAt = at
-      if (how === 'told') { told(model, does); sys.send(handle, { type: 'DO', does }) }
-      else {
+      if (how === 'told') {
+        told(model, does)
+        sys.send(handle, { type: 'DO', does })
+      } else {
         const waits = how === 'asked, and it waits'
         expected.push(asked(model, does, waits))
         answers.push((await sys.ask(handle, waits ? 'WAIT' : 'RUN', { does })).ok)
       }
       await rest()
-      const rows = Object.fromEntries(IDS.flatMap((id) => { const row = store.get('thread', id); return row ? [[id, row['value']]] : [] }))
-      deepStrictEqual({ rows, count: sys.read(handle).data.count, answers, toldWhileWriting }, { rows: Object.fromEntries(model.rows), count: model.count, answers: expected, toldWhileWriting: 0 })
+      const rows = Object.fromEntries(
+        IDS.flatMap((id) => {
+          const row = store.get('thread', id)
+          return row ? [[id, row['value']]] : []
+        }),
+      )
+      deepStrictEqual(
+        { rows, count: sys.read(handle).data.count, answers, toldWhileWriting },
+        { rows: Object.fromEntries(model.rows), count: model.count, answers: expected, toldWhileWriting: 0 },
+      )
     }
     sys.stop()
   } catch (error) {
-    throw new Error(`seed ${seed} differs from the model: ${String(error).split('\n').slice(0, 14).join(' ')}\n        at ${failedAt + 1} of ${ops.length}: ${JSON.stringify(ops[failedAt])}`)
-  } finally { store.close() }
+    throw new Error(
+      `seed ${seed} differs from the model: ${String(error).split('\n').slice(0, 14).join(' ')}\n        at ${failedAt + 1} of ${ops.length}: ${JSON.stringify(ops[failedAt])}`,
+    )
+  } finally {
+    store.close()
+  }
 }
 
 /**
@@ -228,40 +287,97 @@ const together = (seed: number, open: () => Rows) => (schedule: Schedule) => {
   const store = open()
   const trace: Handled[] = []
   const waits = new Map<Does, Promise<unknown>>()
-  for (const [at, { how, does }] of ops.entries()) if (how === 'asked, and it waits') waits.set(does, schedule.work(`what ask ${at + 1} waits on`, undefined))
+  for (const [at, { how, does }] of ops.entries())
+    if (how === 'asked, and it waits') waits.set(does, schedule.work(`what ask ${at + 1} waits on`, undefined))
   const sys = system({ side: 'backend', transact: store.transact, later: schedule.later })
-  const handle = sys.start('subject', subject(store, { handled: (entry) => { trace.push(entry) }, wait: (does) => waits.get(does) ?? Promise.resolve() }))
+  const handle = sys.start(
+    'subject',
+    subject(store, {
+      handled: (entry) => {
+        trace.push(entry)
+      },
+      wait: (does) => waits.get(does) ?? Promise.resolve(),
+    }),
+  )
   let toldWhileWriting = 0
-  sys.subscribe(() => { if (store.writing) toldWhileWriting++ })
+  sys.subscribe(() => {
+    if (store.writing) toldWhileWriting++
+  })
   const answers = new Map<number, boolean>()
-  const doing = ops.map(({ how, does }, at) => [`${how} ${at + 1}`, (): void => {
-    if (how === 'told') sys.send(handle, { type: 'DO', does })
-    else void sys.ask(handle, how === 'asked' ? 'RUN' : 'WAIT', { does }).then((outcome) => { answers.set(at, outcome.ok) })
-  }] as const)
+  const doing = ops.map(
+    ({ how, does }, at) =>
+      [
+        `${how} ${at + 1}`,
+        (): void => {
+          if (how === 'told') sys.send(handle, { type: 'DO', does })
+          else
+            void sys.ask(handle, how === 'asked' ? 'RUN' : 'WAIT', { does }).then((outcome) => {
+              answers.set(at, outcome.ok)
+            })
+        },
+      ] as const,
+  )
   schedule.does('one window', ...doing.filter((_, at) => at % 2 === 0))
   schedule.does('another window', ...doing.filter((_, at) => at % 2 === 1))
   return () => {
     try {
       const model = follow(trace)
-      const rows = Object.fromEntries(IDS.flatMap((id) => { const row = store.get('thread', id); return row ? [[id, row['value']]] : [] }))
-      const expected = new Map(ops.flatMap(({ how, does }, at) => (how === 'told' ? [] : [[at, does.ends === 'made' && does.changeEnds === 'made'] as const])))
-      deepStrictEqual({ rows, count: sys.read(handle).data.count, answers: [...answers].sort(), toldWhileWriting }, { rows: Object.fromEntries(model.rows), count: model.count, answers: [...expected].sort(), toldWhileWriting: 0 })
-    } finally { store.close() }
+      const rows = Object.fromEntries(
+        IDS.flatMap((id) => {
+          const row = store.get('thread', id)
+          return row ? [[id, row['value']]] : []
+        }),
+      )
+      const expected = new Map(
+        ops.flatMap(({ how, does }, at) =>
+          how === 'told' ? [] : [[at, does.ends === 'made' && does.changeEnds === 'made'] as const],
+        ),
+      )
+      deepStrictEqual(
+        { rows, count: sys.read(handle).data.count, answers: [...answers].sort(), toldWhileWriting },
+        {
+          rows: Object.fromEntries(model.rows),
+          count: model.count,
+          answers: [...expected].sort(),
+          toldWhileWriting: 0,
+        },
+      )
+    } finally {
+      store.close()
+    }
   }
 }
 const interleaved = async (seeds: number, orderings: number, open: () => Rows): Promise<void> => {
   for (const seed of only === undefined ? Array.from({ length: seeds }, (_, at) => at + 1) : [only]) {
     const found = await sample(together(seed, open), { seed, runs: orderings })
-    if (found.failure) throw new Error(`seed ${seed} differs from the model: ${String(found.failure.error).split('\n').slice(0, 14).join(' ')}\n        after: ${found.failure.taken.join(' → ')}`)
+    if (found.failure)
+      throw new Error(
+        `seed ${seed} differs from the model: ${String(found.failure.error).split('\n').slice(0, 14).join(' ')}\n        after: ${found.failure.taken.join(' → ')}`,
+      )
   }
 }
 
 const only = process.env['SEED'] === undefined ? undefined : Number(process.env['SEED'])
-const over = async (runs: number, open: () => Rows): Promise<void> => { for (const seed of only === undefined ? Array.from({ length: runs }, (_, at) => at + 1) : [only]) await holds(seed, open) }
+const over = async (runs: number, open: () => Rows): Promise<void> => {
+  for (const seed of only === undefined ? Array.from({ length: runs }, (_, at) => at + 1) : [only])
+    await holds(seed, open)
+}
 
 await run([
-  ['in memory: 1,500 runs of ten handlers each keep the rows, the count and the answers the model says', () => over(1_500, () => memory())],
-  ['in elmdb: 150 runs of ten handlers each keep the rows, the count and the answers the model says', () => over(150, elmdb)],
-  ['in memory, under way together: 200 runs of six, each under 25 orderings, keep what the model says of what was handled', () => interleaved(200, 25, () => memory())],
-  ['in elmdb, under way together: 20 runs of six, each under 10 orderings, keep what the model says of what was handled', () => interleaved(20, 10, elmdb)],
+  [
+    'in memory: 1,500 runs of ten handlers each keep the rows, the count and the answers the model says',
+    () => over(1_500, () => memory()),
+  ],
+  [
+    'in elmdb: 150 runs of ten handlers each keep the rows, the count and the answers the model says',
+    () => over(150, elmdb),
+  ],
+  [
+    'in memory, under way together: 200 runs of six, each under 25 orderings, keep what the model says of what was handled',
+    () => interleaved(200, 25, () => memory()),
+  ],
+  [
+    'in elmdb, under way together: 20 runs of six, each under 10 orderings, keep what the model says of what was handled',
+    () => interleaved(20, 10, elmdb),
+  ],
 ])

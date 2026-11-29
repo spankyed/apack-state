@@ -34,155 +34,260 @@ type BoxAsks = {
 }
 type Box = { data: { items: Record<string, string[]> } }
 
-const box = (work: (label: string) => Promise<unknown>) => state<Box, never, BoxAsks>()({
-  data: { items: { a: [] } },
-  answers: {
-    PUT: async ({ id, text }, { data, refuse }) => {
-      if (!(id in data.items)) throw refuse('gone', `There is no ${id}.`, { id })
-      await work('storing')
-      return answered('put' as const, {
-        data: (d) => {
-          const held = d.items[id]
-          if (!held) throw refuse('gone', `${id} was removed meanwhile.`, { id })
-          held.push(text)
-        },
-      })
+const box = (work: (label: string) => Promise<unknown>) =>
+  state<Box, never, BoxAsks>()({
+    data: { items: { a: [] } },
+    answers: {
+      PUT: async ({ id, text }, { data, refuse }) => {
+        if (!(id in data.items)) throw refuse('gone', `There is no ${id}.`, { id })
+        await work('storing')
+        return answered('put' as const, {
+          data: (d) => {
+            const held = d.items[id]
+            if (!held) throw refuse('gone', `${id} was removed meanwhile.`, { id })
+            held.push(text)
+          },
+        })
+      },
+      PUT_CARELESSLY: async ({ id, text }, { data, refuse }) => {
+        if (!(id in data.items)) throw refuse('gone', `There is no ${id}.`, { id })
+        await work('storing')
+        return answered('put' as const, {
+          data: (d) => {
+            d.items[id]?.push(text)
+          },
+        })
+      },
+      REMOVE: ({ id }) =>
+        answered('removed' as const, {
+          data: (d) => {
+            delete d.items[id]
+          },
+        }),
     },
-    PUT_CARELESSLY: async ({ id, text }, { data, refuse }) => {
-      if (!(id in data.items)) throw refuse('gone', `There is no ${id}.`, { id })
-      await work('storing')
-      return answered('put' as const, { data: (d) => { d.items[id]?.push(text) } })
-    },
-    REMOVE: ({ id }) => answered('removed' as const, { data: (d) => { delete d.items[id] } }),
-  },
-})
+  })
 
 /** A put and a remove of the same id, in whichever order the schedule takes them. */
-const putAndRemove = (put: 'PUT' | 'PUT_CARELESSLY', seen: Set<string>) => (schedule: Schedule): (() => void) => {
-  const sys = system({ side: 'backend', later: schedule.later })
-  const it = sys.start('box', box((label) => schedule.work(label, null)))
-  let answer: { said: string; storedThen: boolean } | undefined
-  void sys.ask(it, put, { id: 'a', text: 'x' }).then((outcome) => {
-    answer = { said: outcome.ok ? outcome.value : outcome.failure.kind, storedThen: sys.read(it).data.items.a?.includes('x') ?? false }
-  })
-  schedule.does('the user', ['removes a', () => { void sys.ask(it, 'REMOVE', { id: 'a' }) }])
-  return () => {
-    ok(answer, 'the put was never answered')
-    seen.add(answer.said)
-    // Told it was put, it was there to be seen. Otherwise it was told the id had gone, and nothing was stored.
-    if (answer.said === 'put') strictEqual(answer.storedThen, true)
-    else deepStrictEqual(answer, { said: 'gone', storedThen: false })
-  }
-}
-
-const turns = (count: number): Promise<void> => new Promise((resolve) => { let left = count; const tick = (): void => { if (left-- <= 0) resolve(); else nextTurn(tick) }; tick() })
-
-const counter = (work: (label: string) => Promise<unknown>) => state<Counter, CounterEvent, CounterAsks>()({
-  data: { count: 0 },
-  initial: 'open',
-  on: { REOPEN: () => ({ at: 'open' }) },
-  answers: { READ: (_, { data }) => data.count },
-  states: {
-    open: {
-      answers: {
-        ADD: (_, { data }) => answered(data.count + 1, { data: { count: data.count + 1 } }),
-        CLOSE: ({ reason }) => answered('closed' as const, { at: 'closed', data: { reason } }),
-        ADD_LATER: async ({ after }) => {
-          await work(after)
-          return answered('added' as const, { data: (d) => { d.count++ } })
-        },
-        // The types refuse this, which is why it is cast: the check is what the kernel does if one gets through.
-        ADD_ELSEWHERE: () => answered('added' as const, { data: ((d: { total: number }) => { d.total = 1 }) as unknown as (d: { count: number }) => void }),
+const putAndRemove =
+  (put: 'PUT' | 'PUT_CARELESSLY', seen: Set<string>) =>
+  (schedule: Schedule): (() => void) => {
+    const sys = system({ side: 'backend', later: schedule.later })
+    const it = sys.start(
+      'box',
+      box((label) => schedule.work(label, null)),
+    )
+    let answer: { said: string; storedThen: boolean } | undefined
+    void sys.ask(it, put, { id: 'a', text: 'x' }).then((outcome) => {
+      answer = {
+        said: outcome.ok ? outcome.value : outcome.failure.kind,
+        storedThen: sys.read(it).data.items.a?.includes('x') ?? false,
+      }
+    })
+    schedule.does('the user', [
+      'removes a',
+      () => {
+        void sys.ask(it, 'REMOVE', { id: 'a' })
       },
+    ])
+    return () => {
+      ok(answer, 'the put was never answered')
+      seen.add(answer.said)
+      // Told it was put, it was there to be seen. Otherwise it was told the id had gone, and nothing was stored.
+      if (answer.said === 'put') strictEqual(answer.storedThen, true)
+      else deepStrictEqual(answer, { said: 'gone', storedThen: false })
+    }
+  }
+
+const turns = (count: number): Promise<void> =>
+  new Promise((resolve) => {
+    let left = count
+    const tick = (): void => {
+      if (left-- <= 0) resolve()
+      else nextTurn(tick)
+    }
+    tick()
+  })
+
+const counter = (work: (label: string) => Promise<unknown>) =>
+  state<Counter, CounterEvent, CounterAsks>()({
+    data: { count: 0 },
+    initial: 'open',
+    on: { REOPEN: () => ({ at: 'open' }) },
+    answers: { READ: (_, { data }) => data.count },
+    states: {
+      open: {
+        answers: {
+          ADD: (_, { data }) => answered(data.count + 1, { data: { count: data.count + 1 } }),
+          CLOSE: ({ reason }) => answered('closed' as const, { at: 'closed', data: { reason } }),
+          ADD_LATER: async ({ after }) => {
+            await work(after)
+            return answered('added' as const, {
+              data: (d) => {
+                d.count++
+              },
+            })
+          },
+          // The types refuse this, which is why it is cast: the check is what the kernel does if one gets through.
+          ADD_ELSEWHERE: () =>
+            answered('added' as const, {
+              data: ((d: { total: number }) => {
+                d.total = 1
+              }) as unknown as (d: { count: number }) => void,
+            }),
+        },
+      },
+      closed: { data: { reason: given } },
     },
-    closed: { data: { reason: given } },
-  },
-})
+  })
 
 const wired = (work: (label: string) => Promise<unknown> = () => turns(4)) => {
   const traced: string[] = []
-  const sys = system({ side: 'backend', trace: (line) => { if (line.startsWith('DEFECT')) traced.push(line) } })
+  const sys = system({
+    side: 'backend',
+    trace: (line) => {
+      if (line.startsWith('DEFECT')) traced.push(line)
+    },
+  })
   const it = sys.start('counter', counter(work))
   return { sys, it, traced, now: () => sys.read(it) }
 }
 
 const checks: Array<[string, () => Promise<void>]> = [
-  ['an ask that only answers changes nothing', async () => {
-    const { sys, it, now } = wired()
-    deepStrictEqual(await sys.ask(it, 'READ', {}), { ok: true, value: 0 })
-    deepStrictEqual(now(), { at: 'open', data: { count: 0 } })
-    sys.stop()
-  }],
-  ['an ask that answers with a change makes it, and the change is there when the answer is', async () => {
-    const { sys, it, now } = wired()
-    const seenAtAnswer: number[] = []
-    const answer = sys.ask(it, 'ADD', {}).then((outcome) => { seenAtAnswer.push(now().data.count); return outcome })
-    deepStrictEqual(await answer, { ok: true, value: 1 })
-    deepStrictEqual(seenAtAnswer, [1])
-    sys.stop()
-  }],
-  ['subscribers hear of the change in the step the answer leaves in, and once', async () => {
-    const { sys, it } = wired()
-    const steps: string[] = []
-    sys.subscribe((changed) => { steps.push(`changed ${changed.join(',')}`) })
-    void sys.ask(it, 'ADD', {}).then(() => { steps.push('answered') })
-    await rest()
-    deepStrictEqual(steps, ['changed counter', 'answered'])
-    sys.stop()
-  }],
-  ['an answer can come with a move, which gives the data the entered state needs', async () => {
-    const { sys, it, now } = wired()
-    deepStrictEqual(await sys.ask(it, 'CLOSE', { reason: 'done' }), { ok: true, value: 'closed' })
-    deepStrictEqual(now(), { at: 'closed', data: { count: 0, reason: 'done' } })
-    sys.stop()
-  }],
-  ['a change that is refused fails the ask: nobody is told of a change that was not made', async () => {
-    const { sys, it, now, traced } = wired()
-    const outcome = await sys.ask(it, 'ADD_ELSEWHERE', {})
-    strictEqual(outcome.ok, false)
-    strictEqual(!outcome.ok && outcome.failure.kind, 'failed')
-    ok(!outcome.ok && /refused/.test(outcome.failure.message), JSON.stringify(outcome))
-    deepStrictEqual(now(), { at: 'open', data: { count: 0 } })
-    strictEqual(traced.length, 1)
-    sys.stop()
-  }],
-  ['a change may refuse, with a refusal the ask declares and the data it carries: nothing is changed and nothing is a defect', async () => {
-    const traced: string[] = []
-    const sys = system({ side: 'backend', trace: (line) => { if (line.startsWith('DEFECT')) traced.push(line) } })
-    const it = sys.start('box', box(() => turns(4)))
-    const putting = sys.ask(it, 'PUT', { id: 'a', text: 'x' })
-    await sys.ask(it, 'REMOVE', { id: 'a' })
-    deepStrictEqual(await putting, { ok: false, failure: { kind: 'gone', message: 'a was removed meanwhile.', id: 'a' } })
-    deepStrictEqual(sys.read(it), { data: { items: {} } })
-    deepStrictEqual(traced, [])
-    sys.stop()
-  }],
-  ['a change after a wait is made against the data as it is then: two at once both count', async () => {
-    const { sys, it, now } = wired()
-    const both = await Promise.all([sys.ask(it, 'ADD_LATER', { after: 'one' }), sys.ask(it, 'ADD_LATER', { after: 'two' })])
-    deepStrictEqual(both.map((outcome) => outcome.ok), [true, true])
-    strictEqual(now().data.count, 2)
-    sys.stop()
-  }],
-  ['an ask whose answering state was left before it finished is abandoned, and its change is not made', async () => {
-    const { sys, it, now } = wired()
-    const later = sys.ask(it, 'ADD_LATER', { after: 'one' })
-    await sys.ask(it, 'CLOSE', { reason: 'early' })
-    const outcome = await later
-    strictEqual(!outcome.ok && outcome.failure.kind, 'abandoned')
-    await rest()
-    strictEqual(now().data.count, 0)
-    sys.stop()
-  }],
+  [
+    'an ask that only answers changes nothing',
+    async () => {
+      const { sys, it, now } = wired()
+      deepStrictEqual(await sys.ask(it, 'READ', {}), { ok: true, value: 0 })
+      deepStrictEqual(now(), { at: 'open', data: { count: 0 } })
+      sys.stop()
+    },
+  ],
+  [
+    'an ask that answers with a change makes it, and the change is there when the answer is',
+    async () => {
+      const { sys, it, now } = wired()
+      const seenAtAnswer: number[] = []
+      const answer = sys.ask(it, 'ADD', {}).then((outcome) => {
+        seenAtAnswer.push(now().data.count)
+        return outcome
+      })
+      deepStrictEqual(await answer, { ok: true, value: 1 })
+      deepStrictEqual(seenAtAnswer, [1])
+      sys.stop()
+    },
+  ],
+  [
+    'subscribers hear of the change in the step the answer leaves in, and once',
+    async () => {
+      const { sys, it } = wired()
+      const steps: string[] = []
+      sys.subscribe((changed) => {
+        steps.push(`changed ${changed.join(',')}`)
+      })
+      void sys.ask(it, 'ADD', {}).then(() => {
+        steps.push('answered')
+      })
+      await rest()
+      deepStrictEqual(steps, ['changed counter', 'answered'])
+      sys.stop()
+    },
+  ],
+  [
+    'an answer can come with a move, which gives the data the entered state needs',
+    async () => {
+      const { sys, it, now } = wired()
+      deepStrictEqual(await sys.ask(it, 'CLOSE', { reason: 'done' }), { ok: true, value: 'closed' })
+      deepStrictEqual(now(), { at: 'closed', data: { count: 0, reason: 'done' } })
+      sys.stop()
+    },
+  ],
+  [
+    'a change that is refused fails the ask: nobody is told of a change that was not made',
+    async () => {
+      const { sys, it, now, traced } = wired()
+      const outcome = await sys.ask(it, 'ADD_ELSEWHERE', {})
+      strictEqual(outcome.ok, false)
+      strictEqual(!outcome.ok && outcome.failure.kind, 'failed')
+      ok(!outcome.ok && /refused/.test(outcome.failure.message), JSON.stringify(outcome))
+      deepStrictEqual(now(), { at: 'open', data: { count: 0 } })
+      strictEqual(traced.length, 1)
+      sys.stop()
+    },
+  ],
+  [
+    'a change may refuse, with a refusal the ask declares and the data it carries: nothing is changed and nothing is a defect',
+    async () => {
+      const traced: string[] = []
+      const sys = system({
+        side: 'backend',
+        trace: (line) => {
+          if (line.startsWith('DEFECT')) traced.push(line)
+        },
+      })
+      const it = sys.start(
+        'box',
+        box(() => turns(4)),
+      )
+      const putting = sys.ask(it, 'PUT', { id: 'a', text: 'x' })
+      await sys.ask(it, 'REMOVE', { id: 'a' })
+      deepStrictEqual(await putting, {
+        ok: false,
+        failure: { kind: 'gone', message: 'a was removed meanwhile.', id: 'a' },
+      })
+      deepStrictEqual(sys.read(it), { data: { items: {} } })
+      deepStrictEqual(traced, [])
+      sys.stop()
+    },
+  ],
+  [
+    'a change after a wait is made against the data as it is then: two at once both count',
+    async () => {
+      const { sys, it, now } = wired()
+      const both = await Promise.all([
+        sys.ask(it, 'ADD_LATER', { after: 'one' }),
+        sys.ask(it, 'ADD_LATER', { after: 'two' }),
+      ])
+      deepStrictEqual(
+        both.map((outcome) => outcome.ok),
+        [true, true],
+      )
+      strictEqual(now().data.count, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'an ask whose answering state was left before it finished is abandoned, and its change is not made',
+    async () => {
+      const { sys, it, now } = wired()
+      const later = sys.ask(it, 'ADD_LATER', { after: 'one' })
+      await sys.ask(it, 'CLOSE', { reason: 'early' })
+      const outcome = await later
+      strictEqual(!outcome.ok && outcome.failure.kind, 'abandoned')
+      await rest()
+      strictEqual(now().data.count, 0)
+      sys.stop()
+    },
+  ],
 ]
 
 /** Three asks that each add one after work of their own, and one that closes, under every ordering. */
 const racing = (schedule: Schedule): (() => void) => {
   const sys = system({ side: 'backend', later: schedule.later })
-  const it = sys.start('counter', counter((label) => schedule.work(label, null)))
+  const it = sys.start(
+    'counter',
+    counter((label) => schedule.work(label, null)),
+  )
   const outcomes: Array<{ ok: boolean }> = []
-  for (const each of ['one', 'two', 'three']) void sys.ask(it, 'ADD_LATER', { after: each }).then((outcome) => { outcomes.push(outcome) })
-  schedule.does('the user', ['closes', () => { void sys.ask(it, 'CLOSE', { reason: 'enough' }) }])
+  for (const each of ['one', 'two', 'three'])
+    void sys.ask(it, 'ADD_LATER', { after: each }).then((outcome) => {
+      outcomes.push(outcome)
+    })
+  schedule.does('the user', [
+    'closes',
+    () => {
+      void sys.ask(it, 'CLOSE', { reason: 'enough' })
+    },
+  ])
   return () => {
     strictEqual(outcomes.length, 3)
     // Every ask that was told it added did, and no other did: the count is exactly the answers that said so.
@@ -191,13 +296,27 @@ const racing = (schedule: Schedule): (() => void) => {
 }
 
 await run(checks, async (tally) => {
-  await tally.every('under every ordering of three such asks and a close, the count is exactly the answers that said they added', () => explore(racing))
+  await tally.every(
+    'under every ordering of three such asks and a close, the count is exactly the answers that said they added',
+    () => explore(racing),
+  )
   const seen = new Set<string>()
-  await tally.every('under every ordering of a put and a remove, a put that is answered was stored, and one that was not says the id had gone', () => explore(putAndRemove('PUT', seen)))
+  await tally.every(
+    'under every ordering of a put and a remove, a put that is answered was stored, and one that was not says the id had gone',
+    () => explore(putAndRemove('PUT', seen)),
+  )
   // Both ways it can go were run, or the check before proved only one of them.
-  await tally.check('and both ways it can go were run', () => { deepStrictEqual([...seen].sort(), ['gone', 'put']) })
-  await tally.check('exploring finds the ordering in which a put that checks only before its work is answered for nothing stored', async () => {
-    const found = await explore(putAndRemove('PUT_CARELESSLY', new Set()))
-    ok(found.failure && String(found.failure.error).includes('true'), found.failure ? String(found.failure.error).split('\n')[0] : `no ordering failed in ${found.orderings}`)
+  await tally.check('and both ways it can go were run', () => {
+    deepStrictEqual([...seen].sort(), ['gone', 'put'])
   })
+  await tally.check(
+    'exploring finds the ordering in which a put that checks only before its work is answered for nothing stored',
+    async () => {
+      const found = await explore(putAndRemove('PUT_CARELESSLY', new Set()))
+      ok(
+        found.failure && String(found.failure.error).includes('true'),
+        found.failure ? String(found.failure.error).split('\n')[0] : `no ordering failed in ${found.orderings}`,
+      )
+    },
+  )
 })

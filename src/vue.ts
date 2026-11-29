@@ -20,7 +20,19 @@
 //
 // A component reads and sends. It does not ask: an ask is work with an owner, and a component is not one. What a
 // component needs done, it sends to a state, whose `run` does it.
-import { computed, getCurrentScope, inject, onScopeDispose, shallowRef, toValue, watch, type App, type ComputedRef, type InjectionKey, type MaybeRefOrGetter } from '@vue/runtime-core'
+import {
+  computed,
+  getCurrentScope,
+  inject,
+  onScopeDispose,
+  shallowRef,
+  toValue,
+  watch,
+  type App,
+  type ComputedRef,
+  type InjectionKey,
+  type MaybeRefOrGetter,
+} from '@vue/runtime-core'
 import { mirrors, type Shared } from './mirror.ts'
 import type { System } from './kernel.ts'
 import type { AllStarts, AnyEvent, AnyState, Asks, Each, HandleOf, Read, Started, State, Value } from './types.ts'
@@ -28,7 +40,10 @@ import type { AllStarts, AnyEvent, AnyState, Asks, Each, HandleOf, Read, Started
 const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
 
 /** Reaching a state that this one starts: by the name it is declared under, and by key where there is one for each. */
-export type Child<C> = <K extends keyof C & string>(name: K, ...key: C[K] extends Each<any> ? [key: string] : []) => HandleOf<C[K]>
+export type Child<C> = <K extends keyof C & string>(
+  name: K,
+  ...key: C[K] extends Each<any> ? [key: string] : []
+) => HandleOf<C[K]>
 
 /** A running state, as a component has it. */
 export interface Bound<V, E extends AnyEvent, C> {
@@ -54,7 +69,8 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     const cached = resolved.get(name)
     if (cached !== undefined) return cached
     const target = resolve(name)
-    if (typeof target !== 'string' || !target) throw new Error(`vueBinding resolver for ${name} must return a non-empty string`)
+    if (typeof target !== 'string' || !target)
+      throw new Error(`vueBinding resolver for ${name} must return a non-empty string`)
     resolved.set(name, target)
     return target
   }
@@ -64,10 +80,15 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
    * Reads a state another started. Given as a function, it is followed: when the handle it returns changes, as when
    * a prop does, this reads the other state from then on. It reads as nothing while its state is not running.
    */
-  function useState<V extends { data: object }, E extends AnyEvent, C>(of: MaybeRefOrGetter<Started<V, E, Asks, C>>): Bound<V | undefined, E, C>
-  function useState(source: string | MaybeRefOrGetter<{ readonly ref: string }>): Bound<unknown, AnyEvent, Record<string, never>> {
+  function useState<V extends { data: object }, E extends AnyEvent, C>(
+    of: MaybeRefOrGetter<Started<V, E, Asks, C>>,
+  ): Bound<V | undefined, E, C>
+  function useState(
+    source: string | MaybeRefOrGetter<{ readonly ref: string }>,
+  ): Bound<unknown, AnyEvent, Record<string, never>> {
     const system = inject(SYSTEM)
-    if (!system) throw new Error('No system was provided to this app. Call `provide(app, system)` where the app is made')
+    if (!system)
+      throw new Error('No system was provided to this app. Call `provide(app, system)` where the app is made')
     const all = mirrors(system)
     const ref = computed(() => (typeof source === 'string' ? resolveName(source) : toValue(source).ref))
 
@@ -75,27 +96,39 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     // and made again. It is swapped as the handle changes, before anything reads through it.
     const current = shallowRef<Shared>()
     let held: Shared | undefined
-    watch(ref, (now) => {
-      const next = all.acquire(now)
-      if (held) all.release(held)
-      held = next
-      current.value = next
-    }, { immediate: true, flush: 'sync' })
-    if (getCurrentScope()) onScopeDispose(() => {
-      if (held) all.release(held)
-      held = undefined
-    })
+    watch(
+      ref,
+      (now) => {
+        const next = all.acquire(now)
+        if (held) all.release(held)
+        held = next
+        current.value = next
+      },
+      { immediate: true, flush: 'sync' },
+    )
+    if (getCurrentScope())
+      onScopeDispose(() => {
+        if (held) all.release(held)
+        held = undefined
+      })
 
     return {
       state: computed(() => current.value!.box.now),
       send: (event) => system.send({ ref: ref.value } as never, event as never),
-      child: ((name: string, key?: string) => (system.child as (of: { ref: string }, name: string, key?: string) => unknown)({ ref: ref.value }, name, key)) as never,
+      child: ((name: string, key?: string) =>
+        (system.child as (of: { ref: string }, name: string, key?: string) => unknown)(
+          { ref: ref.value },
+          name,
+          key,
+        )) as never,
     }
   }
 
   return {
     /** Gives an app the system its components read. */
-    provide: (app: App, system: System): void => { app.provide(SYSTEM, system) },
+    provide: (app: App, system: System): void => {
+      app.provide(SYSTEM, system)
+    },
     useState,
   }
 }

@@ -24,7 +24,8 @@ const NODE = Symbol('draft')
 const WHOLE = Symbol('whole')
 /** Writes an own enumerable data property without invoking `Object.prototype.__proto__`'s setter. @internal */
 export const put = (target: Record<string, unknown>, key: string, value: unknown): void => {
-  if (key === '__proto__') Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
+  if (key === '__proto__')
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
   else target[key] = value
 }
 /** Throws an Error whose V8 stack starts at the caller of `from`, stripping internal draft frames even when bundled. */
@@ -49,7 +50,8 @@ const freezeInner = (current: unknown, copies?: Map<object, Set<string>>): void 
       if (Object.hasOwn(current as object, key)) freezeInner((current as Record<string, unknown>)[key], copies)
     }
   } else {
-    for (const inner of Array.isArray(current) ? current : Object.values(current as Record<string, unknown>)) freezeInner(inner, copies)
+    for (const inner of Array.isArray(current) ? current : Object.values(current as Record<string, unknown>))
+      freezeInner(inner, copies)
   }
 }
 
@@ -61,7 +63,7 @@ const freezeInner = (current: unknown, copies?: Map<object, Set<string>>): void 
  * instance, a component, a map.
  * @internal
  */
-export const freeze = <T,>(value: T): T => {
+export const freeze = <T>(value: T): T => {
   freezeInner(value)
   return value
 }
@@ -73,7 +75,11 @@ export const freeze = <T,>(value: T): T => {
  * are frozen after the edit settles, avoiding re-walking untouched siblings from `base`.
  * @internal
  */
-export function produce<T extends object>(base: T, edit: (draft: T) => void, options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean } = {}): { value: T; touched: Path[] } {
+export function produce<T extends object>(
+  base: T,
+  edit: (draft: T) => void,
+  options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean } = {},
+): { value: T; touched: Path[] } {
   const touched = new Map<string, Path>()
   const touchedTop = new Set<string>()
   /**
@@ -85,7 +91,9 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
   let open = true
   /** Whether any nested draft or whole wrapper has been handed out; skips walking fresh assignments when none has. */
   let handed = false
-  const closed = (): never => { throw new Error('A draft was used after the handler it was given to returned') }
+  const closed = (): never => {
+    throw new Error('A draft was used after the handler it was given to returned')
+  }
 
   const latest = (node: Node): Record<string, unknown> => (node.copy ?? node.base) as Record<string, unknown>
 
@@ -166,14 +174,17 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
    * thing, and assigning to it throws. Editing it would change the one object every earlier value still points at.
    */
   const whole = (value: object, path: Path): object => {
-    const refuse = (): never => fail(`${path.join('.')} is not plain data, so it cannot be edited in a draft. Replace it whole`, refuse)
+    const refuse = (): never =>
+      fail(`${path.join('.')} is not plain data, so it cannot be edited in a draft. Replace it whole`, refuse)
     return new Proxy(value, {
       get(target, key) {
         if (key === WHOLE) return target
         const found = Reflect.get(target, key, target)
         return typeof found === 'function' ? found.bind(target) : found
       },
-      set: refuse, deleteProperty: refuse, defineProperty: refuse,
+      set: refuse,
+      deleteProperty: refuse,
+      defineProperty: refuse,
     })
   }
 
@@ -195,7 +206,12 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         if (held && held.node.base === value) return held.proxy
         handed = true
         const current = latest(node)
-        const proxy = draftOf(value, node, [...node.path, key], node.fromBase && Object.hasOwn(current, key) && !copies?.get(current)?.has(key))
+        const proxy = draftOf(
+          value,
+          node,
+          [...node.path, key],
+          node.fromBase && Object.hasOwn(current, key) && !copies?.get(current)?.has(key),
+        )
         node.inside.set(key, { node: (proxy as { [NODE]: Node })[NODE], proxy })
         return proxy
       },
@@ -203,7 +219,8 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         if (!open) closed()
         if (typeof key === 'symbol') return false
         if (isArray && key === '__proto__') fail("Cannot assign '__proto__' on an array draft", handler.set!)
-        if (options.fixed && !node.around && !Object.hasOwn(node.base, key)) fail(`There is no field ${key} to change`, handler.set!)
+        if (options.fixed && !node.around && !Object.hasOwn(node.base, key))
+          fail(`There is no field ${key} to change`, handler.set!)
         const next = plainOf(value)
         if (Object.is(latest(node)[key], next) && Object.hasOwn(latest(node), key)) return true
         const target = own(node)
@@ -250,14 +267,19 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
 
   const draft = draftOf(base, undefined, [], Object.isFrozen(base))
   let returned: unknown
-  try { returned = edit(draft as T) } finally { open = false }
+  try {
+    returned = edit(draft as T)
+  } finally {
+    open = false
+  }
   // Both would otherwise do nothing and say nothing.
   if (returned instanceof Promise) {
     // What it goes on to do fails against the closed draft; that failure is this one, already reported.
     returned.catch(() => {})
     fail('An edit cannot be async: a draft is closed as soon as the function returns', produce)
   }
-  if (returned !== undefined) fail('An edit changes its draft and returns nothing. To replace a field, give the field', produce)
+  if (returned !== undefined)
+    fail('An edit changes its draft and returns nothing. To replace a field, give the field', produce)
   const value = settle((draft as { [NODE]: Node })[NODE]) as T
   if (copies) freezeInner(value, copies)
   return {

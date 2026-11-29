@@ -10,7 +10,8 @@ export type Row = Readonly<Record<string, unknown>>
 export type Table = 'thread' | 'link' | 'import'
 
 /** What a write outside a unit throws. A handler that has waited is outside its step, and returns its writes as a change. */
-export const WROTE_OUTSIDE_A_STEP = 'A row is written in a step. After an await a handler is outside one: return the write as part of the change, `{ data: (draft) => { … } }`, which is made in a step.'
+export const WROTE_OUTSIDE_A_STEP =
+  'A row is written in a step. After an await a handler is outside one: return the write as part of the change, `{ data: (draft) => { … } }`, which is made in a step.'
 
 export interface Rows {
   /** What the kernel is given. */
@@ -42,7 +43,11 @@ export interface Rows {
 }
 
 /** `later` runs something after what it was given before: a check gives a lane of its schedule, to choose when. */
-export function memory(later: (run: () => void) => void = (run) => { nextTurn(run) }): Rows {
+export function memory(
+  later: (run: () => void) => void = (run) => {
+    nextTurn(run)
+  },
+): Rows {
   const watches = new Set<{ again(): void }>()
   const tables = new Map<string, Map<string, Row>>()
   const table = (name: string): Map<string, Row> => tables.get(name) ?? tables.set(name, new Map()).get(name)!
@@ -56,16 +61,23 @@ export function memory(later: (run: () => void) => void = (run) => { nextTurn(ru
   let failing: string | undefined
   const writes = (): Array<() => void> => {
     if (depth === 0) throw new Error(WROTE_OUTSIDE_A_STEP)
-    if (!undo) { undo = []; opened++ }
+    if (!undo) {
+      undo = []
+      opened++
+    }
     return undo
   }
-  const back = (to: number): void => { if (undo) for (const take of undo.splice(to).reverse()) take() }
+  const back = (to: number): void => {
+    if (undo) for (const take of undo.splice(to).reverse()) take()
+  }
   return {
     transact: (run) => {
       const mark = undo?.length ?? 0
       depth++
       let value: ReturnType<typeof run>
-      try { value = run() } catch (error) {
+      try {
+        value = run()
+      } catch (error) {
         depth--
         back(mark)
         if (depth === 0) undo = undefined
@@ -75,9 +87,17 @@ export function memory(later: (run: () => void) => void = (run) => { nextTurn(ru
       if (depth > 0 || !undo) return value
       const wrote = undo.length > 0
       const why = failing
-      if (wrote && why !== undefined) { failing = undefined; back(0); undo = undefined; throw new Error(why) }
+      if (wrote && why !== undefined) {
+        failing = undefined
+        back(0)
+        undo = undefined
+        throw new Error(why)
+      }
       undo = undefined
-      if (wrote) { commits++; for (const watch of watches) later(watch.again) }
+      if (wrote) {
+        commits++
+        for (const watch of watches) later(watch.again)
+      }
       return value
     },
     put: (name, id, row) => {
@@ -85,7 +105,10 @@ export function memory(later: (run: () => void) => void = (run) => { nextTurn(ru
       const rows = table(name)
       const was = rows.get(id)
       rows.set(id, Object.freeze({ ...row }))
-      log.push(() => { if (was === undefined) rows.delete(id); else rows.set(id, was) })
+      log.push(() => {
+        if (was === undefined) rows.delete(id)
+        else rows.set(id, was)
+      })
     },
     remove: (name, id) => {
       const log = writes()
@@ -93,37 +116,62 @@ export function memory(later: (run: () => void) => void = (run) => { nextTurn(ru
       const was = rows.get(id)
       if (was === undefined) return
       rows.delete(id)
-      log.push(() => { rows.set(id, was) })
+      log.push(() => {
+        rows.set(id, was)
+      })
     },
     join: (from, to) => {
       const log = writes()
-      for (const end of [from, to]) if (!table('thread').has(end)) throw new Error(`join(${from}, ${to}): no thread has the id ${end}`)
+      for (const end of [from, to])
+        if (!table('thread').has(end)) throw new Error(`join(${from}, ${to}): no thread has the id ${end}`)
       const pair = `${from}>${to}`
       if (joins.has(pair)) return
       joins.add(pair)
-      log.push(() => { joins.delete(pair) })
+      log.push(() => {
+        joins.delete(pair)
+      })
     },
     joined: (from, to) => joins.has(`${from}>${to}`),
     get: (name, id) => table(name).get(id),
     count: (name) => table(name).size,
-    get opened() { return opened },
-    get commits() { return commits },
-    get writing() { return undo !== undefined },
-    failNext: (why) => { failing = why },
+    get opened() {
+      return opened
+    },
+    get commits() {
+      return commits
+    },
+    get writing() {
+      return undo !== undefined
+    },
+    failNext: (why) => {
+      failing = why
+    },
     watch: (read, heard) => {
       let last: string | undefined
-      const watch = { again: (): void => {
-        if (!watches.has(watch)) return
-        const value = read()
-        const now = JSON.stringify(value)
-        if (now !== last) { last = now; heard(value) }
-      } }
+      const watch = {
+        again: (): void => {
+          if (!watches.has(watch)) return
+          const value = read()
+          const now = JSON.stringify(value)
+          if (now !== last) {
+            last = now
+            heard(value)
+          }
+        },
+      }
       watches.add(watch)
       later(watch.again)
       // What it is to be told of a keeping is put off in `later` behind the keeping: so is being caught up with it.
-      return { stop: () => { watches.delete(watch) }, caughtUp: (then) => later(then) }
+      return {
+        stop: () => {
+          watches.delete(watch)
+        },
+        caughtUp: (then) => later(then),
+      }
     },
     settled: (then) => later(then),
-    close: () => { watches.clear() },
+    close: () => {
+      watches.clear()
+    },
   }
 }
