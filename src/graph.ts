@@ -2093,10 +2093,12 @@ export function analyseGraphs(
       for (let i = ranges.length - 1; i >= 0; i--) {
         const range = ranges[i]!
         const gap = source.text.slice(range.end, nextPos)
-        if (/\r?\n\s*\r?\n/.test(gap)) return false
         if (/\r?\n/.test(gap)) sawNewline = true
-        // Must sit on a preceding line (not inline same-line `/* @ts-expect-error */ export const ...`).
-        if (sawNewline && isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
+        // Match tsc: skip blank lines, `//` comment lines, and same-line `/* ... */`, but stop at a standalone `/* ... */` comment line.
+        if (sawNewline) {
+          if (isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
+          if (range.kind === ts.SyntaxKind.MultiLineCommentTrivia) return false
+        }
         nextPos = range.pos
       }
       return false

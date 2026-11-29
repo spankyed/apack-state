@@ -3130,12 +3130,12 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    '@ts-expect-error inside a handler, in prose, after a blank line, or in multiline JSDoc does not skip the definition',
+    '@ts-expect-error inside a handler, in prose, blocked by a standalone block comment, or in multiline JSDoc does not skip the definition',
     () => {
       const gs = graphsIn(`
 type InnerShape = { states: { a: {}; b: {} } }
 type ProseShape = { states: { a: {}; b: {} } }
-type AfterBlankShape = { states: { a: {}; b: {} } }
+type BlockedByCommentShape = { states: { a: {}; b: {} } }
 type JsdocShape = { states: { a: {}; b: {} } }
 export const innerDirective = state<InnerShape, { type: 'GO' }>()({
   initial: 'a',
@@ -3147,9 +3147,9 @@ export const innerDirective = state<InnerShape, { type: 'GO' }>()({
 export const proseMention = state<ProseShape, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
-// @ts-expect-error blank line below means this does not target the state
-
-export const afterBlankLine = state<AfterBlankShape, { type: 'GO' }>()({
+// @ts-expect-error standalone block comment below stops tsc from applying this directive
+/* note */
+export const blockedByComment = state<BlockedByCommentShape, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
 /**
@@ -3160,21 +3160,27 @@ export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
 })`)
       deepStrictEqual(
         gs.map((g) => g.title),
-        ['InnerShape', 'ProseShape', 'AfterBlankShape', 'JsdocShape'],
+        ['InnerShape', 'ProseShape', 'BlockedByCommentShape', 'JsdocShape'],
       )
       for (const g of gs) deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
     },
   ],
   [
-    '@ts-expect-error directly above a const, stacked comment, or export default skips the definition',
+    '@ts-expect-error above a const, blank line, stacked // comment, same-line block note, or export default skips the definition',
     () => {
       const gs = graphsIn(`
 type SkippedConst = { states: { a: {}; b: {} } }
+type SkippedBlankLine = { states: { a: {}; b: {} } }
 type SkippedStacked = { states: { a: {}; b: {} } }
 type SkippedInlineNote = { states: { a: {}; b: {} } }
 type SkippedDefault = { states: { a: {}; b: {} } }
 // @ts-expect-error directly targeting this definition
 export const skipped = state<SkippedConst, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+// @ts-expect-error blank line below still targets the definition in tsc
+
+export const skippedBlankLine = state<SkippedBlankLine, { type: 'GO' }>()({
   initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
 // @ts-expect-error stacked above a regular comment
