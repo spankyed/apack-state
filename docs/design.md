@@ -93,8 +93,11 @@ loads: (load) => ({
 }),
 ```
 
-Because `work` sits after `args`, its parameter type is inferred from what `args` returns (or from the call's `input`
-when `args` is omitted), preserving `readonly` on fields read from state data. It is read again, given up, `pending`
+Write `work` after `args` in the options literal so TypeScript infers its parameter type from what `args` returns (or
+from the call's `input` when `args` is omitted); putting `work` before `args` leaves its parameter typed as `unknown`.
+When the parameter type is inferred, `readonly` is preserved on both objects and arrays read from state data (an
+explicit mutable object annotation such as `(box: { n: number }) => …` still compiles—a TypeScript assignability limit
+on `readonly` object properties—and throws at runtime against the frozen value). It is read again, given up, `pending`
 and `each` as an ask is. It starts as the step that asked for it commits, and not at all when that step is taken back,
 and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one whose `error` is what
 it threw. What follows it is a handler, which runs only while the state holds the very one it belongs to, so there is

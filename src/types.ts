@@ -839,8 +839,9 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
  * In place of a system and an ask it may be given options with `work` of the state's own, for work that is no system's
  * to answer: a client's call, a file. It is given what `args` made (or `{}` when `args` is omitted) and a `signal`,
  * starts when the step that asked for it commits, and what it gives or throws reaches `done` as an outcome: `ok` with
- * its value, or a `failed` one with what it threw. Its parameter type is inferred from `args`, preserving `readonly` on
- * fields read from state data.
+ * its value, or a `failed` one with what it threw. Write `work` after `args` so TypeScript infers its parameter type
+ * from `args` (putting `work` first leaves the parameter `unknown`); when inferred, `readonly` is preserved on objects
+ * and arrays read from state data (an explicit mutable object annotation still compiles and fails at runtime).
  */
 export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>
 
