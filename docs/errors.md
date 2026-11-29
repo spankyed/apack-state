@@ -254,6 +254,21 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `eachOutrightUndefined: load<'svc', 'BATCH', 'rev', 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type 'undefined' is not assignable to type 'readonly "rev"[]'. | given the fields it names outright, it is written with them: a `from` of `undefined` would be given none |
 | `maybeRead: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => …` | TS18048: 'rev' is possibly 'undefined'. | fields whose `from` may be `undefined` may each not be there |
 
+## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
+
+`type-tests/own-work.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `loads: (load) => ({ f: load('finder', 'FINDD', { from: ['id'], args: ({ id }) => ({ id …` | TS2345: Argument of type '"FINDD"' is not assignable to parameter of type '"FIND"'. | an ask nobody answers |
+| `loads: (load) => ({ f: load({ from: ['id'], args: ({ id }) => id, work: (n: number) => …` | TS2769: No overload matches this call. | args returns a string, not a number |
+| `loads: (load) => ({ f: load({ from: [], work: () => 1, done: (outcome) => (outcome.ok ?…` | TS2769: No overload matches this call. | the work gives a number |
+| `calls: ({ single }) => ({ save: single({ work: (n: number) => n, done: () => {} }) }),` | TS2769: No overload matches this call. | the work takes a number, and the input is not one |
+| `loads: (load) => ({ bad: load({ from: ['ids'], args: ({ ids }) => ids, work: (ids) => i…` | TS2339: Property 'push' does not exist on type 'readonly string[]'. | readonly string[] from data does not allow push |
+| `loads: (load) => ({ bad: load({ from: ['box'], args: ({ box }) => box, work: (box) => {…` | TS2540: Cannot assign to 'n' because it is a read-only property. | readonly object property from data cannot be assigned |
+| `calls: ({ single }) => ({ save: single({ work: (input) => { input.text = 'x' }, done: (…` | TS2540: Cannot assign to 'text' because it is a read-only property. | readonly input property cannot be assigned |
+| `calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} …` | TS2339: Property 'push' does not exist on type '{ readonly [x: number]: string; readonly length: number; readonly toString: () => string; readonly toLocaleString: { (): string; (locales… | readonly string[] input does not allow push |
+
 ## Telling a named peer is checked against the peers and events declared on Net.
 
 `type-tests/peers.ts`

@@ -80,7 +80,8 @@ No call site. `all`, `race` and `timeout` would be three exports and a tree of s
 under every ordering, for code apack does not contain. [CLAUDE.md](../CLAUDE.md) asks for the call sites first, and
 there are none to name.
 
-Where two asks must both be made, `loads` and `calls` make them, each cancelled alone. Where one is given up on after
+Where two asks must both be made, `loads` and `calls` make them, each cancelled alone, and they take work of the
+state's own as they take an ask ([the design](../design.md), A write is called once). Where one is given up on after
 a while, `arms` declares the timer and its `expired` handler says what happens, in a step and in the log.
 
 ## Why not generators
