@@ -1858,4 +1858,123 @@ await run([
     pdch.log({ number: 1, status: 'committed', handled: [], changed: {}, sent: [] })
     deepStrictEqual(pdCap.steps[0]!.defects.map((d) => d.message), ['d2', 'd3'])
   }],
+  ['a state\'s own work in loads and calls is tracked in inFlight, links done to the step that started it, and clears on cancel', async () => {
+    const inspector = createInspector()
+    let finishLoad!: (value: string) => void
+    let finishCall!: (value: string) => void
+    const loaded = new Promise<string>((resolve) => { finishLoad = resolve })
+    const called = new Promise<string>((resolve) => { finishCall = resolve })
+    let cancelledRun = 0
+    const own = desks<{ data: { loaded: string; saved: string }; calls: { save: 'single'; drop: 'single' } }, { type: 'SAVE' } | { type: 'DROP_START' } | { type: 'DROP_STOP' } | { type: 'BOTH' }>()({
+      data: { loaded: '', saved: '' },
+      loads: (load) => ({
+        fetch: load({
+          work: () => loaded,
+          done: (o) => (o.ok ? { data: { loaded: o.value } } : undefined),
+        }),
+      }),
+      calls: ({ single }) => ({
+        save: single({
+          work: () => called,
+          done: (o) => (o.ok ? { data: { saved: o.value } } : undefined),
+        }),
+        drop: single({
+          work: (_, { signal }) => new Promise<void>(() => { signal.addEventListener('abort', () => { cancelledRun++ }) }),
+          done: () => undefined,
+        }),
+      }),
+      on: {
+        SAVE: (_, { call }) => { call('save') },
+        DROP_START: (_, { call }) => { call('drop') },
+        DROP_STOP: (_, { cancel }) => { cancel('drop') },
+        BOTH: (_, { call, cancel }) => { call('drop'); cancel('drop') },
+      },
+    })
+    const sys = system({ side: 'window', ...inspector.hooks('win') })
+    const handle = sys.start('own', own)
+    // Load's own work is in flight immediately after start commits.
+    deepStrictEqual(inspector.inFlight(), [
+      { kind: 'work', system: 'win', opId: 1, startedStep: 1, to: 'own', name: 'fetch' },
+    ])
+    finishLoad('ready')
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    const loadWhy = inspector.explain('own', { field: 'loaded' })
+    deepStrictEqual(loadWhy.steps.map((s) => `${s.system}#${s.log.number}`), ['win#1', 'win#2'])
+    deepStrictEqual(loadWhy.edges, [
+      { kind: 'done', fromSystem: 'win', fromStep: 1, toSystem: 'win', toStep: 2, opId: 1, ref: 'own', name: 'fetch' },
+    ])
+
+    // Call's own work shows in inFlight, links done back to the call step, and clears when done.
+    sys.send(handle, { type: 'SAVE' })
+    deepStrictEqual(inspector.inFlight(), [
+      { kind: 'work', system: 'win', opId: 2, startedStep: 3, to: 'own', name: 'save' },
+    ])
+    finishCall('saved')
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    const saveWhy = inspector.explain('own', { field: 'saved' })
+    deepStrictEqual(saveWhy.steps.map((s) => `${s.system}#${s.log.number}`), ['win#3', 'win#4'])
+    deepStrictEqual(saveWhy.edges, [
+      { kind: 'done', fromSystem: 'win', fromStep: 3, toSystem: 'win', toStep: 4, opId: 2, ref: 'own', name: 'save' },
+    ])
+
+    // Mid-flight cancel logs `cancelled` with the same opId and clears inFlight.
+    sys.send(handle, { type: 'DROP_START' })
+    deepStrictEqual(inspector.inFlight(), [
+      { kind: 'work', system: 'win', opId: 3, startedStep: 5, to: 'own', name: 'drop' },
+    ])
+    sys.send(handle, { type: 'DROP_STOP' })
+    deepStrictEqual(inspector.inFlight(), [])
+    strictEqual(cancelledRun, 1)
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent, [{ kind: 'cancelled', to: 'own', name: 'drop', id: 3 }])
+
+    // Call + cancel in one step aborts before commit: neither `work` nor `cancelled` is logged, and inFlight stays empty.
+    sys.send(handle, { type: 'BOTH' })
+    deepStrictEqual(inspector.inFlight(), [])
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent, [])
+
+    // Stopping after `fetch` (opId 1) and `save` (opId 2) already reached `done` must NOT log bogus `cancelled` entries.
+    sys.stop(handle)
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent, [])
+    deepStrictEqual(inspector.inFlight(), [])
+
+    // Leaving after own work threw synchronously in commit, before its microtask `done` runs, logs `cancelled` and clears `inFlight()`.
+    const syncGap = desks<{ states: { active: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'active',
+      states: {
+        active: {
+          loads: (load) => ({ syncFail: load({ work: () => { throw new Error('boom') }, done: () => undefined }) }),
+          on: { LEAVE: () => ({ at: 'left' }) },
+        },
+        left: {},
+      },
+    })
+    const syncHandle = sys.start('gapSync', syncGap)
+    strictEqual(inspector.inFlight().length, 1)
+    sys.send(syncHandle, { type: 'LEAVE' })
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`), ['cancelled:gapSync:syncFail'])
+
+    // Leaving after own work's promise resolved, before `done` runs, also logs `cancelled` and clears `inFlight()`.
+    const fast = Promise.resolve('fast')
+    const asyncGap = desks<{ states: { active: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'active',
+      states: {
+        active: {
+          loads: (load) => ({ fastOk: load({ work: () => fast, done: () => undefined }) }),
+          on: { LEAVE: () => ({ at: 'left' }) },
+        },
+        left: {},
+      },
+    })
+    const asyncHandle = sys.start('gapAsync', asyncGap)
+    strictEqual(inspector.inFlight().length, 1)
+    await fast
+    sys.send(asyncHandle, { type: 'LEAVE' })
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`), ['cancelled:gapAsync:fastOk'])
+  }],
 ])

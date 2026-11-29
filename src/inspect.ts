@@ -61,9 +61,9 @@ export interface InspectedStep {
   readonly snapshot?: Readonly<Record<string, unknown>>
 }
 
-/** An ask a system made or is answering, or a view it follows, that has not yet ended. */
+/** An ask a system made or is answering, a state's own work, or a view it follows, that has not yet ended. */
 export interface InFlightOp {
-  readonly kind: 'ask' | 'follow'
+  readonly kind: 'ask' | 'follow' | 'work'
   readonly system: string
   readonly opId: number
   readonly startedStep: number
@@ -177,7 +177,7 @@ export interface Inspector {
    * each run a state under one ref, as a feature's system and its surface do: `system` says which is meant.
    */
   explain(ref: string, options?: { readonly field?: string; readonly system?: string }): CausalExplanation
-  /** Every ask and follow under way across attached systems: an ask is under way where it was made and where it is being answered. */
+  /** Every ask, own work, and follow under way across attached systems: an ask is under way where it was made and where it is being answered. */
   inFlight(): readonly InFlightOp[]
   /** Every ignored event, dropped/failed peer tell, and defect (optionally filtered to `ref`). */
   whyIgnored(ref?: string): readonly IgnoredEntry[]
@@ -559,6 +559,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (neverLeft.has(s.id)) continue
         begin('ask', s.id!, s.to!, s.name!, { sent })
         leave(asks, key, sent)
+      } else if (s.kind === 'work') {
+        begin('work', s.id!, s.to!, s.name!)
       } else if (s.kind === 'follow') {
         begin('follow', s.id!, s.to!, s.name!)
       } else if (s.kind === 'unfollow') {

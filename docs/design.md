@@ -286,7 +286,8 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   a step that handled several things says which moved what. An event or an ask that came through the
   system's port says where from (`across: 'window'` on a backend, `across: 'backend'` in a window); one sent, raised
   or asked here says nothing. An ask, its progress, its answer and what is done with it carry one `id`, the system's
-  own, as do a view's updates, so that what one step began is found in the steps it led to. Everything else an earlier
+  own, as do a state's own work and what is done with it, and a view's updates, so that what one step began is found
+  in the steps it led to. Everything else an earlier
   step led to says which (`since`): a timer's expiry the step that armed it, what a state's work came to the step it
   began in, and what work or a listener sent once its step was over the step that began it. What came from outside
   any step, or was sent in the step that handled it, says nothing. When the system is given
@@ -298,8 +299,10 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   no step, so no log names it and the numbers have no gap for it.
 - **What was sent at the commit (`sent`)**, in order: answers, with `ok` or the failure's kind; progress; tells, peer tells (with
   `dropped` when no peer has that name, or `failed` when its `tell` threw), asks, a state's own work started,
-  broadcasts; asks abandoned when their state ended, and asks `cancelled`, given up by whoever made them while they
-  were under way. Each by kind, to whom, and name, with the `id` of the ask or view it is of.
+  broadcasts; asks abandoned when their state ended, and asks or own work `cancelled`, given up by whoever made them
+  while they were under way (for own work, which has no separate answer entry, this includes when its result has
+  arrived but has not yet been taken). Each by kind, to whom, and name, with the `id` of the ask, own work, or view
+  it is of.
 - **What a state follows is said as it begins and as it ends**, wherever the view is served: `follow` and `unfollow`
   in `sent`, by one `id`, for a view of the system's own as for one across a link. An unfollow is said once, whether
   or not the link still held the view.

@@ -214,7 +214,7 @@ await run([
     sys.start('r', reading((id) => Promise.resolve(id)))
     await rest()
     const sent = logs.flatMap((step) => step.sent)
-    deepStrictEqual(sent.filter((one) => one.kind === 'work'), [{ kind: 'work', to: 'r', name: 'found' }])
+    deepStrictEqual(sent.filter((one) => one.kind === 'work'), [{ kind: 'work', to: 'r', name: 'found', id: 1 }])
     ok(logs.some((step) => step.handled.some((one) => one.kind === 'done' && one.name === 'found')))
   }],
 

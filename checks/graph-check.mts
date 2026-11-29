@@ -2017,10 +2017,28 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         `  },`,
         `  states: { live: {}, orphan: {} },`,
         `})`,
+        `declare const client: { all(): Promise<string[]> }`,
+        `declare const stream: AsyncIterable<string>`,
+        `const note = (_: string): void => {}`,
+        `export const waits = state<{ states: { a: {} } }>()({`,
+        `  initial: 'a',`,
+        `  states: {`,
+        `    a: {`,
+        `      async run({ outside }) {`,
+        `        await client.all()`,
+        `        note('after-await')`,
+        `        for await (const item of stream) { note(item) }`,
+        `        try { await outside(client.all()) }`,
+        `        catch { note('swallowed') }`,
+        `      },`,
+        `      failed: () => {},`,
+        `    },`,
+        `  },`,
+        `})`,
       ].join('\n'))
       const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
-      strictEqual(graphs.length, 2, formatGraphs(graphs))
-      const [first, second] = graphs
+      strictEqual(graphs.length, 3, formatGraphs(graphs))
+      const [first, second, third] = graphs
       deepStrictEqual(first!.findings, [
         { message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
         { message: 'orphan is never entered', file, line: 18, column: 5 },
@@ -2030,6 +2048,11 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
       deepStrictEqual(second!.findings, [
         { message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
         { message: 'spread in definition could not be statically read', file, line: 23, column: 3 },
+      ])
+      deepStrictEqual(third!.findings, [
+        { message: `work in a awaits client.all() outside its scope, and goes on to note('after-await'): wait for it with outside()`, file, line: 37, column: 9 },
+        { message: `work in a awaits stream outside its scope, and goes on to note(item): wait for it with outside()`, file, line: 39, column: 9 },
+        { message: `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to note('swallowed'): rethrow a Cancelled`, file, line: 41, column: 9 },
       ])
     } finally {
       rmSync(work, { recursive: true, force: true })
