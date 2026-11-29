@@ -233,6 +233,7 @@ follows: (follow) => ({
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
 | Something the surface is *in*, where what it accepts changes | A state with `run`, like `searching` |
 | One long piece of work outside the kernel, waited for step by step | `run`, waiting with `outside((signal) => ...)` so that each wait ends with the state |
+| Cleanup when work ends, when a state exits, or async teardown that must finish first | `defer(release)` (work), `onExit(release)` (state), or a `closing` state whose `run` awaits teardown before moving on |
 | External push events (emitters, watchers, DOM listeners) | `listen` (state-lifetime scope, automatic cleanup, keeps `idle()` true) |
 | A thing with a life of its own, one for each id | `starts`, with `each` |
 | Data from the database that keeps changing | `follows` |

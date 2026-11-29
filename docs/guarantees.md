@@ -70,7 +70,8 @@ network) that already ran.
   alongside `onExit` when `run` or an `answers` handler ends or its owner leaves, whichever comes first. On state exit
   each release is invoked synchronously after in-flight waits abort and before the next state's `enter`; the kernel
   does not await a returned promise (so async work after a release's first `await` is not ordered before the next
-  `enter`). Returns a function that takes `release` back without running it. If called after the work or its owner has
+  `enter` — when asynchronous teardown must finish before the next state runs, model a `closing` state whose `run`
+  awaits it before moving on). Returns a function that takes `release` back without running it. If called after the work or its owner has
   already ended, `release` runs at once. Throwing or rejecting releases (in `defer`, `onExit`, or `listen` cleanup)
   report a `Defect` and the remaining releases still run.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever

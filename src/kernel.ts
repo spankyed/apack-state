@@ -860,61 +860,61 @@ export function system<N extends Net = Net>(host: {
         asked.catch(() => {})
         return asked
       },
-    sleep: (ms: number) => {
-      const waiting = sleep(ms, workSignal)
-      // A sleep that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
-      waiting.catch(() => {})
-      return waiting
-    },
-    outside: <T,>(
-      work: (signal: AbortSignal) => PromiseLike<T> | T,
-      options?: {
-        readonly defer?: (value: Awaited<T>) => void | PromiseLike<void>
-        readonly onExit?: (value: Awaited<T>) => void | PromiseLike<void>
-        readonly onCancel?: (value: Awaited<T>) => void | PromiseLike<void>
+      sleep: (ms: number) => {
+        const waiting = sleep(ms, workSignal)
+        // A sleep that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
+        waiting.catch(() => {})
+        return waiting
       },
-    ): Promise<Awaited<T>> => {
-      const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
-      const onDefer = options?.defer
-      const onLeave = options?.onExit
-      const cleanup = onDefer ?? onLeave ?? options?.onCancel
-      const waiting = new Waited<Awaited<T>>((resolve, reject) => {
-        const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
-        const release = cleanup && ((with_: unknown): void => { safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref) })
-        // It is always taken, so that work failing after its owner has gone is not a failure of the process.
-        const onLate = (failed: boolean, with_: unknown): void => {
-          if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
-          else release?.(with_)
-        }
-        // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
-        // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
-        // `Cancelled` here and its work does not go on.
-        const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => {
-          if (workSignal.aborted) { onLate(failed, with_); return }
-          later(waits, () => {
+      outside: <T,>(
+        work: (signal: AbortSignal) => PromiseLike<T> | T,
+        options?: {
+          readonly defer?: (value: Awaited<T>) => void | PromiseLike<void>
+          readonly onExit?: (value: Awaited<T>) => void | PromiseLike<void>
+          readonly onCancel?: (value: Awaited<T>) => void | PromiseLike<void>
+        },
+      ): Promise<Awaited<T>> => {
+        const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
+        const onDefer = options?.defer
+        const onLeave = options?.onExit
+        const cleanup = onDefer ?? onLeave ?? options?.onCancel
+        const waiting = new Waited<Awaited<T>>((resolve, reject) => {
+          const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
+          const release = cleanup && ((with_: unknown): void => { safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref) })
+          // It is always taken, so that work failing after its owner has gone is not a failure of the process.
+          const onLate = (failed: boolean, with_: unknown): void => {
+            if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
+            else release?.(with_)
+          }
+          // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
+          // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
+          // `Cancelled` here and its work does not go on.
+          const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => {
             if (workSignal.aborted) { onLate(failed, with_); return }
-            workSignal.removeEventListener(...left)
-            if (!failed && release) {
-              if (onDefer) defer(() => release(with_))
-              else if (onLeave) base.onExit(() => release(with_))
-              else if (!waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) release(with_) })
-            }
-            settle(with_)
-            // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
-            if (failed && !waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
-          })
-        }
-        if (workSignal.aborted) { left[1](); return }
-        workSignal.addEventListener(...left)
-        let started: Promise<Awaited<T>>
-        try { started = Promise.resolve(work(workSignal)) } catch (error) { started = Promise.reject(error) }
-        started.then(ended(resolve, false), ended(reject, true))
-      })
-      // One that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the
-      // process. It is taken by a promise's own `then`, which does not count as having waited for it.
-      Promise.prototype.then.call(waiting, undefined, () => {})
-      return waiting
-    },
+            later(waits, () => {
+              if (workSignal.aborted) { onLate(failed, with_); return }
+              workSignal.removeEventListener(...left)
+              if (!failed && release) {
+                if (onDefer) defer(() => release(with_))
+                else if (onLeave) base.onExit(() => release(with_))
+                else if (!waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) release(with_) })
+              }
+              settle(with_)
+              // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+              if (failed && !waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
+            })
+          }
+          if (workSignal.aborted) { left[1](); return }
+          workSignal.addEventListener(...left)
+          let started: Promise<Awaited<T>>
+          try { started = Promise.resolve(work(workSignal)) } catch (error) { started = Promise.reject(error) }
+          started.then(ended(resolve, false), ended(reject, true))
+        })
+        // One that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the
+        // process. It is taken by a promise's own `then`, which does not count as having waited for it.
+        Promise.prototype.then.call(waiting, undefined, () => {})
+        return waiting
+      },
     })
   }
   /** Aborts a handler's own signal after `unsay` has ended any taken-back asks, so taken-back asks resolve before aborting. */

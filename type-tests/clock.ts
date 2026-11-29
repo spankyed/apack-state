@@ -47,7 +47,7 @@ state<Timer, TimerEvent>()({
       async run({ outside, defer }) {
         const disarm: () => void = defer(async () => {})
         disarm()
-        const got: string = await outside((signal: AbortSignal) => { void signal; return Promise.resolve('ok') }, { defer: (v: string) => { void v } })
+        const got: string = await outside((signal) => { const s: AbortSignal = signal; void s; return Promise.resolve('ok') }, { defer: (v) => { const s: string = v; void s } })
         void got
         // @ts-expect-error outside takes a callback `(signal) => ...`, not a bare promise
         await outside(Promise.resolve('bare'))
