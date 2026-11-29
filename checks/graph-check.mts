@@ -39,7 +39,8 @@ const written = <T,>(source: string, beside: Record<string, string>, read: (file
 const graphsIn = (source: string, beside: Record<string, string> = {}): readonly StateGraph[] =>
   written(source, beside, (file) => analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? [])
 /** What the tool finds in each state a source declares, in the order they are written, with the files it is written `beside`. */
-const findingsIn = (source: string, beside: Record<string, string> = {}): string[][] => graphsIn(source, beside).map((g) => [...g.findings])
+const messages = (g: StateGraph): string[] => g.findings.map((f) => f.message)
+const findingsIn = (source: string, beside: Record<string, string> = {}): string[][] => graphsIn(source, beside).map(messages)
 /** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
 const NEVER_ENDS = 300_000
 /**
@@ -414,21 +415,23 @@ export const nonInlineState = state<BuiltShape, { type: 'INC' }>()(builtDef)
       strictEqual(graphs.length, 2, formatGraphs(graphs))
 
       const dyn = graphs[0]!
-      ok(dyn.findings.some((f) => f.includes('dynamic move target in GO')), dyn.findings.join('; '))
+      const dynMessages = messages(dyn)
+      ok(dynMessages.some((f) => f.includes('dynamic move target in GO')), dynMessages.join('; '))
       ok(!dyn.stays.includes('GO'), `dynamic move should not be classified as stays: ${dyn.stays.join(', ')}`)
-      ok(dyn.findings.some((f) => f.includes('dynamic target in tell target')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('dynamic target in tell { peer }')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('could not statically read follows')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('could not statically read calls')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('spread in loads could not be statically read')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('could not statically read loads.one')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('could not statically read b')), dyn.findings.join('; '))
-      ok(dyn.findings.some((f) => f.includes('could not statically read c')), dyn.findings.join('; '))
+      ok(dynMessages.some((f) => f.includes('dynamic target in tell target')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('dynamic target in tell { peer }')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('could not statically read follows')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('could not statically read calls')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('spread in loads could not be statically read')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('could not statically read loads.one')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('could not statically read b')), dynMessages.join('; '))
+      ok(dynMessages.some((f) => f.includes('could not statically read c')), dynMessages.join('; '))
 
       const nonInline = graphs[1]!
       strictEqual(nonInline.title, 'BuiltShape')
       deepStrictEqual(nonInline.stays, ['INC'])
-      ok(nonInline.findings.some((f) => f.includes('definition is not an inline object literal')), nonInline.findings.join('; '))
+      const nonInlineMessages = messages(nonInline)
+      ok(nonInlineMessages.some((f) => f.includes('definition is not an inline object literal')), nonInlineMessages.join('; '))
     } finally {
       rmSync(work, { recursive: true, force: true })
     }
@@ -561,7 +564,7 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         "disarm 'flash'",
       ])
       // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
-      deepStrictEqual(g.findings, ['nothing arms unused'])
+      deepStrictEqual(messages(g), ['nothing arms unused'])
       ok(g.text.includes('  arms    pulse: 300ms, one at a time'), g.text)
     } finally {
       rmSync(work, { recursive: true, force: true })
@@ -586,9 +589,9 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
       const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
       strictEqual(graphs.length, 2, formatGraphs(graphs))
       deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time', 'dead: 100ms, one at a time'])
-      deepStrictEqual(graphs[0]!.findings, ['nothing arms dead'])
+      deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
       deepStrictEqual(graphs[1]!.arms, ['inParens: 100ms, one at a time', 'twice: ms at arm, for each key it is told, ignored while armed', 'dead: 100ms, one at a time'])
-      deepStrictEqual(graphs[1]!.findings, ['nothing arms dead'])
+      deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
     } finally {
       rmSync(work, { recursive: true, force: true })
     }
@@ -723,7 +726,7 @@ export const withExternalOnTable = state<HandlerShape, { type: 'GO' }>()({
       strictEqual(graphs.length, 5, formatGraphs(graphs))
 
       deepStrictEqual(graphs[0]!.reaches, ["arm 'viaAlias'"])
-      deepStrictEqual(graphs[0]!.findings, ['nothing arms dead'])
+      deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
       deepStrictEqual(graphs[1]!.findings, [])
       deepStrictEqual(graphs[2]!.findings, [])
       deepStrictEqual(graphs[3]!.findings, [])
@@ -888,21 +891,21 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
       const graphs = all.get(file) ?? []
       strictEqual(graphs.length, 10, formatGraphs(graphs))
 
-      deepStrictEqual(graphs[0]!.findings, ['nothing arms loop except its own expiry'])
-      deepStrictEqual(graphs[1]!.findings, [
+      deepStrictEqual(messages(graphs[0]!), ['nothing arms loop except its own expiry'])
+      deepStrictEqual(messages(graphs[1]!), [
         'nothing arms first, so nothing arms second',
         'nothing arms ping except the expiry of pong, so nothing arms pong',
       ])
       deepStrictEqual(graphs[2]!.findings, [])
-      deepStrictEqual(graphs[3]!.findings, ['nothing arms t in b'])
+      deepStrictEqual(messages(graphs[3]!), ['nothing arms t in b'])
       deepStrictEqual(graphs[4]!.findings, [])
-      deepStrictEqual(graphs[5]!.findings, ['nothing arms dead-first, so nothing arms dead-next'])
+      deepStrictEqual(messages(graphs[5]!), ['nothing arms dead-first, so nothing arms dead-next'])
       deepStrictEqual(graphs[6]!.arms, ['pulse in active: 100ms, one at a time'])
       deepStrictEqual(graphs[6]!.findings, [])
-      deepStrictEqual(graphs[7]!.findings, ['dead is never entered, so nothing arms keepalive'])
+      deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
       // An unrelated event/data field named `arm` does not suppress unused-timer findings,
       // while escaping `scope.arm` via `{ arm }` shorthand still suppresses them.
-      deepStrictEqual(graphs[8]!.findings, ['nothing arms dead'])
+      deepStrictEqual(messages(graphs[8]!), ['nothing arms dead'])
       deepStrictEqual(graphs[9]!.findings, [])
     } finally {
       rmSync(work, { recursive: true, force: true })
@@ -1521,7 +1524,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
 `
     const BESIDE = { 'handlers.ts': `const going = { data: { n: 1 }, at: 'dead' as const }\nexport const importedHides = (): { data: { n: number } } => going\n` }
     const read = (text: string, has?: string, arms?: string): StateGraph => graphsIn(source(text, has, arms), BESIDE)[0]!
-    const top = (text: string, has?: string, arms?: string): string[] => dead(read(text, has, arms).findings)
+    const top = (text: string, has?: string, arms?: string): string[] => dead(messages(read(text, has, arms)))
     const hidden = (handler: string): string[] => top(`on: { GO: ${handler} }`)
     const gone = ['gone is never entered']
     const neither = ['dead is never entered, so nothing arms keep', 'gone is never entered']
@@ -1595,7 +1598,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
     ]
     for (const { text, on, stays = [], has, arms } of each) {
       const graph = read(text, has, arms)
-      deepStrictEqual(dead(graph.findings), gone, `${text} ${arms ?? ''}`)
+      deepStrictEqual(dead(messages(graph)), gone, `${text} ${arms ?? ''}`)
       deepStrictEqual(graph.moves, [{ from: 'anywhere', on, to: ['dead'] }], `${text} ${arms ?? ''}`)
       deepStrictEqual([...graph.stays].sort(), [...stays, 'GO in dead'].sort(), `${text} ${arms ?? ''}`)
     }
@@ -1825,13 +1828,13 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number } } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
     }
     const read = (top: string): StateGraph => graphsIn(source(top), BESIDE)[0]!
-    const top = (text: string): string[] => dead(read(text).findings)
+    const top = (text: string): string[] => dead(messages(read(text)))
     const gone = ['gone is never entered']
     const neither = ['dead is never entered, so nothing arms keep', 'gone is never entered']
     // The change is typed as what `answered` is given, which may say less than the value given does.
     for (const next of [`going`, `flag ? going : plain`, `going as Data`, `heldConst`, `(flag && plain) || going`, `importedConst`]) {
       const graph = read(`answers: { GET: () => answered(1, ${next}) }`)
-      deepStrictEqual(dead(graph.findings), gone, next)
+      deepStrictEqual(dead(messages(graph)), gone, next)
       deepStrictEqual(graph.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['dead'] }], next)
     }
     deepStrictEqual(top(`answers: { GET: () => (flag ? 1 : answered(1, heldConst)) }`), gone)
@@ -1961,7 +1964,7 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
       deepStrictEqual(printed.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('calls ') || line.startsWith('arms ')), made, text)
     }
   }],
-  ['each finding carries its 1-based file, line, and column in locatedFindings', () => {
+  ['each finding carries its 1-based file, line, and column', () => {
     const work = mkdtempSync(join(tmpdir(), 'apack-graph-locations-'))
     try {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
@@ -1999,15 +2002,13 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
       const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
       strictEqual(graphs.length, 2, formatGraphs(graphs))
       const [first, second] = graphs
-      deepStrictEqual(first!.locatedFindings.map((f) => f.message), first!.findings)
-      deepStrictEqual(first!.locatedFindings, [
+      deepStrictEqual(first!.findings, [
         { message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
         { message: 'orphan is never entered', file, line: 18, column: 5 },
         { message: 'nothing arms unused', file, line: 11, column: 5 },
         { message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
       ])
-      deepStrictEqual(second!.locatedFindings.map((f) => f.message), second!.findings)
-      deepStrictEqual(second!.locatedFindings, [
+      deepStrictEqual(second!.findings, [
         { message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
         { message: 'spread in definition could not be statically read', file, line: 23, column: 3 },
       ])

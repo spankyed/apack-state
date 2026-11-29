@@ -12,10 +12,13 @@ export interface GraphOptions {
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
+  /** Human-readable description of the finding. */
   readonly message: string
-  /** Resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
+  /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
+  /** 1-based line number in `file`. */
   readonly line: number
+  /** 1-based column number in `file`. */
   readonly column: number
 }
 
@@ -32,9 +35,8 @@ export interface StateGraph {
   readonly calls: readonly string[]
   readonly arms: readonly string[]
   readonly reaches: readonly string[]
-  readonly findings: readonly string[]
-  /** Each entry in `findings` paired with its 1-based `file`, `line`, and `column` for clickable diagnostics. */
-  readonly locatedFindings: readonly GraphFinding[]
+  /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
+  readonly findings: readonly GraphFinding[]
   readonly text: string
 }
 
@@ -877,12 +879,11 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const moves = handled.filter((each) => each.to.size).map((each) => ({ from: each.path || 'anywhere', on: each.on, to: [...each.to] }))
     const stays = handled.filter((each) => !each.to.size && !each.unknown).map((each) => where(each.path, each.on))
     const reaches = [...reachesSet]
-    const locatedFindings: GraphFinding[] = []
-    const addFinding = (message: string, node?: any): void => { locatedFindings.push({ message, ...atNode(node) }) }
+    const findings: GraphFinding[] = []
+    const addFinding = (message: string, node?: any): void => { findings.push({ message, ...atNode(node) }) }
     for (const taken of [...events, ...asks]) if (!takes.has(taken)) addFinding(`nothing takes ${taken}`, callNode)
     for (const entry of caused) addFinding(entry.message, entry.node)
     for (const [note, node] of uncertain) addFinding(note, node)
-    const findings = locatedFindings.map((entry) => entry.message)
 
     const lines: string[] = [title]
     if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
@@ -895,10 +896,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     for (const called of calls) lines.push(`  calls   ${called}`)
     for (const armed of arms) lines.push(`  arms    ${armed}`)
     if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
-    lines.push(`  findings: ${findings.length ? findings.join('; ') : 'none'}`)
+    lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
 
     return {
-      title, states: declared, moves, stays, answers, starts: startsStates, follows, loads, calls, arms, reaches, findings, locatedFindings,
+      title, states: declared, moves, stays, answers, starts: startsStates, follows, loads, calls, arms, reaches, findings,
       text: lines.join('\n').replaceAll('\r\n', '\n'),
     }
   }

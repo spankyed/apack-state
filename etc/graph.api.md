@@ -12,12 +12,9 @@ export function formatGraphs(graphs: readonly StateGraph[]): string;
 
 // @public
 export interface GraphFinding {
-    // (undocumented)
     readonly column: number;
     readonly file: string;
-    // (undocumented)
     readonly line: number;
-    // (undocumented)
     readonly message: string;
 }
 
@@ -40,13 +37,11 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
-    // (undocumented)
-    readonly findings: readonly string[];
+    readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
     // (undocumented)
     readonly loads: readonly string[];
-    readonly locatedFindings: readonly GraphFinding[];
     // (undocumented)
     readonly moves: ReadonlyArray<{
         readonly from: string;
