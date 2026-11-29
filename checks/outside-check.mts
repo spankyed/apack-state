@@ -7,7 +7,7 @@
 //
 //   npx vitest run outside
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { rest, run, system } from './checks.mts'
+import { reached, rest, run, system } from './checks.mts'
 import { Cancelled, forNet } from '../src/index.ts'
 import { explore, onSchedule } from '../src/testing.ts'
 import { nextTurn } from '../src/turn.ts'
@@ -431,6 +431,211 @@ await run([
     strictEqual(sys.read(handle).data.failure, 'Error: no then')
     deepStrictEqual(saw, ['threw Error: no then', 'finally'])
   }],
+
+  ['callback form hands the work a bound AbortSignal, skips calling it once left, and turns sync throws into failures', async () => {
+    const signals: AbortSignal[] = []
+    let skippedCalls = 0
+    let skippedDisposes = 0
+    const first = held<string>()
+    const second = held<void>()
+    let markInB!: () => void
+    const inB = reached(new Promise<void>((resolve) => { markInB = resolve }))
+    const failures: string[] = []
+    const s = state<{ data: { got: string }; states: { a: {}; b: {}; left: {} } }, { type: 'LEAVE' }>()({
+      data: { got: '' },
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            const got = await outside((signal) => {
+              signals.push(signal)
+              return first.promise
+            })
+            return { at: 'b', data: { got } }
+          },
+          failed: (error) => { failures.push(String(error)) },
+        },
+        b: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            try {
+              await outside((signal) => {
+                signals.push(signal)
+                markInB()
+                return second.promise
+              })
+            } catch (error) {
+              // Calling outside((sig) => ...) after cancellation must reject without invoking the callback or dispose.
+              let secondErr: unknown
+              try {
+                await outside(() => { skippedCalls++; return Promise.resolve('never') }, { dispose: () => { skippedDisposes++ } })
+              } catch (err) { secondErr = err }
+              ok(secondErr instanceof Cancelled)
+              throw error
+            }
+          },
+          failed: (error) => { failures.push(String(error)) },
+        },
+        left: {},
+      },
+    })
+    const sys = system({ side: 'window' })
+    const handle = sys.start('cb', s)
+    strictEqual(signals.length, 1)
+    strictEqual(signals[0]!.aborted, false)
+    first.resolve('ok')
+    await inB
+    strictEqual(sys.read(handle).at, 'b')
+    strictEqual(sys.read(handle).data.got, 'ok')
+    // Signal of the finished `a` run aborts when `a` completes, and `b` gets a fresh live signal.
+    strictEqual(signals[0]!.aborted, true)
+    strictEqual(signals.length, 2)
+    strictEqual(signals[1]!.aborted, false)
+    sys.send(handle, { type: 'LEAVE' })
+    await rest()
+    strictEqual(signals[1]!.aborted, true)
+    strictEqual(skippedCalls, 0)
+    strictEqual(skippedDisposes, 0)
+    deepStrictEqual(failures, [])
+
+    // A synchronous throw inside the callback rejects at `await` and routes to `failed`.
+    const throwing = state<{ data: { err: string }; states: { a: {} } }>()({
+      data: { err: '' },
+      initial: 'a',
+      states: {
+        a: {
+          async run({ outside }) {
+            await outside(() => { throw new Error('sync boom') })
+          },
+          failed: (error) => ({ data: { err: String(error) } }),
+        },
+      },
+    })
+    const h2 = sys.start('th', throwing)
+    await rest()
+    strictEqual(sys.read(h2).data.err, 'Error: sync boom')
+  }],
+
+  ['dispose cleans up resources settled after exit, in the settle-to-resume gap, or left unawaited — and isolates dispose throws', async () => {
+    const disposed: string[] = []
+    let onDisposed = (): void => {}
+    const noteDisposed = (tag: string): void => { disposed.push(tag); onDisposed() }
+    const waitDisposed = (count: number): Promise<void> => reached(new Promise<void>((resolve) => {
+      const check = (): void => { if (disposed.length >= count) resolve() }
+      onDisposed = check
+      check()
+    }))
+    const defects: string[] = []
+    let onDefectSaw = (): void => {}
+    const sys = system({ side: 'window', onDefect: (d) => { defects.push(d.message); onDefectSaw() } })
+
+    // 1. Resolves AFTER state leaves (callback form + promise form when already aborted).
+    const lateCb = held<string>()
+    const alreadyLeftPromise = held<string>()
+    const lateState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            try {
+              await outside(() => lateCb.promise, { dispose: (v) => { noteDisposed(`cb:${v}`) } })
+            } catch (error) {
+              // Promise form passed after already aborted still disposes when it settles later.
+              await outside(alreadyLeftPromise.promise, { dispose: (v) => { noteDisposed(`already:${v}`) } }).catch(() => {})
+              throw error
+            }
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const h1 = sys.start('late', lateState)
+    sys.send(h1, { type: 'LEAVE' })
+    await rest()
+    const sawLateTwo = waitDisposed(2)
+    lateCb.resolve('conn1')
+    alreadyLeftPromise.resolve('conn2')
+    await sawLateTwo
+    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2'])
+
+    // 2. Resolves in the settle-to-resume gap (same turn as LEAVE before later() delivers): disposed, never delivered.
+    const gap = held<string>()
+    let deliveredGap = false
+    const gapState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            await outside(() => gap.promise, { dispose: (v) => { noteDisposed(`gap:${v}`) } })
+            deliveredGap = true
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const h2 = sys.start('gap', gapState)
+    const sawGap = waitDisposed(3)
+    gap.resolve('conn3')
+    sys.send(h2, { type: 'LEAVE' })
+    await sawGap
+    await rest()
+    strictEqual(deliveredGap, false)
+    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2', 'gap:conn3'])
+
+    // 3. Unawaited outside() that resolves while alive is disposed when run finishes; awaited one is NOT disposed.
+    const gate = held<void>()
+    let markKept!: () => void
+    const sawKept = reached(new Promise<void>((resolve) => { markKept = resolve }))
+    let gotAwaited = ''
+    const unawaitedState = state<{ states: { a: {} } }>()({
+      initial: 'a',
+      states: {
+        a: {
+          async run({ outside }) {
+            void outside(() => Promise.resolve('dropped'), { dispose: (v) => { noteDisposed(`unawaited:${v}`) } })
+            gotAwaited = await outside(() => Promise.resolve('kept'), { dispose: (v) => { noteDisposed(`awaited:${v}`) } })
+            markKept()
+            await outside(() => gate.promise)
+          },
+          failed: () => {},
+        },
+      },
+    })
+    sys.start('unawaited', unawaitedState)
+    await sawKept
+    strictEqual(gotAwaited, 'kept')
+    gate.resolve()
+    await rest()
+    deepStrictEqual(disposed, ['cb:conn1', 'already:conn2', 'gap:conn3', 'unawaited:dropped'])
+
+    // 4. A throwing dispose is isolated as a structured Defect.
+    const badDispose = held<string>()
+    const badState = state<{ states: { a: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'a',
+      states: {
+        a: {
+          on: { LEAVE: () => ({ at: 'left' }) },
+          async run({ outside }) {
+            await outside(() => badDispose.promise, { dispose: () => { throw new Error('close failed') } })
+          },
+          failed: () => {},
+        },
+        left: {},
+      },
+    })
+    const h4 = sys.start('bad', badState)
+    sys.send(h4, { type: 'LEAVE' })
+    await rest()
+    const sawDefect = reached(new Promise<void>((resolve) => { onDefectSaw = () => { if (defects.length > 0) resolve() } }))
+    badDispose.resolve('conn4')
+    await sawDefect
+    ok(defects.some((m) => m.includes('disposing outside work of bad in a') && m.includes('close failed')), defects.join('; '))
+  }],
 ], async (tally) => {
   await tally.every('outside work racing a leaving event under every ordering has its effect only while the state is the case', () =>
     explore((schedule) => {
@@ -503,4 +708,45 @@ await run([
         ended.add(ends.join(','))
       }
     }).then((found) => { deepStrictEqual([...ended].sort(), endings); return found }))
+
+  await tally.every('a resource acquired by outside((signal) => ..., { dispose }) is either handed to run or disposed, under every ordering', () =>
+    explore((schedule) => {
+      let opened = 0
+      let closed = 0
+      let handed = 0
+      const acquiring = state<{ states: { connecting: {}; open: {}; left: {} } }, { type: 'LEAVE' }>()({
+        initial: 'connecting',
+        states: {
+          connecting: {
+            on: { LEAVE: () => ({ at: 'left' }) },
+            async run({ outside, onExit }) {
+              const handle = await outside(
+                (signal) => {
+                  opened++
+                  return schedule.work('connecting', { id: opened, aborted: () => signal.aborted })
+                },
+                { dispose: () => { closed++ } },
+              )
+              handed++
+              onExit(() => { void handle; closed++ })
+              return { at: 'open' }
+            },
+            failed: () => {},
+          },
+          open: { on: { LEAVE: () => ({ at: 'left' }) } },
+          left: {},
+        },
+      })
+      const sys = system({ side: 'window', ...onSchedule(schedule, 'the window') })
+      const h = sys.start('a', acquiring)
+      schedule.does('the user', ['LEAVE', () => sys.send(h, { type: 'LEAVE' })])
+      return () => {
+        strictEqual(sys.idle(), true)
+        strictEqual(sys.read(h).at, 'left')
+        strictEqual(opened, 1)
+        // Whether connect settled before, during, or after LEAVE, the handle is closed exactly once — never leaked, never double-closed.
+        strictEqual(closed, 1)
+        ok(handed === 0 || handed === 1)
+      }
+    }))
 })

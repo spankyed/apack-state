@@ -264,6 +264,15 @@ type AskOf<N extends Net, K extends SystemsOf<N>, Q extends keyof N['systems'][K
 type PeersOf<N extends Net> = N['peers'] extends Record<string, { events: AnyEvent }> ? keyof N['peers'] & string : never
 type PeerEventOf<N extends Net, K extends PeersOf<N>> = N['peers'] extends Record<string, { events: AnyEvent }> ? N['peers'][K]['events'] : never
 
+/** Options for `scope.outside()`: cleans up a resource if the wait ends in `Cancelled` or goes unread. */
+export interface OutsideOptions<T> {
+  /**
+   * Called if the outside work resolves after its owner has gone (including in the settle-to-resume gap) or without
+   * anything having waited for it by the time its work finishes, so acquired handles are never leaked.
+   */
+  readonly dispose?: (value: T) => void
+}
+
 export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
   /** The data that exists here: this state's own and that of every state around it. */
   readonly data: Read<DataAt<R, H>>
@@ -365,11 +374,16 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * Waits for work the kernel did not start, and gives what it ends with. Cancels with `Cancelled` when this state
    * exits, when whoever asked has gone, or when the work that called it finishes, so nothing after it runs for a
    * state that was left. What the work ends with is given on a later turn, so a state left by anything queued behind
-   * the work's ending is `Cancelled` too. The work itself is not stopped: hand it `signal` for that. What it fails
-   * with once its owner has gone, or with nothing having waited for it by the time the work that called it finishes,
-   * is traced and goes nowhere.
+   * the work's ending is `Cancelled` too.
+   *
+   * Prefer the callback form `outside((signal) => …)` so the work receives a `signal` bound to this wait's lifetime
+   * and is not started at all if the owner has already gone. Pass `{ dispose }` when the work acquires a resource
+   * (such as a connection or handle) so a value that resolves after cancellation — including in the settle-to-resume
+   * gap — or without being awaited is still cleaned up. What it fails with once its owner has gone, or with nothing
+   * having waited for it by the time the work that called it finishes, is traced and goes nowhere.
    */
-  outside<T>(work: PromiseLike<T>): Promise<Awaited<T>>
+  outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>
+  outside<T>(work: PromiseLike<T>, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>
 }
 
 /**

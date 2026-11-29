@@ -2053,6 +2053,8 @@ export const s = state<{ states: { a: {} } }>()({
     // A wait of its scope, however it is come by, ends with its state: what follows it is not done for one that was left.
     for (const owned of [
       `await outside(client.find('x', signal))`,
+      `await outside((s) => client.find('x', s))`,
+      `await outside((s) => client.find('x', s), { dispose: () => {} })`,
       `await scope.outside(client.find('x'))`,
       `await sleep(10)`,
       `await (outside(client.all()) as Promise<string[]>)`,

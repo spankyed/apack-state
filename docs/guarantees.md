@@ -55,13 +55,15 @@ network) that already ran.
 - **Kernel-owned `ask()` / `sleep()`.** Any `ask()` or `sleep()` started from `run()` or an ask handler is bound to the
   work lifetime: when `run()` returns or throws (for example, when one branch of `Promise.race()` wins), unfinished losing
   `ask()` / `sleep()` calls reject with `Cancelled`.
-- **`outside(work)`.** A promise the kernel did not make, waited for through the scope, is bound to the work lifetime
-  as `ask()` and `sleep()` are: it rejects with `Cancelled` when the state is left, the asker goes, or the work
-  finishes, and gives what the promise ends with otherwise. The promise itself is not stopped, and what it ends with
-  after its owner has gone is taken and dropped: a late failure is traced, as work that fails after its state was
-  left is, and is not an unhandled rejection. A failure that arrives while the owner is there is thrown where it is
-  awaited; one that nothing has waited for by the time its work ends is traced then, and is not an unhandled
-  rejection either.
+- **`outside((signal) => …)` / `outside(promise)`.** Work the kernel did not make, waited for through the scope, is
+  bound to the work lifetime as `ask()` and `sleep()` are: it rejects with `Cancelled` when the state is left, the
+  asker goes, or the work finishes, and gives what the work ends with otherwise. With the callback form, `signal`
+  aborts with that work lifetime and the callback is not called at all if the owner has already gone. With `{ dispose }`,
+  a value that resolves after cancellation (including in the settle-to-resume gap) or without anyone waiting on it by
+  the time the work ends is passed to `dispose` under exception isolation so acquired handles are not leaked. A late
+  failure is traced, as work that fails after its state was left is, and is not an unhandled rejection. A failure that
+  arrives while the owner is there is thrown where it is awaited; one that nothing has waited for by the time its work
+  ends is traced then, and is not an unhandled rejection either.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever
   else was queued in that turn still to run, and any of it may leave the state. So `outside()` does not end its wait
   there: it ends it on the system's next turn, by itself, when the only thing queued behind it is its work going on.

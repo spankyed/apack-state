@@ -831,14 +831,15 @@ export function system<N extends Net = Net>(host: {
       waiting.catch(() => {})
       return waiting
     },
-    outside: <T,>(work: PromiseLike<T>): Promise<Awaited<T>> => {
+    outside: <T,>(work: PromiseLike<T> | ((signal: AbortSignal) => PromiseLike<T> | T), options?: { readonly dispose?: (value: Awaited<T>) => void }): Promise<Awaited<T>> => {
       const where = `${mine.top.ref}${mine.path ? ` in ${mine.path}` : ''}`
+      const dispose = options?.dispose
       const waiting = new Waited<Awaited<T>>((resolve, reject) => {
         const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
-        const onLate = (failed: boolean, with_: unknown): void => {
-          // It is always taken, so that work failing after its owner has gone is not a failure of the process.
-          if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
-        }
+        const disposeIt = dispose && ((with_: unknown): void => { safely(`disposing outside work of ${where}`, () => dispose(with_ as Awaited<T>), mine.top.ref) })
+        // It is always taken, so that work failing after its owner has gone is not a failure of the process.
+        const failLate = (with_: unknown): void => { trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`) }
+        const onLate = (failed: boolean, with_: unknown): void => { if (failed) failLate(with_); else disposeIt?.(with_) }
         // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
         // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
         // `Cancelled` here and its work does not go on.
@@ -848,13 +849,24 @@ export function system<N extends Net = Net>(host: {
             if (workSignal.aborted) { onLate(failed, with_); return }
             workSignal.removeEventListener(...left)
             settle(with_)
-            // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+            // A failure or disposable resource nothing has waited for yet may still be: handled when its work ends with nothing having.
             if (failed) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
+            else if (disposeIt) workSignal.addEventListener('abort', () => { if (!waiting.heard) disposeIt(with_) })
           })
         }
-        Promise.resolve(work).then(ended(resolve, false), ended(reject, true))
-        if (workSignal.aborted) left[1]()
-        else workSignal.addEventListener(...left)
+        if (workSignal.aborted) {
+          left[1]()
+          if (typeof work !== 'function') Promise.resolve(work).then(disposeIt, failLate)
+          return
+        }
+        workSignal.addEventListener(...left)
+        let started: Promise<Awaited<T>>
+        if (typeof work === 'function') {
+          try { started = Promise.resolve(work(workSignal)) } catch (error) { started = Promise.reject(error) }
+        } else {
+          started = Promise.resolve(work)
+        }
+        started.then(ended(resolve, false), ended(reject, true))
       })
       // One that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the
       // process. It is taken by a promise's own `then`, which does not count as having waited for it.

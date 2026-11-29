@@ -45,6 +45,7 @@ export {
   type OneOf,
   type Outcome,
   type OutcomeOf,
+  type OutsideOptions,
   type OwnWork,
   type ProgressOf,
   type Read,
