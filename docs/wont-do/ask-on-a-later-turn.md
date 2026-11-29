@@ -18,7 +18,7 @@ An answer's step may run in a microtask, when what it waited on was a promise: a
 step runs there and then, and the asker's work is queued behind whatever else that turn had queued. A leaving among
 that leaves the state first, and the work still goes on. Until its next wait, what it says through its scope does
 nothing and what it returns is dropped, and what it does outside the kernel happens
-([guarantees](../guarantees.md), Cancellation and `onExit`; `checks/outside-check.mts` holds it as it is).
+([guarantees](../guarantees.md), Cancellation, `defer`, and `onExit`; `checks/outside-check.mts` holds it as it is).
 
 Giving an answer on a later turn, as what outside work ends with is given, would make the three one rule.
 
@@ -56,9 +56,9 @@ Eleven checks that passed no longer did, for two reasons.
 - The limit is said where the others are ([guarantees](../guarantees.md)), and a check holds it as it is, so that it
   does not change unseen.
 - Work is declared where it can be. A read is `loads`, a write is `calls`, a timer is `arms`, and what follows each is
-  a handler. Letting `loads` and `calls` take a function of the state's own, for work that is no system's to answer,
-  leaves `run` for what is one long piece of work and takes most asks out of it
-  ([nested scopes and generators](nested-scopes-and-generators.md), What apack's work looks like).
+  a handler. `loads` and `calls` also take a function of the state's own (`work`), for work that is no system's to
+  answer, which leaves `run` for what is one long piece of work and takes most asks out of it
+  ([nested scopes and generators](../deferred/nested-scopes-and-generators.md), What apack's work looks like).
 
 ## What would bring it back
 
