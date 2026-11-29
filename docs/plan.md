@@ -420,8 +420,8 @@ points at.
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
     destructuring or `for..of`/`for..in`, and a call to a helper written in source (function, overload implementation,
     `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
-    called directly through its own signature whose return type already exposes its type parameter in `at`, that type
-    parameter is read from the call site's instantiated type rather than widening to anywhere). An outer or imported
+    called directly through its own signature, its type parameters in `at` are substituted with the call site's type
+    arguments when the compiler exposes them, falling back to anywhere otherwise). An outer or imported
     `let`, a `const` loop variable, or a call whose body cannot be read is read by its type alone (using the declared
     symbol type for outer `let`s that are ambient or reassigned in their declaring scope): where that type says less
     than the value, the move is not read.

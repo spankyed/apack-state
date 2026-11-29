@@ -3094,8 +3094,13 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
       deepStrictEqual(hiddenLiteral.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       deepStrictEqual(dead(messages(hiddenLiteral)), ['c is never entered'])
 
+      const intersectionReturn = readHelperGraph(`on: { GO: () => genericIntersectionUnion('b') }`)
+      deepStrictEqual(intersectionReturn.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(intersectionReturn)), ['c is never entered'])
+
       const hiddenParam = readHelperGraph(`on: { GO: () => genericHiddenParam('b') }`)
-      deepStrictEqual(dead(messages(hiddenParam)), [])
+      deepStrictEqual(hiddenParam.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(dead(messages(hiddenParam)), ['c is never entered'])
 
       const dualOverload = readHelperGraph(
         `on: { GO: () => (flag ? genericDual('a', false) : genericDual('b', true)) }`,
@@ -3116,22 +3121,30 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'generic helpers called through an overload, typed const, or assertion that hides a type parameter do not suppress hidden moves',
+    'generic helpers substitute call-site type arguments across collapsing returns and fall back soundly on mismatched signatures',
     () => {
       for (const call of [
         `genericOverloadHide('c')`,
         `genericTypedHide('c')`,
         `genericAssertedHide('c')`,
         `genericTwoParamHide('a', 'c', flag)`,
-        `genericConditionalCollapse('c', 'a')`,
-        `genericConditionalDirect('c', 'a')`,
-        `genericDisjointIntersection('c', 'a')`,
-        `genericIntersectionNarrow(narrowAt, 'b' as 'b' | 'c')`,
-        `genericSingleBranchConditional('c', 'a')`,
       ]) {
         const g = readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(dead(messages(g)), [], call)
       }
+      for (const call of [
+        `genericConditionalCollapse('c', 'a')`,
+        `genericConditionalDirect('c', 'a')`,
+        `genericDisjointIntersection('c', 'a')`,
+        `genericSingleBranchConditional('c', 'a')`,
+      ]) {
+        const g = readHelperGraph(`on: { GO: () => ${call} }`)
+        deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'c'] }], call)
+        deepStrictEqual(dead(messages(g)), ['b is never entered'], call)
+      }
+      const narrowed = readHelperGraph(`on: { GO: () => genericIntersectionNarrow(narrowAt, 'b' as 'b' | 'c') }`)
+      deepStrictEqual(narrowed.moves, [{ from: 'anywhere', on: 'GO', to: ['b', 'c'] }])
+      deepStrictEqual(dead(messages(narrowed)), [])
     },
   ],
   [
@@ -3194,6 +3207,8 @@ export const other = 1, skippedSecond = state<S, { type: 'GO' }>()(def)
 void other
 // @ts-expect-error parenthesized call
 ;(state<S, { type: 'GO' }>()(def))
+// @ts-ignore targeting definition
+export const skippedIgnore = state<S, { type: 'GO' }>()(def)
 // @ts-expect-error targeting default export
 export default state<S, { type: 'GO' }>()(def)`)
       deepStrictEqual(gs, [])
@@ -3321,6 +3336,7 @@ const answerPlain = (): { at: 'b' } => ({ at: 'b' })
 const genericGo = <T extends 'a' | 'b' | 'c'>(at: T) => ({ at })
 const genericReply = <T extends 'a' | 'b' | 'c'>(at: T) => answered(1, { at })
 const genericHiddenLiteral = <T>(n: T): Data => ({ data: { n: Number(n) }, at: 'b' as const })
+function genericIntersectionUnion<T extends 'a' | 'b' | 'c'>(at: T): { at: 'a' } | (Data & { at: T }) { return flag ? { at: 'a' } : { data: { n: 1 }, at } }
 const genericHiddenParam = <T extends 'b'>(at: T): Data => ({ data: { n: 1 }, at })
 function genericDual<T extends 'a' | 'b'>(at: T, hide: true): Data
 function genericDual<T extends 'a' | 'b'>(at: T, hide: false): { at: T }

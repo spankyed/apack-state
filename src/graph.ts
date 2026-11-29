@@ -568,41 +568,36 @@ export function analyseGraphs(
       const declaredTypes = new Map<any, Type>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
-      const exposedTypeParams = new Set<Type>()
-      const unexposedHelpers = new Set<any>()
-      const changeTypesOf = (exprType: Type, isChange: boolean): Type[] => {
-        const out: Type[] = []
-        for (const made of unwrap(exprType)) {
-          const withChange = made.getProperty?.('next') && made.getProperty?.('answer')
-          if (isChange) out.push(made)
-          else if (withChange) out.push(...real(typeOf(made.getProperty('next'))))
-          else if (!answering) out.push(made)
-        }
-        return out
-      }
-      const recordExposedTypeParams = (callExpr: any, helper: any, isChange: boolean): void => {
+      /** Maps each followed generic helper's own type parameters to the concrete call-site type arguments (TS 5.9+); unmapped params fall back to `anywhere()`. */
+      const substitutedParams = new Map<Type, Type[]>()
+      const unmappedParams = new Set<Type>()
+      const hasAnswerChange = (exprType: Type): boolean =>
+        unwrap(exprType).some((made) => Boolean(made.getProperty?.('next') && made.getProperty?.('answer')))
+      const recordTypeArgs = (callExpr: any, helper: any, isChange: boolean): void => {
         const helperSig = checker.getSignatureFromDeclaration(helper)
         const ownParams = helperSig?.getTypeParameters()
         if (!ownParams?.length) return
-        const callChanges = changeTypesOf(checker.getTypeAtLocation(callExpr), isChange)
-        const sigChanges = changeTypesOf(checker.getReturnTypeOfSignature(helperSig), isChange)
-        if (!callChanges.length && !sigChanges.length) return
+        if (
+          answering &&
+          !isChange &&
+          !hasAnswerChange(checker.getTypeAtLocation(callExpr)) &&
+          !hasAnswerChange(checker.getReturnTypeOfSignature(helperSig))
+        )
+          return
         const resolvedSig = checker.getResolvedSignature(callExpr)
-        if (resolvedSig?.declaration !== helper || !callChanges.some((c) => Boolean(c.getProperty?.('at')))) {
-          unexposedHelpers.add(helper)
-          for (const tp of ownParams) exposedTypeParams.delete(tp)
+        const getArgs = (checker as any).getTypeArgumentsForResolvedSignature as
+          | ((sig: any) => readonly Type[] | undefined)
+          | undefined
+        const typeArgs = resolvedSig && getArgs?.call(checker, resolvedSig)
+        if (resolvedSig?.declaration !== helper || !typeArgs || typeArgs.length !== ownParams.length) {
+          for (const tp of ownParams) unmappedParams.add(tp)
           return
         }
-        if (unexposedHelpers.has(helper)) return
-        const ownSet = new Set<Type>(ownParams)
-        for (const each of sigChanges) {
-          // An intersection or instantiable type (e.g. `D & { at: T }` narrowing `at` or a conditional collapsing at the call site) may hide `T`.
-          if (each.isIntersection?.() || Boolean(each.flags & ts.TypeFlags.Instantiable)) continue
-          const next = each.getProperty?.('at')
-          if (!next) continue
-          for (const member of real(typeOf(next))) {
-            if (member.flags & ts.TypeFlags.TypeParameter && ownSet.has(member)) exposedTypeParams.add(member)
-          }
+        for (let i = 0; i < ownParams.length; i++) {
+          const tp = ownParams[i]!
+          const list = substitutedParams.get(tp) ?? []
+          list.push(typeArgs[i]!)
+          substitutedParams.set(tp, list)
         }
       }
       const gatherFrom = (targetFn: any, change: boolean): void => {
@@ -665,7 +660,7 @@ export function analyseGraphs(
         }
         const helper = calledFunction(expression.expression)
         if (!helper) return
-        recordExposedTypeParams(expression, helper, change)
+        recordTypeArgs(expression, helper, change)
         const bucket = seenFns[change ? 1 : 0]
         if (bucket.has(helper)) return
         bucket.add(helper)
@@ -700,6 +695,24 @@ export function analyseGraphs(
         for (const assigned of values) value(assigned, change, owner)
       }
       gatherFrom(fn, false)
+      const recordAtType = (type: Type, seen = new Set<Type>()): void => {
+        for (const member of real(type)) {
+          if (member.isStringLiteral()) {
+            at.moves.add(member.value as string)
+            listed().to.add(member.value as string)
+          } else if (
+            member.flags & ts.TypeFlags.TypeParameter &&
+            !unmappedParams.has(member) &&
+            substitutedParams.has(member)
+          ) {
+            if (seen.has(member)) continue
+            seen.add(member)
+            for (const arg of substitutedParams.get(member)!) recordAtType(arg, seen)
+          } else {
+            anywhere()
+          }
+        }
+      }
       const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean): void => {
         if (each.flags & ts.TypeFlags.Any) {
           anywhere()
@@ -708,14 +721,7 @@ export function analyseGraphs(
         const next = each.getProperty?.('at')
         if (!next && mayBeMore(each)) anywhere()
         if (!next) return
-        for (const member of real(typeOf(next))) {
-          if (member.isStringLiteral()) {
-            at.moves.add(member.value as string)
-            listed().to.add(member.value as string)
-          } else if (!(member.flags & ts.TypeFlags.TypeParameter && exposedTypeParams.has(member))) {
-            anywhere()
-          }
-        }
+        recordAtType(typeOf(next))
       }
       for (const expression of returned) {
         // What a type that is no object says is all there is; any other may be said of a value that is more.
@@ -2075,8 +2081,8 @@ export function analyseGraphs(
     }
   }
 
-  const LINE_EXPECT_ERROR = /^\/\/\/?\s*@ts-expect-error/
-  const BLOCK_LAST_LINE_EXPECT_ERROR = /^\s*(?:\/|\*)*\s*@ts-expect-error/
+  const LINE_EXPECT_ERROR = /^\/\/\/?\s*@ts-(?:expect-error|ignore)/
+  const BLOCK_LAST_LINE_EXPECT_ERROR = /^\s*(?:\/|\*)*\s*@ts-(?:expect-error|ignore)/
   const TABLE_BUILDERS = new Set(['starts', 'follows', 'loads', 'calls', 'arms'])
   const lineHasDirective = (source: any, line: number): boolean => {
     const start = source.getPositionOfLineAndCharacter(line, 0)
