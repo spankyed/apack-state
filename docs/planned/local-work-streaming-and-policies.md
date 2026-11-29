@@ -1,15 +1,18 @@
 # Streaming `progress`, `whenPending`, and Concurrency Policies on Local Work
 
-Status: planned, 2026-11-28. Priority: P2. Depends on: PR `#99` (`feat/local-work`).
+Status: planned, 2026-11-28. Priority: **P1** (`progress` on local `work`); **P2** (`whenPending`, `concurrency`). Depends on: PR `#99` (`feat/local-work`).
 
 ## Problem
 
 PR `#99` adds declarative local `work` to `loads` and `calls` (`single`, `each`, `many`), retiring 6 of 7 remaining
-`async run` bodies in `monorepo`. Three practical gaps remain before declarative `loads`/`calls` cover virtually every
-async pattern in `apack`:
+`async run` bodies in `monorepo`. Three practical gaps remain before declarative `loads`/`calls` cover every linear
+pipeline and reactive local-work pattern cleanly:
 
-1. **No streaming `progress` on local `work`:** Streaming local operations (LLM token streams, git/build/terminal
-   output, download progress) still cannot use local `calls`/`loads` and must drop down to imperative `run` or `listen`.
+1. **No `progress` on local `work` (P1):** Multi-step linear pipelines (`fetchManifest → download → verify`) and
+   streaming operations (LLM token streams, git/build/terminal output, download progress) fit PR `#99`'s local `work`
+   naturally—one `signal`, lexical non-nullable locals, zero `outside()` wrappers, and atomic `done`—except they cannot
+   publish intermediate phases to the UI. Adding `progress` reuses the kernel's existing ask-progress channel instead of
+   inventing ad-hoc `update()` mutations inside `run` (see [async-run-excellence.md](async-run-excellence.md)).
 2. **No `whenPending: 'restart'` on `calls.single` / `calls.each`:** `arms` has `whenArmed: 'restart' | 'ignore'`,
    but `calls.single` and `calls.each` are hardcoded to dedupe (`ignore` while pending). Implementing latest-wins /
    supersede on a write (e.g., "save latest draft" or "re-run validation") requires manually calling `cancel(name)`
