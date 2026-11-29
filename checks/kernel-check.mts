@@ -1017,6 +1017,35 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
+    'a step aborted by a nested transact throw clears its scratch before the next step',
+    () => {
+      let depth = 0
+      let fail = false
+      const seen: Array<{ refs: readonly string[]; fields: Record<string, readonly string[]> }> = []
+      const sys = system({
+        side: 'backend',
+        transact: (fn) => {
+          depth++
+          try {
+            const result = fn()
+            if (depth === 2 && fail) throw new Error('nested commit failed')
+            return result
+          } finally {
+            depth--
+          }
+        },
+      })
+      const a = sys.start('a', flat)
+      const b = sys.start('b', flat)
+      sys.subscribe((refs, touched) => seen.push({ refs, fields: { ...touched } }))
+      fail = true
+      throws(() => sys.send(a, { type: 'BUMP' }), /nested commit failed/)
+      fail = false
+      sys.send(b, { type: 'BUMP' })
+      deepStrictEqual(seen, [{ refs: ['b'], fields: { b: ['n'] } }])
+    },
+  ],
+  [
     'start, stop, and log re-entrancy during flush defer to the next step without inverting StepLog order',
     () => {
       const logged: Array<{ number: number; refs: string[] }> = []

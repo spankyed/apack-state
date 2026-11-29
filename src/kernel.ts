@@ -2847,6 +2847,13 @@ export function system<N extends Net = Net>(host: {
   const STOPPED = 'It stopped when it could not keep what a step wrote'
   const HALTED = 'The step was halted after running away'
   const LIMIT_REACHED = 'It has taken every step it is allowed'
+  const clearScratch = (): void => {
+    changed.clear()
+    fields.clear()
+    places.clear()
+    stale.clear()
+    restarted.clear()
+  }
   /**
    * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The
    * states are ahead of the rows now, and the system stops, all of it: an ask in the step is told it failed, one
@@ -2860,11 +2867,7 @@ export function system<N extends Net = Net>(host: {
       undefined,
       error,
     )
-    changed.clear()
-    fields.clear()
-    places.clear()
-    stale.clear()
-    restarted.clear()
+    clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
     if (told) told.status = 'lost'
     for (const leave of leaving.splice(0)) {
@@ -2877,11 +2880,7 @@ export function system<N extends Net = Net>(host: {
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const refs = [...changed]
-    changed.clear()
-    fields.clear()
-    places.clear()
-    stale.clear()
-    restarted.clear()
+    clearScratch()
     committed.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
@@ -3061,11 +3060,7 @@ export function system<N extends Net = Net>(host: {
         if (!handled) {
           logged++
           told = undefined
-          changed.clear()
-          fields.clear()
-          places.clear()
-          stale.clear()
-          restarted.clear()
+          clearScratch()
           throw error
         }
         flush = lost(error, told)
