@@ -1708,23 +1708,14 @@ export function system<N extends Net = Net>(host: {
     of: string | T,
     ask?: string,
     options?: Without<T, 'of' | 'ask'>,
-  ): T => (typeof of === 'object' ? of : ({ of, ask: ask!, ...options } as T))
+  ): T | ({ of: string; ask: string } & Without<T, 'of' | 'ask'>) =>
+    // A system and an ask always come with their options; only work of a state's own is given alone.
+    typeof of === 'object' ? of : { of, ask: ask!, ...options! }
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
       found = {
-        starts:
-          // `each` and `given` are read from one options object, so they belong to the same form of it; read apart,
-          // the compiler cannot tell which form each came from. Only these are taken: a `def` among what the
-          // options hold would make the entry read as a state started once.
-          def.starts?.(
-            (state, options) =>
-              ({
-                each: options.each,
-                state,
-                given: options.given,
-              }) as LooseStart,
-          ) ?? {},
+        starts: def.starts?.((state, options) => ({ ...options, state })) ?? {},
         follows: def.follows?.((feature, view, options) => ({ feature, view, ...options })) ?? {},
         loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
         calls:
@@ -1798,7 +1789,8 @@ export function system<N extends Net = Net>(host: {
           at.started.add(ref)
           begin(ref, def as LooseDef, entering, { ref: top.ref, from }, resolve)
         }
-        if ('def' in declared) {
+        // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
+        if (!('state' in declared)) {
           if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve)
           continue
         }
