@@ -1714,6 +1714,9 @@ export function system<N extends Net = Net>(host: {
     if (!found) {
       found = {
         starts:
+          // `each` and `given` are read from one options object, so they belong to the same form of it; read apart,
+          // the compiler cannot tell which form each came from. Only these are taken: a `def` among what the
+          // options hold would make the entry read as a state started once.
           def.starts?.(
             (state, options) =>
               ({
@@ -1722,7 +1725,7 @@ export function system<N extends Net = Net>(host: {
                 given: options.given,
               }) as LooseStart,
           ) ?? {},
-        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options }) as LooseFollow) ?? {},
+        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options })) ?? {},
         loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
         calls:
           def.calls?.({
