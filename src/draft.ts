@@ -29,9 +29,11 @@ export const put = (target: Record<string, unknown>, key: string, value: unknown
   else target[key] = value
 }
 /** Throws an Error whose V8 stack starts at the caller of `from`, stripping internal draft frames even when bundled. */
-const fail = (message: string, from: Function): never => {
+const fail = (message: string, from: (...args: never[]) => unknown): never => {
   const error = new Error(message)
-  ;(Error as { captureStackTrace?: (target: object, ctor?: Function) => void }).captureStackTrace?.(error, from)
+  ;(
+    Error as { captureStackTrace?: (target: object, ctor?: (...args: never[]) => unknown) => void }
+  ).captureStackTrace?.(error, from)
   throw error
 }
 const isPlain = (value: object): boolean => {

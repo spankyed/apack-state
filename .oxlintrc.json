@@ -7,7 +7,14 @@
     {
       "files": ["src/*.ts"],
       "rules": {
-        "max-depth": ["error", 4]
+        "max-depth": ["error", 4],
+        "typescript/no-unsafe-function-type": "error"
+      }
+    },
+    {
+      "files": ["src/types.ts"],
+      "rules": {
+        "typescript/no-unsafe-function-type": "off"
       }
     },
     {
