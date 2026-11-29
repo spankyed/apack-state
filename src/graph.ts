@@ -416,25 +416,50 @@ export function analyseGraphs(
       while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression
       return cur
     }
+    const unwrapAssertions = (node: any): any => {
+      let cur = node
+      while (cur) {
+        if (
+          ts.isParenthesizedExpression(cur) ||
+          ts.isAsExpression(cur) ||
+          ts.isTypeAssertionExpression(cur) ||
+          ts.isSatisfiesExpression(cur) ||
+          ts.isNonNullExpression(cur)
+        )
+          cur = cur.expression
+        else break
+      }
+      return cur
+    }
     const isInlineFn = (node: any): boolean => {
       const cur = unwrapParens(node)
       return Boolean(cur && (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)))
     }
-    /** Resolves a called expression to its concrete function body when written in source (including typed const arrows and IIFEs). */
-    const calledFunction = (expr: any, seen = new Set<any>()): any => {
-      const cur = unwrapParens(expr)
-      if (!cur) return undefined
-      if (isInlineFn(cur)) return cur
-      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
-      const symbol = checker.getSymbolAtLocation(cur)
+    /** Resolves a symbol to its concrete function body when written in source (functions, overloads, const arrows, object methods, default exports). */
+    const calledSymbol = (symbol: any, seen = new Set<any>()): any => {
       const named = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
-      const decl = named?.valueDeclaration
+      if (!named) return undefined
+      const impl = named.declarations?.find((d: any) => ts.isFunctionDeclaration(d) && d.body)
+      if (impl) return impl
+      const decl = named.valueDeclaration ?? named.declarations?.[0]
       if (!decl || seen.has(decl)) return undefined
       seen.add(decl)
-      if (ts.isFunctionDeclaration(decl)) return decl.body ? decl : undefined
+      if (ts.isMethodDeclaration(decl)) return decl.body ? decl : undefined
+      if (ts.isPropertyAssignment(decl)) return calledFunction(decl.initializer, seen)
+      if (ts.isShorthandPropertyAssignment(decl))
+        return calledSymbol(checker.getShorthandAssignmentValueSymbol(decl), seen)
+      if (ts.isExportAssignment(decl)) return calledFunction(decl.expression, seen)
       if (!ts.isVariableDeclaration(decl) || !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer)
         return undefined
       return calledFunction(decl.initializer, seen)
+    }
+    /** Resolves a called expression to its concrete function body when written in source (including IIFEs and asserted const arrows). */
+    const calledFunction = (expr: any, seen = new Set<any>()): any => {
+      const cur = unwrapAssertions(expr)
+      if (!cur) return undefined
+      if (isInlineFn(cur)) return cur
+      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
+      return calledSymbol(checker.getSymbolAtLocation(cur), seen)
     }
     /** The nearest enclosing function-like node of a declaration, or undefined if module-scoped. */
     const enclosingFunction = (node: any): any => {
@@ -442,11 +467,41 @@ export function analyseGraphs(
       while (cur && !ts.isFunctionLike(cur)) cur = cur.parent
       return cur
     }
-    /** Collects a local `let`/`var`'s initializer and every direct assignment to it inside `scope` (descending into closures). */
+    const isWithin = (inner: any, outer: any): boolean => {
+      for (let cur = inner; cur; cur = cur.parent) if (cur === outer) return true
+      return false
+    }
+    const isMutableDecl = (decl: any): boolean => {
+      if (ts.isParameter(decl)) return true
+      if (ts.isVariableDeclaration(decl)) return !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const)
+      if (!ts.isBindingElement(decl)) return false
+      let cur = decl.parent
+      while (cur && (ts.isObjectBindingPattern(cur) || ts.isArrayBindingPattern(cur) || ts.isBindingElement(cur)))
+        cur = cur.parent
+      return Boolean(
+        cur &&
+        (ts.isParameter(cur) ||
+          (ts.isVariableDeclaration(cur) && !(ts.getCombinedNodeFlags(cur) & ts.NodeFlags.Const))),
+      )
+    }
+    /** Whether a destructuring assignment target writes to `symbol` (ignoring default-value RHS and computed property keys). */
+    const targetWritesSymbol = (pat: any, symbol: any): boolean => {
+      const cur = unwrapParens(pat)
+      if (!cur) return false
+      if (ts.isIdentifier(cur)) return checker.getSymbolAtLocation(cur) === symbol
+      if (ts.isShorthandPropertyAssignment(cur)) return checker.getShorthandAssignmentValueSymbol(cur) === symbol
+      if (ts.isPropertyAssignment(cur)) return targetWritesSymbol(cur.initializer, symbol)
+      if (ts.isBinaryExpression(cur)) return targetWritesSymbol(cur.left, symbol)
+      if (ts.isSpreadAssignment(cur) || ts.isSpreadElement(cur)) return targetWritesSymbol(cur.expression, symbol)
+      if (ts.isObjectLiteralExpression(cur)) return cur.properties.some((p: any) => targetWritesSymbol(p, symbol))
+      if (ts.isArrayLiteralExpression(cur)) return cur.elements.some((e: any) => targetWritesSymbol(e, symbol))
+      return false
+    }
+    /** Collects a local mutable binding's initializer and every assignment to it inside `scope` (descending into closures, destructuring, and `for..of`/`for..in`). */
     const localAssignments = (symbol: any, decl: any, scope: any): { values: any[]; opaque: boolean } => {
       const values: any[] = []
-      let opaque = false
-      if (decl.initializer) values.push(decl.initializer)
+      let opaque = !ts.isVariableDeclaration(decl)
+      if (ts.isVariableDeclaration(decl) && decl.initializer) values.push(decl.initializer)
       const assignOps = new Set([
         ts.SyntaxKind.EqualsToken,
         ts.SyntaxKind.BarBarEqualsToken,
@@ -457,13 +512,17 @@ export function analyseGraphs(
         if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
           const lhs = unwrapParens(node.left)
           if (ts.isIdentifier(lhs) && checker.getSymbolAtLocation(lhs) === symbol) values.push(node.right)
-          else if (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) {
-            const checkDestructure = (pat: any): void => {
-              if (ts.isIdentifier(pat) && checker.getSymbolAtLocation(pat) === symbol) opaque = true
-              else ts.forEachChild(pat, checkDestructure)
-            }
-            checkDestructure(lhs)
-          }
+          else if (
+            (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
+            targetWritesSymbol(lhs, symbol)
+          )
+            opaque = true
+        } else if (
+          (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+          !ts.isVariableDeclarationList(node.initializer) &&
+          targetWritesSymbol(node.initializer, symbol)
+        ) {
+          opaque = true
         }
         ts.forEachChild(node, walk)
       }
@@ -475,11 +534,11 @@ export function analyseGraphs(
      * do, whether it is given or worked out from them (of two values, one with a move and one that is the same
      * without it, the type worked out is the one without), and a move it leaves out is still made. Each value
      * returned is read for itself: each one a return may be, under a type it is said to be, what a `const` it names
-     * was given (in this file or another), what a local `let` is assigned (including inside closures), and what a
-     * named helper function returns. A `const` whose value is not written where it can be read (one only declared) may
-     * be more than its type says: it goes where its type says, and anywhere where its type does not say. What a
-     * function inside it returns is not what it returns. What one of `answers` returns is its answer, and goes
-     * somewhere only as an answer that comes with a change: the change `answered` is given is read as a value
+     * was given (in this file or another), what a local mutable variable is assigned (including inside closures), and
+     * what a helper function written in source returns. A `const` whose value is not written where it can be read (one
+     * only declared) may be more than its type says: it goes where its type says, and anywhere where its type does not
+     * say. What a function inside it returns is not what it returns. What one of `answers` returns is its answer, and
+     * goes somewhere only as an answer that comes with a change: the change `answered` is given is read as a value
      * returned is.
      */
     const readWritten = (fn: any, at: Site, path: string, on: string, table: string): void => {
@@ -494,8 +553,8 @@ export function analyseGraphs(
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
       const declaredTypes = new Map<any, Type>()
-      const seenFns = new Set<any>([fn])
-      const seenVars = new Set<any>()
+      const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
+      const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
       const gatherFrom = (targetFn: any, change: boolean): void => {
         const gather = (node: any): void => {
           if (ts.isReturnStatement(node)) {
@@ -509,7 +568,7 @@ export function analyseGraphs(
         else value(targetFn.body, change, targetFn)
       }
       const value = (expression: any, change: boolean, scopeFn: any): void => {
-        if (returned.has(expression)) return
+        if (returned.has(expression) && (!change || changes.has(expression))) return
         if (ts.isParenthesizedExpression(expression)) value(expression.expression, change, scopeFn)
         else if (ts.isConditionalExpression(expression)) {
           value(expression.whenTrue, change, scopeFn)
@@ -542,8 +601,9 @@ export function analyseGraphs(
               value(expression.arguments[1], true, scopeFn)
             else {
               const helper = calledFunction(expression.expression)
-              if (helper && !seenFns.has(helper)) {
-                seenFns.add(helper)
+              const bucket = seenFns[change ? 1 : 0]
+              if (helper && !bucket.has(helper)) {
+                bucket.add(helper)
                 gatherFrom(helper, change)
               }
             }
@@ -562,18 +622,20 @@ export function analyseGraphs(
         const raw = checker.getSymbolAtLocation(expression)
         const symbol = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
         const decl = symbol?.valueDeclaration
-        if (!decl || !ts.isVariableDeclaration(decl) || ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) return
-        if (seenVars.has(decl)) return
-        seenVars.add(decl)
+        if (!decl || !isMutableDecl(decl)) return
         const owner = enclosingFunction(decl)
-        if (owner && owner === scopeFn) {
-          const { values, opaque } = localAssignments(symbol, decl, owner)
-          for (const assigned of values) value(assigned, change, owner)
-          if (opaque) declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+        const local = Boolean(owner && (owner === scopeFn || isWithin(owner, fn)))
+        if (!local) {
+          // An outer or module-level `let` may be reassigned elsewhere, so always use its declared type on every reference.
+          declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
           return
         }
-        // An outer or module-level `let` may be reassigned elsewhere, so use its declared type rather than TS's narrowed type.
-        declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+        const { values, opaque } = localAssignments(symbol, decl, owner)
+        if (opaque) declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+        const bucket = seenVars[change ? 1 : 0]
+        if (bucket.has(decl)) return
+        bucket.add(decl)
+        for (const assigned of values) value(assigned, change, owner)
       }
       gatherFrom(fn, false)
       const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean): void => {
@@ -1951,35 +2013,57 @@ export function analyseGraphs(
     }
   }
 
-  const EXPECT_ERROR_DIRECTIVE = /^\s*(?:\/\/|\/\*[\s*]*)\s*@ts-expect-error\b/
-  /** Whether a `@ts-expect-error` directive is attached directly above `node` (or its single-declaration `const` statement), never inspecting inside its body. */
+  const LINE_EXPECT_ERROR = /^\s*\/\/\s*@ts-expect-error\b/
+  const BLOCK_EXPECT_ERROR = /^\s*\/\*+\s*@ts-expect-error\b[^\r\n]*\*\/\s*$/
+  const isExpectErrorComment = (text: string): boolean => LINE_EXPECT_ERROR.test(text) || BLOCK_EXPECT_ERROR.test(text)
+  /** Whether a `@ts-expect-error` directive immediately precedes `node` (or its enclosing declaration/return/property), never inspecting inside its body or multiline JSDoc. */
   const hasLeadingExpectError = (source: any, node: any): boolean => {
     const checkTarget = (target: any): boolean => {
       const ranges = ts.getLeadingCommentRanges(source.text, target.pos)
       if (!ranges?.length) return false
-      const last = ranges.at(-1)!
-      return (
-        EXPECT_ERROR_DIRECTIVE.test(source.text.slice(last.pos, last.end)) &&
-        !/\r?\n\s*\r?\n/.test(source.text.slice(last.end, target.getStart(source)))
-      )
+      let nextPos = target.getStart(source)
+      for (let i = ranges.length - 1; i >= 0; i--) {
+        const range = ranges[i]!
+        const gap = source.text.slice(range.end, nextPos)
+        // Must be on a preceding line (not inline same-line `/* @ts-expect-error */ export const ...`) with no blank line between.
+        if (i === ranges.length - 1 && !/\r?\n/.test(gap)) return false
+        if (/\r?\n\s*\r?\n/.test(gap)) return false
+        if (isExpectErrorComment(source.text.slice(range.pos, range.end))) return true
+        nextPos = range.pos
+      }
+      return false
     }
     if (checkTarget(node)) return true
     const parent = node.parent
-    if (
-      parent &&
-      ts.isVariableDeclaration(parent) &&
-      parent.initializer === node &&
-      parent.parent?.declarations?.length === 1 &&
-      ts.isVariableStatement(parent.parent.parent)
-    )
-      return checkTarget(parent.parent.parent)
+    if (!parent) return false
+    if (ts.isExportAssignment(parent) || ts.isReturnStatement(parent) || ts.isPropertyAssignment(parent))
+      return checkTarget(parent)
+    if (ts.isVariableDeclaration(parent) && parent.initializer === node) {
+      if (checkTarget(parent)) return true
+      if (parent.parent?.declarations?.[0] === parent && ts.isVariableStatement(parent.parent.parent))
+        return checkTarget(parent.parent.parent)
+    }
     return false
   }
-  /** Whether a 1-arg call returning `State` is calling the curried builder returned by `state()` / `forNet()` (not a user factory like `makeCounter(1)`). */
+  /** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
   const isStateBuilderCall = (node: any, stateFile: any): boolean => {
     if (!stateFile) return ts.isCallExpression(node.expression)
     const sig = checker.getResolvedSignature(node)
-    return sig?.declaration?.getSourceFile() === stateFile
+    const sigFile = sig?.declaration?.getSourceFile()
+    if (!sig || !sigFile) return false
+    if (sigFile === stateFile) return true
+    if (!sigFile.isDeclarationFile) return false
+    const refsDef = (t: Type | undefined): boolean => {
+      if (!t) return false
+      if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
+      if (t.isIntersection?.()) return t.types.some((part: Type) => refsDef(part))
+      const base = checker.getBaseConstraintOfType(t)
+      return Boolean(base && base !== t && refsDef(base))
+    }
+    const tpConstraint = sig.declaration?.typeParameters?.[0]?.constraint
+    if (tpConstraint && refsDef(checker.getTypeFromTypeNode(tpConstraint))) return true
+    const param = sig.parameters?.[0]
+    return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sig.declaration)))
   }
   const results = new Map<string, readonly StateGraph[]>()
   for (const file of resolved) {
@@ -1998,7 +2082,9 @@ export function analyseGraphs(
           const [shapeType, eventType, askType] = checker.getTypeArguments(returned)
           if (shapeType) {
             const builder = unwrapConst(node.expression)
-            const titleNode = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
+            const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
+            const titleNode =
+              firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
             const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
             const events = eventType
               ? members(eventType).flatMap((m: Type) => {

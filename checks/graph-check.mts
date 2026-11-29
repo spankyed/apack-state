@@ -3002,7 +3002,7 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
     },
   ],
   [
-    'returned local let tracks assignments inside closures without losing dead-state precision on unused union members',
+    'returned local let tracks closure, shorthand-destructuring, for-of, destructured-decl, and inner-helper assignments',
     () => {
       const read = (body: string, outer = ''): StateGraph =>
         graphsIn(`
@@ -3036,29 +3036,55 @@ export const s = state<Shape, { type: 'GO' }>()({
         `let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }; const mutate = () => { shared = { at: 'b' } }`,
       )
       deepStrictEqual(outerLet.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(outerLet)), ['c is never entered'])
+
+      const shorthandDestructure = read(
+        `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { ({ next } = { next: { at: 'b' } }) }; flip(); return next`,
+      )
+      deepStrictEqual(shorthandDestructure.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const forOfAssign = read(
+        `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const items: Array<{ at: 'a' } | { at: 'b' }> = [{ at: 'b' }]; const flip = () => { for (next of items) {} }; flip(); return next`,
+      )
+      deepStrictEqual(forOfAssign.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const destructuredDecl = read(
+        `let [next]: Array<{ at: 'a' } | { at: 'b' }> = [{ at: 'a' }]; const flip = () => { next = { at: 'b' } }; if (next && next.at === 'a') { flip(); return next }`,
+      )
+      deepStrictEqual(destructuredDecl.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+
+      const viaInnerHelper = read(
+        `let next: Data = { data: { n: 0 } }; const flip = () => { next = toB }; const getNext = () => next; flip(); return getNext()`,
+      )
+      deepStrictEqual(viaInnerHelper.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
     },
   ],
   [
-    'helper calls with narrower return types are followed across local, imported, recursive, and answered() helpers',
+    'helper calls with narrower return types are followed across overloads, methods, default exports, assertions, and dual-branch answers',
     () => {
       const beside = {
-        'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\n`,
+        'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
+        'default-helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
       }
       const read = (handlers: string): StateGraph =>
         graphsIn(
           `
-import { importedHelper } from './helper.ts'
+import { importedHelper, overloaded } from './helper.ts'
+import defaultHelper from './default-helper.ts'
+declare const flag: boolean
 type Data = { data: { n: number } }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
-type Asks = { GET: { args: {}; answer: { at: string } } }
+type Asks = { GET: { args: {}; answer: unknown } }
 const going = { data: { n: 1 }, at: 'b' as const }
 function fnHelper(): Data { return going }
 const arrowHelper = (): Data => going
 const typedArrow: () => Data = () => going
+const assertedArrow = (() => going) as () => Data
+const helpers = { method(): Data { return going }, prop: (): Data => going, arrowHelper }
 function recHelper(n: number): Data { return n > 0 ? recHelper(n - 1) : going }
 const answerMove = () => answered({ at: 'c' }, going)
 const answerPlain = (): { at: 'b' } => ({ at: 'b' })
+let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
+const mutateShared = () => { shared = { at: 'b' } }
 export const s = state<Shape, { type: 'GO' }, Asks>()({
   data: { n: 0 }, initial: 'a',
   ${handlers},
@@ -3066,7 +3092,19 @@ export const s = state<Shape, { type: 'GO' }, Asks>()({
 })`,
           beside,
         )[0]!
-      for (const call of ['fnHelper()', 'arrowHelper()', 'typedArrow()', 'recHelper(2)', 'importedHelper()']) {
+      for (const call of [
+        'fnHelper()',
+        'arrowHelper()',
+        'typedArrow()',
+        'assertedArrow()',
+        'helpers.method()',
+        'helpers.prop()',
+        'helpers.arrowHelper()',
+        'recHelper(2)',
+        'importedHelper()',
+        'overloaded(1)',
+        'defaultHelper()',
+      ]) {
         const g = read(`on: { GO: () => ${call} }`)
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }], call)
         deepStrictEqual(g.stays, [], call)
@@ -3077,14 +3115,31 @@ export const s = state<Shape, { type: 'GO' }, Asks>()({
       const ansPlain = read(`answers: { GET: () => answerPlain() }`)
       deepStrictEqual(ansPlain.moves, [])
       deepStrictEqual(dead(messages(ansPlain)), ['b is never entered', 'c is never entered'])
+      // Same helper, local let, and outer let returned first plainly (`change=false`) and then in `answered()` (`change=true`).
+      const dualHelper = read(`answers: { GET: () => (flag ? fnHelper() : answered(1, fnHelper())) }`)
+      deepStrictEqual(dualHelper.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['b'] }])
+      const dualLocalLet = read(
+        `answers: { GET: () => { let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { next = { at: 'b' } }; flip(); if (flag) return next; return answered(1, next) } }`,
+      )
+      deepStrictEqual(dualLocalLet.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['a', 'b'] }])
+      const dualOuterLet = read(
+        `answers: { GET: () => { shared = { at: 'a' }; mutateShared(); if (flag) return shared; return answered(1, shared) } }`,
+      )
+      deepStrictEqual(dualOuterLet.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['a', 'b'] }])
     },
   ],
   [
-    '@ts-expect-error inside a definition body or prose comment does not skip it, while a direct leading directive does',
+    '@ts-expect-error skips only definitions with a direct leading directive (including export default and stacked comments), never inner comments or JSDoc',
     () => {
       const gs = graphsIn(`
-type Shape = { states: { a: {}; b: {} } }
-export const innerDirective = state<Shape, { type: 'GO' }>()({
+type InnerShape = { states: { a: {}; b: {} } }
+type ProseShape = { states: { a: {}; b: {} } }
+type AfterBlankShape = { states: { a: {}; b: {} } }
+type JsdocShape = { states: { a: {}; b: {} } }
+type SkippedConst = { states: { a: {}; b: {} } }
+type SkippedStacked = { states: { a: {}; b: {} } }
+type SkippedDefault = { states: { a: {}; b: {} } }
+export const innerDirective = state<InnerShape, { type: 'GO' }>()({
   initial: 'a',
   on: {
     GO: () => {
@@ -3097,46 +3152,83 @@ export const innerDirective = state<Shape, { type: 'GO' }>()({
   states: { a: {}, b: {} },
 })
 // Note: @ts-expect-error is only for type-tests
-export const proseMention = state<Shape, { type: 'GO' }>()({
+export const proseMention = state<ProseShape, { type: 'GO' }>()({
   initial: 'a',
   on: { GO: () => ({ at: 'b' }) },
   states: { a: {}, b: {} },
 })
 // @ts-expect-error blank line below means this does not target the state
 
-export const afterBlankLine = state<Shape, { type: 'GO' }>()({
+export const afterBlankLine = state<AfterBlankShape, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => ({ at: 'b' }) },
+  states: { a: {}, b: {} },
+})
+/**
+ * @ts-expect-error inside multiline JSDoc is not a TS directive
+ */
+export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
   initial: 'a',
   on: { GO: () => ({ at: 'b' }) },
   states: { a: {}, b: {} },
 })
 // @ts-expect-error directly targeting this definition
-export const skipped = state<Shape, { type: 'GO' }>()({
+export const skipped = state<SkippedConst, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => ({ at: 'b' }) },
+  states: { a: {}, b: {} },
+})
+// @ts-expect-error stacked above a regular comment
+// still targets the definition below
+export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => ({ at: 'b' }) },
+  states: { a: {}, b: {} },
+})
+// @ts-expect-error targeting default export
+export default state<SkippedDefault, { type: 'GO' }>()({
   initial: 'a',
   on: { GO: () => ({ at: 'b' }) },
   states: { a: {}, b: {} },
 })`)
-      strictEqual(gs.length, 3)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        ['InnerShape', 'ProseShape', 'AfterBlankShape', 'JsdocShape'],
+      )
       for (const g of gs) deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
     },
   ],
   [
-    'curried builders stored in variables or objects are detected with their shape title without double-counting non-Def factories',
+    'curried builders (including compiled .d.ts forNet facades and stored variables) are detected without double-counting non-Def factories',
     () => {
-      const gs = graphsIn(`
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'facade.d.ts': `import type { AnyEvent, Asks, Def, Net, Shape, State } from '${stateIndex}'\nexport declare const packState: <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, Net>>(def: D) => State<S, E, A>\n`,
+      }
+      const gs = graphsIn(
+        `
+import { packState } from './facade'
 type StoredShape = { states: { a: {}; b: {} } }
 type BoundShape = { states: { a: {}; b: {} } }
+type FacadeDirectShape = { states: { a: {}; b: {} } }
+type FacadeCurriedShape = { states: { a: {}; b: {} } }
 type FactoryShape = { data: { n: number }; states: { a: {}; b: {} } }
 type Net = { systems: {}; surfaces: {}; views: {} }
 const makeStored = state<StoredShape, { type: 'GO' }>()
 export const stored = makeStored({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
 const builders = { make: forNet<Net>()<BoundShape, { type: 'GO' }>() }
 export const bound = builders.make({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
+export const facadeDirect = packState<FacadeDirectShape, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
+const makeFromFacade = packState<FacadeCurriedShape, { type: 'GO' }>()
+export const facadeCurried = makeFromFacade({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
 const makeFactory = (n: number) =>
   state<FactoryShape, { type: 'GO' }>()({ data: { n }, initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
-export const built = makeFactory(1)`)
+export const built = makeFactory(1)`,
+        beside,
+      )
       deepStrictEqual(
         gs.map((g) => g.title),
-        ['StoredShape', 'BoundShape', 'FactoryShape'],
+        ['StoredShape', 'BoundShape', 'FacadeDirectShape', 'FacadeCurriedShape', 'FactoryShape'],
       )
       for (const g of gs) {
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])

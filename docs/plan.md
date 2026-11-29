@@ -415,11 +415,13 @@ points at.
     given wherever that is written: in the file, or in another it is imported from, under whatever name. One that is
     only declared (`declare const`, a declaration file) has no value to read, and goes where its type says and
     anywhere where its type does not say. The change an answer comes with is read the same way, from what this
-    package's `answered` is given: its type is the type of what it was given, which may say less. A local `let` is
-    read from its initializer and every assignment in its enclosing function (including inside closures), and a call
-    to a local or imported helper function whose body is in source is read from what that helper returns. An outer or
-    imported `let`, a loop variable, or a call whose body cannot be read is read by its declared type alone: where
-    that type says less than the value, the move is not read.
+    package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
+    variable (`let`, `var`, or reassigned parameter) is read from its initializer and every assignment in its
+    enclosing handler (including inside closures, destructuring, and `for..of`/`for..in`), and a call to a helper
+    written in source (function, overload implementation, `const` arrow, object method, default export, or IIFE) is
+    read from what that helper returns. An outer or imported `let`, a loop variable, or a call whose body cannot be
+    read is read by its type alone (using the declared symbol type for outer `let`s): where that type says less than
+    the value, the move is not read.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
