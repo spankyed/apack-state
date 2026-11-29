@@ -1933,5 +1933,47 @@ await run([
     sys.send(handle, { type: 'BOTH' })
     deepStrictEqual(inspector.inFlight(), [])
     deepStrictEqual(inspector.steps.at(-1)!.log.sent, [])
+
+    // Stopping after `fetch` (opId 1) and `save` (opId 2) already reached `done` must NOT log bogus `cancelled` entries.
+    sys.stop(handle)
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent, [])
+    deepStrictEqual(inspector.inFlight(), [])
+
+    // Leaving after own work threw synchronously in commit, before its microtask `done` runs, logs `cancelled` and clears `inFlight()`.
+    const syncGap = desks<{ states: { active: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'active',
+      states: {
+        active: {
+          loads: (load) => ({ syncFail: load({ work: () => { throw new Error('boom') }, done: () => undefined }) }),
+          on: { LEAVE: () => ({ at: 'left' }) },
+        },
+        left: {},
+      },
+    })
+    const syncHandle = sys.start('gapSync', syncGap)
+    strictEqual(inspector.inFlight().length, 1)
+    sys.send(syncHandle, { type: 'LEAVE' })
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`), ['cancelled:gapSync:syncFail'])
+
+    // Leaving after own work's promise resolved, before `done` runs, also logs `cancelled` and clears `inFlight()`.
+    const asyncGap = desks<{ states: { active: {}; left: {} } }, { type: 'LEAVE' }>()({
+      initial: 'active',
+      states: {
+        active: {
+          loads: (load) => ({ fastOk: load({ work: () => Promise.resolve('fast'), done: () => undefined }) }),
+          on: { LEAVE: () => ({ at: 'left' }) },
+        },
+        left: {},
+      },
+    })
+    const asyncHandle = sys.start('gapAsync', asyncGap)
+    strictEqual(inspector.inFlight().length, 1)
+    await Promise.resolve()
+    sys.send(asyncHandle, { type: 'LEAVE' })
+    await rest()
+    deepStrictEqual(inspector.inFlight(), [])
+    deepStrictEqual(inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`), ['cancelled:gapAsync:fastOk'])
   }],
 ])

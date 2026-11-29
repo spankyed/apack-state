@@ -177,7 +177,7 @@ export interface Inspector {
    * each run a state under one ref, as a feature's system and its surface do: `system` says which is meant.
    */
   explain(ref: string, options?: { readonly field?: string; readonly system?: string }): CausalExplanation
-  /** Every ask and follow under way across attached systems: an ask is under way where it was made and where it is being answered. */
+  /** Every ask, own work, and follow under way across attached systems: an ask is under way where it was made and where it is being answered. */
   inFlight(): readonly InFlightOp[]
   /** Every ignored event, dropped/failed peer tell, and defect (optionally filtered to `ref`). */
   whyIgnored(ref?: string): readonly IgnoredEntry[]
