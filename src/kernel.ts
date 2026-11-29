@@ -164,10 +164,11 @@ interface Active {
   readonly armed: Map<string, Armed>
 }
 /**
- * One view being followed or one ask loaded: the values of the fields it named when it was asked, how to stop it,
- * and which deliveries led to it being asked.
+ * One view being followed or one ask or own work loaded: the values of the fields it named when it was asked, how to
+ * stop it, which deliveries led to it being asked, and (for own work) how to detach its cancel listener once `done` is
+ * taken.
  */
-interface Live { seen: readonly unknown[]; readonly because: ReadonlySet<string>; stop: () => void }
+interface Live { seen: readonly unknown[]; readonly because: ReadonlySet<string>; stop: () => void; done?: () => void }
 interface Running {
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
   calls: Map<string, 'single' | 'each' | 'many'>
@@ -248,7 +249,7 @@ export interface Sent {
   readonly name?: string
   /** How an answer finished (`ok`, or its failure's kind), or `dropped` / `failed` for a peer tell. */
   readonly outcome?: string
-  /** Monotonic per-system operation id correlating outbound asks, answers, abandoned, cancelled, progress, follow, and unfollow. */
+  /** Monotonic per-system operation id correlating outbound asks, own work, answers, abandoned, cancelled, progress, follow, and unfollow. */
   readonly id?: number
 }
 type Said = Sent | (() => Sent | undefined)
@@ -691,19 +692,24 @@ export function system<N extends Net = Net>(host: {
    * `Cancelled` as an ask does: the work is not stopped by that, which is what `signal` is handed to it for, and what it
    * ends with then is taken and goes nowhere.
    */
-  const doing = (work: Function, args: unknown, signal: AbortSignal, ref: string, name: string): Promise<AnyOutcome> => asked(new Promise<AnyOutcome>((resolve, reject) => {
-    const aborted = (): void => { reject(new Cancelled(name)) }
-    // The signal is this one's own, made as it was asked for, so it has not aborted yet.
-    signal.addEventListener('abort', aborted)
-    const finish = (outcome: AnyOutcome): void => { signal.removeEventListener('abort', aborted); resolve(outcome) }
-    const failed = (error: unknown): void => { const failure = { kind: 'failed', message: said(error), error }; finish({ ok: false, failure }) }
+  const doing = (work: Function, args: unknown, signal: AbortSignal, ref: string, name: string, opId: number, live: Live): Promise<AnyOutcome> => asked(new Promise<AnyOutcome>((resolve, reject) => {
     let started = false
+    const aborted = (): void => {
+      if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
+      reject(new Cancelled(name))
+    }
+    // The signal is this one's own, made as it was asked for, so it has not aborted yet. The listener stays attached
+    // until `done` is handled, so cancelling between settlement and `done` still logs `cancelled` and clears the
+    // inspector's in-flight entry.
+    signal.addEventListener('abort', aborted)
+    live.done = () => { signal.removeEventListener('abort', aborted) }
+    const failed = (error: unknown): void => { const failure = { kind: 'failed', message: said(error), error }; resolve({ ok: false, failure }) }
     out(() => {
       // Given up before its step committed, as by a state left later in that step, it is not started at all.
       if (signal.aborted) return
       started = true
-      try { Promise.resolve(work(args, { signal })).then((value) => { finish({ ok: true, value }) }, failed) } catch (error) { failed(error) }
-    }, () => (started ? { kind: 'work', to: ref, name } : undefined))
+      try { Promise.resolve(work(args, { signal })).then((value) => { resolve({ ok: true, value }) }, failed) } catch (error) { failed(error) }
+    }, () => (started ? { kind: 'work', to: ref, name, id: opId } : undefined))
   }))
   const sleep = (ms: number, signal: AbortSignal): Promise<void> => {
     const clock = host.clock
@@ -1285,7 +1291,7 @@ export function system<N extends Net = Net>(host: {
             const signal = AbortSignal.any([at.controller.signal, given.signal])
             const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
             const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) })
-            const made = declared.work ? doing(declared.work, what, signal, top.ref, name) : ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>
+            const made = declared.work ? doing(declared.work, what, signal, top.ref, name, opId, live) : ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>
             // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
             made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) }, () => {})
             return () => given.abort()
@@ -1654,7 +1660,7 @@ export function system<N extends Net = Net>(host: {
       pendingChanged(top)
       const { hasInput, input } = item
       const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId }) })
-      const made = declared.work ? doing(declared.work, asked, signal, top.ref, name) : ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>
+      const made = declared.work ? doing(declared.work, asked, signal, top.ref, name, opId, live) : ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>
       // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
       made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId }) }, () => {})
       return MADE
@@ -1747,6 +1753,7 @@ export function system<N extends Net = Net>(host: {
       }
       // One that was called has finished, so it is no longer pending. That is the kernel's to say, and it is said before
       // the handler, which may call it again.
+      item.live.done?.()
       if (item.made) { live.delete(item.id); pendingChanged(top) }
       // A read that has ended stays as what was asked, so that it is not asked again until its fields change. There
       // is nothing left of it to give up: stopping it later tells nobody.
