@@ -23,6 +23,11 @@ export interface GraphOptions {
   readonly tsconfig?: string
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: SkippedDefinition) => void
+  /**
+   * When `true`, treats unfollowable calls returning an object type without `at` (for example, injected ports,
+   * interface methods, or ambient `.d.ts` helpers) as unreadable rather than reading them by their declared type alone.
+   */
+  readonly strict?: boolean
 }
 
 /** One finding from static graph analysis, with its 1-based source location. */
@@ -590,6 +595,7 @@ export function analyseGraphs(
       /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
+      const unfollowedCalls = new Set<any>()
       const declaredTypes = new Map<any, Type>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
@@ -684,7 +690,10 @@ export function analyseGraphs(
           return
         }
         const helper = calledFunction(expression.expression)
-        if (!helper) return
+        if (!helper) {
+          if (options?.strict) unfollowedCalls.add(expression)
+          return
+        }
         recordTypeArgs(expression, helper, change)
         const bucket = seenFns[change ? 1 : 0]
         if (bucket.has(helper)) return
@@ -746,6 +755,11 @@ export function analyseGraphs(
         const next = each.getProperty?.('at')
         if (!next && mayBeMore(each))
           anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
+        if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive))
+          anywhere(
+            `could not statically read moves of ${where(path, on)} (unfollowed call ${expr.expression.getText()})`,
+            expr,
+          )
         if (!next) return
         recordAtType(typeOf(next), expr)
       }
@@ -2330,7 +2344,7 @@ export function analyseGraphs(
   return results
 }
 
-/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] <file...>`), returning the exit code. */
+/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] <file...>`), returning the exit code. */
 export function runGraphCli(
   argv: readonly string[],
   io: { readonly out?: (text: string) => void; readonly err?: (text: string) => void } = {},
@@ -2346,6 +2360,8 @@ export function runGraphCli(
       process.stderr.write(text)
     })
   let tsconfig: string | undefined
+  let check = false
+  let strict = false
   const files: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
@@ -2363,6 +2379,10 @@ export function runGraphCli(
         return 1
       }
       tsconfig = value
+    } else if (arg === '--check') {
+      check = true
+    } else if (arg === '--strict') {
+      strict = true
     } else if (arg.startsWith('--')) {
       err(`Unknown option: ${arg}\n`)
       return 1
@@ -2378,19 +2398,25 @@ export function runGraphCli(
     const skippedByFile = new Map<string, SkippedDefinition[]>()
     const all = analyseGraphs(files, {
       ...(tsconfig ? { tsconfig } : {}),
+      ...(strict ? { strict } : {}),
       onSkipped: (entry) => {
         const list = skippedByFile.get(entry.file) ?? []
         list.push(entry)
         skippedByFile.set(entry.file, list)
       },
     })
+    let failed = false
     for (const [file, graphs] of all) {
       for (const skipped of skippedByFile.get(file) ?? [])
         err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.reason}\n`)
       if (!graphs.length && !(skippedByFile.get(file)?.length ?? 0)) err(`No state definitions found in ${file}\n`)
+      for (const graph of graphs) {
+        if ((check || strict) && graph.findings.length) failed = true
+        if (strict && !graph.complete) failed = true
+      }
       out(formatGraphs(graphs))
     }
-    return 0
+    return failed ? 1 : 0
   } catch (error) {
     err(`${error instanceof Error ? error.message : String(error)}\n`)
     return 1

@@ -3379,6 +3379,64 @@ export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
       ok(emptyCli.err.includes('No state definitions found in '), emptyCli.err)
     },
   ],
+  [
+    'strict mode flags unfollowed object-returning calls (ports, interface methods, ambient functions) while default mode reads by type',
+    () => {
+      const source = `
+type Data = { data: { n: number } }
+interface Port { bump(): Data }
+declare const port: Port
+declare function ambientBump(): Data
+type Shape = { data: { n: number }; states: { idle: {}; done: {} } }
+export function make(fn: () => Data) {
+  return state<Shape, { type: 'PARAM' } | { type: 'IFACE' } | { type: 'AMBIENT' }>()({
+    data: { n: 0 }, initial: 'idle',
+    states: {
+      idle: { on: { PARAM: () => fn(), IFACE: () => port.bump(), AMBIENT: () => ambientBump() } },
+      done: {},
+    },
+  })
+}`
+      const normal = graphsIn(source)[0]!
+      strictEqual(normal.complete, true)
+      deepStrictEqual(dead(messages(normal)), ['done is never entered'])
+
+      const strictGraph = written(
+        source,
+        {},
+        (file) => analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json'), strict: true }).get(file)![0]!,
+      )
+      strictEqual(strictGraph.complete, false)
+      deepStrictEqual(strictGraph.unknown, ['PARAM in idle', 'IFACE in idle', 'AMBIENT in idle'])
+      deepStrictEqual(dead(messages(strictGraph)), [])
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call fn')))
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call port.bump')))
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call ambientBump')))
+    },
+  ],
+  [
+    'CLI --check exits 1 on findings and --strict exits 1 on incomplete graphs while default mode stays 0',
+    () => {
+      const deadSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const cleanSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })`
+      const portSource = `
+declare function ext(): { data: { n: number } }
+type S = { data: { n: number }; states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => ext() }, states: { a: {} } })`
+      const cli = (src: string, ...flags: string[]): number =>
+        written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), ...flags, file).status)
+      strictEqual(cli(deadSource), 0)
+      strictEqual(cli(deadSource, '--check'), 1)
+      strictEqual(cli(cleanSource, '--check'), 0)
+      strictEqual(cli(cleanSource, '--strict'), 0)
+      strictEqual(cli(portSource, '--check'), 0)
+      strictEqual(cli(portSource, '--strict'), 1)
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {
