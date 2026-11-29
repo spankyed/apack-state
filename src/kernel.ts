@@ -226,6 +226,14 @@ type LooseCall =
 type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
   readonly not?: string
 }
+type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+type LooseStartOptions = Without<Exclude<LooseStart, AnyState>, 'state'>
+type LooseLoadBuilder = (of: string | LooseLoad, ask?: string, options?: Without<LooseLoad, 'of' | 'ask'>) => LooseLoad
+type LooseCallBuilder<K extends LooseCall['kind']> = (
+  of: string | Omit<Extract<LooseCall, { kind: K }>, 'kind'>,
+  ask?: string,
+  options?: Omit<Extract<LooseCall, { kind: K }>, 'kind' | 'of' | 'ask'>,
+) => Extract<LooseCall, { kind: K }>
 /** What handles an event, an ask's args or a failure: given it and the handler's scope, it says what happens next. */
 type LooseHandler = (handled: unknown, scope: object) => unknown
 type LooseDef = {
@@ -238,11 +246,20 @@ type LooseDef = {
   run?: (scope: object) => unknown
   failed?: LooseHandler
   states?: Record<string, LooseDef>
-  starts?: (start: Function) => Record<string, LooseStart>
-  follows?: (follow: Function) => Record<string, LooseFollow>
-  loads?: (load: Function) => Record<string, LooseLoad>
-  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<string, LooseCall>
-  arms?: (arms: { single: Function; each: Function }) => Record<string, LooseArm>
+  starts?: (start: (state: AnyState, options: LooseStartOptions) => LooseStart) => Record<string, LooseStart>
+  follows?: (
+    follow: (feature: string, view: string, options: Without<LooseFollow, 'feature' | 'view'>) => LooseFollow,
+  ) => Record<string, LooseFollow>
+  loads?: (load: LooseLoadBuilder) => Record<string, LooseLoad>
+  calls?: (calls: {
+    single: LooseCallBuilder<'single'>
+    each: LooseCallBuilder<'each'>
+    many: LooseCallBuilder<'many'>
+  }) => Record<string, LooseCall>
+  arms?: (arms: {
+    single: (options?: unknown) => LooseArm
+    each: (options?: unknown) => LooseArm
+  }) => Record<string, LooseArm>
 }
 
 interface Armed {
@@ -1687,40 +1704,45 @@ export function system<N extends Net = Net>(host: {
     return { kind, after, whenArmed, expired }
   }
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = (of: string | object, ask?: string, options?: object): Pick<LooseLoad, 'of' | 'ask' | 'work'> =>
-    typeof of === 'object' ? of : { of, ask: ask!, ...options }
+  const entryOf = <T extends LooseLoad | Omit<LooseCall, 'kind'>>(
+    of: string | T,
+    ask?: string,
+    options?: Without<T, 'of' | 'ask'>,
+  ): T => (typeof of === 'object' ? of : ({ of, ask: ask!, ...options } as T))
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
       found = {
         starts:
-          def.starts?.((state: unknown, options: { each?: string; given: Function }) => ({
-            each: options.each,
-            state,
-            given: options.given,
-          })) ?? {},
-        follows:
-          def.follows?.((feature: string, view: string, options: object) => ({ feature, view, ...options })) ?? {},
-        loads: def.loads?.((of: string | object, ask?: string, options?: object) => entryOf(of, ask, options)) ?? {},
+          def.starts?.(
+            (state, options) =>
+              ({
+                each: options.each,
+                state,
+                given: options.given,
+              }) as LooseStart,
+          ) ?? {},
+        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options }) as LooseFollow) ?? {},
+        loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
         calls:
           def.calls?.({
-            single: (of: string | object, ask?: string, options?: object) => ({
+            single: (of, ask, options) => ({
               kind: 'single',
               ...entryOf(of, ask, options),
             }),
-            each: (of: string | object, ask?: string, options?: object) => ({
+            each: (of, ask, options) => ({
               kind: 'each',
               ...entryOf(of, ask, options),
             }),
-            many: (of: string | object, ask?: string, options?: object) => ({
+            many: (of, ask, options) => ({
               kind: 'many',
               ...entryOf(of, ask, options),
             }),
           }) ?? {},
         arms:
           def.arms?.({
-            single: (options?: unknown) => armEntry('single', options),
-            each: (options?: unknown) => armEntry('each', options),
+            single: (options) => armEntry('single', options),
+            each: (options) => armEntry('each', options),
           }) ?? {},
       }
       declared.set(def, found)
