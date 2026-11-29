@@ -74,6 +74,8 @@ const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
 }
 const SCOPE_ACTIONS = new Set(Object.entries(SCOPE_SPEAKS).filter(([, speaks]) => speaks).map(([name]) => name))
 const SIGNAL_ONLY = new Set(['signal'])
+const DEFER_ONLY = new Set(['defer'])
+const OUTSIDE_ONLY = new Set(['outside'])
 /** Promise combinators that preserve rejection (`all`, `any`, `race`) or settle all (`allSettled`). */
 const COMBINATORS = new Set(['all', 'allSettled', 'any', 'race'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
@@ -1048,12 +1050,42 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         }
         return undefined
       }
-      const visit = (node: any, ending: boolean): void => {
+      const hasDeferOption = (arg: any): boolean => {
+        const obj = arg && bare(arg)
+        if (!obj || !ts.isObjectLiteralExpression(obj)) return false
+        for (const prop of obj.properties) {
+          if (ts.isPropertyAssignment(prop) && propName(prop.name) === 'defer' && !isUndefined(unwrapParens(prop.initializer))) return true
+          if ((ts.isShorthandPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) && propName(prop.name) === 'defer') return true
+        }
+        return false
+      }
+      const isDroppedResult = (call: any): boolean => {
+        let cur = call
+        while (cur.parent && (ts.isParenthesizedExpression(cur.parent) || ts.isAsExpression(cur.parent) || ts.isSatisfiesExpression(cur.parent) || ts.isNonNullExpression(cur.parent) || ts.isVoidExpression(cur.parent))) cur = cur.parent
+        return Boolean(cur.parent && ts.isExpressionStatement(cur.parent))
+      }
+      const exitsLoopAfter = (from: any, loop: any): boolean => {
+        let inSwitch = false
+        for (let cur = from; cur && cur !== loop; cur = cur.parent) {
+          const parent = cur.parent
+          if (!parent) break
+          if (ts.isSwitchStatement(parent) || ts.isCaseClause(parent) || ts.isDefaultClause(parent)) inSwitch = true
+          const list: readonly any[] | undefined = ts.isBlock(parent) || ts.isCaseClause(parent) || ts.isDefaultClause(parent) ? parent.statements : undefined
+          if (!list) continue
+          for (const stmt of list.slice(list.indexOf(cur) + 1)) {
+            if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true
+            if (ts.isBreakStatement(stmt) && !inSwitch) return true
+            if (ts.isBlock(stmt) && leaves(stmt)) return true
+          }
+        }
+        return false
+      }
+      const visit = (node: any, ending: boolean, loop?: any): void => {
         if (ts.isFunctionLike(node)) return
         if (ts.isTryStatement(node)) {
-          visit(node.tryBlock, ending)
+          visit(node.tryBlock, ending, loop)
           if (node.catchClause) {
-            visit(node.catchClause, ending)
+            visit(node.catchClause, ending, loop)
             // One that does not rethrow on cancellation and is not left by every way through it goes on past its own cancelling.
             const waited = mayWaitKind(node.tryBlock)
             if (waited && !leaves(node.catchClause.block)) {
@@ -1073,7 +1105,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
               }
             }
           }
-          if (node.finallyBlock) visit(node.finallyBlock, true)
+          if (node.finallyBlock) visit(node.finallyBlock, true, loop)
           return
         }
         if (ts.isForOfStatement(node) && node.awaitModifier && !ending) {
@@ -1082,6 +1114,32 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           if (done !== undefined && !isControl(done)) {
             unowned.push({
               message: `${who} awaits ${shown(node.expression)} outside its scope, and goes on to ${shown(done)}: wait for it with outside((signal) => ...)`,
+              node,
+            })
+          }
+        }
+        if (ts.isIterationStatement(node, false)) {
+          if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+            visit(node.initializer, ending, loop)
+            visit(node.expression, ending, loop)
+            visit(node.statement, ending, node)
+          } else if (ts.isForStatement(node)) {
+            if (node.initializer) visit(node.initializer, ending, loop)
+            if (node.condition) visit(node.condition, ending, node)
+            if (node.incrementor) visit(node.incrementor, ending, node)
+            visit(node.statement, ending, node)
+          } else {
+            visit(node.expression, ending, node)
+            visit(node.statement, ending, node)
+          }
+          return
+        }
+        if (loop && !ending && ts.isCallExpression(node)) {
+          const isDeferCall = Boolean(memberOf(bare(node.expression), DEFER_ONLY)) && isDroppedResult(node)
+          const isOutsideDefer = Boolean(memberOf(bare(node.expression), OUTSIDE_ONLY)) && hasDeferOption(node.arguments[1])
+          if ((isDeferCall || isOutsideDefer) && !exitsLoopAfter(node, loop)) {
+            unowned.push({
+              message: `${who} calls ${shown(node)} inside a loop: defer accumulates until the work ends; capture its disarm handle or use { onCancel }`,
               node,
             })
           }
@@ -1100,7 +1158,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             }
           }
         }
-        ts.forEachChild(node, (child: any) => { visit(child, ending) })
+        ts.forEachChild(node, (child: any) => { visit(child, ending, loop) })
       }
       if (fn.body) visit(fn.body, false)
     }

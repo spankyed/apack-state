@@ -2267,6 +2267,21 @@ export const s = state<{ states: { a: {} } }>()({
       `try { const later = async (): Promise<void> => { await outside(() => client.all()) }; void later } catch { note('failed') }`,
     ]) deepStrictEqual(inWork(told), [], told)
 
+    // Defer inside a loop accumulates until work ends unless its disarm handle is captured or the loop exits after it.
+    const inLoop = (call: string): string => `work in a calls ${call} inside a loop: defer accumulates until the work ends; capture its disarm handle or use { onCancel }`
+    deepStrictEqual(inWork(`for (const id of ['x', 'y']) { defer(() => note(id)) }`), [inLoop(`defer(() => note(id))`)])
+    deepStrictEqual(inWork(`while (seen) { scope.defer(() => note('x')) }`), [inLoop(`scope.defer(() => note('x'))`)])
+    deepStrictEqual(inWork(`for (const id of ['x', 'y']) { await outside(() => client.find(id), { defer: (v) => note(v) }) }`), [inLoop(`outside(() => client.find(id), { defer: (v) => note(v) })`)])
+    deepStrictEqual(inWork(`for (const id of ['x']) { switch (id) { case 'x': defer(() => note(id)); break } }`), [inLoop(`defer(() => note(id))`)])
+    for (const loopSafe of [
+      `for (const id of ['x', 'y']) { const disarm = defer(() => note(id)); disarm() }`,
+      `for (const id of ['x', 'y']) { await outside(() => client.find(id), { onCancel: (v) => note(v) }) }`,
+      `for (const id of ['x', 'y']) { await outside(() => client.find(id), { defer: (v) => note(v) }); break }`,
+      `for (const id of ['x', 'y']) { await outside(() => client.find(id), { defer: (v) => note(v) }); return }`,
+      `for (const id of await outside(() => client.all(), { defer: () => {} })) { note(id) }`,
+      `try { await sleep(1) } finally { for (const id of ['x']) { defer(() => note(id)) } }`,
+    ]) deepStrictEqual(inWork(loopSafe), [], loopSafe)
+
     // An ask's handler is not read for it: its state is still the case when whoever asked has gone.
     deepStrictEqual(findingsIn(`
 declare const client: { all(): Promise<string[]> }

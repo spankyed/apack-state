@@ -362,10 +362,11 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>
   /**
-   * Released, last first alongside `defer`, when this state is left. If called from in-flight work after the state has
-   * already been left, `release` runs at once; stray calls after `run` or an ask has already finished are ignored.
+   * Released, last first alongside `defer`, when this state is left. Returns a function that takes `release` back
+   * without running it. If called from in-flight work after the state has already been left, `release` runs at once;
+   * stray calls after `run` or an ask has already finished are ignored.
    */
-  onExit(release: () => void | PromiseLike<void>): void
+  onExit(release: () => void | PromiseLike<void>): () => void
   /**
    * Released, last first alongside `onExit`, when this `run` or ask handler ends (returns or throws) or when its owner
    * leaves (the state is left or whoever asked goes), whichever comes first. Returns a function that takes `release`
@@ -476,7 +477,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * until the state exits) without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit`
    * automatically.
    */
-  listen?: (scope: EventScope<R, H, E, N>) => (() => void) | void
+  listen?: (scope: EventScope<R, H, E, N>) => (() => void | PromiseLike<void>) | void
 } & Work<R, H, E, N> & ([keyof DataOf<S>] extends [never] ? { data?: never } : {
   /** Its own data: each field's starting value, or `given` for one whoever enters it has to give. */
   data: { [K in keyof DataOf<S>]-?: DataOf<S>[K] | Given }

@@ -1,4 +1,4 @@
-// `listen` takes a state-lifetime `EventScope` (no `ask` or `sleep`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
+// `listen` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
@@ -29,8 +29,9 @@ const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>
     raise({ type: 'GO' })
     tell('svc', { type: 'PING' })
     broadcast('panel', { type: 'FLASH' })
-    onExit(() => {})
-    return () => {}
+    const disarm: () => void = onExit(async () => {})
+    disarm()
+    return async () => {}
   },
   on: { GO: () => ({ at: 'b' }) },
   internal: { TICK: (_, { data }) => ({ data: { count: data.count + 1 } }) },
@@ -80,6 +81,22 @@ netState<Shape, Event>()({
   initial: 'a',
   // @ts-expect-error sleeping is for `run` and for an ask's handler, not `listen`
   listen: ({ sleep }) => { void sleep },
+  states: { a: {}, b: {} },
+})
+
+netState<Shape, Event>()({
+  data: { count: 0 },
+  initial: 'a',
+  // @ts-expect-error waiting for outside work is for `run` and for an ask's handler, not `listen`
+  listen: ({ outside }) => { void outside },
+  states: { a: {}, b: {} },
+})
+
+netState<Shape, Event>()({
+  data: { count: 0 },
+  initial: 'a',
+  // @ts-expect-error work-scoped deferral is for `run` and for an ask's handler, not `listen`
+  listen: ({ defer }) => { void defer },
   states: { a: {}, b: {} },
 })
 

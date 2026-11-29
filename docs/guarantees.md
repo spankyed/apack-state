@@ -48,7 +48,7 @@ network) that already ran.
   through `@apackdev/link` or a `ViewHost`) so a window never sees a message ahead of the rows it reflects. Named peer tells
   (`tell({ peer }, event)`) are delivered after commit with no view hold.
 
-## Cancellation and `onExit`
+## Cancellation, `defer`, and `onExit`
 
 - **`scope.signal` vs. work completion.** `scope.signal` aborts on *cancellation* only (the state was left, the asker left,
   or the system stopped). It does **not** abort on normal completion of `run()` or an ask handler.
@@ -88,12 +88,14 @@ network) that already ran.
   clock that fires several timers in one call leaves the same gap between them.
 - **Detached external promises.** JavaScript cannot forcibly cancel arbitrary non-kernel promises. If a losing branch of
   `Promise.race()` settles *after* `run()` has already returned, the work scope is closed: `raise`, `tell`, `progress`, and
-  `onExit` calls from that closed scope are ignored, and cooperative code should check `scope.signal.aborted`.
+  `onExit` calls from that closed scope are ignored (while `defer(release)` runs `release` at once, since the work
+  lifetime has already ended), and cooperative code should check `scope.signal.aborted`.
 - **Late `onExit()` while work is still in flight.** If the state is left *while* async `run()` is still running (before
   `run()` returns), any subsequent `onExit(release)` registered before `run()` exits executes `release()` immediately under
-  exception isolation so acquired resources are not leaked.
+  exception isolation so acquired resources are not leaked. While the state is active, `onExit(release)` returns a
+  function that takes `release` back without running it (matching `defer(release)`).
 - **`listen` vs. `run()`.** `listen` runs synchronously on entry (before `run()`) with a state-lifetime `EventScope` (no
-  `ask` or `sleep`) and does not block `sys.idle()`. If it returns a cleanup function, that function is registered with
+  `ask`, `sleep`, `outside`, or `defer`) and does not block `sys.idle()`. If it returns a cleanup function, that function is registered with
   `onExit` and runs LIFO on exit (returning a non-function non-`undefined` value reports a `Defect`). Any late callback
   firing after the state exits ignores `raise`, `tell`, `broadcast`, `call`, `cancel`, `arm`, `disarm`, and `report`, while a late
   `onExit(release)` runs `release()` immediately under exception isolation so resources never leak (consistent with
