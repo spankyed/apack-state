@@ -1105,6 +1105,11 @@ Six examples sit beside them: five run and compare what each step leaves (`examp
   part-way leaves nothing running to keep the process alive. A system in a check is given a limit on how many steps
   it will take, and says so when it reaches it; the app gives none, since an agent's loop is one thing leading to the
   next for as long as it runs.
+  The graph tool's readings are synchronous, so nothing in their own turn can stop one that does not end: each is
+  read on a thread of its own (`checks/analyser.mts`), which fails its case once the reading has spent `CPU_CEILING_MS`
+  of CPU, saying where on the thread it was, or once the process has done no work for `IDLE_MS`. The tool run as a
+  process of its own is stopped after `NEVER_ENDS`, the one clock in the checks, as a process's work cannot be read
+  on every system the suite runs on.
 
   A check waits with `rest()`, until everything it started has come to rest, where it used to wait a number of turns
   someone had guessed was enough. The kernel says whether anything is under way in it (`idle`): work a state is

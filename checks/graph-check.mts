@@ -3,25 +3,27 @@
 //
 //   npx vitest run graph
 import { spawnSync } from 'node:child_process'
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { analyseGraphs, formatGraphs, runGraphCli, type StateGraph } from '../src/graph.ts'
+import { formatGraphs, type StateGraph } from '../src/graph.ts'
+import { analyseGraphs, readWithoutEnd, runGraphCli } from './analyser.mts'
 import { run } from './checks.mts'
 
 const root = join(import.meta.dirname, '..')
-/** The tool as a process of its own, waited for: what it printed, and how it ended. */
+/** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
+const NEVER_ENDS = 300_000
+/**
+ * The tool as a process of its own, waited for: what it printed, and how it ended. It is stopped if it is still
+ * reading after `NEVER_ENDS`, so a reading that does not end fails its case and the cases after it are run. The
+ * process started is the one that reads, with nothing between that would be stopped in its place and leave it running.
+ */
 const graph = (...args: string[]): { out: string; err: string; status: number | null } => {
-  const ran = spawnSync(process.execPath, [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(root, 'tools', 'graph.mts'), ...args], { cwd: root, encoding: 'utf8' })
+  const ran = spawnSync(process.execPath, ['--import', 'tsx', join(root, 'tools', 'graph.mts'), ...args], { cwd: root, encoding: 'utf8', timeout: NEVER_ENDS, killSignal: 'SIGKILL' })
   return { out: ran.stdout, err: ran.stderr, status: ran.status }
 }
-const runCli = (...args: string[]): { out: string; err: string; status: number } => {
-  let out = ''
-  let err = ''
-  const status = runGraphCli(args, { out: (t) => { out += t }, err: (t) => { err += t } })
-  return { out, err, status }
-}
+const runCli = (...args: string[]): { out: string; err: string; status: number } => runGraphCli(args)
 
 /** A source as a file of its own, with the files it is written `beside`, for as long as `read` takes. */
 const written = <T,>(source: string, beside: Record<string, string>, read: (file: string) => T): T => {
@@ -40,17 +42,9 @@ const graphsIn = (source: string, beside: Record<string, string> = {}): readonly
   written(source, beside, (file) => analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? [])
 /** What the tool finds in each state a source declares, in the order they are written, with the files it is written `beside`. */
 const findingsIn = (source: string, beside: Record<string, string> = {}): string[][] => graphsIn(source, beside).map((g) => [...g.findings])
-/** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
-const NEVER_ENDS = 300_000
-/**
- * The tool run on a source as a process of its own, which is stopped if it is still reading after `NEVER_ENDS`: a
- * reading that does not end fails its case, and the cases after it are run. The process started is the one that
- * reads, with nothing between that would be stopped in its place and leave it running.
- */
-const graphOf = (source: string): { out: string; err: string; status: number | null } => written(source, {}, (file) => {
-  const ran = spawnSync(process.execPath, ['--import', 'tsx', join(root, 'tools', 'graph.mts'), '--tsconfig', join(root, 'tsconfig.json'), file], { cwd: root, encoding: 'utf8', timeout: NEVER_ENDS, killSignal: 'SIGKILL' })
-  return { out: ran.stdout, err: ran.stderr, status: ran.status }
-})
+/** The tool run on a source as a process of its own (`graph`). */
+const graphOf = (source: string): { out: string; err: string; status: number | null } =>
+  written(source, {}, (file) => graph('--tsconfig', join(root, 'tsconfig.json'), file))
 /**
  * A state with a timer of its own and a timer in each of two states beside each other, `inA` written in the first
  * and `inB` in the second.
@@ -255,6 +249,16 @@ await run([
     deepStrictEqual(graphs[1]!.reaches, ["tell 'host/settings'"])
     deepStrictEqual(graphs[1]!.findings, [])
     deepStrictEqual(graphs[2]!.findings, [])
+  }],
+  ['a reading that does not end fails the case it is read in, saying why and where it was, and the reading after it is answered', () => {
+    const bounds = { cpuCeilingMs: 2_000, idleMs: 2_000 }
+    throws(() => readWithoutEnd('spin', bounds), (error: Error) => {
+      ok(/^reading one that goes round without end spent \d+s of CPU without coming to an end\n {2}it was at:\n/.test(error.message), error.message)
+      ok(error.message.includes('analyser.mts'), error.message)
+      return true
+    })
+    throws(() => readWithoutEnd('block', bounds), /^Error: reading one that waits without end did no work for 2s: it is waiting on what never comes$/)
+    deepStrictEqual(runCli(), { out: '', err: 'Name a file to print its graphs, or give --tsconfig <path> <file...>.\n', status: 1 })
   }],
   ['--tsconfig resolves custom path aliases in external projects', () => {
     const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-'))
