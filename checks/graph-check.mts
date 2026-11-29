@@ -3126,6 +3126,8 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         `genericConditionalCollapse('c', 'a')`,
         `genericConditionalDirect('c', 'a')`,
         `genericDisjointIntersection('c', 'a')`,
+        `genericIntersectionNarrow(narrowAt, 'b' as 'b' | 'c')`,
+        `genericSingleBranchConditional('c', 'a')`,
       ]) {
         const g = readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(dead(messages(g)), [], call)
@@ -3187,13 +3189,18 @@ export const skippedStacked = state<S, { type: 'GO' }>()(def)
 const prev = 1 // @ts-expect-error trailing directive on previous code line
 export const skippedTrailing = state<S, { type: 'GO' }>()(def)
 void prev
+// @ts-expect-error same-line second declarator
+export const other = 1, skippedSecond = state<S, { type: 'GO' }>()(def)
+void other
+// @ts-expect-error parenthesized call
+;(state<S, { type: 'GO' }>()(def))
 // @ts-expect-error targeting default export
 export default state<S, { type: 'GO' }>()(def)`)
       deepStrictEqual(gs, [])
     },
   ],
   [
-    '@ts-expect-error on a definition field (initial or on entry) outside handler bodies skips the definition',
+    '@ts-expect-error on a definition field or table-builder entry outside handler bodies skips the definition',
     () => {
       const gs = graphsIn(`
 type S = { states: { a: {}; b: {} } }
@@ -3208,6 +3215,14 @@ export const badHandler = state<S, { type: 'GO' }>()({
     NOPE: () => ({ at: 'b' }),
   },
   states: { a: {}, b: {} },
+})
+export const badTable = state<{ arms: { t: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    // @ts-expect-error deliberate bad arm option
+    t: single(),
+  }),
+  states: { a: {} },
 })`)
       deepStrictEqual(gs, [])
     },
@@ -3319,6 +3334,9 @@ function genericTwoParamHide<A extends 'a' | 'b', B extends 'b' | 'c'>(a: A, b: 
 function genericConditionalCollapse<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | ({ at: T } & (K extends 'a' ? never : unknown)) { void k; const res = { data: { n: 1 }, at }; return res }
 function genericConditionalDirect<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | (K extends 'a' ? never : { at: T }) { void k; const res = { data: { n: 1 }, at }; return res }
 function genericDisjointIntersection<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): Data | { at: 'a' } | ({ at: T; kind: K } & { kind: 'b' }) { void k; const res = { data: { n: 1 }, at }; return res }
+declare const narrowAt: { at: 'a' | 'b' }
+function genericIntersectionNarrow<D extends object, T extends 'a' | 'b' | 'c'>(x: D, at: T): D & { at: T } { return { ...x, at } }
+function genericSingleBranchConditional<T extends 'a' | 'b' | 'c', K extends 'a' | 'b'>(at: T, k: K): K extends 'a' ? { at: 'a' } : { at: T } { void k; return { at } as K extends 'a' ? { at: 'a' } : { at: T } }
 let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
 const mutateShared = () => { shared = { at: 'b' } }
 export const s = state<Shape, { type: 'GO' }, Asks>()({

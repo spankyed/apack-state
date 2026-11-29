@@ -596,9 +596,8 @@ export function analyseGraphs(
         if (unexposedHelpers.has(helper)) return
         const ownSet = new Set<Type>(ownParams)
         for (const each of sigChanges) {
-          // A union member that is an intersection or instantiable type (e.g. a conditional or disjoint intersection) may collapse to `never` at the call site.
-          if (sigChanges.length > 1 && (each.isIntersection?.() || Boolean(each.flags & ts.TypeFlags.Instantiable)))
-            continue
+          // An intersection or instantiable type (e.g. `D & { at: T }` narrowing `at` or a conditional collapsing at the call site) may hide `T`.
+          if (each.isIntersection?.() || Boolean(each.flags & ts.TypeFlags.Instantiable)) continue
           const next = each.getProperty?.('at')
           if (!next) continue
           for (const member of real(typeOf(next))) {
@@ -2076,31 +2075,49 @@ export function analyseGraphs(
     }
   }
 
-  const LINE_EXPECT_ERROR = /^\/\/\/?\s*@ts-expect-error\b/
-  const BLOCK_LAST_LINE_EXPECT_ERROR = /^\s*(?:\/|\*)*\s*@ts-expect-error\b/
-  const isExpectErrorRange = (range: any, text: string): boolean => {
-    const comment = text.slice(range.pos, range.end)
-    if (range.kind === ts.SyntaxKind.SingleLineCommentTrivia) return LINE_EXPECT_ERROR.test(comment)
-    const lastLine = comment.slice(0, -2).split(/\r?\n/).at(-1) ?? ''
-    return BLOCK_LAST_LINE_EXPECT_ERROR.test(lastLine)
+  const LINE_EXPECT_ERROR = /^\/\/\/?\s*@ts-expect-error/
+  const BLOCK_LAST_LINE_EXPECT_ERROR = /^\s*(?:\/|\*)*\s*@ts-expect-error/
+  const TABLE_BUILDERS = new Set(['starts', 'follows', 'loads', 'calls', 'arms'])
+  const lineHasDirective = (source: any, line: number): boolean => {
+    const start = source.getPositionOfLineAndCharacter(line, 0)
+    const end = source.getPositionOfLineAndCharacter(line + 1, 0)
+    const scanner = ts.createScanner(
+      source.languageVersion,
+      false,
+      source.languageVariant,
+      source.text.slice(start, end),
+    )
+    for (let tok = scanner.scan(); tok !== ts.SyntaxKind.EndOfFileToken; tok = scanner.scan()) {
+      if (tok === ts.SyntaxKind.SingleLineCommentTrivia && LINE_EXPECT_ERROR.test(scanner.getTokenText())) return true
+      if (tok === ts.SyntaxKind.MultiLineCommentTrivia) {
+        const text = scanner.getTokenText()
+        if (BLOCK_LAST_LINE_EXPECT_ERROR.test(text.slice(0, -2))) return true
+      }
+    }
+    return false
   }
-  /** Whether a `@ts-expect-error` directive applies to `node`, its enclosing declaration/return/property, or any field of its definition outside handler bodies (matching `tsc`). */
+  /** Whether a `@ts-expect-error` directive applies to `node`, its enclosing declaration/return/property, or any field/table-builder entry of its definition outside handler bodies (matching `tsc`). */
   const hasLeadingExpectError = (source: any, node: any): boolean => {
     const checkTarget = (target: any): boolean => {
+      const targetLine = source.getLineAndCharacterOfPosition(target.getStart(source)).line
       const ranges = [
         ...(ts.getTrailingCommentRanges(source.text, target.pos) ?? []),
         ...(ts.getLeadingCommentRanges(source.text, target.pos) ?? []),
       ]
-      if (!ranges.length) return false
-      const dirEndLines = new Set<number>()
+      const blockEndLines = new Set<number>()
       for (const range of ranges) {
-        if (isExpectErrorRange(range, source.text))
-          dirEndLines.add(source.getLineAndCharacterOfPosition(range.end).line)
+        if (range.kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+          const last =
+            source.text
+              .slice(range.pos, range.end - 2)
+              .split(/\r?\n/)
+              .at(-1) ?? ''
+          if (BLOCK_LAST_LINE_EXPECT_ERROR.test(last))
+            blockEndLines.add(source.getLineAndCharacterOfPosition(range.end).line)
+        }
       }
-      if (!dirEndLines.size) return false
-      const targetLine = source.getLineAndCharacterOfPosition(target.getStart(source)).line
       for (let line = targetLine - 1; line >= 0; line--) {
-        if (dirEndLines.has(line)) return true
+        if (blockEndLines.has(line) || lineHasDirective(source, line)) return true
         const lineText = source.text.slice(
           source.getPositionOfLineAndCharacter(line, 0),
           source.getPositionOfLineAndCharacter(line + 1, 0),
@@ -2109,10 +2126,29 @@ export function analyseGraphs(
       }
       return false
     }
+    const tableBuilderBody = (child: any): any => {
+      if (!ts.isPropertyAssignment(child) && !ts.isMethodDeclaration(child)) return undefined
+      const name = child.name
+      const key = ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
+      if (!key || !TABLE_BUILDERS.has(key)) return undefined
+      if (ts.isMethodDeclaration(child)) return child.body
+      let init = child.initializer
+      while (init && ts.isParenthesizedExpression(init)) init = init.expression
+      return init && ts.isFunctionLike(init) ? init.body : undefined
+    }
     const hasFieldDirective = (expr: any): boolean => {
       if (!expr) return false
       if (checkTarget(expr)) return true
       let found = false
+      const walkBody = (body: any): void => {
+        if (!ts.isBlock(body)) {
+          walk(body)
+          return
+        }
+        for (const stmt of body.statements) {
+          if (ts.isReturnStatement(stmt) && stmt.expression) walk(stmt.expression)
+        }
+      }
       const walk = (child: any): void => {
         if (found) return
         const isField =
@@ -2120,9 +2156,14 @@ export function analyseGraphs(
           ts.isShorthandPropertyAssignment(child) ||
           ts.isSpreadAssignment(child) ||
           ts.isMethodDeclaration(child) ||
-          (child.parent && ts.isArrayLiteralExpression(child.parent))
+          (child.parent && (ts.isArrayLiteralExpression(child.parent) || ts.isCallExpression(child.parent)))
         if (isField && checkTarget(child)) {
           found = true
+          return
+        }
+        const builderBody = tableBuilderBody(child)
+        if (builderBody) {
+          walkBody(builderBody)
           return
         }
         if (ts.isFunctionLike(child)) return
@@ -2132,14 +2173,31 @@ export function analyseGraphs(
       return found
     }
     if (checkTarget(node) || hasFieldDirective(node.arguments?.[0])) return true
-    const parent = node.parent
+    let cur = node
+    while (cur.parent && ts.isParenthesizedExpression(cur.parent)) {
+      cur = cur.parent
+      if (checkTarget(cur)) return true
+    }
+    const parent = cur.parent
     if (!parent) return false
-    if (ts.isExportAssignment(parent) || ts.isReturnStatement(parent) || ts.isPropertyAssignment(parent))
+    if (
+      ts.isExportAssignment(parent) ||
+      ts.isReturnStatement(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isExpressionStatement(parent)
+    )
       return checkTarget(parent)
-    if (ts.isVariableDeclaration(parent) && parent.initializer === node) {
+    if (ts.isVariableDeclaration(parent) && parent.initializer === cur) {
       if (checkTarget(parent)) return true
-      if (parent.parent?.declarations?.[0] === parent && ts.isVariableStatement(parent.parent.parent))
-        return checkTarget(parent.parent.parent)
+      const stmt = parent.parent?.parent
+      if (
+        stmt &&
+        ts.isVariableStatement(stmt) &&
+        (parent.parent.declarations?.[0] === parent ||
+          source.getLineAndCharacterOfPosition(parent.getStart(source)).line ===
+            source.getLineAndCharacterOfPosition(stmt.getStart(source)).line)
+      )
+        return checkTarget(stmt)
     }
     return false
   }
