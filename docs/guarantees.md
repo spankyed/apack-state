@@ -86,9 +86,10 @@ network) that already ran.
   wait, where it is `Cancelled`. Until then what it says through its scope does nothing and what it returns is
   dropped, and what it does outside the kernel happens. An answer is not put off a turn as outside work is: an ask
   taken back with its step ends as taken back and not as `Cancelled`, which a later turn would lose, and every ask
-  would be one more thing for a schedule to order. A `sleep()` ends on the clock's own turn, with nothing queued
-  behind it, where the clock fires each timer on its own turn (as real timers and a schedule do); a synchronous test
-  clock that fires several timers in one call leaves the same gap between them.
+  would be one more thing for a schedule to order ([will not do](wont-do/ask-on-a-later-turn.md)). A `sleep()` ends
+  on the clock's own turn, with nothing queued behind it, where the clock fires each timer on its own turn (as real
+  timers and a schedule do); a synchronous test clock that fires several timers in one call leaves the same gap
+  between them.
 - **Detached external promises.** JavaScript cannot forcibly cancel arbitrary non-kernel promises. If a losing branch of
   `Promise.race()` settles *after* `run()` has already returned, the work scope is closed: `raise`, `tell`, `progress`, and
   `onExit` calls from that closed scope are ignored (while `defer(release)` runs `release` at once, since the work
