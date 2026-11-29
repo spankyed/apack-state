@@ -2084,7 +2084,7 @@ export function analyseGraphs(
     const lastLine = comment.slice(0, -2).split(/\r?\n/).at(-1) ?? ''
     return BLOCK_LAST_LINE_EXPECT_ERROR.test(lastLine)
   }
-  /** Whether a `@ts-expect-error` directive applies to `node` (or its enclosing declaration/return/property), matching `tsc`'s preceding-line directive rules. */
+  /** Whether a `@ts-expect-error` directive applies to `node`, its enclosing declaration/return/property, or any field of its definition outside handler bodies (matching `tsc`). */
   const hasLeadingExpectError = (source: any, node: any): boolean => {
     const checkTarget = (target: any): boolean => {
       const ranges = [
@@ -2109,7 +2109,29 @@ export function analyseGraphs(
       }
       return false
     }
-    if (checkTarget(node)) return true
+    const hasFieldDirective = (expr: any): boolean => {
+      if (!expr) return false
+      if (checkTarget(expr)) return true
+      let found = false
+      const walk = (child: any): void => {
+        if (found) return
+        const isField =
+          ts.isPropertyAssignment(child) ||
+          ts.isShorthandPropertyAssignment(child) ||
+          ts.isSpreadAssignment(child) ||
+          ts.isMethodDeclaration(child) ||
+          (child.parent && ts.isArrayLiteralExpression(child.parent))
+        if (isField && checkTarget(child)) {
+          found = true
+          return
+        }
+        if (ts.isFunctionLike(child)) return
+        ts.forEachChild(child, walk)
+      }
+      walk(expr)
+      return found
+    }
+    if (checkTarget(node) || hasFieldDirective(node.arguments?.[0])) return true
     const parent = node.parent
     if (!parent) return false
     if (ts.isExportAssignment(parent) || ts.isReturnStatement(parent) || ts.isPropertyAssignment(parent))

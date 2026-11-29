@@ -8,9 +8,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatGraphs, type StateGraph } from '../src/graph.ts'
-import { state, system, type StepLog } from '../src/index.ts'
+import { system, type StepLog } from '../src/index.ts'
 import { analyseGraphs, readWithoutEnd, runGraphCli } from './analyser.mts'
 import { run } from './checks.mts'
+import { live as soundnessLive } from './graphs/soundness.mts'
 
 const root = join(import.meta.dirname, '..')
 /** Long enough for any source to be read on any machine: a reading still going then is one that does not end. */
@@ -3168,41 +3169,45 @@ export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
     },
   ],
   [
-    '@ts-expect-error above a const, blank line, stacked // comment, same-line block note, or export default skips the definition',
+    '@ts-expect-error above a const, blank line, stacked // comment, same-line block note, trailing line, or export default skips the definition',
     () => {
       const gs = graphsIn(`
-type SkippedConst = { states: { a: {}; b: {} } }
-type SkippedBlankLine = { states: { a: {}; b: {} } }
-type SkippedStacked = { states: { a: {}; b: {} } }
-type SkippedInlineNote = { states: { a: {}; b: {} } }
-type SkippedTrailing = { states: { a: {}; b: {} } }
-type SkippedDefault = { states: { a: {}; b: {} } }
+type S = { states: { a: {}; b: {} } }
+const def = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
 // @ts-expect-error directly targeting this definition
-export const skipped = state<SkippedConst, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
-})
+export const skipped = state<S, { type: 'GO' }>()(def)
 // @ts-expect-error blank line below still targets the definition in tsc
 
-export const skippedBlankLine = state<SkippedBlankLine, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
-})
+export const skippedBlankLine = state<S, { type: 'GO' }>()(def)
 // @ts-expect-error stacked above a regular comment
 // still targets the definition below
-export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
-})
+export const skippedStacked = state<S, { type: 'GO' }>()(def)
 // @ts-expect-error above a line with a same-line block comment
-/* note */ export const skippedInlineNote = state<SkippedInlineNote, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
-})
+/* note */ export const skippedInlineNote = state<S, { type: 'GO' }>()(def)
 const prev = 1 // @ts-expect-error trailing directive on previous code line
-export const skippedTrailing = state<SkippedTrailing, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
-})
+export const skippedTrailing = state<S, { type: 'GO' }>()(def)
 void prev
 // @ts-expect-error targeting default export
-export default state<SkippedDefault, { type: 'GO' }>()({
-  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+export default state<S, { type: 'GO' }>()(def)`)
+      deepStrictEqual(gs, [])
+    },
+  ],
+  [
+    '@ts-expect-error on a definition field (initial or on entry) outside handler bodies skips the definition',
+    () => {
+      const gs = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+export const badInitial = state<S, { type: 'GO' }>()({
+  // @ts-expect-error deliberate bad initial field
+  initial: 'z', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+export const badHandler = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  on: {
+    // @ts-expect-error deliberate bad handler key
+    NOPE: () => ({ at: 'b' }),
+  },
+  states: { a: {}, b: {} },
 })`)
       deepStrictEqual(gs, [])
     },
@@ -3248,25 +3253,13 @@ export const built = makeFactory(1)`,
   [
     'kernel-vs-graph soundness: transitions made on the real kernel via closure lets and narrow helpers appear in the static graph',
     () => {
-      const observed = runKernelMoves(soundnessState(), [{ type: 'LET' }, { type: 'HELPER' }])
+      const observed = runKernelMoves(soundnessLive, [{ type: 'LET' }, { type: 'HELPER' }])
       deepStrictEqual(observed, [
         { on: 'LET', to: 'b' },
         { on: 'HELPER', to: 'b' },
       ])
-      const g = graphsIn(`
-type Shape = { data: { n: number }; states: { a: {}; b: {} } }
-type Data = { data: { n: number } }
-const toB = { data: { n: 1 }, at: 'b' as const }
-const helper = (): Data => toB
-const make = state<Shape, { type: 'LET' } | { type: 'HELPER' }>()
-export const live = make({
-  data: { n: 0 }, initial: 'a',
-  on: {
-    LET: () => { let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { next = { at: 'b' } }; flip(); return next },
-    HELPER: () => helper(),
-  },
-  states: { a: {}, b: {} },
-})`)[0]!
+      const file = join(root, 'checks', 'graphs', 'soundness.mts')
+      const g = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file)![0]!
       for (const { on, to } of observed) {
         ok(g.moves.some((m) => m.on === on && m.to.includes(to)))
         ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)))
@@ -3337,34 +3330,8 @@ export const s = state<Shape, { type: 'GO' }, Asks>()({
   )[0]!
 }
 
-function soundnessState() {
-  type Shape = { data: { n: number }; states: { a: {}; b: {} } }
-  type Data = { data: { n: number } }
-  const toB = { data: { n: 1 }, at: 'b' as const }
-  const helper = (): Data => toB
-  const make = state<Shape, { type: 'LET' } | { type: 'HELPER' }>()
-  return make({
-    data: { n: 0 },
-    initial: 'a',
-    on: {
-      LET: () => {
-        let next: { at: 'a' } | { at: 'b' } = { at: 'a' }
-        const flip = () => {
-          next = { at: 'b' }
-        }
-        flip()
-        return next
-      },
-      HELPER: () => helper(),
-    },
-    states: { a: {}, b: {} },
-  })
-}
-
 function runKernelMoves(
-  def: ReturnType<
-    ReturnType<typeof state<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'LET' } | { type: 'HELPER' }>>
-  >,
+  def: typeof soundnessLive,
   events: Array<{ type: 'LET' } | { type: 'HELPER' }>,
 ): Array<{ on: string | undefined; to: string }> {
   const logs: StepLog[] = []
