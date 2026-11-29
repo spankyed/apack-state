@@ -380,9 +380,8 @@ await run([
     },
   ],
   [
-    'overflowing the pending pool map or clearing mid-flight blinds the channel so no false cross-system edge is ever emitted',
+    'overflowing the pending tell pool map past limit blinds tells so no false cross-system edge is emitted',
     () => {
-      // 1. Tell pool map overflow past limit blinds tells (never evicting an in-flight name to falsely match a newer send).
       const overTells = createInspector({ limit: 2 })
       const t = byHand(overTells)
       const one = t.window('one')
@@ -393,9 +392,11 @@ await run([
       two.send({ type: 'TELL' })
       one.deliver(one.up) // one's earlier PING arrives: must NOT get a false edge to two
       deepStrictEqual(t.came('backend', 'PING'), [[]])
-
-      // 2. Single-window clear while a tell, ask, and broadcast are in flight: delivering them BEFORE
-      // any post-clear send must produce no stale pre-clear edges, and fresh sends after recover exact edges.
+    },
+  ],
+  [
+    'single-window clear mid-flight suppresses pre-clear edges and recovers exact edges once drained',
+    () => {
       const singleClear = createInspector()
       const sc = byHand(singleClear)
       const sw = sc.window('sw')
@@ -403,13 +404,11 @@ await run([
       sw.send({ type: 'ASK', key: 'a' })
       sc.backend.send(sc.made, { type: 'SHOUT' })
       singleClear.clear()
-      // Deliver pre-clear messages while waiting === 1 (single system, single broadcast): must NOT emit stale edges.
       sw.deliver(sw.up, 2)
       sw.deliver(sw.down, 2)
       deepStrictEqual(sc.came('backend', 'PING'), [[]])
       deepStrictEqual(sc.came('backend', 'WORK'), [[]])
       deepStrictEqual(sc.came('sw', 'NOTE'), [[]])
-      // Once drained, fresh post-clear messages from the same window get exact edges again.
       const scTell = sw.send({ type: 'TELL' })
       const scAsk = sw.send({ type: 'ASK', key: 'b' })
       sc.backend.send(sc.made, { type: 'SHOUT' })
@@ -419,9 +418,11 @@ await run([
       deepStrictEqual(sc.came('backend', 'PING').at(-1), [`tell sw#${scTell}`])
       deepStrictEqual(sc.came('backend', 'WORK').at(-1), [`ask sw#${scAsk}`])
       deepStrictEqual(sc.came('sw', 'NOTE').at(-1), [`broadcast backend#${scShout}`])
-
-      // 2a. Multi-window clear while a tell, ask, or broadcast is still in flight suppresses stale pre-clear edges,
-      // and edges recover cleanly once the in-flight messages drain.
+    },
+  ],
+  [
+    'multi-window clear mid-flight suppresses stale edges and recovers exact edges after draining',
+    () => {
       const midClear = createInspector()
       const c = byHand(midClear)
       const w1 = c.window('w1')
@@ -438,11 +439,9 @@ await run([
       deepStrictEqual(c.came('backend', 'PING'), [[]])
       deepStrictEqual(c.came('backend', 'WORK'), [[]])
       deepStrictEqual(c.came('w1', 'NOTE'), [[]])
-      // Drain the remaining post-clear messages (and the answer to w1's earlier ask) sent while pre-clear ones were in flight.
       w2.deliver(w2.up, 2)
       w1.deliver(w1.down, 2)
       w2.deliver(w2.down, 3)
-      // Now caught up: fresh tells, asks, and broadcasts all get exact edges again.
       const nextTell = w1.send({ type: 'TELL' })
       const nextAsk = w1.send({ type: 'ASK', key: 'c' })
       c.backend.send(c.made, { type: 'SHOUT' })
@@ -452,9 +451,11 @@ await run([
       deepStrictEqual(c.came('backend', 'PING').at(-1), [`tell w1#${nextTell}`])
       deepStrictEqual(c.came('backend', 'WORK').at(-1), [`ask w1#${nextAsk}`])
       deepStrictEqual(c.came('w1', 'NOTE').at(-1), [`broadcast backend#${nextShout}`])
-
-      // 2b. Clearing after a completed broadcast (nothing in flight) keeps broadcast edges working,
-      // both for the same broadcast name and for a name first broadcast afterward.
+    },
+  ],
+  [
+    'clearing after completed messages keeps subsequent tell, ask, and broadcast edges working',
+    () => {
       const cleanClear = createInspector()
       const cc = byHand(cleanClear)
       const cw = cc.window('cw')
@@ -473,7 +474,6 @@ await run([
       deepStrictEqual(cc.came('backend', 'PING'), [[`tell cw#${tStep}`]])
       deepStrictEqual(cc.came('backend', 'WORK'), [[`ask cw#${aStep}`]])
       deepStrictEqual(cc.came('cw', 'NOTE'), [[`broadcast backend#${bStep}`]])
-      // A brand-new broadcast name first sent after clear also gets its edge.
       const bHook = cleanClear.hooks('freshBackend')
       const wHook = cleanClear.hooks('freshWin')
       bHook.log({
@@ -494,8 +494,11 @@ await run([
         cleanClear.steps.at(-1)!.causes.map((e) => `${e.kind} ${e.fromSystem}#${e.fromStep}`),
         ['broadcast freshBackend#99'],
       )
-
-      // 2c. A tell/ask name poisoned before clear (arrived with none waiting) stays blind after clear.
+    },
+  ],
+  [
+    'a tell or ask name poisoned before clear stays blind after clear',
+    () => {
       const poisoned = createInspector()
       const pBack = poisoned.hooks('backend')
       const pWin = poisoned.hooks('win')
@@ -522,12 +525,14 @@ await run([
         sent: [],
       })
       deepStrictEqual(poisoned.steps.at(-1)!.causes, [])
-
-      // 3. Overflowing shouts by distinct broadcast names OR by hooked/hearing systems > limit blinds broadcasts cleanly.
+    },
+  ],
+  [
+    'overflowing broadcast names past limit blinds broadcasts cleanly',
+    () => {
       const overShouts = createInspector({ limit: 1 })
       const b1 = overShouts.hooks('backend')
       const wHooks1 = overShouts.hooks('win1')
-      // Broadcast name 1, then distinct name 2 overflows shouts (limit=1); earlier A immediately gets no edge, and later C gets no edge either.
       b1.log({
         number: 1,
         status: 'committed',
@@ -565,7 +570,11 @@ await run([
         sent: [],
       })
       deepStrictEqual(overShouts.steps.at(-1)!.causes, [])
-      // Hooking up to exact limit systems after a broadcast keeps shouts live; exceeding limit blinds shouts for all names.
+    },
+  ],
+  [
+    'hooking systems up to limit keeps broadcasts live while exceeding limit blinds shouts',
+    () => {
       const atLimit = createInspector({ limit: 2 })
       const bAt = atLimit.hooks('backend')
       bAt.log({
@@ -592,6 +601,7 @@ await run([
         sent: [],
       })
       strictEqual(atLimit.steps.at(-1)!.causes.length, 1)
+
       const overHeard = createInspector({ limit: 2 })
       const bh = overHeard.hooks('backend')
       bh.log({
@@ -603,7 +613,7 @@ await run([
       })
       const l1 = overHeard.hooks('late1')
       overHeard.hooks('late2')
-      overHeard.hooks('late3') // heard.size becomes 3 > limit 2 -> blinds shouts (even for a new broadcast name B)
+      overHeard.hooks('late3') // heard.size becomes 3 > limit 2 -> blinds shouts
       bh.log({
         number: 2,
         status: 'committed',
@@ -619,8 +629,11 @@ await run([
         sent: [],
       })
       deepStrictEqual(overHeard.steps.at(-1)!.causes, [])
-      // Overflowing all.heard inside hear() directly (2 windows hooked before broadcast, both hear under limit=1):
-      // first window (size === 1 === limit) gets its edge; second window (size === 2 > limit) blinds shouts.
+    },
+  ],
+  [
+    'overflowing heard systems directly inside hear() blinds subsequent broadcast edges',
+    () => {
       const overHear = createInspector({ limit: 1 })
       const bh2 = overHear.hooks('backend')
       const whA = overHear.hooks('a')

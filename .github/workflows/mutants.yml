@@ -36,16 +36,16 @@ jobs:
         # the last to its end however long it grows, and every other file of src/ in one: a file added to src/ is
         # mutated without being named here.
         include:
-          - id: kernel-1-1121
-            part: 'src/kernel.ts:1-1121'
-          - id: kernel-1122-1600
-            part: 'src/kernel.ts:1122-1600'
-          - id: kernel-1601-2113
-            part: 'src/kernel.ts:1601-2113'
-          - id: kernel-2114-2853
-            part: 'src/kernel.ts:2114-2853'
-          - id: kernel-2854-end
-            part: 'src/kernel.ts:2854-99999'
+          - id: kernel-1-1132
+            part: 'src/kernel.ts:1-1132'
+          - id: kernel-1133-1611
+            part: 'src/kernel.ts:1133-1611'
+          - id: kernel-1612-2108
+            part: 'src/kernel.ts:1612-2108'
+          - id: kernel-2109-2849
+            part: 'src/kernel.ts:2109-2849'
+          - id: kernel-2850-end
+            part: 'src/kernel.ts:2850-99999'
           - id: other
             part: 'src/**/*.ts,!src/kernel.ts,!src/graph.ts'
     steps:

@@ -29,12 +29,21 @@ import {
   type Answered,
   type AnyEvent,
   type AnyOutcome,
+  type AnyState,
+  type ArmedEach,
+  type ArmedSingle,
   type Asks,
+  type CalledEach,
+  type CalledMany,
+  type CalledSingle,
   type Each,
+  type Followed,
   type Handle,
   type HandleOf,
+  type Loaded,
   type Net,
   type OutcomeOf,
+  type OwnWork,
   type ProgressOf,
   type Read,
   type RootGiven,
@@ -196,60 +205,62 @@ const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
 })
 
 type Plain = Record<string, unknown>
-/** A state as `starts` names it: its definition, and how its bare names resolve. */
-type LooseState = { def: unknown; resolve?: (name: string) => string }
-/** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
-type LooseStart = LooseState | { state: LooseState; given: Function; each?: string }
-type LooseFollow = {
-  feature: string
-  view: string
-  each?: string
-  from?: readonly string[]
-  args?: Function
-  updated: Function
-}
-type LooseLoad = {
-  of?: string
-  ask?: string
-  work?: Function
-  each?: string
-  from?: readonly string[]
-  args?: Function
-  done: Function
-  progress?: Function
-}
-type LooseCall = {
-  kind: 'single' | 'each' | 'many'
-  of?: string
-  ask?: string
-  work?: Function
-  args?: Function
-  done: Function
-  progress?: Function
-}
+// What a definition declares, as the kernel reads it: the entries `types.ts` has its builders make, without the types
+// of the state they were declared in, which the builders checked. Every state's entries are the same to the kernel.
+/**
+ * A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one.
+ * `EachOf` and `OneOf` type `given` by the state it starts; here it is typed as the kernel calls it, given the
+ * starter's data (after the key, for one of many) and giving what the started state's data starts from.
+ */
+type LooseStart =
+  | AnyState
+  | { readonly state: AnyState; readonly each: string; readonly given: (key: string, data: Plain) => Plain }
+  | { readonly state: AnyState; readonly each?: undefined; readonly given: (data: Plain) => Plain }
+type LooseFollow = Followed<unknown, string, AnyEvent, Net>
+type LooseLoad = Loaded<unknown, string, AnyEvent, Net>
+type LooseCall =
+  | CalledSingle<unknown, string, AnyEvent, Net, unknown>
+  | CalledEach<unknown, string, AnyEvent, Net, unknown>
+  | CalledMany<unknown, string, AnyEvent, Net, unknown>
 /** A timer entry, or with `not` what was wrong with the options it was declared with. */
-type LooseArm = {
-  kind: 'single' | 'each'
-  after?: number
-  whenArmed?: 'restart' | 'ignore'
-  expired?: Function
-  not?: string
+type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
+  readonly not?: string
 }
+/** `Omit` distributed over each member of a union, so discriminated forms stay separate. */
+type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+type LooseStartOptions = Without<Exclude<LooseStart, AnyState>, 'state'>
+type LooseLoadBuilder = (of: string | LooseLoad, ask?: string, options?: Without<LooseLoad, 'of' | 'ask'>) => LooseLoad
+type LooseCallBuilder<K extends LooseCall['kind']> = (
+  of: string | Omit<Extract<LooseCall, { kind: K }>, 'kind'>,
+  ask?: string,
+  options?: Omit<Extract<LooseCall, { kind: K }>, 'kind' | 'of' | 'ask'>,
+) => Extract<LooseCall, { kind: K }>
+/** What handles an event, an ask's args or a failure: given it and the handler's scope, it says what happens next. */
+type LooseHandler = (handled: unknown, scope: object) => unknown
 type LooseDef = {
   data?: Plain
   initial?: string
-  on?: Record<string, Function>
-  internal?: Record<string, Function>
-  answers?: Record<string, Function>
-  listen?: Function
-  run?: Function
-  failed?: Function
+  on?: Record<string, LooseHandler>
+  internal?: Record<string, LooseHandler>
+  answers?: Record<string, LooseHandler>
+  listen?: (scope: object) => unknown
+  run?: (scope: object) => unknown
+  failed?: LooseHandler
   states?: Record<string, LooseDef>
-  starts?: (start: Function) => Record<string, LooseStart>
-  follows?: (follow: Function) => Record<string, LooseFollow>
-  loads?: (load: Function) => Record<string, LooseLoad>
-  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<string, LooseCall>
-  arms?: (arms: { single: Function; each: Function }) => Record<string, LooseArm>
+  starts?: (start: (state: AnyState, options: LooseStartOptions) => LooseStart) => Record<string, LooseStart>
+  follows?: (
+    follow: (feature: string, view: string, options: Without<LooseFollow, 'feature' | 'view'>) => LooseFollow,
+  ) => Record<string, LooseFollow>
+  loads?: (load: LooseLoadBuilder) => Record<string, LooseLoad>
+  calls?: (calls: {
+    single: LooseCallBuilder<'single'>
+    each: LooseCallBuilder<'each'>
+    many: LooseCallBuilder<'many'>
+  }) => Record<string, LooseCall>
+  arms?: (arms: {
+    single: (options?: unknown) => LooseArm
+    each: (options?: unknown) => LooseArm
+  }) => Record<string, LooseArm>
 }
 
 interface Armed {
@@ -1134,7 +1145,7 @@ export function system<N extends Net = Net>(host: {
    * ends with then is taken and goes nowhere.
    */
   const doing = (
-    work: Function,
+    work: OwnWork<unknown, unknown>,
     args: unknown,
     signal: AbortSignal,
     ref: string,
@@ -1694,40 +1705,39 @@ export function system<N extends Net = Net>(host: {
     return { kind, after, whenArmed, expired }
   }
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = (of: string | object, ask?: string, options?: object): Pick<LooseLoad, 'of' | 'ask' | 'work'> =>
-    typeof of === 'object' ? of : { of, ask: ask!, ...options }
+  const entryOf = <T extends LooseLoad | Omit<LooseCall, 'kind'>>(
+    of: string | T,
+    ask?: string,
+    options?: Without<T, 'of' | 'ask'>,
+  ): T | ({ of: string; ask: string } & Without<T, 'of' | 'ask'>) =>
+    // A system and an ask always come with their options; only work of a state's own is given alone.
+    typeof of === 'object' ? of : { of, ask: ask!, ...options! }
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
       found = {
-        starts:
-          def.starts?.((state: unknown, options: { each?: string; given: Function }) => ({
-            each: options.each,
-            state,
-            given: options.given,
-          })) ?? {},
-        follows:
-          def.follows?.((feature: string, view: string, options: object) => ({ feature, view, ...options })) ?? {},
-        loads: def.loads?.((of: string | object, ask?: string, options?: object) => entryOf(of, ask, options)) ?? {},
+        starts: def.starts?.((state, options) => ({ ...options, state })) ?? {},
+        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options })) ?? {},
+        loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
         calls:
           def.calls?.({
-            single: (of: string | object, ask?: string, options?: object) => ({
+            single: (of, ask, options) => ({
               kind: 'single',
               ...entryOf(of, ask, options),
             }),
-            each: (of: string | object, ask?: string, options?: object) => ({
+            each: (of, ask, options) => ({
               kind: 'each',
               ...entryOf(of, ask, options),
             }),
-            many: (of: string | object, ask?: string, options?: object) => ({
+            many: (of, ask, options) => ({
               kind: 'many',
               ...entryOf(of, ask, options),
             }),
           }) ?? {},
         arms:
           def.arms?.({
-            single: (options?: unknown) => armEntry('single', options),
-            each: (options?: unknown) => armEntry('each', options),
+            single: (options) => armEntry('single', options),
+            each: (options) => armEntry('each', options),
           }) ?? {},
       }
       declared.set(def, found)
@@ -1780,13 +1790,14 @@ export function system<N extends Net = Net>(host: {
           at.started.add(ref)
           begin(ref, def as LooseDef, entering, { ref: top.ref, from }, resolve)
         }
-        if ('def' in declared) {
+        // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
+        if (!('state' in declared)) {
           if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve)
           continue
         }
         if (declared.each === undefined) {
           if (!at.started.has(under))
-            start(under, declared.state.def, name, () => declared.given(top.data) as Plain, declared.state.resolve)
+            start(under, declared.state.def, name, () => declared.given(top.data), declared.state.resolve)
           continue
         }
         if (!looks(declared.each)) continue
@@ -1805,7 +1816,7 @@ export function system<N extends Net = Net>(host: {
         }
         for (const [ref, key] of wanted)
           if (!at.started.has(ref))
-            start(ref, declared.state.def, key, () => declared.given(key, top.data) as Plain, declared.state.resolve)
+            start(ref, declared.state.def, key, () => declared.given(key, top.data), declared.state.resolve)
       }
 
       /**
@@ -2360,7 +2371,7 @@ export function system<N extends Net = Net>(host: {
     top: Running,
     table: 'on' | 'internal' | 'answers',
     name: string,
-  ): { handler: Function; of: Active } | undefined => {
+  ): { handler: LooseHandler; of: Active } | undefined => {
     for (let of: Active | undefined = innermost(top); of; of = of.around) {
       const handler = own(of.def[table], name)
       if (handler) return { handler, of }
@@ -2636,11 +2647,12 @@ export function system<N extends Net = Net>(host: {
         let asked: object
         try {
           if (declared.args) {
+            // An `each` called without a string key was refused above, so `key` is one here.
             asked = (
               declared.kind === 'each'
                 ? item.hasInput
-                  ? declared.args(key, item.input, top.data)
-                  : declared.args(key, top.data)
+                  ? declared.args(key!, item.input, top.data)
+                  : declared.args(key!, top.data)
                 : item.hasInput
                   ? declared.args(item.input, top.data)
                   : declared.args(top.data)

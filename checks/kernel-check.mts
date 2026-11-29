@@ -1501,244 +1501,78 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
-    'forNet(resolve) isolates throwing and invalid resolvers across tell, surface, broadcast, ask, follows, loads, and calls without corrupting pending or awaiting',
+    'forNet(resolve) isolates throwing and invalid resolvers across tell, surface, broadcast, follows, loads, and calls',
     async () => {
-      type SvcAsks = { PING: { args: {}; answer: string }; SAVE: { args: {}; answer: string } }
-      type Net = {
-        systems: {
-          badThrow: { events: { type: 'GO' }; asks: SvcAsks }
-          badEmpty: { events: { type: 'GO' }; asks: SvcAsks }
-          badType: { events: { type: 'GO' }; asks: SvcAsks }
-          good: { events: { type: 'GO' }; asks: SvcAsks }
-        }
-        surfaces: {
-          badSurf: { events: { type: 'HI' } }
-          goodSurf: { events: { type: 'HI' } }
-        }
-        views: {
-          badView: { all: { args: {}; result: string } }
-          goodView: { all: { args: {}; result: string } }
-        }
-      }
-      const resolver = (name: string): string => {
-        if (name === 'badThrow' || name === 'badSurf' || name === 'badView') throw new Error(`boom:${name}`)
-        if (name === 'badEmpty') return ''
-        if (name === 'badType') return 123 as unknown as string
-        return `pack/${name}`
-      }
-      const netState = forNet<Net>(resolver)
-
-      const goodTells: string[] = []
-      const goodBroadcasts: string[] = []
-      const goodSurfTells: string[] = []
-      const followedFeatures: string[] = []
-      const defects: Defect[] = []
-
-      const goodSvc = netState<{}, { type: 'GO' }, SvcAsks>()({
-        on: {
-          GO: () => {
-            goodTells.push('good')
-          },
-        },
-        answers: {
-          PING: () => 'pong',
-          SAVE: () => 'saved',
-        },
-      })
-      const broadcaster = netState<{}, { type: 'SEND_BOTH' }>()({
-        on: {
-          SEND_BOTH: (_, { broadcast }) => {
-            broadcast('badSurf', { type: 'HI' })
-            broadcast('goodSurf', { type: 'HI' })
-          },
-        },
-      })
-      const goodSurf = netState<{}, { type: 'HI' }>()({
-        on: {
-          HI: () => {
-            goodBroadcasts.push('HI')
-            goodSurfTells.push('HI')
-          },
-        },
-      })
-
-      let askOutcome: unknown
-      let capturedAsk: ((to: 'badThrow', name: 'PING', args: {}) => Promise<unknown>) | undefined
-      let brokenFollowUpdates = 0
-      let brokenLoadArgs = 0
-      let brokenLoadDone = 0
-      const panel = netState<
-        {
-          data: { goodView: string; goodLoad: string; goodCall: string; rev: number }
-          calls: { badCall: 'single'; emptyCall: 'single'; goodCall: 'single' }
-        },
-        { type: 'FIRE' } | { type: 'BUMP' }
-      >()({
-        data: { goodView: '', goodLoad: '', goodCall: '', rev: 0 },
-        follows: (follow) => ({
-          broken: follow('badView', 'all', {
-            updated: () => {
-              brokenFollowUpdates += 1
-              return undefined
-            },
-          }),
-          healthy: follow('goodView', 'all', { updated: (u) => (u.ok ? { data: { goodView: u.value } } : undefined) }),
-        }),
-        loads: (load) => ({
-          broken: load('badThrow', 'PING', {
-            from: ['rev'],
-            args: () => {
-              brokenLoadArgs += 1
-              return {}
-            },
-            done: () => {
-              brokenLoadDone += 1
-              return undefined
-            },
-          }),
-          empty: load('badEmpty', 'PING', {
-            from: ['rev'],
-            args: () => {
-              brokenLoadArgs += 1
-              return {}
-            },
-            done: () => {
-              brokenLoadDone += 1
-              return undefined
-            },
-          }),
-          healthy: load('good', 'PING', {
-            from: ['rev'],
-            done: (o) => (o.ok ? { data: { goodLoad: o.value } } : undefined),
-          }),
-        }),
-        calls: ({ single }) => ({
-          badCall: single('badThrow', 'SAVE', { done: () => undefined }),
-          emptyCall: single('badEmpty', 'SAVE', { done: () => undefined }),
-          goodCall: single('good', 'SAVE', { done: (o) => (o.ok ? { data: { goodCall: o.value } } : undefined) }),
-        }),
-        run: async ({ ask }) => {
-          capturedAsk = ask as typeof capturedAsk
-          askOutcome = await ask('badThrow', 'PING', {})
-        },
-        failed: () => {},
-        on: {
-          FIRE: (_, { tell, call }) => {
-            tell('badThrow', { type: 'GO' })
-            tell('badEmpty', { type: 'GO' })
-            tell('badType', { type: 'GO' })
-            tell({ surface: 'badSurf' }, { type: 'HI' })
-            tell('good', { type: 'GO' })
-            tell({ surface: 'goodSurf' }, { type: 'HI' })
-            call('badCall')
-            call('emptyCall')
-            call('goodCall')
-          },
-          BUMP: (_, { data }) => ({ data: { rev: data.rev + 1 } }),
-        },
-      })
-
-      const backendSteps: StepLog[] = []
-      const winSteps: StepLog[] = []
-      const backend = system({
-        side: 'backend',
-        onDefect: (d) => defects.push(d),
-        log: (step) => backendSteps.push(step),
-        views: (feature, _view, _args, updated) => {
-          followedFeatures.push(feature)
-          updated({ ok: true, value: `v:${feature}` })
-          return () => {}
-        },
-      })
-      backend.start('pack/good', goodSvc)
-      const bH = backend.start('pack/broadcaster', broadcaster)
-
-      const win = system({
-        side: 'window',
-        onDefect: (d) => defects.push(d),
-        log: (step) => winSteps.push(step),
-      })
-      connect(win, backend)
-      win.start('pack/goodSurf', goodSurf)
-      const panelH = win.start('pack/panel', panel)
-      win.send(panelH, { type: 'FIRE' })
-      backend.send(bH, { type: 'SEND_BOTH' })
-      await rest()
-
-      // Healthy siblings all ran cleanly despite broken resolver targets alongside them.
-      deepStrictEqual(followedFeatures, ['pack/goodView'])
-      deepStrictEqual(goodTells, ['good'])
-      strictEqual(goodSurfTells.length, 2) // 1 surface tell + 1 broadcast
-      strictEqual(win.read(panelH).data.goodView, 'v:pack/goodView')
-      strictEqual(win.read(panelH).data.goodLoad, 'pong')
-      strictEqual(win.read(panelH).data.goodCall, 'saved')
-      // Failed resolutions never dispatched follow, load, broadcast, or surface-tell operations.
-      strictEqual(brokenFollowUpdates, 0)
-      strictEqual(brokenLoadArgs, 0)
-      strictEqual(brokenLoadDone, 0)
-      const allSent = [...backendSteps, ...winSteps].flatMap((s) => s.sent)
+      const f = await makeBadResolverFixture()
+      deepStrictEqual(f.followedFeatures, ['pack/goodView'])
+      deepStrictEqual(f.goodTells, ['good'])
+      strictEqual(f.goodSurfTells.length, 2)
+      strictEqual(f.win.read(f.panelH).data.goodView, 'v:pack/goodView')
+      strictEqual(f.win.read(f.panelH).data.goodLoad, 'pong')
+      strictEqual(f.win.read(f.panelH).data.goodCall, 'saved')
+      strictEqual(f.brokenFollowUpdates, 0)
+      strictEqual(f.brokenLoadArgs, 0)
+      strictEqual(f.brokenLoadDone, 0)
+      strictEqual(f.win.read(f.panelH).pending.badCall, false)
+      strictEqual(f.win.read(f.panelH).pending.emptyCall, false)
+      strictEqual(f.win.read(f.panelH).pending.goodCall, false)
+      f.stop()
+    },
+  ],
+  [
+    'forNet(resolve) keeps StepLog free of undefined targets and reports defects for throwing, empty, and non-string resolvers',
+    async () => {
+      const f = await makeBadResolverFixture()
+      const allSent = [...f.backendSteps, ...f.winSteps].flatMap((s) => s.sent)
       deepStrictEqual(
         allSent.filter((s) => 'to' in s && s.to === undefined),
         [],
       )
       deepStrictEqual(
-        backendSteps.flatMap((s) => s.sent).filter((s) => s.kind === 'broadcast'),
+        f.backendSteps.flatMap((s) => s.sent).filter((s) => s.kind === 'broadcast'),
         [{ kind: 'broadcast', to: 'pack/goodSurf', name: 'HI' }],
       )
       deepStrictEqual(
-        winSteps.flatMap((s) => s.sent).filter((s) => s.kind === 'follow'),
+        f.winSteps.flatMap((s) => s.sent).filter((s) => s.kind === 'follow'),
         [{ kind: 'follow', to: 'pack/goodView', name: 'all', id: 1 }],
       )
-      const allHandled = [...backendSteps, ...winSteps].flatMap((s) => s.handled)
+      const allHandled = [...f.backendSteps, ...f.winSteps].flatMap((s) => s.handled)
       deepStrictEqual(
         allHandled.filter((h) => 'ref' in h && h.ref === undefined),
         [],
       )
-      // Failed calls never poisoned pending state.
-      strictEqual(win.read(panelH).pending.badCall, false)
-      strictEqual(win.read(panelH).pending.emptyCall, false)
-      strictEqual(win.read(panelH).pending.goodCall, false)
-      // ask() with a failing resolver resolves cleanly to a failed outcome instead of throwing.
-      deepStrictEqual(askOutcome, { ok: false, failure: { kind: 'failed', message: 'Could not resolve badThrow' } })
-      // Structured defects were reported for throwing, empty, and non-string resolver outcomes.
-      ok(
-        defects.some((d) => d.message.includes('boom:badThrow')),
-        JSON.stringify(defects),
-      )
-      ok(
-        defects.some((d) => d.message.includes('boom:badSurf')),
-        JSON.stringify(defects),
-      )
-      ok(
-        defects.some((d) => d.message.includes('boom:badView')),
-        JSON.stringify(defects),
-      )
-      ok(
-        defects.some((d) => d.message.includes('badEmpty') && d.message.includes('non-empty string')),
-        JSON.stringify(defects),
-      )
-      ok(
-        defects.some((d) => d.message.includes('badType') && d.message.includes('non-empty string')),
-        JSON.stringify(defects),
-      )
-
-      // Triggering another match pass on loads still skips broken loads cleanly without corrupting awaiting.
-      win.send(panelH, { type: 'BUMP' })
+      for (const check of [
+        (d: Defect) => d.message.includes('boom:badThrow'),
+        (d: Defect) => d.message.includes('boom:badSurf'),
+        (d: Defect) => d.message.includes('boom:badView'),
+        (d: Defect) => d.message.includes('badEmpty') && d.message.includes('non-empty string'),
+        (d: Defect) => d.message.includes('badType') && d.message.includes('non-empty string'),
+      ]) {
+        ok(f.defects.some(check), JSON.stringify(f.defects))
+      }
+      f.stop()
+    },
+  ],
+  [
+    'forNet(resolve) failing ask resolves to failed outcome, skips broken loads on rematch, and rejects cancelled ask without defect',
+    async () => {
+      const f = await makeBadResolverFixture()
+      deepStrictEqual(f.askOutcome, { ok: false, failure: { kind: 'failed', message: 'Could not resolve badThrow' } })
+      f.win.send(f.panelH, { type: 'BUMP' })
       await rest()
-      strictEqual(win.read(panelH).data.rev, 1)
-      strictEqual(win.read(panelH).data.goodLoad, 'pong')
-      win.stop()
-      // Calling a captured ask after work has aborted rejects with Cancelled without invoking the resolver or logging a defect.
-      const defectsBeforeCancelledAsk = defects.length
+      strictEqual(f.win.read(f.panelH).data.rev, 1)
+      strictEqual(f.win.read(f.panelH).data.goodLoad, 'pong')
+      f.win.stop()
+      const defectsBeforeCancelledAsk = f.defects.length
       let cancelledError: unknown
       try {
-        await capturedAsk!('badThrow', 'PING', {})
+        await f.capturedAsk!('badThrow', 'PING', {})
       } catch (error) {
         cancelledError = error
       }
       ok(cancelledError instanceof Cancelled, String(cancelledError))
-      strictEqual(defects.length, defectsBeforeCancelledAsk)
-      backend.stop()
+      strictEqual(f.defects.length, defectsBeforeCancelledAsk)
+      f.backend.stop()
     },
   ],
   [
@@ -1831,14 +1665,11 @@ const moves: Array<[string, () => void]> = [
   ],
   [
     'data is already frozen during synchronous listen and run on entry, transition, and substate exit',
-    async () => {
+    () => {
       const checksSaw: boolean[] = []
       type SyncShape = {
         data: { nested: { n: number }; count: number }
-        states: {
-          first: { data: { sub: { k: number } } }
-          second: {}
-        }
+        states: { first: { data: { sub: { k: number } } }; second: {} }
       }
       const syncState = state<SyncShape, { type: 'GO'; extra: { n: number } }>()({
         data: { nested: { n: 1 }, count: 0 },
@@ -1846,49 +1677,45 @@ const moves: Array<[string, () => void]> = [
         listen: ({ data }) => {
           checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested))
         },
-        on: {
-          GO: ({ extra }) => ({ at: 'second', data: { nested: extra } }),
-        },
+        on: { GO: ({ extra }) => ({ at: 'second', data: { nested: extra } }) },
         states: {
           first: {
             data: { sub: { k: 1 } },
             run: ({ data }) => {
               checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested), Object.isFrozen(data.sub))
-              return {
-                data: (d) => {
-                  d.count = 1
-                },
-              }
+              return { data: (d) => void (d.count = 1) }
             },
           },
           second: {
             run: ({ data }) => {
               checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested))
-              return {
-                data: (d) => {
-                  d.count = 2
-                },
-              }
+              return { data: (d) => void (d.count = 2) }
             },
           },
         },
       })
       const emptyRoot = state<{ states: { on: {} } }>()({
         initial: 'on',
-        states: {
-          on: {
-            run: ({ data }) => {
-              checksSaw.push(Object.isFrozen(data))
-            },
-          },
-        },
+        states: { on: { run: ({ data }) => void checksSaw.push(Object.isFrozen(data)) } },
       })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('sync', syncState)
+      ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
+      strictEqual(sys.read(h).data.count, 1)
+      sys.send(h, { type: 'GO', extra: { n: 9 } })
+      ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
+      strictEqual(sys.read(h).data.count, 2)
+      sys.start('empty', emptyRoot)
+      ok(checksSaw.length === 8 && checksSaw.every(Boolean), String(checksSaw))
+      sys.stop()
+    },
+  ],
+  [
+    'aliased draft branches and shallowly-frozen external objects are deeply frozen before synchronous run and commit',
+    () => {
       const aliasedSaw: boolean[] = []
       const aliased = state<
-        {
-          data: { a: { x: { n: number } }; b: unknown }
-          states: { idle: {}; done: {} }
-        },
+        { data: { a: { x: { n: number } }; b: unknown }; states: { idle: {}; done: {} } },
         { type: 'GO' } | { type: 'SHALLOW'; box: unknown }
       >()({
         data: { a: { x: { n: 1 } }, b: null },
@@ -1913,7 +1740,6 @@ const moves: Array<[string, () => void]> = [
         states: {
           idle: {},
           done: {
-            // Runs synchronously inside the GO step before prepareCommit/valueOf, directly observing produce(..., { freeze: true }).
             run: ({ data }) => {
               aliasedSaw.push(Object.isFrozen(data), Object.isFrozen(data.a), Object.isFrozen(data.a.x))
             },
@@ -1921,14 +1747,6 @@ const moves: Array<[string, () => void]> = [
         },
       })
       const sys = system({ side: 'backend' })
-      const h = sys.start('sync', syncState)
-      ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
-      strictEqual(sys.read(h).data.count, 1)
-      sys.send(h, { type: 'GO', extra: { n: 9 } })
-      ok(Object.isFrozen(sys.read(h).data) && Object.isFrozen(sys.read(h).data.nested))
-      strictEqual(sys.read(h).data.count, 2)
-      sys.start('empty', emptyRoot)
-      ok(checksSaw.length === 8 && checksSaw.every(Boolean), String(checksSaw))
       const ah = sys.start('aliased', aliased)
       sys.send(ah, { type: 'GO' })
       ok(aliasedSaw.length === 3 && aliasedSaw.every(Boolean), String(aliasedSaw))
@@ -1937,31 +1755,21 @@ const moves: Array<[string, () => void]> = [
       throws(() => {
         ;(snap.data.a.x as { n: number }).n = 999
       }, TypeError)
-      // A shallowly-frozen external object edited through a draft still has its nested plain values frozen.
       const shallowInner = { k: 1 }
       sys.send(ah, { type: 'SHALLOW', box: Object.freeze({ inner: shallowInner, extra: 1 }) })
       ok(Object.isFrozen(shallowInner))
       throws(() => {
         shallowInner.k = 2
       }, TypeError)
-
-      // Assigning an object to `__proto__` in a draft keeps prototype intact and freezes the container and its fields.
-      // Also verify `each` calls and `each` timers keyed `'__proto__'` appear in frozen `pending` and `armed` snapshots.
-      type ProtoNet = {
-        systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
-        surfaces: {}
-        views: {}
-      }
-      const protoNet = forNet<ProtoNet>()
-      const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
-        answers: { WORK: () => new Promise(() => {}) },
-      })
+      sys.stop()
+    },
+  ],
+  [
+    'null-prototype each maps, draft __proto__ writes, snapshot(), StepLog.changed, and subscribe() stay prototype-safe and frozen',
+    () => {
+      const { psys, protoNet, protoLogs, subSeen, protoDefects } = makeProtoKernelFixture()
       const protoState = protoNet<
-        {
-          data: { map: Record<string, unknown> }
-          calls: { work: 'each' }
-          arms: { t: 'each' }
-        },
+        { data: { map: Record<string, unknown> }; calls: { work: 'each' }; arms: { t: 'each' } },
         { type: 'SET' } | { type: 'START'; key: string }
       >()({
         data: { map: {} },
@@ -1977,41 +1785,19 @@ const moves: Array<[string, () => void]> = [
             arm('t', key)
           },
         },
-        calls: ({ each }) => ({
-          work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }),
-        }),
-        arms: ({ each }) => ({
-          t: each({ after: 10_000 }),
-        }),
+        calls: ({ each }) => ({ work: each('svc', 'WORK', { args: (key) => ({ k: key }), done: () => undefined }) }),
+        arms: ({ each }) => ({ t: each({ after: 10_000 }) }),
       })
-      const protoLogs: StepLog[] = []
-      const subSeen: Array<{
-        fields: Readonly<Record<string, readonly string[]>>
-        changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>>
-      }> = []
-      const protoDefects: string[] = []
-      const psys = system<ProtoNet>({
-        side: 'backend',
-        clock: { now: () => 0, after: () => () => {} },
-        log: (step) => protoLogs.push(step),
-        onDefect: (d) => protoDefects.push(d.message),
-      })
-      psys.subscribe((_, f, c) => {
-        subSeen.push({ fields: f, changes: c })
-      })
-      psys.start('svc', svc)
       const ph = psys.start('proto', protoState)
-      const beforeProto = psys.read(ph)
-      // Null-prototype `each` maps in snapshots never inherit truthy Object.prototype keys when idle.
-      strictEqual(Object.getPrototypeOf(beforeProto.pending), Object.prototype)
-      strictEqual(Object.getPrototypeOf(beforeProto.armed), Object.prototype)
-      strictEqual(Object.getPrototypeOf(beforeProto.pending.work), null)
-      strictEqual(Object.getPrototypeOf(beforeProto.armed.t), null)
+      const before = psys.read(ph)
+      strictEqual(Object.getPrototypeOf(before.pending), Object.prototype)
+      strictEqual(Object.getPrototypeOf(before.armed), Object.prototype)
+      strictEqual(Object.getPrototypeOf(before.pending.work), null)
+      strictEqual(Object.getPrototypeOf(before.armed.t), null)
       for (const k of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
-        strictEqual(beforeProto.pending.work[k], undefined)
-        strictEqual(beforeProto.armed.t[k], undefined)
+        strictEqual(before.pending.work[k], undefined)
+        strictEqual(before.armed.t[k], undefined)
       }
-
       psys.send(ph, { type: 'SET' })
       psys.send(ph, { type: 'START', key: 'a' })
       psys.send(ph, { type: 'START', key: '__proto__' })
@@ -2039,8 +1825,6 @@ const moves: Array<[string, () => void]> = [
           ps.armed.t['hasOwnProperty'] === true,
       )
       ok(Object.isFrozen(ps.pending.work) && Object.isFrozen(ps.armed.t))
-
-      // snapshot(), StepLog.changed, and subscribe() fields/changes are null-prototype dicts.
       strictEqual(Object.getPrototypeOf(psys.snapshot()), null)
       strictEqual(psys.snapshot()['toString'], undefined)
       strictEqual(Object.getPrototypeOf(protoLogs.at(-1)!.changed), null)
@@ -2049,18 +1833,20 @@ const moves: Array<[string, () => void]> = [
       strictEqual(Object.getPrototypeOf(subSeen.at(-1)!.changes), null)
       strictEqual(subSeen.at(-1)!.fields['toString'], undefined)
       strictEqual(subSeen.at(-1)!.changes['toString'], undefined)
-
-      // StepLog & subscribe for states started under ref 'toString' / '__proto__' (move, data-only, stop).
+      deepStrictEqual(protoDefects, [])
+      psys.stop()
+    },
+  ],
+  [
+    'StepLog and subscribe report null-prototype dicts for states started under refs toString and __proto__',
+    () => {
+      const { psys, protoNet, protoLogs, subSeen, protoDefects } = makeProtoKernelFixture()
       const mover = protoNet<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'NEXT' } | { type: 'BUMP' }>()({
         data: { n: 0 },
         initial: 'a',
         on: {
           NEXT: () => ({ at: 'b' }),
-          BUMP: () => ({
-            data: (d) => {
-              d.n++
-            },
-          }),
+          BUMP: () => ({ data: (d) => void d.n++ }),
         },
         states: { a: {}, b: {} },
       })
@@ -2101,8 +1887,14 @@ const moves: Array<[string, () => void]> = [
         at: '',
       })
       strictEqual(psys.snapshot()['__proto__'], undefined)
-
-      // Author-provided tables (on, answers, states, calls, arms) and data entry never resolve Object.prototype.
+      deepStrictEqual(protoDefects, [])
+      psys.stop()
+    },
+  ],
+  [
+    'author tables (on, answers, initial, at) never resolve inherited Object.prototype properties',
+    async () => {
+      const { psys, protoNet, protoDefects } = makeProtoKernelFixture()
       const emptyOn = protoNet<{ data: { n: number } }, { type: 'NOOP' }, { PING: { args: {}; answer: string } }>()({
         data: { n: 0 },
         on: {},
@@ -2117,7 +1909,6 @@ const moves: Array<[string, () => void]> = [
       if (!protoAsk.ok) strictEqual(protoAsk.failure.kind, 'unavailable')
       strictEqual(protoDefects.length, 0)
 
-      // Transition to 'toString' or starting at initial 'toString' is refused cleanly, never resolves Object.prototype.toString.
       const badInitial = protoNet<{ states: { a: {} } }, never>()({ initial: 'toString' as never, states: { a: {} } })
       throws(() => psys.start('badInitial', badInitial), /has no state toString to start at/)
       const badMove = protoNet<{ states: { a: {} } }, { type: 'BAD' }>()({
@@ -2132,9 +1923,13 @@ const moves: Array<[string, () => void]> = [
         protoDefects.some((m) => m.includes('has no state toString to go to')),
         protoDefects.join('\n'),
       )
-      protoDefects.length = 0
-
-      // Child state calling/arming parent's 'toString' / '__proto__' / 'hasOwnProperty' walks up to parent.
+      psys.stop()
+    },
+  ],
+  [
+    'child states calling and arming parent toString, __proto__, and hasOwnProperty declarations resolve cleanly',
+    () => {
+      const { psys, protoNet, protoDefects } = makeProtoKernelFixture()
       const nestedProto = protoNet<
         {
           calls: { toString: 'each'; ['__proto__']: 'single'; hasOwnProperty: 'each' }
@@ -2178,14 +1973,15 @@ const moves: Array<[string, () => void]> = [
       strictEqual(psys.read(nh).armed['__proto__'], true)
       strictEqual(psys.read(nh).armed.hasOwnProperty.k2, true)
       deepStrictEqual(protoDefects, [])
-
-      // State entering with data field named '__proto__' defines an own frozen property, never mutating prototype,
-      // across draft edits, plain-object replacements, and substate entry/exit.
+      psys.stop()
+    },
+  ],
+  [
+    'data fields named __proto__ remain own frozen properties across draft edits, replacements, and substate moves',
+    () => {
+      const { psys, protoNet, protoDefects } = makeProtoKernelFixture()
       const protoField = protoNet<
-        {
-          data: { ['__proto__']: { leaked: number } }
-          states: { idle: {}; inner: { data: { nested: number } } }
-        },
+        { data: { ['__proto__']: { leaked: number } }; states: { idle: {}; inner: { data: { nested: number } } } },
         { type: 'UPD' } | { type: 'REPLACE' } | { type: 'IN' } | { type: 'OUT' }
       >()({
         data: { ['__proto__']: { leaked: 42 } },
@@ -2215,11 +2011,198 @@ const moves: Array<[string, () => void]> = [
       strictEqual(Object.hasOwn(psys.read(pfh).data, '__proto__'), true)
       psys.send(pfh, { type: 'OUT' })
       deepStrictEqual(psys.read(pfh).data['__proto__'], { leaked: 100 })
-
+      deepStrictEqual(protoDefects, [])
       psys.stop()
-      sys.stop()
     },
   ],
 ]
+
+async function makeBadResolverFixture() {
+  type SvcAsks = { PING: { args: {}; answer: string }; SAVE: { args: {}; answer: string } }
+  type Net = {
+    systems: {
+      badThrow: { events: { type: 'GO' }; asks: SvcAsks }
+      badEmpty: { events: { type: 'GO' }; asks: SvcAsks }
+      badType: { events: { type: 'GO' }; asks: SvcAsks }
+      good: { events: { type: 'GO' }; asks: SvcAsks }
+    }
+    surfaces: { badSurf: { events: { type: 'HI' } }; goodSurf: { events: { type: 'HI' } } }
+    views: { badView: { all: { args: {}; result: string } }; goodView: { all: { args: {}; result: string } } }
+  }
+  const netState = forNet<Net>((name: string): string => {
+    if (name === 'badThrow' || name === 'badSurf' || name === 'badView') throw new Error(`boom:${name}`)
+    if (name === 'badEmpty') return ''
+    if (name === 'badType') return 123 as unknown as string
+    return `pack/${name}`
+  })
+  const goodTells: string[] = []
+  const goodSurfTells: string[] = []
+  const followedFeatures: string[] = []
+  const defects: Defect[] = []
+  const goodSvc = netState<{}, { type: 'GO' }, SvcAsks>()({
+    on: { GO: () => void goodTells.push('good') },
+    answers: { PING: () => 'pong', SAVE: () => 'saved' },
+  })
+  const broadcaster = netState<{}, { type: 'SEND_BOTH' }>()({
+    on: {
+      SEND_BOTH: (_, { broadcast }) => {
+        broadcast('badSurf', { type: 'HI' })
+        broadcast('goodSurf', { type: 'HI' })
+      },
+    },
+  })
+  const goodSurf = netState<{}, { type: 'HI' }>()({ on: { HI: () => void goodSurfTells.push('HI') } })
+  let askOutcome: unknown
+  let capturedAsk: ((to: 'badThrow', name: 'PING', args: {}) => Promise<unknown>) | undefined
+  let brokenFollowUpdates = 0
+  let brokenLoadArgs = 0
+  let brokenLoadDone = 0
+  const panel = netState<
+    {
+      data: { goodView: string; goodLoad: string; goodCall: string; rev: number }
+      calls: { badCall: 'single'; emptyCall: 'single'; goodCall: 'single' }
+    },
+    { type: 'FIRE' } | { type: 'BUMP' }
+  >()({
+    data: { goodView: '', goodLoad: '', goodCall: '', rev: 0 },
+    follows: (follow) => ({
+      broken: follow('badView', 'all', {
+        updated: () => {
+          brokenFollowUpdates += 1
+          return undefined
+        },
+      }),
+      healthy: follow('goodView', 'all', { updated: (u) => (u.ok ? { data: { goodView: u.value } } : undefined) }),
+    }),
+    loads: (load) => ({
+      broken: load('badThrow', 'PING', {
+        from: ['rev'],
+        args: () => {
+          brokenLoadArgs += 1
+          return {}
+        },
+        done: () => {
+          brokenLoadDone += 1
+          return undefined
+        },
+      }),
+      empty: load('badEmpty', 'PING', {
+        from: ['rev'],
+        args: () => {
+          brokenLoadArgs += 1
+          return {}
+        },
+        done: () => {
+          brokenLoadDone += 1
+          return undefined
+        },
+      }),
+      healthy: load('good', 'PING', {
+        from: ['rev'],
+        done: (o) => (o.ok ? { data: { goodLoad: o.value } } : undefined),
+      }),
+    }),
+    calls: ({ single }) => ({
+      badCall: single('badThrow', 'SAVE', { done: () => undefined }),
+      emptyCall: single('badEmpty', 'SAVE', { done: () => undefined }),
+      goodCall: single('good', 'SAVE', { done: (o) => (o.ok ? { data: { goodCall: o.value } } : undefined) }),
+    }),
+    run: async ({ ask }) => {
+      capturedAsk = ask as typeof capturedAsk
+      askOutcome = await ask('badThrow', 'PING', {})
+    },
+    failed: () => {},
+    on: {
+      FIRE: (_, { tell, call }) => {
+        tell('badThrow', { type: 'GO' })
+        tell('badEmpty', { type: 'GO' })
+        tell('badType', { type: 'GO' })
+        tell({ surface: 'badSurf' }, { type: 'HI' })
+        tell('good', { type: 'GO' })
+        tell({ surface: 'goodSurf' }, { type: 'HI' })
+        call('badCall')
+        call('emptyCall')
+        call('goodCall')
+      },
+      BUMP: (_, { data }) => ({ data: { rev: data.rev + 1 } }),
+    },
+  })
+  const backendSteps: StepLog[] = []
+  const winSteps: StepLog[] = []
+  const backend = system({
+    side: 'backend',
+    onDefect: (d) => defects.push(d),
+    log: (step) => backendSteps.push(step),
+    views: (feature, _view, _args, updated) => {
+      followedFeatures.push(feature)
+      updated({ ok: true, value: `v:${feature}` })
+      return () => {}
+    },
+  })
+  backend.start('pack/good', goodSvc)
+  const bH = backend.start('pack/broadcaster', broadcaster)
+  const win = system({ side: 'window', onDefect: (d) => defects.push(d), log: (step) => winSteps.push(step) })
+  connect(win, backend)
+  win.start('pack/goodSurf', goodSurf)
+  const panelH = win.start('pack/panel', panel)
+  win.send(panelH, { type: 'FIRE' })
+  backend.send(bH, { type: 'SEND_BOTH' })
+  await rest()
+  return {
+    win,
+    backend,
+    panelH,
+    goodTells,
+    goodSurfTells,
+    followedFeatures,
+    defects,
+    backendSteps,
+    winSteps,
+    askOutcome,
+    capturedAsk,
+    get brokenFollowUpdates() {
+      return brokenFollowUpdates
+    },
+    get brokenLoadArgs() {
+      return brokenLoadArgs
+    },
+    get brokenLoadDone() {
+      return brokenLoadDone
+    },
+    stop: () => {
+      win.stop()
+      backend.stop()
+    },
+  }
+}
+
+function makeProtoKernelFixture() {
+  type ProtoNet = {
+    systems: { svc: { events: never; asks: { WORK: { args: { k: string }; answer: string } } } }
+    surfaces: {}
+    views: {}
+  }
+  const protoNet = forNet<ProtoNet>()
+  const svc = protoNet<{}, never, ProtoNet['systems']['svc']['asks']>()({
+    answers: { WORK: () => new Promise(() => {}) },
+  })
+  const protoLogs: StepLog[] = []
+  const subSeen: Array<{
+    fields: Readonly<Record<string, readonly string[]>>
+    changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>>
+  }> = []
+  const protoDefects: string[] = []
+  const psys = system<ProtoNet>({
+    side: 'backend',
+    clock: { now: () => 0, after: () => () => {} },
+    log: (step) => protoLogs.push(step),
+    onDefect: (d) => protoDefects.push(d.message),
+  })
+  psys.subscribe((_, f, c) => {
+    subSeen.push({ fields: f, changes: c })
+  })
+  psys.start('svc', svc)
+  return { psys, protoNet, protoLogs, subSeen, protoDefects }
+}
 
 await runChecks([...checks, ...moves])
