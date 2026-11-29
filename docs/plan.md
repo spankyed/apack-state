@@ -382,19 +382,26 @@ points at.
     declared in a state never entered is not named: the state says it.
 
     **Work that goes on for a state that was left is said.** A state's `run` waits through its scope (`ask`, `sleep`,
-    `outside`) and is ended there with its state. An `await` of anything else goes on when what it waited for ends,
-    whether or not the state was left. What it then says through its scope does nothing and what it returns is
-    dropped, so only what it does for its effect is done: a call whose value is dropped, or something outside it
-    written to. That is said with the first such thing and the fix, `work in loading awaits client.loadedPacks()
-    outside its scope, and goes on to notify.done(): wait for it with outside()`, unless the work first waits through
-    its scope, is left by an `if` that asks whether it was `aborted` or by `throwIfAborted()`, or ends. So is a
-    `catch` around a wait of its scope that tells no `Cancelled` from the rest and goes on to such a thing, with `:
-    rethrow a Cancelled`. What a wait of the scope's is, is read where it is written: one of the three, a call handed
-    the scope or one of its waits, a `const` that is one, several together, either of two, or one followed by what
-    gives no promise. What the work does in a `finally` is what it does as it ends, and is not said. A function inside
-    the work has its own awaits, and one the work calls is not read, so this finds what is written in the `run` and no
-    more. An ask's handler is not read for it: its state is still the case when whoever asked has gone, and what it
-    goes on to do then, such as telling of a write it made, is its own to do.
+    `outside`) and is ended there with its state. An `await` of anything else (including `for await`) goes on when what
+    it waited for ends, whether or not the state was left. What it then says through its scope's action/wait members
+    does nothing (passing read-only members like `signal`, `data`, `now`, `snapshot`, `read`, or `child` to an outside
+    call still runs) and what it returns is dropped, so only what it does for its effect is done: a call whose value is
+    dropped, or something outside it written to (assignment, `delete`, `++`/`--`). That is said with the first such
+    thing and the fix, `work in loading awaits client.loadedPacks() outside its scope, and goes on to notify.done():
+    wait for it with outside()`, unless the work first unconditionally awaits a wait of its scope, is left by an `if`
+    checking `signal.aborted` in the right polarity (AST-checked, not text-matched) or `signal.throwIfAborted()`, or
+    ends. A `try/catch`, `.catch(...)`, 2-arg `.then(ok, err)`, or `Promise.allSettled([...])` over a scope wait that
+    can swallow `Cancelled` and go on to an effect is said with `: rethrow a Cancelled` (a handler that checks
+    `err instanceof Cancelled` — including aliased imports — or `signal.aborted` and throws is not flagged;
+    `Promise.any` over scope waits rejects with `AggregateError` rather than `Cancelled`, so in a `catch` only
+    `signal.aborted` or leaving guards it). What counts as the scope's own wait is one of the three waits, a call
+    handed the scope or one of its waits, a `const` bound to one, a non-empty `Promise.all` / `Promise.race` /
+    `Promise.any` over only scope waits, a ternary whose branches are both scope waits, or one followed by `.finally`
+    or 1-arg `.then` (or `.catch` / 2-arg `.then` that rethrows on cancel) whose callbacks return no promise. What the
+    work does in a `finally` is what it does as it ends, and is not said. A function inside the work has its own
+    awaits, and one the work calls is not read, so this finds what is written in the `run` and no more. An ask's
+    handler is not read for it: its state is still the case when whoever asked has gone, and what it goes on to do
+    then, such as telling of a write it made, is its own to do.
 
     Where a handler goes is read from the type it returns, and from each value it returns as well: the type may say
     less than the values do, and a move it leaves out is still made. That is so of a type given to the return, of one
