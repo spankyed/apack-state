@@ -4,7 +4,7 @@
 //
 //   npx vitest run follows
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { forNet, type StepLog, type ViewHost, type ViewUpdate } from '../src/index.ts'
 
 type App = {
@@ -977,30 +977,37 @@ const staleChecks: Array<[string, () => void | Promise<void>]> = [
       views: (_feature, _view, _args, hears) => { followed.push((value) => hears({ ok: true, value })); return () => {} },
     })
     // Sends its news when the check says, and never answers.
+    let asked = (): void => {}
+    const feedAsked = reached(new Promise<void>((resolve) => { asked = resolve }))
     const backend = system({ side: 'backend' })
-    backend.start('feed', fed<{}, never, Feed>()({ answers: { NEWS: (_, { progress }) => { say = progress; return new Promise<null>(() => {}) } } }))
-    connect(sys, backend)
+    backend.start('feed', fed<{}, never, Feed>()({ answers: { NEWS: (_, { progress }) => { say = progress; asked(); return new Promise<null>(() => {}) } } }))
+    // The news crosses from the backend, so it is gathered in the window once what carries it has been taken there.
+    // Once the feed is asked, only the backend speaks, so the next thing the link carries is the news.
+    let tookOne = (): void => {}
+    const crossed = (): Promise<void> => reached(new Promise<void>((resolve) => { tookOne = resolve }))
+    connect(sys, backend, { later: (_lane, run) => { queueMicrotask(() => { run(); tookOne() }) } })
     const it = sys.start('reader', reader(heard))
-    // The news crosses from the backend, so it is gathered in the window some turns after it is said.
-    const crossed = async (): Promise<void> => { for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve)) }
-    await crossed()
+    await feedAsked
     ok(say, 'the feed was asked')
     // The total is followed again, so what the first following delivers from here on is of a view no longer followed.
     sys.send(it, { type: 'CURRENCY', currency: 'USD' })
     strictEqual(followed.length, 2)
+    const a = crossed()
     say('a')
-    await crossed()
+    await a
     strictEqual(frames.length, 1)
     followed[0]!(1)
+    const b = crossed()
     say('b')
-    await crossed()
+    await b
     // Nothing that arrived handed it over: both pieces wait for the frame, and come as one list.
     deepStrictEqual(heard, [])
     for (const run of frames.splice(0)) run()
     deepStrictEqual(heard, ['a+b'])
     // One that is followed is something arriving, and what was gathered is handed over ahead of it.
+    const c = crossed()
     say('c')
-    await crossed()
+    await c
     followed[1]!(2)
     deepStrictEqual(heard, ['a+b', 'c'])
     sys.stop()

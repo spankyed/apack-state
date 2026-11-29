@@ -3,10 +3,9 @@
 //
 //   npx vitest run log
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { given, forNet, type Handled, type Sent, type StepLog, type ViewHost } from '../src/index.ts'
 import { memory, type Rows } from './store.mts'
-import { nextTurn } from '../src/turn.ts'
 
 const MARK = 'MARKER-5d0c'
 
@@ -136,8 +135,20 @@ const teller = kinds<{ states: { telling: {}; told: {} } }, never>()({
 const countOf = (store: Rows): ViewHost => (_feature, _view, _args, heard) => store.watch(() => store.count('thread'), (value) => heard({ ok: true, value }))
 const handledIn = (logs: readonly StepLog[]): Handled[] => logs.flatMap((step) => step.handled)
 const sentIn = (logs: readonly StepLog[]): Sent[] => logs.flatMap((step) => step.sent)
-/** While an ask is held unanswered nothing comes to rest, so a few turns are let pass instead. */
-const turns = async (): Promise<void> => { for (let turn = 0; turn < 20; turn++) await new Promise<void>((resolve) => { nextTurn(resolve) }) }
+/** A log that can be waited on. While an ask is held unanswered nothing comes to rest, so a check waits for the step it reads next. */
+const kept = () => {
+  const logs: StepLog[] = []
+  let told = (): void => {}
+  return {
+    logs,
+    log: (step: StepLog): void => { logs.push(step); told() },
+    /** Waits until a step has handled what `one` is true of, or for nothing if one has. */
+    handles: (one: (handled: Handled) => boolean): Promise<void> => {
+      const has = (): boolean => handledIn(logs).some(one)
+      return has() ? Promise.resolve() : reached(new Promise<void>((resolve) => { told = () => { if (has()) resolve() } }))
+    },
+  }
+}
 const has = <T,>(all: readonly T[], one: T): void => { ok(all.some((each) => { try { deepStrictEqual(each, one); return true } catch { return false } }), `${JSON.stringify(one)} is not among ${JSON.stringify(all)}`) }
 
 /** A backend and a window, each logging its steps. */
@@ -218,10 +229,8 @@ await run([
     const made = backend.start('jobs', jobs)
     const writer = backend.start('writer', kinds<{}, { type: 'WRITE' }>()({ on: { WRITE: () => { store.put('thread', 'w', { topic: 'w' }) } } }))
     backend.send(made, { type: 'ADD', id: 'never' })
-    await turns()
     store.failNext('the disk is full')
     backend.send(writer, { type: 'WRITE' })
-    await turns()
     const lost = logs.find((step) => step.status === 'lost')
     ok(lost, JSON.stringify(logs.map((step) => step.status)))
     has(lost.sent, { kind: 'abandoned', to: 'worker', name: 'RUN' })
@@ -240,9 +249,7 @@ await run([
     const backend = system({ side: 'backend', log: (step) => { logs.push(step) } })
     const open = backend.start('shuttable', shuttable(letGo))
     const asked = backend.ask(open, 'RUN', { id: 'x' })
-    await turns()
     backend.send(open, { type: 'CLOSE' })
-    await turns()
     const outcome = await asked
     ok(!outcome.ok && outcome.failure.kind === 'abandoned')
     held.get('x')!()
@@ -274,10 +281,10 @@ await run([
   }],
   ['what a step handled is each thing by its kind, the state it is for and the name it was declared by, and the key of one of each', async () => {
     const store = memory()
-    const logs: StepLog[] = []
+    const { logs, log, handles } = kept()
     const held = new Map<string, () => void>()
     const letGo = (id: string): Promise<void> => (id === 'now' ? Promise.resolve() : new Promise((resolve) => { held.set(id, resolve) }))
-    const backend = system({ side: 'backend', transact: store.transact, views: countOf(store), log: (step) => { logs.push(step) } })
+    const backend = system({ side: 'backend', transact: store.transact, views: countOf(store), log })
     backend.start('worker', worker(letGo))
     const made = backend.start('jobs', jobs)
     backend.start('ends', runs(false))
@@ -288,9 +295,8 @@ await run([
     has(handledIn(logs), { kind: 'result', ref: 'nested', name: 'outer.inner' })
     backend.send(made, { type: 'ADD', id: 'now' })
     backend.send(made, { type: 'ADD', id: 'later' })
-    await turns()
+    await handles((one) => one.kind === 'done' && one.ref === 'jobs' && one.key === 'now')
     backend.send(made, { type: 'DROP', id: 'later' })
-    await turns()
     const handled = handledIn(logs)
     has(handled, { kind: 'call', ref: 'jobs', name: 'run', key: 'now' })
     has(handled, { kind: 'progress', ref: 'jobs', name: 'run', key: 'now' })
@@ -330,29 +336,28 @@ await run([
     has(sentIn(logs.window), { kind: 'unfollow', to: 'threads', name: 'count' })
     // The worker is asked, and never answers: it stops first.
     backend.send(made, { type: 'ADD', id: 'never' })
-    await turns()
     backend.stop()
-    await turns()
     has(sentIn(logs.backend), { kind: 'abandoned', to: 'worker', name: 'RUN' })
   }],
   ['an ask across the link that the link ends is logged as answered: which ask it was, and that it ended', async () => {
     const store = memory()
-    const logs: StepLog[] = []
+    const { logs, log, handles } = kept()
+    let began!: () => void
+    const answering = reached(new Promise<void>((resolve) => { began = resolve }))
     const backend = system({ side: 'backend', transact: store.transact })
-    backend.start('worker', worker(() => new Promise(() => {})))
-    const window = system({ side: 'window', log: (step) => { logs.push(step) } })
+    backend.start('worker', worker(() => { began(); return new Promise(() => {}) }))
+    const window = system({ side: 'window', log })
     const link = connect(window, backend)
     window.start('asker', asker)
-    await turns()
+    await answering
     link.close()
-    await turns()
+    await handles((one) => one.kind === 'answer')
     has(handledIn(logs), { kind: 'answer', ref: 'worker', name: 'RUN' })
   }],
   ['a step that runs away is logged as halted', async () => {
     const logs: StepLog[] = []
     const window = system({ side: 'window', log: (step) => { logs.push(step) }, trace: () => {} })
     window.send(window.start('runaway', runaway), { type: 'AGAIN' })
-    await turns()
     ok(logs.some((step) => step.status === 'halted'), JSON.stringify(logs.map((step) => step.status)))
   }],
   ['a window that starts and stops following in one turn logs both follow and unfollow and stops the view', async () => {

@@ -381,6 +381,29 @@ points at.
     first declared speaks, with what leads back to it. What two causes each lead to is said by the first. A timer
     declared in a state never entered is not named: the state says it.
 
+    **Work that goes on for a state that was left is said.** A state's `run` waits through its scope (`ask`, `sleep`,
+    `outside`) and is ended there with its state. An `await` of anything else (including `for await`) goes on when what
+    it waited for ends, whether or not the state was left. What it then says through its scope's action/wait members
+    does nothing (passing read-only members like `signal`, `data`, `now`, `snapshot`, `read`, or `child` to an outside
+    call still runs) and what it returns is dropped, so only what it does for its effect is done: a call whose value is
+    dropped, or something outside it written to (assignment, `delete`, `++`/`--`). That is said with the first such
+    thing and the fix, `work in loading awaits client.loadedPacks() outside its scope, and goes on to notify.done():
+    wait for it with outside()`, unless the work first unconditionally awaits a wait of its scope, is left by an `if`
+    checking `signal.aborted` in the right polarity or `signal.throwIfAborted()`, or ends. A `try/catch`, `.catch(...)`,
+    2-arg `.then(ok, err)`, or `Promise.allSettled([...])` over a scope wait that can swallow `Cancelled` and go on to an
+    effect is said with `: rethrow a Cancelled` (a handler that checks `err instanceof Cancelled` — including aliased
+    imports — or `signal.aborted` and throws or returns `Promise.reject(...)` on every cancel path is not flagged;
+    `Promise.any` over scope waits rejects with `AggregateError` rather than `Cancelled`, so in a `catch` only
+    `signal.aborted` or leaving guards it). What counts as the scope's own wait is one of the three waits, a call
+    handed the scope or one of its waits, a `const` bound to one, a non-empty `Promise.all` / `Promise.race` /
+    `Promise.any` over only scope waits, a ternary whose branches are both scope waits, or one followed by `.finally`
+    or 1-arg `.then` (or `.catch` / 2-arg `.then` that rethrows on cancel) whose callbacks return no promise or return
+    only scope waits / `Promise.reject(...)`. What the
+    work does in a `finally` is what it does as it ends, and is not said. A function inside the work has its own
+    awaits, and one the work calls is not read, so this finds what is written in the `run` and no more. An ask's
+    handler is not read for it: its state is still the case when whoever asked has gone, and what it goes on to do
+    then, such as telling of a write it made, is its own to do.
+
     Where a handler goes is read from the type it returns, and from each value it returns as well: the type may say
     less than the values do, and a move it leaves out is still made. That is so of a type given to the return, of one
     a value is said to be (`as`) or a `const` it names is given, and of one worked out, since of two values returned,
@@ -1105,6 +1128,11 @@ Six examples sit beside them: five run and compare what each step leaves (`examp
   part-way leaves nothing running to keep the process alive. A system in a check is given a limit on how many steps
   it will take, and says so when it reaches it; the app gives none, since an agent's loop is one thing leading to the
   next for as long as it runs.
+  The graph tool's readings are synchronous, so nothing in their own turn can stop one that does not end: each is
+  read on a thread of its own (`checks/analyser.mts`), which fails its case once the reading has spent `CPU_CEILING_MS`
+  of CPU, saying where on the thread it was, or once the process has done no work for `IDLE_MS`. The tool run as a
+  process of its own is stopped after `NEVER_ENDS`, the one clock in the checks, as a process's work cannot be read
+  on every system the suite runs on.
 
   A check waits with `rest()`, until everything it started has come to rest, where it used to wait a number of turns
   someone had guessed was enough. The kernel says whether anything is under way in it (`idle`): work a state is
