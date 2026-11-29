@@ -56,7 +56,7 @@ export interface ArmedEach<R, H extends string, E extends AnyEvent, N extends Ne
     // (undocumented)
     readonly after?: number;
     // (undocumented)
-    readonly expired?: Function;
+    readonly expired?: (scope: object) => unknown;
     // (undocumented)
     readonly kind: 'each';
     // (undocumented)
@@ -76,7 +76,7 @@ export interface ArmedSingle<R, H extends string, E extends AnyEvent, N extends 
     // (undocumented)
     readonly after?: number;
     // (undocumented)
-    readonly expired?: Function;
+    readonly expired?: (scope: object) => unknown;
     // (undocumented)
     readonly kind: 'single';
     // (undocumented)
@@ -144,19 +144,22 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: Function;
+    readonly args?: (key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: Function;
+    readonly done: (outcome: Outcome<unknown, {
+        readonly kind: string;
+        readonly message: string;
+    }>, scope: object) => unknown;
     // (undocumented)
     readonly kind: 'each';
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: Function;
+    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
-    readonly work?: Function;
+    readonly work?: OwnWork<unknown, unknown>;
 }
 
 // @public
@@ -170,19 +173,22 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: Function;
+    readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: Function;
+    readonly done: (outcome: Outcome<unknown, {
+        readonly kind: string;
+        readonly message: string;
+    }>, scope: object) => unknown;
     // (undocumented)
     readonly kind: 'many';
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: Function;
+    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
-    readonly work?: Function;
+    readonly work?: OwnWork<unknown, unknown>;
 }
 
 // @public
@@ -196,19 +202,22 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: Function;
+    readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: Function;
+    readonly done: (outcome: Outcome<unknown, {
+        readonly kind: string;
+        readonly message: string;
+    }>, scope: object) => unknown;
     // (undocumented)
     readonly kind: 'single';
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: Function;
+    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
-    readonly work?: Function;
+    readonly work?: OwnWork<unknown, unknown>;
 }
 
 // Warning: (ae-forgotten-export) The symbol "CallManyWork" needs to be exported by the entry point index.d.ts
@@ -350,28 +359,20 @@ K
     updated: (update: ViewUpdate<N['views'][F][V]['result']>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
 }) => Followed<R, H, E, N>;
 
+// Warning: (ae-forgotten-export) The symbol "StandingArgs" needs to be exported by the entry point index.d.ts
+//
 // @public
-export interface Followed<R, H extends string, E extends AnyEvent, N extends Net> {
-    // (undocumented)
+export type Followed<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
+    readonly feature: string;
+    readonly view: string;
+    readonly updated: (update: ViewUpdate<unknown>, scope: object) => unknown;
     readonly _?: {
         r: R;
         h: H;
         e: E;
         n: N;
     };
-    // (undocumented)
-    readonly args?: Function;
-    // (undocumented)
-    readonly each?: string;
-    // (undocumented)
-    readonly feature: string;
-    // (undocumented)
-    readonly from?: readonly string[];
-    // (undocumented)
-    readonly updated: Function;
-    // (undocumented)
-    readonly view: string;
-}
+};
 
 // @public
 export interface Following {
@@ -437,31 +438,22 @@ export interface Lane {
 export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>;
 
 // @public
-export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> {
-    // (undocumented)
+export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
+    readonly of?: string;
+    readonly ask?: string;
+    readonly work?: OwnWork<unknown, unknown>;
+    readonly done: (outcome: Outcome<unknown, {
+        readonly kind: string;
+        readonly message: string;
+    }>, scope: object) => unknown;
+    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
     readonly _?: {
         r: R;
         h: H;
         e: E;
         n: N;
     };
-    // (undocumented)
-    readonly args?: Function;
-    // (undocumented)
-    readonly ask?: string;
-    // (undocumented)
-    readonly done: Function;
-    // (undocumented)
-    readonly each?: string;
-    // (undocumented)
-    readonly from?: readonly string[];
-    // (undocumented)
-    readonly of?: string;
-    // (undocumented)
-    readonly progress?: Function;
-    // (undocumented)
-    readonly work?: Function;
-}
+};
 
 // @public
 export type Net = {
@@ -820,13 +812,13 @@ export interface WorkScope {
 // .temp/api-types/types.d.ts:640:5 - (ae-forgotten-export) The symbol "ArmKind" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:640:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:658:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:789:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:789:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1012:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1017:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:807:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:807:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1043:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1048:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1048:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1048:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1048:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -781,14 +781,23 @@ type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
   : { args: (...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }) &
   FromOpt<From>
 
-/** A view a state follows, as `follow` makes it. */
-export interface Followed<R, H extends string, E extends AnyEvent, N extends Net> {
+/**
+ * `each`, `from` and the `args` they decide, as the kernel calls it, which is the same for every state: one of many is
+ * given its key, and then the fields `from` names where it has a `from`; one that is not is given the fields alone,
+ * an empty object where there is no `from`. What `follow` or `load` was given checked `args` against the state's types.
+ */
+type StandingArgs =
+  | { readonly each: string; readonly from: readonly string[]; readonly args?: (key: string, from: object) => unknown }
+  | { readonly each: string; readonly from?: undefined; readonly args?: (key: string) => unknown }
+  | { readonly each?: undefined; readonly from?: readonly string[]; readonly args?: (from: object) => unknown }
+/**
+ * A view a state follows, as `follow` makes it. Its functions are typed as the kernel calls them: `args` as
+ * `StandingArgs` says, and `updated` with the update and the handler's scope.
+ */
+export type Followed<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
   readonly feature: string
   readonly view: string
-  readonly each?: string
-  readonly from?: readonly string[]
-  readonly args?: Function
-  readonly updated: Function
+  readonly updated: (update: ViewUpdate<unknown>, scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N }
 }
 /**
@@ -842,15 +851,22 @@ type EachArgsOpt<D, A, I> = [I] extends [never]
     : { args: (key: string, data: Read<D>) => Read<A> }
   : { args: (key: string, input: Read<I>, data: Read<D>) => Read<A> }
 
-/** An imperative ask called one at a time, as `single` builds it. */
+/**
+ * An imperative ask called one at a time, as `single` builds it. Its functions are typed as the kernel calls them, as
+ * `Followed`'s are: `args` with what `call` was given, where it was given anything, and the state's data, after the
+ * key for `each`.
+ */
 export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends Net, I = never> {
   readonly kind: 'single'
   readonly of?: string
   readonly ask?: string
-  readonly work?: Function
-  readonly args?: Function
-  readonly done: Function
-  readonly progress?: Function
+  readonly work?: OwnWork<unknown, unknown>
+  readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly done: (
+    outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
+    scope: object,
+  ) => unknown
+  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 /** An imperative ask called per key, as `each` builds it. */
@@ -858,10 +874,13 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
   readonly kind: 'each'
   readonly of?: string
   readonly ask?: string
-  readonly work?: Function
-  readonly args?: Function
-  readonly done: Function
-  readonly progress?: Function
+  readonly work?: OwnWork<unknown, unknown>
+  readonly args?: (key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly done: (
+    outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
+    scope: object,
+  ) => unknown
+  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 /** An imperative ask called concurrently without keys, as `many` builds it. */
@@ -869,10 +888,13 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
   readonly kind: 'many'
   readonly of?: string
   readonly ask?: string
-  readonly work?: Function
-  readonly args?: Function
-  readonly done: Function
-  readonly progress?: Function
+  readonly work?: OwnWork<unknown, unknown>
+  readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly done: (
+    outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
+    scope: object,
+  ) => unknown
+  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
@@ -1080,7 +1102,7 @@ export interface ArmedSingle<
   readonly kind: 'single'
   readonly after?: number
   readonly whenArmed?: 'restart' | 'ignore'
-  readonly expired?: Function
+  readonly expired?: (scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; m: (needsMs: NeedsMs) => NeedsMs }
 }
 /** An imperative timer armed per key, as `each` builds it. */
@@ -1088,7 +1110,7 @@ export interface ArmedEach<R, H extends string, E extends AnyEvent, N extends Ne
   readonly kind: 'each'
   readonly after?: number
   readonly whenArmed?: 'restart' | 'ignore'
-  readonly expired?: Function
+  readonly expired?: (scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; m: (needsMs: NeedsMs) => NeedsMs }
 }
 /** Declares an imperative timer (`single`). Give `after` for `'single'`, or leave it out for `{ single: 'at arm' }`. */
@@ -1106,16 +1128,16 @@ export type ArmEach<R, H extends string, E extends AnyEvent, N extends Net> = {
   ): ArmedEach<R, H, E, N, ArmGivesNoDuration<O>>
 }
 
-/** A standing ask a state loads, as `load` makes it. */
-export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> {
+/** A standing ask a state loads, as `load` makes it, its functions typed as the kernel calls them, as `Followed`'s are. */
+export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
   readonly of?: string
   readonly ask?: string
-  readonly work?: Function
-  readonly each?: string
-  readonly from?: readonly string[]
-  readonly args?: Function
-  readonly done: Function
-  readonly progress?: Function
+  readonly work?: OwnWork<unknown, unknown>
+  readonly done: (
+    outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
+    scope: object,
+  ) => unknown
+  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N }
 }
 type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
