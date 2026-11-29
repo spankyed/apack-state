@@ -248,7 +248,7 @@ export interface Sent {
   readonly name?: string
   /** How an answer finished (`ok`, or its failure's kind), or `dropped` / `failed` for a peer tell. */
   readonly outcome?: string
-  /** Monotonic per-system operation id correlating outbound asks, answers, abandoned, cancelled, progress, follow, and unfollow. */
+  /** Monotonic per-system operation id correlating outbound asks, own work, answers, abandoned, cancelled, progress, follow, and unfollow. */
   readonly id?: number
 }
 type Said = Sent | (() => Sent | undefined)
@@ -686,19 +686,22 @@ export function system<N extends Net = Net>(host: {
    * `Cancelled` as an ask does: the work is not stopped by that, which is what `signal` is handed to it for, and what it
    * ends with then is taken and goes nowhere.
    */
-  const doing = (work: Function, args: unknown, signal: AbortSignal, ref: string, name: string): Promise<AnyOutcome> => asked(new Promise<AnyOutcome>((resolve, reject) => {
-    const aborted = (): void => { reject(new Cancelled(name)) }
+  const doing = (work: Function, args: unknown, signal: AbortSignal, ref: string, name: string, opId: number): Promise<AnyOutcome> => asked(new Promise<AnyOutcome>((resolve, reject) => {
+    let started = false
+    const aborted = (): void => {
+      if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
+      reject(new Cancelled(name))
+    }
     // The signal is this one's own, made as it was asked for, so it has not aborted yet.
     signal.addEventListener('abort', aborted)
     const finish = (outcome: AnyOutcome): void => { signal.removeEventListener('abort', aborted); resolve(outcome) }
     const failed = (error: unknown): void => { const failure = { kind: 'failed', message: said(error), error }; finish({ ok: false, failure }) }
-    let started = false
     out(() => {
       // Given up before its step committed, as by a state left later in that step, it is not started at all.
       if (signal.aborted) return
       started = true
       try { Promise.resolve(work(args, { signal })).then((value) => { finish({ ok: true, value }) }, failed) } catch (error) { failed(error) }
-    }, () => (started ? { kind: 'work', to: ref, name } : undefined))
+    }, () => (started ? { kind: 'work', to: ref, name, id: opId } : undefined))
   }))
   const sleep = (ms: number, signal: AbortSignal): Promise<void> => {
     const clock = host.clock
@@ -1233,7 +1236,7 @@ export function system<N extends Net = Net>(host: {
             const signal = AbortSignal.any([at.controller.signal, given.signal])
             const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
             const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) })
-            const made = declared.work ? doing(declared.work, what, signal, top.ref, name) : ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>
+            const made = declared.work ? doing(declared.work, what, signal, top.ref, name, opId) : ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>
             // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
             made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) }, () => {})
             return () => given.abort()
@@ -1602,7 +1605,7 @@ export function system<N extends Net = Net>(host: {
       pendingChanged(top)
       const { hasInput, input } = item
       const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId }) })
-      const made = declared.work ? doing(declared.work, asked, signal, top.ref, name) : ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>
+      const made = declared.work ? doing(declared.work, asked, signal, top.ref, name, opId) : ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>
       // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
       made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId }) }, () => {})
       return MADE

@@ -128,7 +128,7 @@ export interface IgnoredEntry {
 // @public
 export interface InFlightOp {
     // (undocumented)
-    readonly kind: 'ask' | 'follow';
+    readonly kind: 'ask' | 'follow' | 'work';
     // (undocumented)
     readonly name: string;
     // (undocumented)

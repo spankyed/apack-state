@@ -61,9 +61,9 @@ export interface InspectedStep {
   readonly snapshot?: Readonly<Record<string, unknown>>
 }
 
-/** An ask a system made or is answering, or a view it follows, that has not yet ended. */
+/** An ask a system made or is answering, a state's own work, or a view it follows, that has not yet ended. */
 export interface InFlightOp {
-  readonly kind: 'ask' | 'follow'
+  readonly kind: 'ask' | 'follow' | 'work'
   readonly system: string
   readonly opId: number
   readonly startedStep: number
@@ -559,6 +559,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (neverLeft.has(s.id)) continue
         begin('ask', s.id!, s.to!, s.name!, { sent })
         leave(asks, key, sent)
+      } else if (s.kind === 'work') {
+        begin('work', s.id!, s.to!, s.name!)
       } else if (s.kind === 'follow') {
         begin('follow', s.id!, s.to!, s.name!)
       } else if (s.kind === 'unfollow') {
