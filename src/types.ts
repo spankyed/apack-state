@@ -782,16 +782,21 @@ type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
   FromOpt<From>
 
 /**
- * A view a state follows, as `follow` makes it. `follow` checks the functions it is given against the state's types;
- * here each is typed as the kernel calls it, which is the same for every state: `args` with the key alone, the key and
- * the fields `from` names, or the fields alone, and `updated` with the update and the handler's scope.
+ * `each`, `from` and the `args` they decide, as the kernel calls it, which is the same for every state: one of many is
+ * given its key, and then the fields `from` names where it has a `from`; one that is not is given the fields alone,
+ * an empty object where there is no `from`. What `follow` or `load` was given checked `args` against the state's types.
  */
-export interface Followed<R, H extends string, E extends AnyEvent, N extends Net> {
+type StandingArgs =
+  | { readonly each: string; readonly from: readonly string[]; readonly args?: (key: string, from: object) => unknown }
+  | { readonly each: string; readonly from?: undefined; readonly args?: (key: string) => unknown }
+  | { readonly each?: undefined; readonly from?: readonly string[]; readonly args?: (from: object) => unknown }
+/**
+ * A view a state follows, as `follow` makes it. Its functions are typed as the kernel calls them: `args` as
+ * `StandingArgs` says, and `updated` with the update and the handler's scope.
+ */
+export type Followed<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
   readonly feature: string
   readonly view: string
-  readonly each?: string
-  readonly from?: readonly string[]
-  readonly args?: (...given: [key: string] | [key: string, from: object] | [from: object]) => unknown
   readonly updated: (update: ViewUpdate<unknown>, scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N }
 }
@@ -1124,13 +1129,10 @@ export type ArmEach<R, H extends string, E extends AnyEvent, N extends Net> = {
 }
 
 /** A standing ask a state loads, as `load` makes it, its functions typed as the kernel calls them, as `Followed`'s are. */
-export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> {
+export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
-  readonly each?: string
-  readonly from?: readonly string[]
-  readonly args?: (...given: [key: string] | [key: string, from: object] | [from: object]) => unknown
   readonly done: (
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,

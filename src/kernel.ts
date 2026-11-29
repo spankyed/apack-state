@@ -37,13 +37,11 @@ import {
   type CalledMany,
   type CalledSingle,
   type Each,
-  type EachOf,
   type Followed,
   type Handle,
   type HandleOf,
   type Loaded,
   type Net,
-  type OneOf,
   type OutcomeOf,
   type OwnWork,
   type ProgressOf,
@@ -209,8 +207,15 @@ const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
 type Plain = Record<string, unknown>
 // What a definition declares, as the kernel reads it: the entries `types.ts` has its builders make, without the types
 // of the state they were declared in, which the builders checked. Every state's entries are the same to the kernel.
-/** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
-type LooseStart = AnyState | EachOf<any, AnyState> | (OneOf<any, AnyState> & { readonly each?: undefined })
+/**
+ * A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one.
+ * `EachOf` and `OneOf` type `given` by the state it starts; here it is typed as the kernel calls it, given the
+ * starter's data (after the key, for one of many) and giving what the started state's data starts from.
+ */
+type LooseStart =
+  | AnyState
+  | { readonly state: AnyState; readonly each: string; readonly given: (key: string, data: Plain) => Plain }
+  | { readonly state: AnyState; readonly each?: undefined; readonly given: (data: Plain) => Plain }
 type LooseFollow = Followed<unknown, string, AnyEvent, Net>
 type LooseLoad = Loaded<unknown, string, AnyEvent, Net>
 type LooseCall =
