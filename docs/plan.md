@@ -389,15 +389,16 @@ points at.
     dropped, or something outside it written to (assignment, `delete`, `++`/`--`). That is said with the first such
     thing and the fix, `work in loading awaits client.loadedPacks() outside its scope, and goes on to notify.done():
     wait for it with outside()`, unless the work first unconditionally awaits a wait of its scope, is left by an `if`
-    checking `signal.aborted` in the right polarity (AST-checked, not text-matched) or `signal.throwIfAborted()`, or
-    ends. A `try/catch`, `.catch(...)`, 2-arg `.then(ok, err)`, or `Promise.allSettled([...])` over a scope wait that
-    can swallow `Cancelled` and go on to an effect is said with `: rethrow a Cancelled` (a handler that checks
-    `err instanceof Cancelled` — including aliased imports — or `signal.aborted` and throws is not flagged;
+    checking `signal.aborted` in the right polarity or `signal.throwIfAborted()`, or ends. A `try/catch`, `.catch(...)`,
+    2-arg `.then(ok, err)`, or `Promise.allSettled([...])` over a scope wait that can swallow `Cancelled` and go on to an
+    effect is said with `: rethrow a Cancelled` (a handler that checks `err instanceof Cancelled` — including aliased
+    imports — or `signal.aborted` and throws or returns `Promise.reject(...)` on every cancel path is not flagged;
     `Promise.any` over scope waits rejects with `AggregateError` rather than `Cancelled`, so in a `catch` only
     `signal.aborted` or leaving guards it). What counts as the scope's own wait is one of the three waits, a call
     handed the scope or one of its waits, a `const` bound to one, a non-empty `Promise.all` / `Promise.race` /
     `Promise.any` over only scope waits, a ternary whose branches are both scope waits, or one followed by `.finally`
-    or 1-arg `.then` (or `.catch` / 2-arg `.then` that rethrows on cancel) whose callbacks return no promise. What the
+    or 1-arg `.then` (or `.catch` / 2-arg `.then` that rethrows on cancel) whose callbacks return no promise or return
+    only scope waits / `Promise.reject(...)`. What the
     work does in a `finally` is what it does as it ends, and is not said. A function inside the work has its own
     awaits, and one the work calls is not read, so this finds what is written in the `run` and no more. An ask's
     handler is not read for it: its state is still the case when whoever asked has gone, and what it goes on to do

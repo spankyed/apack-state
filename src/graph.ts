@@ -561,6 +561,23 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       while (cur && (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur) || ts.isSatisfiesExpression(cur))) cur = cur.expression
       return cur
     }
+    const mayBeThenable = (expr: any): boolean =>
+      members(checker.getTypeAtLocation(expr)).some((given: Type) => Boolean(given.flags & ts.TypeFlags.Any) || Boolean(given.getProperty?.('then')))
+    const isPromiseReject = (written: any): boolean => {
+      if (!written) return false
+      const expr = bare(written)
+      if (!ts.isCallExpression(expr)) return false
+      const called = bare(expr.expression)
+      return ts.isPropertyAccessExpression(called)
+        && ts.isIdentifier(bare(called.expression))
+        && bare(called.expression).text === 'Promise'
+        && called.name.text === 'reject'
+    }
+    const resolveFn = (written: any): any => {
+      const expr = bare(written)
+      return isInlineFn(expr) ? expr : (ts.isIdentifier(expr) ? namedFunction(checker.getSymbolAtLocation(expr)) : undefined)
+    }
+    const isAsyncFn = (fn: any): boolean => Boolean(fn.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.AsyncKeyword))
     /**
      * Whether what follows a wait waits for nothing itself: nothing, or a function whose every way of being called gives
      * no promise, written out or named. One typed `any`, or that may give a promise, may wait for anything.
@@ -584,13 +601,6 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true
       if (ts.isBlock(statement)) return leaves(statement.statements.at(-1))
       return ts.isIfStatement(statement) && leaves(statement.thenStatement) && leaves(statement.elseStatement)
-    }
-    /** Whether a statement always exits by throwing (unlike `return`, which fulfills a `.catch()` callback). */
-    const throwsAlways = (statement: any): boolean => {
-      if (!statement) return false
-      if (ts.isThrowStatement(statement)) return true
-      if (ts.isBlock(statement)) return throwsAlways(statement.statements.at(-1))
-      return ts.isIfStatement(statement) && throwsAlways(statement.thenStatement) && throwsAlways(statement.elseStatement)
     }
     const shown = (node: any): string => {
       const text = node.getText().replace(/\s+/g, ' ')
@@ -649,33 +659,84 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       return undefined
     }
     /**
-     * Whether a `.catch(handler)` / `.then(ok, handler)` rejection callback always rethrows when the state has exited:
-     * unconditionally throwing, checking `signal.aborted` / `throwIfAborted()`, or (when `acceptCancelled` is true,
-     * i.e. not wrapped in `Promise.any`'s `AggregateError`) rethrowing `err instanceof Cancelled`.
+     * 3-valued control-flow outcome for a statement inside a rejection callback when cancellation arrives:
+     * - `'throws'`: always exits by throwing (or returning `Promise.reject(...)`).
+     * - `'returns'`: a reachable path can return normally, swallowing cancellation.
+     * - `'falls'`: may fall through to the next statement without throwing or returning.
+     */
+    type CancelOutcome = 'throws' | 'returns' | 'falls'
+    const cancelOutcome = (stmt: any, errSym: any, acceptCancelled: boolean): CancelOutcome => {
+      if (!stmt) return 'falls'
+      if (ts.isThrowStatement(stmt)) return 'throws'
+      if (ts.isReturnStatement(stmt)) return isPromiseReject(stmt.expression) ? 'throws' : 'returns'
+      if (ts.isExpressionStatement(stmt)) return isThrowIfAborted(stmt.expression) ? 'throws' : 'falls'
+      if (ts.isBlock(stmt)) {
+        for (const s of stmt.statements) {
+          const out = cancelOutcome(s, errSym, acceptCancelled)
+          if (out !== 'falls') return out
+        }
+        return 'falls'
+      }
+      if (ts.isIfStatement(stmt)) {
+        const aborted = polarityOf(stmt.expression, isSignalAborted)
+        if (aborted === 'positive') return cancelOutcome(stmt.thenStatement, errSym, acceptCancelled)
+        if (aborted === 'negative') return stmt.elseStatement ? cancelOutcome(stmt.elseStatement, errSym, acceptCancelled) : 'falls'
+        if (acceptCancelled && errSym !== undefined) {
+          const cancelled = polarityOf(stmt.expression, cancelledLeaf(errSym))
+          if (cancelled === 'positive') return cancelOutcome(stmt.thenStatement, errSym, acceptCancelled)
+          if (cancelled === 'negative') return stmt.elseStatement ? cancelOutcome(stmt.elseStatement, errSym, acceptCancelled) : 'falls'
+        }
+        const thenOut = cancelOutcome(stmt.thenStatement, errSym, acceptCancelled)
+        const elseOut = stmt.elseStatement ? cancelOutcome(stmt.elseStatement, errSym, acceptCancelled) : 'falls'
+        if (thenOut === 'throws' && elseOut === 'throws') return 'throws'
+        if (thenOut === 'returns' || elseOut === 'returns') return 'returns'
+        return 'falls'
+      }
+      if (ts.isSwitchStatement(stmt)) {
+        let hasDefault = false
+        let allThrow = true
+        for (const clause of stmt.caseBlock.clauses) {
+          if (ts.isDefaultClause(clause)) hasDefault = true
+          let clauseOut: CancelOutcome = 'falls'
+          for (const s of clause.statements) {
+            const out = cancelOutcome(s, errSym, acceptCancelled)
+            if (out !== 'falls') { clauseOut = out; break }
+          }
+          if (clauseOut === 'returns') return 'returns'
+          if (clause.statements.length > 0 && clauseOut !== 'throws') allThrow = false
+        }
+        return hasDefault && allThrow ? 'throws' : 'falls'
+      }
+      if (ts.isTryStatement(stmt)) {
+        if (stmt.finallyBlock) {
+          const fin = cancelOutcome(stmt.finallyBlock, errSym, acceptCancelled)
+          if (fin !== 'falls') return fin
+        }
+        const tried = cancelOutcome(stmt.tryBlock, errSym, acceptCancelled)
+        if (!stmt.catchClause) return tried
+        const caught = cancelOutcome(stmt.catchClause.block, errSym, acceptCancelled)
+        if (tried === 'throws') return caught
+        if (tried === 'returns' || caught === 'returns') return 'returns'
+        return 'falls'
+      }
+      if (ts.isIterationStatement(stmt, false)) {
+        const body = cancelOutcome(stmt.statement, errSym, acceptCancelled)
+        if (body === 'returns') return 'returns'
+        return ts.isDoStatement(stmt) && body === 'throws' ? 'throws' : 'falls'
+      }
+      return 'falls'
+    }
+    /**
+     * Whether a `.catch(handler)` / `.then(ok, handler)` rejection callback always rethrows (or returns
+     * `Promise.reject(...)`) on every path reachable when the state has exited.
      */
     const rethrowsOnCancel = (written: any, acceptCancelled: boolean): boolean => {
-      const expr = bare(written)
-      const handlerFn = isInlineFn(expr) ? expr : (ts.isIdentifier(expr) ? namedFunction(checker.getSymbolAtLocation(expr)) : undefined)
-      if (!handlerFn?.body || !ts.isBlock(handlerFn.body)) return false
-      if (throwsAlways(handlerFn.body)) return true
+      const handlerFn = resolveFn(written)
+      if (!handlerFn?.body || isAsyncFn(handlerFn)) return false
+      if (!ts.isBlock(handlerFn.body)) return isPromiseReject(handlerFn.body)
       const param = handlerFn.parameters?.[0]?.name
       const errSym = param && ts.isIdentifier(param) ? checker.getSymbolAtLocation(param) : undefined
-      for (const stmt of handlerFn.body.statements) {
-        if (ts.isReturnStatement(stmt)) return false
-        if (ts.isThrowStatement(stmt)) return true
-        if (ts.isExpressionStatement(stmt) && isThrowIfAborted(stmt.expression)) return true
-        if (ts.isIfStatement(stmt)) {
-          const aborted = polarityOf(stmt.expression, isSignalAborted)
-          if (aborted === 'positive' && throwsAlways(stmt.thenStatement)) return true
-          if (aborted === 'negative' && stmt.elseStatement && throwsAlways(stmt.elseStatement)) return true
-          if (acceptCancelled && errSym !== undefined) {
-            const cancelled = polarityOf(stmt.expression, cancelledLeaf(errSym))
-            if (cancelled === 'positive' && throwsAlways(stmt.thenStatement)) return true
-            if (cancelled === 'negative' && stmt.elseStatement && throwsAlways(stmt.elseStatement)) return true
-          }
-        }
-      }
-      return false
+      return cancelOutcome(handlerFn.body, errSym, acceptCancelled) === 'throws'
     }
     /**
      * 4-state algebraic classification of an awaited expression:
@@ -683,7 +744,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
      * - `'any'`: `Promise.any` over owned waits — rejects with `AggregateError` (not `Cancelled`) when the state leaves.
      * - `'swallowed'`: bound to the work's scope, but a combinator (`Promise.allSettled`) or rejection handler (`.catch` /
      *   2-arg `.then`) can swallow cancellation and resolve normally.
-     * - `'external'`: waits on something outside the scope (or empty combinator / non-`atOnce` continuation).
+     * - `'external'`: waits on something outside the scope (or empty combinator / unowned continuation).
      */
     type WaitKind = 'owned' | 'any' | 'swallowed' | 'external'
     const combineKinds = (kinds: readonly WaitKind[]): WaitKind =>
@@ -691,6 +752,31 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         : kinds.includes('swallowed') ? 'swallowed'
         : kinds.includes('any') ? 'any'
         : 'owned'
+    const callbackWaitKind = (written: any, seen: Set<any>): WaitKind => {
+      if (!written || isNullishLiteral(bare(written)) || atOnce(written)) return 'owned'
+      const handlerFn = resolveFn(written)
+      if (!handlerFn?.body || isAsyncFn(handlerFn) || seen.has(handlerFn)) return 'external'
+      const next = new Set(seen)
+      next.add(handlerFn)
+      const returns: any[] = []
+      if (!ts.isBlock(handlerFn.body)) {
+        returns.push(handlerFn.body)
+      } else {
+        const collect = (node: any): void => {
+          if (ts.isFunctionLike(node)) return
+          if (ts.isReturnStatement(node)) { returns.push(node.expression); return }
+          ts.forEachChild(node, collect)
+        }
+        collect(handlerFn.body)
+      }
+      if (returns.length === 0) return 'owned'
+      const kinds: WaitKind[] = []
+      for (const ret of returns) {
+        if (!ret || isPromiseReject(ret) || !mayBeThenable(ret)) kinds.push('owned')
+        else kinds.push(classifyWait(ret, next))
+      }
+      return combineKinds(kinds)
+    }
     const classifyWait = (written: any, seen = new Set<any>()): WaitKind => {
       const expr = bare(written)
       if (ts.isConditionalExpression(expr)) return combineKinds([classifyWait(expr.whenTrue, seen), classifyWait(expr.whenFalse, seen)])
@@ -722,14 +808,23 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         if (called.name.text === 'any') return 'any'
         return kinds.includes('any') ? 'any' : 'owned'
       }
-      if (called.name.text === 'finally') return expr.arguments.every(atOnce) ? classifyWait(of, seen) : 'external'
-      if (called.name.text === 'then' || called.name.text === 'catch') {
-        if (!expr.arguments.every(atOnce)) return 'external'
+      if (called.name.text === 'finally') {
         const base = classifyWait(of, seen)
-        if (base === 'external' || base === 'swallowed') return base
+        if (base === 'external') return 'external'
+        return combineKinds([base, callbackWaitKind(expr.arguments[0], seen)])
+      }
+      if (called.name.text === 'then' || called.name.text === 'catch') {
+        const base = classifyWait(of, seen)
+        if (base === 'external') return 'external'
+        const ok = called.name.text === 'then' ? expr.arguments[0] : undefined
         const rej = called.name.text === 'catch' ? expr.arguments[0] : (expr.arguments.length > 1 ? expr.arguments[1] : undefined)
-        if (!rej || isNullishLiteral(bare(rej))) return base
-        return rethrowsOnCancel(rej, base === 'owned') ? base : 'swallowed'
+        const kinds: WaitKind[] = [base]
+        if (ok && !isNullishLiteral(bare(ok))) kinds.push(callbackWaitKind(ok, seen))
+        if (rej && !isNullishLiteral(bare(rej))) {
+          if (base === 'swallowed' || !rethrowsOnCancel(rej, base === 'owned')) kinds.push('swallowed')
+          kinds.push(callbackWaitKind(rej, seen))
+        }
+        return combineKinds(kinds)
       }
       return 'external'
     }

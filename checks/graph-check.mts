@@ -1994,6 +1994,12 @@ export const s = state<{ states: { a: {} } }>()({
       `await outside(client.find('x')).then(String, undefined)`,
       `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
       `await outside(client.find('x')).then(String, (e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
+      `await outside(client.find('x')).then(() => sleep(10))`,
+      `await outside(client.find('x')).then((id) => outside(client.find(id)))`,
+      `await outside(client.find('x')).finally(() => sleep(10))`,
+      `await outside(client.find('x')).catch((e) => Promise.reject(e))`,
+      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) return Promise.reject(e); return 'none' })`,
+      `await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return outside(client.find('y')) })`,
       `await Promise.any([outside(client.find('x')), sleep(10)])`,
       `await Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (signal.aborted) throw e; return 'none' })`,
       // Sibling branches sharing the same const wait do not collide on cycle tracking.
@@ -2006,15 +2012,20 @@ export const s = state<{ states: { a: {} } }>()({
     // Combinators or handlers that swallow Cancelled on a scope wait get the rethrow-Cancelled message (not outside()).
     for (const swallowed of [
       `outside(client.find('x')).catch(() => 'none')`,
+      `outside(client.find('x')).catch((e) => { if (seen) return 'none'; throw e })`,
       `outside(client.find('x')).then(undefined, String)`,
       `Promise.allSettled([outside(client.find('x'))])`,
       `Promise.any([outside(client.find('x')), sleep(10)]).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
     ]) deepStrictEqual(inWork(`await ${swallowed}; note('after')`), [caught(`note('after')`)], swallowed)
-    // Empty combinators and races containing an external promise are external waits (suggest outside()).
+    // Empty combinators, races with external waits, and callbacks returning external waits suggest outside().
     for (const external of [
       `Promise.all([])`,
       `Promise.race([client.find('x'), sleep(10)])`,
     ]) deepStrictEqual(inWork(`await ${external}; note('after')`), [goesOn(external, `note('after')`)], external)
+    deepStrictEqual(
+      inWork(`await outside(client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return client.find('y') }); note('after')`),
+      [goesOn(`outside(client.find('x')).catch((e) => { if (e instanceof C…`, `note('after')`)],
+    )
 
     // Any other wait goes on when it ends, and what the work then does for its effect is said, the first of it.
     deepStrictEqual(inWork(`await client.find('x', signal); note('found')`), [goesOn(`client.find('x', signal)`, `note('found')`)])
