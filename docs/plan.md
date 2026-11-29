@@ -415,9 +415,16 @@ points at.
     given wherever that is written: in the file, or in another it is imported from, under whatever name. One that is
     only declared (`declare const`, a declaration file) has no value to read, and goes where its type says and
     anywhere where its type does not say. The change an answer comes with is read the same way, from what this
-    package's `answered` is given: its type is the type of what it was given, which may say less. A value returned
-    that is a name other than a `const`, or what any other call gives back, is read by its type alone: where that
-    type says less than the value, the move is not read.
+    package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
+    variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
+    enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
+    destructuring or `for..of`/`for..in`, and a call to a helper written in source (function, overload implementation,
+    `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
+    called directly through its own signature, its type parameters in `at` are substituted with the call site's type
+    arguments when the compiler exposes them, falling back to anywhere otherwise). An outer or imported
+    `let`, a `const` loop variable, or a call whose body cannot be read is read by its type alone (using the declared
+    symbol type for outer `let`s that are ambient or reassigned in their declaring scope): where that type says less
+    than the value, the move is not read.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
