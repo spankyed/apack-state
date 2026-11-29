@@ -164,8 +164,9 @@ interface Active {
   readonly armed: Map<string, Armed>
 }
 /**
- * One view being followed or one ask loaded: the values of the fields it named when it was asked, how to stop it,
- * and which deliveries led to it being asked.
+ * One view being followed or one ask or own work loaded: the values of the fields it named when it was asked, how to
+ * stop it, which deliveries led to it being asked, and (for own work) how to detach its cancel listener once `done` is
+ * taken.
  */
 interface Live { seen: readonly unknown[]; readonly because: ReadonlySet<string>; stop: () => void; done?: () => void }
 interface Running {
@@ -692,8 +693,9 @@ export function system<N extends Net = Net>(host: {
       if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
       reject(new Cancelled(name))
     }
-    // Kept until `done` is handled (not just when `work` settles), so cancelling in the gap between settlement and
-    // `done` still logs `cancelled` and clears the inspector's in-flight entry.
+    // The signal is this one's own, made as it was asked for, so it has not aborted yet. The listener stays attached
+    // until `done` is handled, so cancelling between settlement and `done` still logs `cancelled` and clears the
+    // inspector's in-flight entry.
     signal.addEventListener('abort', aborted)
     live.done = () => { signal.removeEventListener('abort', aborted) }
     const failed = (error: unknown): void => { const failure = { kind: 'failed', message: said(error), error }; resolve({ ok: false, failure }) }

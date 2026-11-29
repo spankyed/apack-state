@@ -1958,11 +1958,12 @@ await run([
     deepStrictEqual(inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`), ['cancelled:gapSync:syncFail'])
 
     // Leaving after own work's promise resolved, before `done` runs, also logs `cancelled` and clears `inFlight()`.
+    const fast = Promise.resolve('fast')
     const asyncGap = desks<{ states: { active: {}; left: {} } }, { type: 'LEAVE' }>()({
       initial: 'active',
       states: {
         active: {
-          loads: (load) => ({ fastOk: load({ work: () => Promise.resolve('fast'), done: () => undefined }) }),
+          loads: (load) => ({ fastOk: load({ work: () => fast, done: () => undefined }) }),
           on: { LEAVE: () => ({ at: 'left' }) },
         },
         left: {},
@@ -1970,7 +1971,7 @@ await run([
     })
     const asyncHandle = sys.start('gapAsync', asyncGap)
     strictEqual(inspector.inFlight().length, 1)
-    await Promise.resolve()
+    await fast
     sys.send(asyncHandle, { type: 'LEAVE' })
     await rest()
     deepStrictEqual(inspector.inFlight(), [])
