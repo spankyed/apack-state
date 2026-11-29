@@ -213,8 +213,8 @@ await run([
     await it.doIt('throws')
     await rest()
     const step = it.steps.find((each) => each.handled[0]?.name === 'DO')!
-    deepStrictEqual(step.handled, [{ kind: 'ask', ref: 'desk', name: 'DO' }])
-    deepStrictEqual(step.sent, [{ kind: 'answer', to: 'desk', name: 'DO', outcome: 'failed' }])
+    deepStrictEqual(step.handled, [{ kind: 'ask', ref: 'desk', name: 'DO', id: 1 }])
+    deepStrictEqual(step.sent, [{ kind: 'answer', to: 'desk', name: 'DO', id: 1, outcome: 'failed' }])
   }],
   ['work that fails at once has said nothing, and goes where the state says', async () => {
     const it = wired()
@@ -374,7 +374,6 @@ await run([
     const theDesk = backend.start('desk', desk((outcome) => { ended.push(outcome) }))
     // Gather a progress update and hold its frame so it waits in `gathered` when the failing ask runs.
     const slowAsk = backend.ask(theEar, 'SLOW', { text: 'p' }, (updates) => { observed.push({ inTransaction, updates }) })
-    await new Promise<void>((resolve) => { nextTurn(resolve) })
     strictEqual(frames.length > 0, true)
     await backend.ask(theDesk, 'DO', { how: 'throws' })
     release()
@@ -541,7 +540,6 @@ await run([
     })
     const h = sys.start('worker', worker)
     const pending = sys.ask(h, 'SLOW', {})
-    await new Promise<void>((resolve) => { nextTurn(resolve) })
     failCommit = true
     sys.send(h, { type: 'LEAVE' })
     const outcome = await pending
@@ -549,6 +547,6 @@ await run([
     if (!outcome.ok) strictEqual(outcome.failure.kind, 'abandoned')
     const lostLog = logs.at(-1)!
     strictEqual(lostLog.status, 'lost')
-    deepStrictEqual(lostLog.sent.filter((s) => s.to === 'worker' && s.name === 'SLOW'), [{ kind: 'abandoned', to: 'worker', name: 'SLOW' }])
+    deepStrictEqual(lostLog.sent.filter((s) => s.to === 'worker' && s.name === 'SLOW'), [{ kind: 'abandoned', to: 'worker', name: 'SLOW', id: 1 }])
   }],
 ])

@@ -126,7 +126,7 @@ const checks: Array<[string, () => Promise<void>]> = [
     const steps: string[] = []
     sys.subscribe((changed) => { steps.push(`changed ${changed.join(',')}`) })
     void sys.ask(it, 'ADD', {}).then(() => { steps.push('answered') })
-    await turns(2)
+    await rest()
     deepStrictEqual(steps, ['changed counter', 'answered'])
     sys.stop()
   }],

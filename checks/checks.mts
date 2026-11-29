@@ -58,6 +58,29 @@ export async function rest(): Promise<void> {
   throw new Error(`Still not at rest after ${TURNS} turns: something is waiting on what never comes`)
 }
 
+/**
+ * Waits for `fact`, which settles when what a check waits for has happened: for a check that holds something open, so
+ * that nothing comes to rest. One that never settles fails, saying so, as `rest` does.
+ */
+export function reached<T>(fact: Promise<T>): Promise<T> {
+  // Made here, so that what it says names the line that waited.
+  const never = new Error(`Still waiting after ${TURNS} turns for what never comes`)
+  const come = new Promise<T>((resolve, reject) => {
+    let waiting = true
+    let left = TURNS
+    const tick = (): void => {
+      if (!waiting) return
+      if (left-- <= 0) reject(never)
+      else nextTurn(tick)
+    }
+    fact.then((value) => { waiting = false; resolve(value) }, (error: unknown) => { waiting = false; reject(error) })
+    tick()
+  })
+  // A check that fails before it awaits this has failed already: what this would say is not a second failure.
+  come.catch(() => {})
+  return come
+}
+
 const stopAll = (): void => {
   for (const one of made.splice(0).reverse()) { try { one.stop() } catch { /* it was stopping anyway */ } }
   for (const joined of links.splice(0).reverse()) { try { joined.close() } catch { /* it was closing anyway */ } }

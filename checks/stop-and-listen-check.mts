@@ -6,7 +6,6 @@ import { createRenderer, defineComponent, h, nextTick } from '@vue/runtime-core'
 import { Cancelled, forNet, given, state, type Defect, type Each, type StepLog } from '../src/index.ts'
 import { mirror } from '../src/mirror.ts'
 import { defectGuard, explore, onSchedule } from '../src/testing.ts'
-import { nextTurn } from '../src/turn.ts'
 import { vueBinding } from '../src/vue.ts'
 import { connect, rest, run, system } from './checks.mts'
 
@@ -505,7 +504,7 @@ await run([
     // Emit across separate turns.
     emitter.emit({ op: 'raise', text: 'one' })
     strictEqual(backend.idle(), true)
-    await new Promise<void>((resolve) => nextTurn(resolve))
+    await rest()
 
     emitter.emit({ op: 'internal', text: 'two' })
     emitter.emit({ op: 'tell', text: 'three' })
