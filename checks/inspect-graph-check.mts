@@ -10,8 +10,10 @@ import { fileURLToPath } from 'node:url'
 import { rest, run, system } from './checks.mts'
 import { analyseGraphs } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
+import { moveWitness } from '../src/testing.ts'
 import type { Clock, ViewHost } from '../src/index.ts'
 import { breaking, calling, resting, sent, shifting, slow, viewing } from './graphs/moved.mts'
+import { live as soundnessLive } from './graphs/soundness.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const file = join(here, 'graphs', 'moved.mts')
@@ -26,6 +28,8 @@ await run([
       const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
 
       const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      const witness = moveWitness(hooks.log)
       const due: Array<() => void> = []
       const clock: Clock = {
         now: () => 0,
@@ -38,7 +42,7 @@ await run([
         updated({ ok: true, value: 1 })
         return () => {}
       }
-      const sys = system({ side: 'backend', clock, views, ...inspector.hooks('one') })
+      const sys = system({ side: 'backend', clock, views, ...hooks, log: witness.log })
       sys.send(sys.start('sent', sent), { type: 'WAIT' })
       sys.start('viewing', viewing)
       sys.start('slow', slow)
@@ -76,7 +80,31 @@ await run([
           [],
         )
         deepStrictEqual(covered[name]!.unvisitedStates, [])
+        witness.assertCoveredBy(graphs[name]!, name)
       }
+    },
+  ],
+  [
+    'moveWitness verifies soundness.mts transitions directly against its static graph',
+    () => {
+      const soundnessFile = join(here, 'graphs', 'soundness.mts')
+      const graph = analyseGraphs([soundnessFile], { tsconfig: join(here, '..', 'tsconfig.json') }).get(
+        soundnessFile,
+      )![0]!
+      const witness = moveWitness()
+      const sys = system({ side: 'backend', log: witness.log })
+      const h1 = sys.start('s1', soundnessLive)
+      const h2 = sys.start('s2', soundnessLive)
+      witness.seed(h1.ref, sys.read(h1).at)
+      witness.seed(h2.ref, sys.read(h2).at)
+      sys.send(h1, { type: 'LET' })
+      sys.send(h2, { type: 'HELPER' })
+      sys.stop()
+      deepStrictEqual(witness.moves, [
+        { ref: 's1', from: 'a', on: 'LET', to: 'b' },
+        { ref: 's2', from: 'a', on: 'HELPER', to: 'b' },
+      ])
+      witness.assertCoveredBy(graph)
     },
   ],
 ])

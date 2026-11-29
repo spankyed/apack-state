@@ -13,6 +13,7 @@ import {
   explore,
   fromEvents,
   inspectOrder,
+  moveWitness,
   onSchedule,
   replay,
   waitFor,
@@ -1397,6 +1398,147 @@ await run([
         (caught: unknown) => caught as Error,
       )
       ok(nanLast instanceof Error && nanLast.message.includes('nan fail'))
+    },
+  ],
+  [
+    'moveWitness records kernel transitions, forwards logs, seeds initial states, and throws on moves missing from a graph',
+    () => {
+      const forwarded: number[] = []
+      const witness = moveWitness((step) => forwarded.push(step.number))
+      const machine = state<
+        { states: { a: {}; b: { initial: 'x'; states: { x: {}; y: {} } } } },
+        { type: 'GO' } | { type: 'NEXT' }
+      >()({
+        initial: 'a',
+        states: {
+          a: { on: { GO: () => ({ at: 'b' }) } },
+          b: { initial: 'x', on: { NEXT: () => ({ at: 'a' }) }, states: { x: {}, y: {} } },
+        },
+      })
+      const sys = system({ side: 'backend', log: witness.log })
+      const h1 = sys.start('m1', machine)
+      const h2 = sys.start('m2', machine)
+      sys.send(h1, { type: 'GO' })
+      sys.send(h1, { type: 'NEXT' })
+      sys.send(h2, { type: 'GO' })
+      sys.stop()
+
+      deepStrictEqual(forwarded, [1, 2, 3, 4, 5, 6])
+      deepStrictEqual(witness.moves, [
+        { ref: 'm1', from: 'a', on: 'GO', to: 'b.x' },
+        { ref: 'm1', from: 'b.x', on: 'NEXT', to: 'a' },
+        { ref: 'm2', from: 'a', on: 'GO', to: 'b.x' },
+      ])
+      const graph = {
+        title: 'Machine',
+        moves: [
+          { from: 'a', on: 'GO', to: ['b'] },
+          { from: 'b', on: 'NEXT', to: ['a'] },
+        ],
+      }
+      witness.assertCoveredBy(graph)
+      witness.assertCoveredBy(graph, 'm1')
+      witness.assertCoveredBy({ title: 'OnlyGO', moves: [{ from: 'a', on: 'GO', to: ['b'] }] }, 'm2')
+      throws(
+        () => witness.assertCoveredBy({ title: 'Incomplete', moves: [{ from: 'a', on: 'GO', to: ['b'] }] }),
+        /Observed kernel move\(s\) missing from Incomplete graph:\n {2}m1: b\.x NEXT -> a/,
+      )
+      throws(
+        () => witness.assertCoveredBy({ title: 'WrongOn', moves: [{ from: 'a', on: 'OTHER', to: ['b'] }] }, 'm2'),
+        /m2: a GO -> b\.x/,
+      )
+      throws(
+        () => witness.assertCoveredBy({ title: 'None', moves: [] }, 'm1'),
+        /m1: a GO -> b\.x\n {2}m1: b\.x NEXT -> a/,
+      )
+      // Lost-step clears prior state (`from: ''`), and trigger mapping.
+      witness.seed('m3', 'prior')
+      witness.log({
+        number: 7,
+        status: 'lost',
+        handled: [{ kind: 'done', ref: 'm3', name: 'save', at: 'a' }],
+        changed: { m3: { fields: [], moved: true, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      strictEqual(witness.moves.at(-1)?.from, '')
+      strictEqual(witness.moves.at(-1)?.on, 'save (done)')
+      witness.assertCoveredBy({ title: 'DoneOnly', moves: [{ from: 'b', on: 'save (done)', to: ['a'] }] }, 'm3')
+      throws(() => witness.assertCoveredBy({ title: 'Empty', moves: [] }, 'm3'), /m3: \* save \(done\) -> a/)
+      witness.seed('seeded', 'x')
+      witness.log({
+        number: 8,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'seeded', name: 'JUMP', at: 'y' }],
+        changed: { seeded: { fields: [], moved: true, at: 'y', pending: false, armed: false } },
+        sent: [],
+      })
+      deepStrictEqual(witness.moves.at(-1), { ref: 'seeded', from: 'x', on: 'JUMP', to: 'y' })
+    },
+  ],
+  [
+    'moveWitness maps every kernel trigger kind and matches anywhere/exact states',
+    () => {
+      const witness = moveWitness()
+      const triggers: Array<{
+        kind: 'progress' | 'view' | 'expired' | 'result' | 'failure' | 'ask' | 'answer'
+        name?: string
+        expected: string
+      }> = [
+        { kind: 'progress', name: 'up', expected: 'up (progress)' },
+        { kind: 'view', name: 'list', expected: 'list (updated)' },
+        { kind: 'expired', name: 'ttl', expected: 'ttl (expired)' },
+        { kind: 'result', expected: '(its work ends)' },
+        { kind: 'failure', expected: '(its work fails)' },
+        { kind: 'ask', name: 'GET', expected: 'GET (answering)' },
+        { kind: 'answer', name: 'SET', expected: 'SET (answering)' },
+      ]
+      witness.seed('r', 'idle')
+      triggers.forEach(({ kind, name }, idx) => {
+        witness.log({
+          number: idx + 1,
+          status: 'committed',
+          handled: [{ kind, ref: 'r', ...(name ? { name } : {}), at: 'done' }],
+          changed: { r: { fields: [], moved: true, at: 'done', pending: false, armed: false } },
+          sent: [],
+        })
+      })
+      deepStrictEqual(
+        witness.moves.map((m) => m.on),
+        triggers.map((t) => t.expected),
+      )
+      witness.assertCoveredBy({
+        title: 'AllTriggers',
+        moves: triggers.map((t) => ({ from: 'anywhere', on: t.expected, to: ['done'] })),
+      })
+      // Non-moving entries, missing changed refs, and non-matching from/to paths are rejected accurately.
+      witness.log({
+        number: 99,
+        status: 'committed',
+        handled: [
+          { kind: 'event', ref: 'r', name: 'STAY' },
+          { kind: 'event', ref: 'r', name: 'STAY2', at: 'done' },
+          { kind: 'event', ref: 'ghost', name: 'GHOST', at: 'done' },
+        ],
+        changed: { r: { fields: ['x'], moved: false, at: 'done', pending: false, armed: false } },
+        sent: [],
+      })
+      strictEqual(witness.moves.length, triggers.length)
+      throws(
+        () =>
+          witness.assertCoveredBy({
+            title: 'WrongFrom',
+            moves: triggers.map((t) => ({ from: 'other', on: t.expected, to: ['done'] })),
+          }),
+        /r: idle up \(progress\) -> done/,
+      )
+      throws(
+        () =>
+          witness.assertCoveredBy({
+            title: 'WrongTo',
+            moves: triggers.map((t) => ({ from: 'anywhere', on: t.expected, to: ['other'] })),
+          }),
+        /r: idle up \(progress\) -> done/,
+      )
     },
   ],
 ])
