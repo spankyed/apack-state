@@ -25,12 +25,12 @@
     "why": "The kernel tells an answer that changes something by whether the mark is there (ANSWERED in made), never by its value, so true and false mark it alike"
   },
   {
-    "key": "src/vue.ts | ConditionalExpression | if (getCurrentScope()) onScopeDispose(() => { if (held) all.release(held); held = undefined }) | true",
+    "key": "src/vue.ts | ConditionalExpression | if (getCurrentScope()) onScopeDispose(() => { | true",
     "original": "getCurrentScope()",
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
   {
-    "key": "src/vue.ts | ConditionalExpression | if (getCurrentScope()) onScopeDispose(() => { if (held) all.release(held); held = undefined }) | true",
+    "key": "src/vue.ts | ConditionalExpression | if (held) all.release(held) | true",
     "original": "held",
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
@@ -90,7 +90,7 @@
     "why": "Each reader is let go once (a mirror's stop and useState's dispose each forget what they held), so a release never finds its ref held by another mirror; the second half of the guard is never what decides"
   },
   {
-    "key": "src/mirror.ts | OptionalChaining | if (!byRef.size) { unsubscribe?.(); unsubscribe = undefined } | unsubscribe()",
+    "key": "src/mirror.ts | OptionalChaining | unsubscribe?.() | unsubscribe()",
     "original": "unsubscribe?.()",
     "why": "Not unsubscribing when the last reader goes leaves a listener that finds nothing mirrored and does nothing; acquiring again reuses it. Only the cost of a lookup per step differs, which no spec reads"
   },
@@ -100,7 +100,7 @@
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | while (shared < names.length - 1 && kept.inside?.name === names[shared]) { kept = kept.inside!; shared++ } | kept.inside.name",
+    "key": "src/kernel.ts | OptionalChaining | while (shared < names.length - 1 && kept.inside?.name === names[shared]) { | kept.inside.name",
     "original": "kept.inside?.name",
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
   },
@@ -135,12 +135,12 @@
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | if (!mine) { trace(`nothing to tell ${ref}: not connected`); return } | ``",
+    "key": "src/kernel.ts | StringLiteral | trace(`nothing to tell ${ref}: not connected`) | ``",
     "original": "`nothing to tell ${ref}: not connected`",
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | if (!starter) { trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`); return } | ``",
+    "key": "src/kernel.ts | StringLiteral | trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`) | ``",
     "original": "`${ref} was started by nothing, so it has nobody to report ${event.type} to`",
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
@@ -190,12 +190,12 @@
     "why": "The reason a handler's signal is aborted with when its asker goes: what is said is that it was aborted, which it is either way; the reason's words are wording"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | end(outcome: AnyOutcome): void { if (!this.settled) { this.settled = true; this.settle(outcome) } } | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (!this.settled) { | true",
     "original": "!this.settled",
     "why": "A question is ended by resolving a promise, here or across a link to one; a second end resolves it again, which a promise ignores, so whether the guard holds is seen by nothing"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | end(outcome: AnyOutcome): void { if (!this.settled) { this.settled = true; this.settle(outcome) } } | false",
+    "key": "src/kernel.ts | BooleanLiteral | this.settled = true | false",
     "original": "true",
     "why": "A question is ended by resolving a promise, here or across a link to one; a second end resolves it again, which a promise ignores, so whether the guard holds is seen by nothing"
   },
@@ -220,7 +220,7 @@
     "why": "What is told is a name, a handle or a surface, never null (the types say so), so the null test never decides"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | const question = new Question((outcome) => { handOver(); signal?.removeEventListener('abort', givenUp); if (!signal?.aborted) (resolve as unknown as (outcome: AnyOutcome) => void)(outcome) }) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (!signal?.aborted) (resolve as unknown as (outcome: AnyOutcome) => void)(outcome) | true",
     "original": "!signal?.aborted",
     "why": "When the asker's signal is aborted the ask has already been rejected with Cancelled (the abort listener runs first), so resolving it after does nothing"
   },
@@ -370,7 +370,7 @@
     "why": "When the asker of a handler that was itself asking has gone, the refusal it would get reaches nobody: the asker's own end has already been rejected with Cancelled, here or across the link"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | if (signal.aborted) { trace(`${item.ref} stopped answering ${name}, as whoever asked had gone: ${message}`); return refusal('abandoned', message) } | \"\"",
+    "key": "src/kernel.ts | StringLiteral | return refusal('abandoned', message) | \"\"",
     "original": "'abandoned'",
     "why": "When the asker of a handler that was itself asking has gone, the refusal it would get reaches nobody: the asker's own end has already been rejected with Cancelled, here or across the link"
   },
@@ -385,7 +385,7 @@
     "why": "Only a thrown object that is not an Error but has a stack, or an Error with none, is read differently; what a handler throws is an Error, which has one, or a value with no stack at all, which both read as having no frames"
   },
   {
-    "key": "src/kernel.ts | ArrowFunction | if ('def' in declared) { if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve); continue } | () => undefined",
+    "key": "src/kernel.ts | ArrowFunction | if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve) | () => undefined",
     "original": "() => ({})",
     "why": "What a state started as it is is given: nothing, as an empty object or as undefined, which begin takes as an empty object either way"
   },
@@ -401,7 +401,7 @@
   },
   {
     "key": "src/turn.ts | BlockStatement | : (() => { | {}",
-    "original": "{ const waiting: Array<() => void> = [] const channel = new MessageChannel() channel.port1.onmessage = () => { const run = waiting.shift(); run?.() } return (run: () => void) => { waiting.push(run); channel.port2.postMessage(0) } }",
+    "original": "{ const waiting: Array<() => void> = [] const channel = new MessageChannel() channel.port1.onmessage = () => { const run = waiting.shift() run?.() } return (run: () => void) => { waiting.push(run) channel.port2.postMessage(0) } }",
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
@@ -410,18 +410,18 @@
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
-    "key": "src/turn.ts | BlockStatement | channel.port1.onmessage = () => { const run = waiting.shift(); run?.() } | {}",
-    "original": "{ const run = waiting.shift(); run?.() }",
+    "key": "src/turn.ts | BlockStatement | channel.port1.onmessage = () => { | {}",
+    "original": "{ const run = waiting.shift() run?.() }",
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
-    "key": "src/turn.ts | OptionalChaining | channel.port1.onmessage = () => { const run = waiting.shift(); run?.() } | run()",
+    "key": "src/turn.ts | OptionalChaining | run?.() | run()",
     "original": "run?.()",
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
-    "key": "src/turn.ts | BlockStatement | return (run: () => void) => { waiting.push(run); channel.port2.postMessage(0) } | {}",
-    "original": "{ waiting.push(run); channel.port2.postMessage(0) }",
+    "key": "src/turn.ts | BlockStatement | return (run: () => void) => { | {}",
+    "original": "{ waiting.push(run) channel.port2.postMessage(0) }",
     "why": "This is the turn a window takes, where there is no setImmediate; mutants run in Node, which has one and never comes here. The checks run it in a window, in the browser project, which Stryker does not run"
   },
   {
@@ -485,13 +485,13 @@
     "why": "With no limit, counting steps compares a number with undefined, which is never greater, so the first half of the test decides nothing the second does not"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (this.head === this.items.length) { this.items.length = 0; this.head = 0 } | false",
+    "key": "src/kernel.ts | ConditionalExpression | if (this.head === this.items.length) { | false",
     "original": "this.head === this.items.length",
     "why": "Resetting the backing array when a queue drains only reclaims memory; queue contents and ordering are identical without it"
   },
   {
-    "key": "src/kernel.ts | BlockStatement | if (this.head === this.items.length) { this.items.length = 0; this.head = 0 } | {}",
-    "original": "{ this.items.length = 0; this.head = 0 }",
+    "key": "src/kernel.ts | BlockStatement | if (this.head === this.items.length) { | {}",
+    "original": "{ this.items.length = 0 this.head = 0 }",
     "why": "Resetting the backing array when a queue drains only reclaims memory; queue contents and ordering are identical without it"
   },
   {

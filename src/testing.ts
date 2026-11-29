@@ -40,10 +40,21 @@ export function connect(window: System, backend: System, schedule?: Pick<Schedul
   const backendLink = listen(backendSide)
   const toBackend = join(windowLink, window.port)
   let detachBackend: () => void
-  try { detachBackend = window.attach(toBackend) } catch (error) { windowLink.close(); throw error }
+  try {
+    detachBackend = window.attach(toBackend)
+  } catch (error) {
+    windowLink.close()
+    throw error
+  }
   const toWindow = join(backendLink, backend.port)
   let detachWindow: () => void
-  try { detachWindow = backend.attach(toWindow) } catch (error) { detachBackend(); windowLink.close(); throw error }
+  try {
+    detachWindow = backend.attach(toWindow)
+  } catch (error) {
+    detachBackend()
+    windowLink.close()
+    throw error
+  }
   windowLink.onEnd(detachBackend)
   backendLink.onEnd(detachWindow)
   return { close: () => { windowLink.close() }, [Symbol.dispose]: () => { windowLink.close() }, window: windowLink, backend: backendLink }
@@ -68,10 +79,19 @@ export interface Random {
 }
 const seeded = (seed: number): Random => {
   let state = seed >>> 0
-  const next = (): number => { state = (state + 0x6d2b79f5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  const next = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
   return {
     int: (below) => Math.floor(next() * below),
-    pick: (from) => { if (!from.length) throw new Error('There is nothing to pick from'); return from[Math.floor(next() * from.length)]! },
+    pick: (from) => {
+      if (!from.length) throw new Error('There is nothing to pick from')
+      return from[Math.floor(next() * from.length)]!
+    },
   }
 }
 
@@ -233,7 +253,10 @@ export function waitFor<V>(
   try { if (predicate(current)) return Promise.resolve(current) } catch (error) { return Promise.reject(error) }
   return new Promise<V>((resolve, reject) => {
     let cancelTimer: (() => void) | undefined
-    const onAbort = (): void => { cleanup(); reject(options.signal!.reason) }
+    const onAbort = (): void => {
+      cleanup()
+      reject(options.signal!.reason)
+    }
     const cleanup = (): void => {
       unsubscribe()
       cancelTimer?.()
@@ -242,14 +265,32 @@ export function waitFor<V>(
     const unsubscribe = sys.subscribe((changed) => {
       if (!changed.includes(handle.ref)) return
       const next = sys.read(handle) as V | undefined
-      if (next === undefined) { cleanup(); reject(new Error(`${handle.ref} stopped before waitFor matched`)); return }
-      try { if (predicate(next)) { cleanup(); resolve(next) } } catch (error) { cleanup(); reject(error) }
+      if (next === undefined) {
+        cleanup()
+        reject(new Error(`${handle.ref} stopped before waitFor matched`))
+        return
+      }
+      try {
+        if (predicate(next)) {
+          cleanup()
+          resolve(next)
+        }
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
     })
     options.signal?.addEventListener('abort', onAbort)
     if (options.timeout !== undefined) {
-      const onTimeout = (): void => { cleanup(); reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`)) }
+      const onTimeout = (): void => {
+        cleanup()
+        reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`))
+      }
       if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
-      else { const id = setTimeout(onTimeout, options.timeout); cancelTimer = () => { clearTimeout(id) } }
+      else {
+        const id = setTimeout(onTimeout, options.timeout)
+        cancelTimer = () => { clearTimeout(id) }
+      }
     }
   })
 }

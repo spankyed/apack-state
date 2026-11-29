@@ -17,7 +17,8 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `scripts/workflows-check.mjs` | Fails a workflow or package script that could publish to npm or hold a token for it |
 | `scripts/deps.mjs` | The siblings' packages this repository installs, and where each comes from: `deps:pin`, `deps:local`, `deps:released`, `deps:check` |
 | `scripts/package-lint.mjs` | Packs the package and runs publint and attw (`esm-only`) over the tarball |
-| `.oxlintrc.json` | oxlint's rules: its defaults, less those whose findings here are deliberate |
+| `.oxlintrc.json` | oxlint's rules: its defaults (plus `max-depth` on `src/`), less those whose findings here are deliberate |
+| `scripts/style-check.mjs` | Enforces at most one statement per line across `src/*.ts` (`npm run style:check`, run by `npm run lint`) |
 | `scripts/api.mjs` | Writes or checks those reports, from declarations emitted afresh from the source |
 | `src/types.ts` | The types a state's code is checked against: its shape, its definition, what a handler is handed and may return, and how one state reaches another |
 | `src/kernel.ts` | The kernel: systems, steps, asks, and the port boundary between a backend and its windows |
@@ -74,6 +75,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `checks/analyser.mts` | `analyseGraphs` and `runGraphCli` as `checks/graph-check.mts` calls them: each reading on a thread of its own, waited for, and failed by the work it does rather than a time (one that spends `CPU_CEILING_MS` of CPU, saying where on the thread it was, or one during which the process does no work for `IDLE_MS`), so a reading that does not end fails its case and the cases after it run |
 | `checks/graphs/*.mts` | Small state fixtures for `checks/graph-check.mts` (`entered.mts`, `custom-alias.mts`, `written-short.mts`, `keyed-from.mts`), and for `checks/inspect-graph-check.mts` the states of `moved.mts`, which move for each reason a state can |
 | `checks/mutants-check.mts` | Holds `scripts/mutants.mjs`, `scripts/mutants-list.mjs`, and `scripts/mutants-merge.mjs` to range pruning, allowlist updating, and entry-level merging |
+| `checks/style-check.mts` | Holds `scripts/style-check.mjs` to flagging multi-statement lines and single-line `if`/`else` while allowing guards and ASI-guard semicolons |
 | `checks/master-status-check.mts` | Holds the CI master-status issue-management logic to opening, updating, and closing failure issues cleanly |
 | `vitest.config.mts`, `vitest.mutants.mts` | Vitest configurations for the Node and Chromium browser projects and for Stryker mutation runs |
 | `stryker.config.mjs` | Stryker mutation testing configuration (`MUTATE` sharding, `perTest` coverage analysis, timeouts) |

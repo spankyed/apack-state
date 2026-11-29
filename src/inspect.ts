@@ -414,14 +414,20 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     ch.map.delete(key)
     if (!pool.entries.length && !pool.blind) return
     ch.map.set(key, pool)
-    if (ch.map.size > limit) { ch.overflowed = true; ch.map.clear() }
+    if (ch.map.size > limit) {
+      ch.overflowed = true
+      ch.map.clear()
+    }
   }
   /** Something was sent under a name. More of them than are kept cannot be told apart, and none of those is given an edge. */
   const leave = (ch: Channel, key: string, pending: Pending): void => {
     if (ch.overflowed) return
     const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
     if (pool.blind) pool.blind++
-    else if (pool.entries.push(pending) > limit) { pool.blind = pool.entries.length; pool.entries = [] }
+    else if (pool.entries.push(pending) > limit) {
+      pool.blind = pool.entries.length
+      pool.entries = []
+    }
     keep(ch, key, pool)
   }
   /**
@@ -438,7 +444,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     if (pool.blind) pool.blind--
     else if (!first) pool.blind = Infinity
     else if (pool.entries.every((each) => each.system === first.system) && !(first.cancelled && pool.entries.length > 1)) found = pool.entries.shift()
-    else { pool.blind = pool.entries.length - 1; pool.entries = [] }
+    else {
+      pool.blind = pool.entries.length - 1
+      pool.entries = []
+    }
     keep(ch, key, pool)
     return found
   }
@@ -449,7 +458,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
    * were, which a window that missed one never does. Taken with none waiting, it is not from what is inspected, and
    * what this system takes under the name is never trusted again.
    */
-  const blindShouts = (): undefined => { shoutsOverflowed = true; shouts.clear(); return undefined }
+  const blindShouts = (): undefined => {
+    shoutsOverflowed = true
+    shouts.clear()
+    return undefined
+  }
   const shoutsOf = (key: string): Shouts | undefined => {
     if (shoutsOverflowed) return undefined
     const existing = shouts.get(key)
@@ -468,7 +481,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     const waiting = all.sent - mine.upTo
     if (waiting === 1 && !mine.unsure) return all.last.get(mine.upTo++)
     mine.unsure = waiting ? mine.unsure + 1 : Infinity
-    if (mine.unsure === waiting) { mine.upTo = all.sent; mine.unsure = 0 }
+    if (mine.unsure === waiting) {
+      mine.upTo = all.sent
+      mine.unsure = 0
+    }
     return undefined
   }
 
@@ -691,7 +707,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const key = `${systemName}#${d.step}`
         const list = pendingDefects.get(key)
         if (list) pushBounded(list, entry)
-        else { pendingDefects.set(key, [entry]); capMap(pendingDefects, limit) }
+        else {
+          pendingDefects.set(key, [entry])
+          capMap(pendingDefects, limit)
+        }
       }
     }
     emit({ kind: 'defect', defect: entry })
@@ -707,7 +726,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // What was broadcast before a system was hooked was not sent to it.
       for (const all of shouts.values()) {
         all.heard.set(systemName, { upTo: all.sent, unsure: 0 })
-        if (all.heard.size > limit) { blindShouts(); break }
+        if (all.heard.size > limit) {
+          blindShouts()
+          break
+        }
       }
       systems.add(systemName)
       return {
@@ -741,9 +763,13 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const s = steps[i]!
         if (system !== undefined && s.system !== system) continue
         if (field !== undefined) {
-          if (Object.hasOwn(s.log.changed, ref) && s.log.changed[ref]!.fields.includes(field)) { target = s; break }
+          if (Object.hasOwn(s.log.changed, ref) && s.log.changed[ref]!.fields.includes(field)) {
+            target = s
+            break
+          }
         } else if (stepTouchesRef(s, ref)) {
-          target = s; break
+          target = s
+          break
         }
       }
       if (!target) {

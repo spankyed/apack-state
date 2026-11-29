@@ -61,7 +61,10 @@ const freezeInner = (current: unknown, copies?: Map<object, Set<string>>): void 
  * instance, a component, a map.
  * @internal
  */
-export const freeze = <T,>(value: T): T => { freezeInner(value); return value }
+export const freeze = <T,>(value: T): T => {
+  freezeInner(value)
+  return value
+}
 
 /**
  * `fixed` says the outermost object's keys are not the edit's to change: its values can be edited and replaced, and
@@ -184,7 +187,10 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         if (!open) closed()
         const value = Reflect.get(latest(node), key)
         if (typeof key === 'symbol' || typeof value !== 'object' || value === null) return value
-        if (!isPlain(value)) { handed = true; return whole(value, [...node.path, key]) }
+        if (!isPlain(value)) {
+          handed = true
+          return whole(value, [...node.path, key])
+        }
         const held = node.inside.get(key)
         if (held && held.node.base === value) return held.proxy
         handed = true
@@ -216,16 +222,28 @@ export function produce<T extends object>(base: T, edit: (draft: T) => void, opt
         note(node, key)
         return true
       },
-      has: (_, key) => { if (!open) closed(); return key in latest(node) },
-      ownKeys: () => { if (!open) closed(); return Reflect.ownKeys(latest(node)) },
+      has: (_, key) => {
+        if (!open) closed()
+        return key in latest(node)
+      },
+      ownKeys: () => {
+        if (!open) closed()
+        return Reflect.ownKeys(latest(node))
+      },
       getOwnPropertyDescriptor(_, key) {
         if (!open) closed()
         const found = Reflect.getOwnPropertyDescriptor(latest(node), key)
         // An array's length cannot be reported configurable; everything else can be, since the target holds nothing.
         return found && { ...found, writable: true, configurable: !(isArray && key === 'length') }
       },
-      getPrototypeOf: () => { if (!open) closed(); return Object.getPrototypeOf(base) },
-      defineProperty: () => { if (!open) closed(); return fail('A draft takes assignments, not property definitions', handler.defineProperty!) },
+      getPrototypeOf: () => {
+        if (!open) closed()
+        return Object.getPrototypeOf(base)
+      },
+      defineProperty: () => {
+        if (!open) closed()
+        return fail('A draft takes assignments, not property definitions', handler.defineProperty!)
+      },
     }
     return new Proxy(isArray ? [] : {}, handler)
   }

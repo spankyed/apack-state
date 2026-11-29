@@ -215,7 +215,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const handled: Array<{ path: string; on: string; table: string; to: Set<string>; unknown: boolean }> = []
     const handlerAt = (path: string, on: string, table: string): { to: Set<string>; unknown: boolean } => {
       let found = handled.find((each) => each.path === path && each.on === on && each.table === table)
-      if (!found) { found = { path, on, table, to: new Set(), unknown: false }; handled.push(found) }
+      if (!found) {
+        found = { path, on, table, to: new Set(), unknown: false }
+        handled.push(found)
+      }
       return found
     }
     const answers: string[] = []
@@ -297,7 +300,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const sites = new Map<string, Site>()
     const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf' | 'ofWork'>): Site => {
       let found = sites.get(key)
-      if (!found) { found = { ...made, moves: new Set(), arms: new Set(), anywhere: false, armsAround: false, armsWithin: false }; sites.set(key, found) }
+      if (!found) {
+        found = { ...made, moves: new Set(), arms: new Set(), anywhere: false, armsAround: false, armsWithin: false }
+        sites.set(key, found)
+      }
       return found
     }
     /** What a state takes, hears and does while it is the case: its tables, `run`, `listen`, and what its calls, reads and views come back to. */
@@ -319,7 +325,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       all.armsAround = true
       all.armsWithin = true
     }
-    const unreadHandler = (at: Site): void => { at.anywhere = true; at.armsAround = true }
+    const unreadHandler = (at: Site): void => {
+      at.anywhere = true
+      at.armsAround = true
+    }
     /** The states with work that can fail: a `run` or a `listen`. */
     const working = new Set<string>()
     /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
@@ -352,7 +361,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
     const readWritten = (fn: any, at: Site, path: string, on: string, table: string): void => {
       const answering = table === 'answers'
       const listed = (): { to: Set<string>; unknown: boolean } => handlerAt(path, on, table === 'internal' ? table : '')
-      const anywhere = (): void => { at.anywhere = true; listed().unknown = true }
+      const anywhere = (): void => {
+        at.anywhere = true
+        listed().unknown = true
+      }
       const returned = new Set<any>()
       /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
       const changes = new Set<any>()
@@ -360,8 +372,13 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       const value = (expression: any, change: boolean): void => {
         if (returned.has(expression)) return
         if (ts.isParenthesizedExpression(expression)) value(expression.expression, change)
-        else if (ts.isConditionalExpression(expression)) { value(expression.whenTrue, change); value(expression.whenFalse, change) }
-        else if (ts.isBinaryExpression(expression) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(expression.operatorToken.kind)) { value(expression.left, change); value(expression.right, change) }
+        else if (ts.isConditionalExpression(expression)) {
+          value(expression.whenTrue, change)
+          value(expression.whenFalse, change)
+        } else if (ts.isBinaryExpression(expression) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(expression.operatorToken.kind)) {
+          value(expression.left, change)
+          value(expression.right, change)
+        }
         // What is left of `&&` is given back only when it is nothing, and what is left of a comma never.
         else if (ts.isBinaryExpression(expression) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken].includes(expression.operatorToken.kind)) value(expression.right, change)
         else {
@@ -380,30 +397,61 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         }
       }
       const gather = (node: any): void => {
-        if (ts.isReturnStatement(node)) { if (node.expression) value(node.expression, false); return }
+        if (ts.isReturnStatement(node)) {
+          if (node.expression) value(node.expression, false)
+          return
+        }
         if (ts.isFunctionLike(node)) return
         ts.forEachChild(node, gather)
       }
-      if (ts.isBlock(fn.body)) ts.forEachChild(fn.body, gather); else value(fn.body, false)
+      if (ts.isBlock(fn.body)) ts.forEachChild(fn.body, gather)
+      else value(fn.body, false)
+      const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean): void => {
+        if (each.flags & ts.TypeFlags.Any) {
+          anywhere()
+          return
+        }
+        const next = each.getProperty?.('at')
+        if (!next && mayBeMore(each)) anywhere()
+        if (!next) return
+        for (const member of real(typeOf(next))) {
+          if (member.isStringLiteral()) {
+            at.moves.add(member.value as string)
+            listed().to.add(member.value as string)
+          } else {
+            anywhere()
+          }
+        }
+      }
       for (const expression of returned) {
         // What a type that is no object says is all there is; any other may be said of a value that is more.
         const mayBeMore = (type: Type): boolean => keptElsewhere.has(expression) && !(type.flags & ts.TypeFlags.Primitive)
         for (const made of unwrap(checker.getTypeAtLocation(expression))) {
-          if (made.flags & ts.TypeFlags.Any) { anywhere(); continue }
+          if (made.flags & ts.TypeFlags.Any) {
+            anywhere()
+            continue
+          }
           // An answer that comes with a change goes where the change does.
           const withChange = made.getProperty?.('next') && made.getProperty?.('answer')
           const change = changes.has(expression) ? [made] : withChange ? real(typeOf(made.getProperty('next'))) : answering ? [] : [made]
           if (!change.length && !withChange && mayBeMore(made)) anywhere()
-          for (const each of change) {
-            if (each.flags & ts.TypeFlags.Any) { anywhere(); continue }
-            const next = each.getProperty?.('at')
-            if (!next && mayBeMore(each)) anywhere()
-            if (!next) continue
-            for (const member of real(typeOf(next))) {
-              if (member.isStringLiteral()) { at.moves.add(member.value as string); listed().to.add(member.value as string) } else anywhere()
-            }
-          }
+          for (const each of change) recordChangeMoves(each, mayBeMore)
         }
+      }
+    }
+
+    const recordArmedTargets = (target: any, resolvedTarget: any, at: Site): void => {
+      const names: string[] = []
+      if (ts.isStringLiteralLike(resolvedTarget)) {
+        names.push(resolvedTarget.text)
+      } else {
+        for (const m of real(checker.getTypeAtLocation(target))) {
+          if (m.isStringLiteral()) names.push(m.value as string)
+        }
+      }
+      for (const armedName of names) {
+        const targetKey = resolveTimer(at.state, armedName)
+        if (targetKey) at.arms.add(targetKey)
       }
     }
 
@@ -431,13 +479,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
             if (verb === 'arm') at.armsAround = true
           } else if (verb === 'arm') {
-            const names: string[] = []
-            if (ts.isStringLiteralLike(resolvedTarget)) names.push(resolvedTarget.text)
-            else for (const m of real(checker.getTypeAtLocation(target))) if (m.isStringLiteral()) names.push(m.value as string)
-            for (const armedName of names) {
-              const targetKey = resolveTimer(at.state, armedName)
-              if (targetKey) at.arms.add(targetKey)
-            }
+            recordArmedTargets(target, resolvedTarget, at)
           }
         }
       }
@@ -458,8 +500,15 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           else dynamicAt = checker.typeToString(atType)
         }
       }
-      if (dynamicAt !== undefined) { noteUncertain(`dynamic move target in ${where(path, on)} (at is ${dynamicAt})`, node); at.anywhere = true; entry.unknown = true }
-      for (const target of to) { at.moves.add(target); entry.to.add(target) }
+      if (dynamicAt !== undefined) {
+        noteUncertain(`dynamic move target in ${where(path, on)} (at is ${dynamicAt})`, node)
+        at.anywhere = true
+        entry.unknown = true
+      }
+      for (const target of to) {
+        at.moves.add(target)
+        entry.to.add(target)
+      }
     }
 
     const walk = (level: Type, path: string, depth = 1): void => {
@@ -496,7 +545,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         } else if (property.name === 'initial') {
           initialOf.set(path, kinds.every((kind: Type) => kind.isStringLiteral()) ? kinds.map((kind: Type) => kind.value as string) : 'any')
         } else if (property.name === 'states') {
-          for (const inner of type.getProperties()) { const innerType = real(typeOf(inner))[0]; if (innerType && depth < DEEPEST) walk(innerType, join(path, inner.name), depth + 1) }
+          for (const inner of type.getProperties()) {
+            const innerType = real(typeOf(inner))[0]
+            if (innerType && depth < DEEPEST) walk(innerType, join(path, inner.name), depth + 1)
+          }
         }
       }
     }
@@ -723,7 +775,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           let clauseOut: CancelOutcome = 'falls'
           for (const s of clause.statements) {
             const out = cancelOutcome(s, errSym, acceptCancelled)
-            if (out !== 'falls') { clauseOut = out; break }
+            if (out !== 'falls') {
+              clauseOut = out
+              break
+            }
           }
           if (clauseOut === 'returns') return 'returns'
           if (clause.statements.length > 0 && clauseOut !== 'throws') allThrow = false
@@ -787,7 +842,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       } else {
         const collect = (node: any): void => {
           if (ts.isFunctionLike(node)) return
-          if (ts.isReturnStatement(node)) { returns.push(node.expression); return }
+          if (ts.isReturnStatement(node)) {
+            returns.push(node.expression)
+            return
+          }
           ts.forEachChild(node, collect)
         }
         collect(handlerFn.body)
@@ -1036,10 +1094,16 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             if (found === BREAK) broke = true
             else if (found !== undefined) return found
           }
-          if (ts.isSwitchStatement(parent) && broke) { broke = false; continue }
+          if (ts.isSwitchStatement(parent) && broke) {
+            broke = false
+            continue
+          }
           // A loop body runs after its controlling expression, and comes round again to what is written before the wait unless broken out of.
           if (ts.isIterationStatement(parent, false)) {
-            if (broke) { broke = false; continue }
+            if (broke) {
+              broke = false
+              continue
+            }
             const found = within(parent.statement)
             if (found !== undefined && !isControl(found)) return found
           }
@@ -1123,6 +1187,97 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       if (decl && ts.isBindingElement(decl) && !decl.dotDotDotToken && ts.isObjectBindingPattern(decl.parent) && !ts.isPropertyAccessExpression(named)) decl = decl.parent.parent
       return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
     }
+    const readHandlerTable = (made: any, here: Site, path: string, name: string): void => {
+      // Handlers that are not each written out under a name of their own are not all read.
+      if (!made || !ts.isObjectLiteralExpression(made)) {
+        unreadHandler(here)
+        return
+      }
+      for (const entry of made.properties) {
+        const taken = entry.name ? propName(entry.name) : undefined
+        if (taken === undefined) {
+          unreadBy(entry, here)
+          here.anywhere = true
+        } else {
+          handler(entry, here, path, name === 'answers' ? `${taken} (answering)` : taken, name)
+        }
+      }
+    }
+    const readArmEntry = (entry: any, entryName: string, path: string): void => {
+      const expired = expiredOf(timerKey(path, entryName))
+      scan(entry.initializer, expired)
+      const given = unwrapParens(entry.initializer.arguments[0])
+      // No options, written as `undefined`, are no options written at all.
+      const options = given && isUndefined(given) ? undefined : given
+      const helper = helperOf(entry.initializer.expression)
+      let msLabel = 'ms at arm'
+      let ignoredWhileArmed = false
+      if (options && ts.isObjectLiteralExpression(options)) {
+        const unreadOption = options.properties.find((p: any) => ts.isSpreadAssignment(p) || (p.name && propName(p.name) === undefined))
+        if (unreadOption) {
+          noteUncertain(`spread in ${where(path, `arms.${entryName}`)} could not be statically read`, unreadOption)
+          unreadHandler(expired)
+        }
+        const named = (key: string): any => options.properties.find((each: any) => each.name && propName(each.name) === key)
+        const afterProp = named('after')
+        const after = afterProp && (ts.isPropertyAssignment(afterProp) ? afterProp.initializer : afterProp.name)
+        if (after && !isUndefined(after)) msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : text(after)
+        const whenArmedProp = named('whenArmed')
+        const whenArmed = whenArmedProp && (ts.isPropertyAssignment(whenArmedProp) ? whenArmedProp.initializer : whenArmedProp.name)
+        const whenArmedType = whenArmed && checker.getTypeAtLocation(whenArmed)
+        if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
+        const expiredProp = named('expired')
+        if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
+        // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
+        const returned = expiredProp ? real(checker.getTypeAtLocation(expiredProp.initializer ?? expiredProp)).flatMap((each: Type) => returnedBy(each, expired) ?? []) : []
+        if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
+      } else if (options) {
+        // Options written elsewhere: what is read of them is what their type says, for the moves listed.
+        unreadHandler(expired)
+        const optionsType = checker.getTypeAtLocation(options)
+        if (optionsType.getProperty?.('after')) msLabel = `${text(options)}.after`
+        const expiredProp = optionsType.getProperty?.('expired')
+        const returned = returnedBy(expiredProp && real(typeOf(expiredProp))[0], expired)
+        if (returned) read(returned, path, `${entryName} (expired)`, expired, '', options)
+        else if (optionsType.flags & ts.TypeFlags.Any) noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, options)
+      }
+      arms.push(`${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`)
+    }
+    const readSubstateEntry = (inner: any, path: string, here: Site): void => {
+      if (ts.isSpreadAssignment(inner)) {
+        noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
+        hidden(path)
+        scan(inner, here)
+        return
+      }
+      if (ts.isPropertyAssignment(inner)) {
+        const subName = propName(inner.name)
+        const subInit = unwrapParens(inner.initializer)
+        if (subName === undefined) {
+          noteUncertain(`could not statically read ${where(path, inner.name.getText())}`, inner.name)
+          hidden(path)
+          scan(inner, here)
+        } else if (ts.isObjectLiteralExpression(subInit)) {
+          stateNodes.set(join(path, subName), inner.name)
+          declarations(subInit, join(path, subName))
+        } else {
+          stateNodes.set(join(path, subName), inner.name)
+          noteUncertain(`could not statically read ${join(path, subName)}`, inner)
+          hidden(join(path, subName))
+          scan(inner, handlersIn(join(path, subName)))
+        }
+        return
+      }
+      if (ts.isShorthandPropertyAssignment(inner)) {
+        stateNodes.set(join(path, inner.name.text), inner.name)
+        noteUncertain(`could not statically read ${join(path, inner.name.text)}`, inner)
+        hidden(join(path, inner.name.text))
+        scan(inner, handlersIn(join(path, inner.name.text)))
+        return
+      }
+      hidden(path)
+      scan(inner, here)
+    }
     const declarations = (object: any, path: string): void => {
       const here = handlersIn(path)
       for (const property of object.properties) {
@@ -1148,13 +1303,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
         // `undefined` written under a name is nothing written there.
         if (made && isUndefined(made)) continue
         if (name === 'on' || name === 'internal' || name === 'answers') {
-          // Handlers that are not each written out under a name of their own are not all read.
-          if (!made || !ts.isObjectLiteralExpression(made)) unreadHandler(here)
-          else for (const entry of made.properties) {
-            const taken = entry.name ? propName(entry.name) : undefined
-            if (taken === undefined) { unreadBy(entry, here); here.anywhere = true }
-            else handler(entry, here, path, name === 'answers' ? `${taken} (answering)` : taken, name)
-          }
+          readHandlerTable(made, here, path, name)
           scan(property, here)
           continue
         }
@@ -1173,37 +1322,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             scan(property, here)
             continue
           }
-          for (const inner of made.properties) {
-            if (ts.isSpreadAssignment(inner)) {
-              noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
-              hidden(path)
-              scan(inner, here)
-            } else if (ts.isPropertyAssignment(inner)) {
-              const subName = propName(inner.name)
-              const subInit = unwrapParens(inner.initializer)
-              if (subName === undefined) {
-                noteUncertain(`could not statically read ${where(path, inner.name.getText())}`, inner.name)
-                hidden(path)
-                scan(inner, here)
-              } else if (ts.isObjectLiteralExpression(subInit)) {
-                stateNodes.set(join(path, subName), inner.name)
-                declarations(subInit, join(path, subName))
-              } else {
-                stateNodes.set(join(path, subName), inner.name)
-                noteUncertain(`could not statically read ${join(path, subName)}`, inner)
-                hidden(join(path, subName))
-                scan(inner, handlersIn(join(path, subName)))
-              }
-            } else if (ts.isShorthandPropertyAssignment(inner)) {
-              stateNodes.set(join(path, inner.name.text), inner.name)
-              noteUncertain(`could not statically read ${join(path, inner.name.text)}`, inner)
-              hidden(join(path, inner.name.text))
-              scan(inner, handlersIn(join(path, inner.name.text)))
-            } else {
-              hidden(path)
-              scan(inner, here)
-            }
-          }
+          for (const inner of made.properties) readSubstateEntry(inner, path, here)
           continue
         }
         if (name !== 'follows' && name !== 'loads' && name !== 'calls' && name !== 'arms') {
@@ -1250,44 +1369,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             continue
           }
           if (name === 'arms') {
-            const expired = expiredOf(timerKey(path, entryName))
-            scan(entry.initializer, expired)
-            const given = unwrapParens(entry.initializer.arguments[0])
-            // No options, written as `undefined`, are no options written at all.
-            const options = given && isUndefined(given) ? undefined : given
-            const helper = helperOf(entry.initializer.expression)
-            let msLabel = 'ms at arm'
-            let ignoredWhileArmed = false
-            if (options && ts.isObjectLiteralExpression(options)) {
-              const unreadOption = options.properties.find((p: any) => ts.isSpreadAssignment(p) || (p.name && propName(p.name) === undefined))
-              if (unreadOption) {
-                noteUncertain(`spread in ${where(path, `arms.${entryName}`)} could not be statically read`, unreadOption)
-                unreadHandler(expired)
-              }
-              const named = (key: string): any => options.properties.find((each: any) => each.name && propName(each.name) === key)
-              const afterProp = named('after')
-              const after = afterProp && (ts.isPropertyAssignment(afterProp) ? afterProp.initializer : afterProp.name)
-              if (after && !isUndefined(after)) msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : text(after)
-              const whenArmedProp = named('whenArmed')
-              const whenArmed = whenArmedProp && (ts.isPropertyAssignment(whenArmedProp) ? whenArmedProp.initializer : whenArmedProp.name)
-              const whenArmedType = whenArmed && checker.getTypeAtLocation(whenArmed)
-              if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
-              const expiredProp = named('expired')
-              if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
-              // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
-              const returned = expiredProp ? real(checker.getTypeAtLocation(expiredProp.initializer ?? expiredProp)).flatMap((each: Type) => returnedBy(each, expired) ?? []) : []
-              if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
-            } else if (options) {
-              // Options written elsewhere: what is read of them is what their type says, for the moves listed.
-              unreadHandler(expired)
-              const optionsType = checker.getTypeAtLocation(options)
-              if (optionsType.getProperty?.('after')) msLabel = `${text(options)}.after`
-              const expiredProp = optionsType.getProperty?.('expired')
-              const returned = returnedBy(expiredProp && real(typeOf(expiredProp))[0], expired)
-              if (returned) read(returned, path, `${entryName} (expired)`, expired, '', options)
-              else if (optionsType.flags & ts.TypeFlags.Any) noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, options)
-            }
-            arms.push(`${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`)
+            readArmEntry(entry, entryName, path)
             continue
           }
           scan(entry.initializer, here)
@@ -1317,7 +1399,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             const heard = option(hears)
             if (heard) handler(heard, here, path, `${entryName} (${hears})`)
             // One that may be `undefined`, or one of two functions, moves as each function it may be does.
-            const returned = heard ? real(checker.getTypeAtLocation(heard.initializer ?? heard)).flatMap((each: Type) => { const by = returnedBy(each, here); return by ? [by] : [] }) : []
+            const returned = heard ? real(checker.getTypeAtLocation(heard.initializer ?? heard)).flatMap((each: Type) => {
+              const by = returnedBy(each, here)
+              return by ? [by] : []
+            }) : []
             if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, '', heard)
           }
         }
@@ -1492,7 +1577,10 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
           if (shapeType) {
             const titleNode = node.expression.typeArguments?.[0]
             const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
-            const events = eventType ? members(eventType).flatMap((m: Type) => { const t = m.getProperty?.('type'); return t ? literalsOf(typeOf(t)) : [] }) : []
+            const events = eventType ? members(eventType).flatMap((m: Type) => {
+              const t = m.getProperty?.('type')
+              return t ? literalsOf(typeOf(t)) : []
+            }) : []
             const asks = askType ? askType.getProperties().map((p: any) => p.name as string) : []
             const arg = node.arguments[0]
             graphs.push(analyse(title, shapeType, events, asks, checker.getTypeAtLocation(arg), arg, returned.symbol.declarations?.[0]?.getSourceFile(), file, source, node))
@@ -1520,11 +1608,17 @@ export function runGraphCli(
     const arg = argv[i]!
     if (arg === '--tsconfig') {
       const next = argv[++i]
-      if (!next) { err('Missing path after --tsconfig\n'); return 1 }
+      if (!next) {
+        err('Missing path after --tsconfig\n')
+        return 1
+      }
       tsconfig = next
     } else if (arg.startsWith('--tsconfig=')) {
       const value = arg.slice('--tsconfig='.length)
-      if (!value) { err('Missing path after --tsconfig=\n'); return 1 }
+      if (!value) {
+        err('Missing path after --tsconfig=\n')
+        return 1
+      }
       tsconfig = value
     } else if (arg.startsWith('--')) {
       err(`Unknown option: ${arg}\n`)

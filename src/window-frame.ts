@@ -25,6 +25,7 @@ export function windowFrame(env: WindowFrames): (run: () => void) => void {
   return (run) => {
     const once = (): void => { if (waiting.delete(once)) run() }
     waiting.add(once)
-    if (env.hidden()) env.later(once); else env.frame(once)
+    if (env.hidden()) env.later(once)
+    else env.frame(once)
   }
 }

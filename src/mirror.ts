@@ -86,7 +86,10 @@ export function mirrors(sys: System): Mirrors {
   /** What the kernel says is in flight, written into a record of its own a key at a time. */
   const follow = (into: TrackedGroup, from: Pending): void => {
     for (const [name, now] of Object.entries(from)) {
-      if (typeof now !== 'object') { into.outer.map.set(name, now); continue }
+      if (typeof now !== 'object') {
+        into.outer.map.set(name, now)
+        continue
+      }
       let keys = into.each.get(name)
       if (!keys) {
         keys = tracked<boolean>(null, true)
@@ -106,7 +109,11 @@ export function mirrors(sys: System): Mirrors {
 
   /** Shows a state as it is now, or as nothing if it is not running. */
   const show = (shared: Shared, now: Held | undefined): void => {
-    if (!now) { written.delete(shared); shared.box.now = undefined; return }
+    if (!now) {
+      written.delete(shared)
+      shared.box.now = undefined
+      return
+    }
     // Shallow on purpose: a field's value is the state's own object, which is never written to, so there is nothing
     // inside it to track.
     const data = tracked<unknown>(Object.prototype, true)
@@ -130,13 +137,17 @@ export function mirrors(sys: System): Mirrors {
       const latest = read(ref)
       const into = written.get(shared)
       // It stopped, or it has only now started: there is nothing to write into, or nothing written yet.
-      if (!latest || !into) { show(shared, latest); continue }
+      if (!latest || !into) {
+        show(shared, latest)
+        continue
+      }
       if (changes[ref]?.moved) into.whole.at = latest.at
       if (changes[ref]?.pending && into.pending && latest.pending) follow(into.pending, latest.pending)
       if (changes[ref]?.armed && into.armed && latest.armed) follow(into.armed, latest.armed)
       // A field the state replaced is written, and one it no longer has, having left the state that held it, goes.
       for (const field of fields[ref] ?? []) {
-        if (Object.hasOwn(latest.data, field)) into.data.map.set(field, latest.data[field]); else into.data.map.delete(field)
+        if (Object.hasOwn(latest.data, field)) into.data.map.set(field, latest.data[field])
+        else into.data.map.delete(field)
       }
     }
   }
@@ -157,7 +168,10 @@ export function mirrors(sys: System): Mirrors {
       if (--shared.readers > 0 || byRef.get(shared.ref) !== shared) return
       byRef.delete(shared.ref)
       written.delete(shared)
-      if (!byRef.size) { unsubscribe?.(); unsubscribe = undefined }
+      if (!byRef.size) {
+        unsubscribe?.()
+        unsubscribe = undefined
+      }
     },
     get size() { return byRef.size },
   }
@@ -176,5 +190,11 @@ export function mirror(sys: System, handle: { readonly ref: string }): { readonl
   const all = mirrors(sys)
   let shared: Shared | undefined = all.acquire(handle.ref)
   const box = shared.box
-  return { get value() { return box.now }, stop: () => { if (shared) all.release(shared); shared = undefined } }
+  return {
+    get value() { return box.now },
+    stop: () => {
+      if (shared) all.release(shared)
+      shared = undefined
+    },
+  }
 }

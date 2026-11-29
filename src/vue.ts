@@ -81,7 +81,10 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
       held = next
       current.value = next
     }, { immediate: true, flush: 'sync' })
-    if (getCurrentScope()) onScopeDispose(() => { if (held) all.release(held); held = undefined })
+    if (getCurrentScope()) onScopeDispose(() => {
+      if (held) all.release(held)
+      held = undefined
+    })
 
     return {
       state: computed(() => current.value!.box.now),
