@@ -3,7 +3,7 @@
 Status: planned, 2026-11-28. Waits on call sites: it starts when three places in apack race waits of the scope, fan
 out with a bound, or put a deadline on a part of some work that then goes on, and `loads`, `calls` and `arms` say each
 of them worse. apack had none when it was surveyed
-([nested-scopes-and-generators.md](../deferred/nested-scopes-and-generators.md), What apack's work looks like). One
+([nested-scopes.md](../deferred/nested-scopes.md), What apack's work looks like). One
 candidate for `stream` is named: brain's step, which builds a promise around a callback.
 
 ## Problem

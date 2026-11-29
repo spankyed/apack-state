@@ -12,7 +12,7 @@ pipeline and reactive local-work pattern cleanly:
    streaming operations (LLM token streams, git/build/terminal output, download progress) fit PR `#99`'s local `work`
    naturally—one `signal`, lexical non-nullable locals, zero `outside()` wrappers, and atomic `done`—except they cannot
    publish intermediate phases to the UI. Adding `progress` reuses the kernel's existing ask-progress channel instead of
-   inventing ad-hoc `update()` mutations inside `run` (see [nested-scopes-and-generators.md](../deferred/nested-scopes-and-generators.md)).
+   inventing ad-hoc `update()` mutations inside `run` (see [generators-take-and-update.md](../wont-do/generators-take-and-update.md)).
 2. **No `whenPending: 'restart'` on `calls.single` / `calls.each`:** `arms` has `whenArmed: 'restart' | 'ignore'`,
    but `calls.single` and `calls.each` are hardcoded to dedupe (`ignore` while pending). Implementing latest-wins /
    supersede on a write (e.g., "save latest draft" or "re-run validation") requires manually calling `cancel(name)`

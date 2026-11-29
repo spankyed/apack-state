@@ -58,7 +58,7 @@ Eleven checks that passed no longer did, for two reasons.
 - Work is declared where it can be. A read is `loads`, a write is `calls`, a timer is `arms`, and what follows each is
   a handler. `loads` and `calls` also take a function of the state's own (`work`), for work that is no system's to
   answer, which leaves `run` for what is one long piece of work and takes most asks out of it
-  ([nested scopes and generators](../deferred/nested-scopes-and-generators.md), What apack's work looks like).
+  ([nested scopes](../deferred/nested-scopes.md), What apack's work looks like).
 
 ## What would bring it back
 
