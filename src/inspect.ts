@@ -235,8 +235,6 @@ interface Seen {
 interface Op {
   readonly flight: InFlightOp
   open: boolean
-  /** Taken here from a link: nothing is done with its answer here. */
-  readonly across?: true
   /** The step its answer was handled in. */
   answered?: number
   /** For one taken here: the ask in another system that it is. */
@@ -487,7 +485,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // An edge is kept beside the steps while the step it is from is: the step it leads to always says what it came of.
       if (steps.some((step) => step.system === from.system && step.log.number === from.step)) edges.push(edge)
     }
-    const begin = (kind: InFlightOp['kind'], opId: number, to: string, name: string, more: Pick<Op, 'across' | 'asker' | 'sent'> = {}): void => {
+    const begin = (kind: InFlightOp['kind'], opId: number, to: string, name: string, more: Pick<Op, 'asker' | 'sent'> = {}): void => {
       const flight: InFlightOp = { kind, system: systemName, opId, startedStep: log.number, ...(log.now === undefined ? {} : { startedAt: log.now }), to, name }
       ops.set(`${systemName}\0${opId}`, { flight, open: true, ...more })
       capOps(limit * 4)
@@ -517,7 +515,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       const opKey = `${systemName}\0${h.id}`
       if (h.kind === 'ask') {
         const asker = h.across ? arrive(asks, key) : undefined
-        begin('ask', h.id!, h.ref, h.name!, { ...(h.across ? { across: true as const } : {}), ...(asker ? { asker } : {}) })
+        begin('ask', h.id!, h.ref, h.name!, asker ? { asker } : {})
         if (asker) cause('ask', asker, h)
         continue
       }
@@ -538,7 +536,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         // Answered by no step that is known, as when its link ended: if it is still waiting to be taken, it may never be.
         else if (op.sent) op.sent.cancelled = true
       }
-      if (h.kind === 'done') ops.delete(opKey)
     }
 
     // 2. What the step sent: what begins, what ends, and what another system may take.
@@ -567,8 +564,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         op.open = false
         const asking = op.asker && ops.get(`${op.asker.system}\0${op.asker.opId}`)
         if (asking?.open) asking.reply = sent
-        // Nothing more is heard here of an ask that came across a link. One made here is kept for what is done with it.
-        if (op.across) ops.delete(opKey)
       } else if (s.kind === 'progress') {
         // What an ask taken from a link says is heard where it was asked.
         const asker = ops.get(opKey)?.asker

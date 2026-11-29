@@ -274,6 +274,21 @@ await run([
     deepStrictEqual(c.came('backend', 'WORK'), [[]])
     deepStrictEqual(c.came('w1', 'NOTE'), [[]])
 
+    // 2b. Clearing while nothing is in flight keeps tells, asks, and broadcasts unblinded.
+    const cleanClear = createInspector()
+    const cc = byHand(cleanClear)
+    const cw = cc.window('cw')
+    cleanClear.clear()
+    const tStep = cw.send({ type: 'TELL' })
+    const aStep = cw.send({ type: 'ASK', key: 'a' })
+    cc.backend.send(cc.made, { type: 'SHOUT' })
+    const bStep = cleanClear.steps.at(-1)!.log.number
+    cw.deliver(cw.up, 2)
+    cw.deliver(cw.down)
+    deepStrictEqual(cc.came('backend', 'PING'), [[`tell cw#${tStep}`]])
+    deepStrictEqual(cc.came('backend', 'WORK'), [[`ask cw#${aStep}`]])
+    deepStrictEqual(cc.came('cw', 'NOTE'), [[`broadcast backend#${bStep}`]])
+
     // 3. Overflowing shouts by distinct broadcast names OR by hooked/hearing systems > limit blinds broadcasts cleanly.
     const overShouts = createInspector({ limit: 1 })
     const b1 = overShouts.hooks('backend')
