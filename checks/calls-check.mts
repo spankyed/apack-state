@@ -5,12 +5,13 @@
 //   npx vitest run calls
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { effect } from '@vue/reactivity'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { mirror } from '../src/mirror.ts'
 import { commit, git, type CommitEvent } from '../examples/commit.mts'
 import { explore, sample, type Schedule } from '@apackdev/orderings'
 import { forNet, type PortOutcome, type StepLog } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
+import { waitFor } from '../src/testing.ts'
 
 const turns = (count: number): Promise<void> => new Promise((resolve) => { let left = count; const tick = (): void => { if (left-- <= 0) resolve(); else nextTurn(tick) }; tick() })
 const dict = (entries: Record<string, true> = {}): Record<string, true> => Object.assign(Object.create(null), entries)
@@ -184,7 +185,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['cancelling one tells the one answering, and done is not called', async () => {
     const { send, now, pending, did } = wired()
     send({ type: 'ADD', id: 'a' })
-    await turns(1)
     send({ type: 'DROP', id: 'a' })
     deepStrictEqual(pending().run, dict())
     await rest()
@@ -223,7 +223,6 @@ const checks: Array<[string, () => Promise<void>]> = [
   ['leaving the state cancels what it had pending, and entering it again calls nothing', async () => {
     const { send, now, pending, did, steps } = wired()
     send({ type: 'ADD', id: 'a' })
-    await turns(1)
     steps.length = 0
     send({ type: 'TURN', on: false })
     deepStrictEqual(pending(), { run: dict(), save: false })
@@ -421,7 +420,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     strictEqual(sys.read(h).pending.ping, true)
     strictEqual(sys.read(h).pending.pingMany, 2)
     deepStrictEqual(sys.read(h).pending.bareEach, dict({ 'k.txt': true }))
-    await turns(2)
     gated.get('upload:v1/k.txt')!()
     await rest()
     strictEqual(sys.read(h).pending.ping, false)
@@ -437,7 +435,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     strictEqual(held.value.pending.commit, true)
     strictEqual(seen.commit, baseline.commit + 1)
     strictEqual(seen.upload, baseline.upload)
-    await turns(2)
     gated.get(`commit:${SECRET}:true`)!()
     await rest()
     strictEqual(held.value.pending.commit, false)
@@ -448,7 +445,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     sys.send(h, { type: 'HUNK', path: 'a.ts', hunk: 2 })
     sys.send(h, { type: 'HUNK', path: 'a.ts', hunk: 99 }) // deduped for key 'a.ts'
     deepStrictEqual(sys.read(h).pending.hunk, dict({ 'a.ts': true }))
-    await turns(2)
     gated.get('hunk:a.ts#2')!()
     await rest()
     deepStrictEqual(sys.read(h).pending.hunk, dict())
@@ -462,9 +458,9 @@ const checks: Array<[string, () => Promise<void>]> = [
     strictEqual(held.value.pending.upload, 2)
     sys.send(h, { type: 'UPLOAD_MAPPED', name: 'doc.md' })
     strictEqual(sys.read(h).pending.uploadMapped, 1)
-    await turns(2)
     gated.get('upload:one.png')!()
-    await turns(3)
+    // Two uploads are still held open, so nothing comes to rest: the wait is for the step that takes how the first ended.
+    await reached(waitFor(sys, h, (panelNow) => panelNow.data.log.includes('upload-d:one.png:uploaded:one.png')))
     strictEqual(held.value.pending.upload, 1)
     gated.get('upload:two.png')!()
     gated.get('upload:v1/doc.md')!()
@@ -490,7 +486,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     sys.send(h, { type: 'UPLOAD_MAPPED', name: 'keep.md' })
     strictEqual(sys.read(h).pending.upload, 2)
     strictEqual(sys.read(h).pending.uploadMapped, 1)
-    await turns(1)
     sys.send(h, { type: 'CANCEL_UPLOADS' })
     strictEqual(sys.read(h).pending.upload, 0)
     strictEqual(sys.read(h).pending.uploadMapped, 1)
@@ -512,7 +507,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     })
     const bh = sys.start('badCall', badCall)
     sys.send(bh, { type: 'GO' })
-    await turns(2)
     gated.get('upload:boom.png')!()
     await rest()
     ok(defects.some((m) => m.includes('badCall threw in boom progress') && m.includes('bad-progress')), defects.join(' | '))
@@ -521,7 +515,6 @@ const checks: Array<[string, () => Promise<void>]> = [
     // 6. Leaving the state cancels all in-flight `many` calls and resets count to 0.
     sys.send(h, { type: 'UPLOAD', file: 'leave.png' })
     strictEqual(sys.read(h).pending.upload, 1)
-    await turns(1)
     sys.send(h, { type: 'LEAVE' })
     strictEqual(sys.read(h).pending.upload, 0)
     await rest()
@@ -701,7 +694,8 @@ const atCrew = (host: { limit?: number } = {}) => {
   const logs: StepLog[] = []
   const defects: string[] = []
   const frames: Array<() => void> = []
-  const sys = system({ side: 'window', ...host, frame: (run) => { frames.push(run) }, log: (step) => { logs.push(step) }, onDefect: (defect) => { defects.push(defect.message) } })
+  let logged = (): void => {}
+  const sys = system({ side: 'window', ...host, frame: (run) => { frames.push(run) }, log: (step) => { logs.push(step); logged() }, onDefect: (defect) => { defects.push(defect.message) } })
   sys.attach({
     tell: () => {},
     follow: () => ({ stop: () => {} }),
@@ -714,6 +708,8 @@ const atCrew = (host: { limit?: number } = {}) => {
     now: () => sys.read(it).data,
     pending: () => sys.read(it).pending,
     frame: (): void => { for (const run of frames.splice(0)) run() },
+    /** The next step this window takes: what a check waits for while a call is still pending, and so nothing is at rest. */
+    step: (): Promise<void> => reached(new Promise<void>((resolve) => { logged = resolve })),
     steps: (): string[] => logs.map((step) => step.handled.map((one) => `${one.kind} ${one.name}${one.key === undefined ? '' : `/${one.key}`}`).join(', ')),
     numbers: (): number[] => logs.map((step) => step.number),
     changed: (): boolean[] => logs.map((step) => step.changed.crew?.pending ?? false),
@@ -729,14 +725,13 @@ const called = async (it: ReturnType<typeof atCrew>): Promise<void> => {
   asked[0]!.says('a: half')
   it.frame()
   asked[0]!.ends('a')
-  await turns(1)
+  await rest()
   // Cancelled, and then heard from.
   send({ type: 'ADD', id: 'b' })
   send({ type: 'DROP', id: 'b' })
   asked[1]!.says('b: half')
   it.frame()
   asked[1]!.ends('b')
-  await turns(1)
   // Cancelled and called again: the first is heard from while the second is pending under its name.
   send({ type: 'ADD', id: 'c' })
   send({ type: 'DROP', id: 'c' })
@@ -744,17 +739,16 @@ const called = async (it: ReturnType<typeof atCrew>): Promise<void> => {
   asked[2]!.says('the first c: half')
   it.frame()
   asked[2]!.ends('the first c')
-  await turns(1)
   deepStrictEqual(it.pending(), { run: dict({ c: true }) })
   asked[3]!.ends('c')
-  await turns(1)
+  await rest()
   // In one read from the backend: d ends, and e says it runs instead of d. What e said is handed over first, and
   // cancels d, so how d ended has its turn once d is no longer pending.
   send({ type: 'ADD', id: 'd' })
   send({ type: 'ADD', id: 'e' })
   asked[4]!.ends('d')
   asked[5]!.says('instead of d')
-  await turns(1)
+  await it.step()
   it.frame()
   deepStrictEqual(it.pending(), { run: dict({ e: true }) })
   // The state is left, and behind that in one read comes what e said, and how it ended.
@@ -768,7 +762,6 @@ const called = async (it: ReturnType<typeof atCrew>): Promise<void> => {
   })
   send({ type: 'NOTE', note: 'leaving' })
   stop()
-  await turns(1)
   it.frame()
   // Back, a call is pending again, and is heard from.
   send({ type: 'TURN', on: true })
@@ -776,7 +769,7 @@ const called = async (it: ReturnType<typeof atCrew>): Promise<void> => {
   asked[6]!.says('f: half')
   it.frame()
   asked[6]!.ends('f')
-  await turns(1)
+  await rest()
   it.frame()
 }
 /** Every step `called` takes: one for each event, each answer from the backend, and each delivery of a call pending. */
