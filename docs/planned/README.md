@@ -26,8 +26,12 @@ speculative framework bloat: each item directly closes a concrete gap visible in
    - `state-invariants` has a tiny API surface and immediately multiplies the bug-finding power of every existing `explore()` test by checking intermediate states, not just final assertions.
    - `wire-correlation-ids` removes the last heuristic approximation in `@apackdev/state/inspect` before DevTools panels or automated agents depend on cross-system traces under heavy multi-window concurrency.
 2. **Next, [local-work-streaming-and-policies.md](local-work-streaming-and-policies.md) and [whole-app-graph-verification.md](whole-app-graph-verification.md):**
-   - Streaming `progress` and `whenPending` retire the last reasons to drop down to imperative `run` or manual `cancel + call` pairs.
+   - Streaming `progress` and `whenPending` cover reactive local-work reads/writes cleanly without manual `cancel + call` pairs.
    - `composeGraphs()` extends `@apackdev/state/graph` from per-file checks to whole-app / `apack pack validate` seam verification.
 3. **Before opening third-party community packs widely, [pack-fault-containment-and-drain.md](pack-fault-containment-and-drain.md) and [deterministic-flight-recorder.md](deterministic-flight-recorder.md):**
    - Fault containment and graceful drain protect the desktop host from buggy packs and make hot-reload predictable.
    - The flight recorder closes the loop between production/DevTools bugs and deterministic tests.
+
+## Deferred Architectural Plan
+
+- **[Kernel-stepped coroutine `run`](../deferred/nested-scopes-and-generators.md):** replaces `async run` / `async answers` with a single kernel-owned `function*` + cold `Op<T>` interpreter (`step`, `ask`, `io`, `take`, `sleep`, `race`, `all`, `timeout`, `stream`, `go`), eliminating `outside()`, `Cancelled`, microtask gaps, missed-event races, and opaque `run` graphs. Deferred until multi-step brain flows or a pre-1.0 public pack API freeze trigger the cutover.
