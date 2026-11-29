@@ -196,6 +196,45 @@ const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
 })
 
 type Plain = Record<string, unknown>
+/** A state as `starts` names it: its definition, and how its bare names resolve. */
+type LooseState = { def: unknown; resolve?: (name: string) => string }
+/** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
+type LooseStart = LooseState | { state: LooseState; given: Function; each?: string }
+type LooseFollow = {
+  feature: string
+  view: string
+  each?: string
+  from?: readonly string[]
+  args?: Function
+  updated: Function
+}
+type LooseLoad = {
+  of?: string
+  ask?: string
+  work?: Function
+  each?: string
+  from?: readonly string[]
+  args?: Function
+  done: Function
+  progress?: Function
+}
+type LooseCall = {
+  kind: 'single' | 'each' | 'many'
+  of?: string
+  ask?: string
+  work?: Function
+  args?: Function
+  done: Function
+  progress?: Function
+}
+/** A timer entry, or with `not` what was wrong with the options it was declared with. */
+type LooseArm = {
+  kind: 'single' | 'each'
+  after?: number
+  whenArmed?: 'restart' | 'ignore'
+  expired?: Function
+  not?: string
+}
 type LooseDef = {
   data?: Plain
   initial?: string
@@ -206,51 +245,11 @@ type LooseDef = {
   run?: Function
   failed?: Function
   states?: Record<string, LooseDef>
-  starts?: (
-    start: Function,
-  ) => Record<
-    string,
-    | { def: unknown; resolve?: (name: string) => string }
-    | { state: { def: unknown; resolve?: (name: string) => string }; given: Function; each?: string }
-  >
-  follows?: (
-    follow: Function,
-  ) => Record<
-    string,
-    { feature: string; view: string; each?: string; from?: readonly string[]; args?: Function; updated: Function }
-  >
-  loads?: (load: Function) => Record<
-    string,
-    {
-      of?: string
-      ask?: string
-      work?: Function
-      each?: string
-      from?: readonly string[]
-      args?: Function
-      done: Function
-      progress?: Function
-    }
-  >
-  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<
-    string,
-    {
-      kind: 'single' | 'each' | 'many'
-      of?: string
-      ask?: string
-      work?: Function
-      args?: Function
-      done: Function
-      progress?: Function
-    }
-  >
-  arms?: (arms: {
-    single: Function
-    each: Function
-  }) => Record<
-    string,
-    { kind: 'single' | 'each'; after?: number; whenArmed?: 'restart' | 'ignore'; expired?: Function; not?: string }
-  >
+  starts?: (start: Function) => Record<string, LooseStart>
+  follows?: (follow: Function) => Record<string, LooseFollow>
+  loads?: (load: Function) => Record<string, LooseLoad>
+  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<string, LooseCall>
+  arms?: (arms: { single: Function; each: Function }) => Record<string, LooseArm>
 }
 
 interface Armed {
@@ -662,11 +661,11 @@ export function system<N extends Net = Net>(host: {
   const declared = new WeakMap<
     LooseDef,
     {
-      starts: ReturnType<NonNullable<LooseDef['starts']>>
-      follows: ReturnType<NonNullable<LooseDef['follows']>>
-      loads: ReturnType<NonNullable<LooseDef['loads']>>
-      calls: ReturnType<NonNullable<LooseDef['calls']>>
-      arms: ReturnType<NonNullable<LooseDef['arms']>>
+      starts: Record<string, LooseStart>
+      follows: Record<string, LooseFollow>
+      loads: Record<string, LooseLoad>
+      calls: Record<string, LooseCall>
+      arms: Record<string, LooseArm>
     }
   >()
   /** For each ask a state here was asked, which it was: what its answer is said to be to. */
@@ -1675,16 +1674,7 @@ export function system<N extends Net = Net>(host: {
    * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused: anything
    * passed where they go that is not an object of them, and a `whenArmed` that is neither of the two it can be.
    */
-  const armEntry = (
-    kind: 'single' | 'each',
-    options?: unknown,
-  ): {
-    kind: 'single' | 'each'
-    after?: number
-    whenArmed?: 'restart' | 'ignore'
-    expired?: Function
-    not?: string
-  } => {
+  const armEntry = (kind: 'single' | 'each', options?: unknown): LooseArm => {
     const given =
       options === null
         ? 'null'
@@ -1694,11 +1684,7 @@ export function system<N extends Net = Net>(host: {
             ? undefined
             : `a ${typeof options}`
     if (given) return { kind, not: `${given} where its options go: a timer takes { after, whenArmed, expired }` }
-    const { after, whenArmed, expired } = (options ?? {}) as {
-      after?: number
-      whenArmed?: 'restart' | 'ignore'
-      expired?: Function
-    }
+    const { after, whenArmed, expired } = (options ?? {}) as Pick<LooseArm, 'after' | 'whenArmed' | 'expired'>
     if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore') {
       return {
         kind,
@@ -1708,11 +1694,8 @@ export function system<N extends Net = Net>(host: {
     return { kind, after, whenArmed, expired }
   }
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = (
-    of: string | object,
-    ask?: string,
-    options?: object,
-  ): { of?: string; ask?: string; work?: Function } => (typeof of === 'object' ? of : { of, ask: ask!, ...options })
+  const entryOf = (of: string | object, ask?: string, options?: object): Pick<LooseLoad, 'of' | 'ask' | 'work'> =>
+    typeof of === 'object' ? of : { of, ask: ask!, ...options }
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
@@ -2870,13 +2853,6 @@ export function system<N extends Net = Net>(host: {
    * that was waiting to be taken is told there is nothing to take it, and every state ends, which ends the work it
    * was doing and the asks it was answering. Nothing is left that somebody could be waiting on.
    */
-  const clearScratch = (): void => {
-    changed.clear()
-    fields.clear()
-    places.clear()
-    stale.clear()
-    restarted.clear()
-  }
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
     defect(
@@ -2884,7 +2860,11 @@ export function system<N extends Net = Net>(host: {
       undefined,
       error,
     )
-    clearScratch()
+    changed.clear()
+    fields.clear()
+    places.clear()
+    stale.clear()
+    restarted.clear()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
     if (told) told.status = 'lost'
     for (const leave of leaving.splice(0)) {
@@ -2897,7 +2877,11 @@ export function system<N extends Net = Net>(host: {
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const refs = [...changed]
-    clearScratch()
+    changed.clear()
+    fields.clear()
+    places.clear()
+    stale.clear()
+    restarted.clear()
     committed.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
@@ -3077,7 +3061,11 @@ export function system<N extends Net = Net>(host: {
         if (!handled) {
           logged++
           told = undefined
-          clearScratch()
+          changed.clear()
+          fields.clear()
+          places.clear()
+          stale.clear()
+          restarted.clear()
           throw error
         }
         flush = lost(error, told)
