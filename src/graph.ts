@@ -13,6 +13,7 @@ export interface GraphOptions {
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
   readonly message: string
+  /** Resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
   readonly line: number
   readonly column: number
@@ -165,7 +166,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
       const target = node ?? callNode
       const sf = target.getSourceFile?.() ?? source
       const pos = sf.getLineAndCharacterOfPosition(target.getStart(sf))
-      return { file: sf.fileName ? resolve(sf.fileName) : file, line: pos.line + 1, column: pos.character + 1 }
+      return { file: sf === source ? file : (sf.fileName ? resolve(sf.fileName) : file), line: pos.line + 1, column: pos.character + 1 }
     }
     /**
      * Each handler read, in the order they are read: the state it is written in, what it is listed under, the table
@@ -666,6 +667,7 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             continue
           }
           const entryName = entry.name ? propName(entry.name) : undefined
+          if (name === 'arms' && entryName !== undefined) timerNodes.set(timerKey(path, entryName), entry.name)
           if (!ts.isPropertyAssignment(entry) || !ts.isCallExpression(entry.initializer) || entryName === undefined || !madeByHelper(entry.initializer.expression, made)) {
             noteUncertain(`could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`, entry)
             // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
@@ -676,7 +678,6 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             continue
           }
           if (name === 'arms') {
-            timerNodes.set(timerKey(path, entryName), entry.name)
             const expired = expiredOf(timerKey(path, entryName))
             scan(entry.initializer, expired)
             const given = unwrapParens(entry.initializer.arguments[0])
@@ -686,8 +687,9 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
             let msLabel = 'ms at arm'
             let ignoredWhileArmed = false
             if (options && ts.isObjectLiteralExpression(options)) {
-              if (options.properties.some((p: any) => ts.isSpreadAssignment(p) || (p.name && propName(p.name) === undefined))) {
-                noteUncertain(`spread in ${where(path, `arms.${entryName}`)} could not be statically read`, options)
+              const unreadOption = options.properties.find((p: any) => ts.isSpreadAssignment(p) || (p.name && propName(p.name) === undefined))
+              if (unreadOption) {
+                noteUncertain(`spread in ${where(path, `arms.${entryName}`)} could not be statically read`, unreadOption)
                 unreadHandler(expired)
               }
               const named = (key: string): any => options.properties.find((each: any) => each.name && propName(each.name) === key)

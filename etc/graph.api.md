@@ -14,7 +14,6 @@ export function formatGraphs(graphs: readonly StateGraph[]): string;
 export interface GraphFinding {
     // (undocumented)
     readonly column: number;
-    // (undocumented)
     readonly file: string;
     // (undocumented)
     readonly line: number;
