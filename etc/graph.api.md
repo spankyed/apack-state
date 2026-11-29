@@ -20,6 +20,7 @@ export interface GraphFinding {
 
 // @public
 export interface GraphOptions {
+    readonly onSkipped?: (skipped: SkippedDefinition) => void;
     readonly tsconfig?: string;
 }
 
@@ -30,6 +31,14 @@ export function runGraphCli(argv: readonly string[], io?: {
 }): number;
 
 // @public
+export interface SkippedDefinition {
+    readonly column: number;
+    readonly file: string;
+    readonly line: number;
+    readonly reason: string;
+}
+
+// @public
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
@@ -37,6 +46,7 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
+    readonly complete: boolean;
     readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
@@ -60,6 +70,7 @@ export interface StateGraph {
     readonly text: string;
     // (undocumented)
     readonly title: string;
+    readonly unknown: readonly string[];
 }
 
 // (No @packageDocumentation comment for this package)

@@ -267,6 +267,7 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
+    readonly complete: boolean;
     readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
@@ -290,6 +291,7 @@ export interface StateGraph {
     readonly text: string;
     // (undocumented)
     readonly title: string;
+    readonly unknown: readonly string[];
 }
 
 // @public

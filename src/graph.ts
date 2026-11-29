@@ -5,10 +5,24 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import type { AnyEvent, Net, Scope } from './types.ts'
 
+/** A state definition skipped during graph analysis, with its 1-based location and reason. */
+export interface SkippedDefinition {
+  /** Absolute resolved path of the source file containing the skipped definition. */
+  readonly file: string
+  /** 1-based line number in `file`. */
+  readonly line: number
+  /** 1-based column number in `file`. */
+  readonly column: number
+  /** Human-readable reason the definition was skipped. */
+  readonly reason: string
+}
+
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
   /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. */
   readonly tsconfig?: string
+  /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
+  readonly onSkipped?: (skipped: SkippedDefinition) => void
 }
 
 /** One finding from static graph analysis, with its 1-based source location. */
@@ -29,6 +43,8 @@ export interface StateGraph {
   readonly states: readonly string[]
   readonly moves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: readonly string[] }>
   readonly stays: readonly string[]
+  /** Handlers whose move targets could not be statically determined (printed as `→ ?` in `text`). */
+  readonly unknown: readonly string[]
   readonly answers: readonly string[]
   readonly starts: readonly string[]
   readonly follows: readonly string[]
@@ -38,6 +54,8 @@ export interface StateGraph {
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
+  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty. */
+  readonly complete: boolean
   readonly text: string
 }
 
@@ -557,9 +575,16 @@ export function analyseGraphs(
     const readWritten = (fn: any, at: Site, path: string, on: string, table: string): void => {
       const answering = table === 'answers'
       const listed = (): { to: Set<string>; unknown: boolean } => handlerAt(path, on, table === 'internal' ? table : '')
-      const anywhere = (): void => {
+      const hasDynamicNote = (): boolean => {
+        const prefix = `dynamic move target in ${where(path, on)} `
+        for (const msg of uncertain.keys()) if (msg.startsWith(prefix)) return true
+        return false
+      }
+      const anywhere = (reason: string, node: any): void => {
         at.anywhere = true
         listed().unknown = true
+        if (reason.startsWith('dynamic move target in ') && hasDynamicNote()) return
+        noteUncertain(reason, node)
       }
       const returned = new Set<any>()
       /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
@@ -695,7 +720,7 @@ export function analyseGraphs(
         for (const assigned of values) value(assigned, change, owner)
       }
       gatherFrom(fn, false)
-      const recordAtType = (type: Type, seen = new Set<Type>()): void => {
+      const recordAtType = (type: Type, expr: any, seen = new Set<Type>()): void => {
         for (const member of real(type)) {
           if (member.isStringLiteral()) {
             at.moves.add(member.value as string)
@@ -707,21 +732,22 @@ export function analyseGraphs(
           ) {
             if (seen.has(member)) continue
             seen.add(member)
-            for (const arg of substitutedParams.get(member)!) recordAtType(arg, seen)
+            for (const arg of substitutedParams.get(member)!) recordAtType(arg, expr, seen)
           } else {
-            anywhere()
+            anywhere(`dynamic move target in ${where(path, on)} (at is ${checker.typeToString(member)})`, expr)
           }
         }
       }
-      const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean): void => {
+      const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean, expr: any): void => {
         if (each.flags & ts.TypeFlags.Any) {
-          anywhere()
+          anywhere(`could not statically read moves of ${where(path, on)} (returns any)`, expr)
           return
         }
         const next = each.getProperty?.('at')
-        if (!next && mayBeMore(each)) anywhere()
+        if (!next && mayBeMore(each))
+          anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
         if (!next) return
-        recordAtType(typeOf(next))
+        recordAtType(typeOf(next), expr)
       }
       for (const expression of returned) {
         // What a type that is no object says is all there is; any other may be said of a value that is more.
@@ -730,7 +756,7 @@ export function analyseGraphs(
         const exprType = declaredTypes.get(expression) ?? checker.getTypeAtLocation(expression)
         for (const made of unwrap(exprType)) {
           if (made.flags & ts.TypeFlags.Any) {
-            anywhere()
+            anywhere(`could not statically read moves of ${where(path, on)} (returns any)`, expression)
             continue
           }
           // An answer that comes with a change goes where the change does.
@@ -742,8 +768,9 @@ export function analyseGraphs(
               : answering
                 ? []
                 : [made]
-          if (!change.length && !withChange && mayBeMore(made)) anywhere()
-          for (const each of change) recordChangeMoves(each, mayBeMore)
+          if (!change.length && !withChange && mayBeMore(made))
+            anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expression)
+          for (const each of change) recordChangeMoves(each, mayBeMore, expression)
         }
       }
     }
@@ -809,7 +836,10 @@ export function analyseGraphs(
       let dynamicAt: string | undefined
       const entry = handlerAt(path, on, table)
       for (const value of returned) {
-        if (value.flags & ts.TypeFlags.Any) entry.unknown = true
+        if (value.flags & ts.TypeFlags.Any) {
+          noteUncertain(`could not statically read moves of ${where(path, on)} (returns any)`, node)
+          entry.unknown = true
+        }
         const next = value.getProperty?.('at')
         if (!next) continue
         const atType = typeOf(next)
@@ -871,12 +901,10 @@ export function analyseGraphs(
         } else if (property.name === 'listen') {
           working.add(path)
         } else if (property.name === 'initial') {
-          initialOf.set(
-            path,
-            kinds.every((kind: Type) => kind.isStringLiteral())
-              ? kinds.map((kind: Type) => kind.value as string)
-              : 'any',
-          )
+          const staticInitial = kinds.every((kind: Type) => kind.isStringLiteral())
+          if (!staticInitial)
+            noteUncertain(`could not statically read ${where(path, 'initial')}`, property.valueDeclaration)
+          initialOf.set(path, staticInitial ? kinds.map((kind: Type) => kind.value as string) : 'any')
         } else if (property.name === 'states') {
           for (const inner of type.getProperties()) {
             const innerType = real(typeOf(inner))[0]
@@ -971,8 +999,10 @@ export function analyseGraphs(
      */
     const handler = (written: any, at: Site, path: string, on: string, table = ''): void => {
       const fn = unreadBy(written, at)
-      if (fn === UNREAD) handlerAt(path, on, table === 'internal' ? table : '').unknown = true
-      else if (fn) {
+      if (fn === UNREAD) {
+        handlerAt(path, on, table === 'internal' ? table : '').unknown = true
+        noteUncertain(`could not statically read ${where(path, on)}`, written)
+      } else if (fn) {
         readWritten(fn, at, path, on, table)
         // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
         // it goes on to do then is its own to do.
@@ -1611,15 +1641,22 @@ export function analyseGraphs(
         decl = decl.parent.parent
       return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
     }
-    const readHandlerTable = (made: any, here: Site, path: string, name: string): void => {
+    const readHandlerTable = (made: any, here: Site, path: string, name: string, property?: any): void => {
       // Handlers that are not each written out under a name of their own are not all read.
       if (!made || !ts.isObjectLiteralExpression(made)) {
+        noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
         unreadHandler(here)
         return
       }
       for (const entry of made.properties) {
         const taken = entry.name ? propName(entry.name) : undefined
         if (taken === undefined) {
+          noteUncertain(
+            ts.isSpreadAssignment(entry)
+              ? `spread in ${where(path, name)} could not be statically read`
+              : `computed property ${entry.name.getText()} in ${where(path, name)} could not be statically read`,
+            entry,
+          )
           unreadBy(entry, here)
           here.anywhere = true
         } else {
@@ -1745,7 +1782,7 @@ export function analyseGraphs(
         // `undefined` written under a name is nothing written there.
         if (made && isUndefined(made)) continue
         if (name === 'on' || name === 'internal' || name === 'answers') {
-          readHandlerTable(made, here, path, name)
+          readHandlerTable(made, here, path, name, property)
           scan(property, here)
           continue
         }
@@ -1836,12 +1873,13 @@ export function analyseGraphs(
             continue
           }
           // What is spread into its options, or put there under a name worked out, may be what it hears with.
-          if (
-            opts.properties.some(
-              (each: any) => ts.isSpreadAssignment(each) || (each.name && propName(each.name) === undefined),
-            )
+          const unreadOpt = opts.properties.find(
+            (each: any) => ts.isSpreadAssignment(each) || (each.name && propName(each.name) === undefined),
           )
+          if (unreadOpt) {
+            noteUncertain(`spread in ${where(path, `${name}.${entryName}`)} could not be statically read`, unreadOpt)
             unreadHandler(here)
+          }
           const option = (key: string): any =>
             opts.properties.find((each: any) => each.name && propName(each.name) === key)
           const valueOf = (prop: any): any => prop && (prop.initializer ?? prop.name)
@@ -2041,6 +2079,7 @@ export function analyseGraphs(
       .filter((each) => each.to.size)
       .map((each) => ({ from: each.path || 'anywhere', on: each.on, to: [...each.to] }))
     const stays = handled.filter((each) => !each.to.size && !each.unknown).map((each) => where(each.path, each.on))
+    const unknown = handled.filter((each) => each.unknown).map((each) => where(each.path, each.on))
     const reaches = [...reachesSet]
     const findings: GraphFinding[] = []
     const addFinding = (message: string, node?: any): void => {
@@ -2051,9 +2090,18 @@ export function analyseGraphs(
     for (const entry of unowned) addFinding(entry.message, entry.node)
     for (const [note, node] of uncertain) addFinding(note, node)
 
+    const hasUnreadSite = [...sites.values()].some((at) => at.anywhere || at.armsAround || at.armsWithin)
+    const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
+    const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
+
     const lines: string[] = [title]
     if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
-    for (const move of moves) lines.push(`    ${move.from.padEnd(16)} ${move.on.padEnd(18)} → ${move.to.join(' | ')}`)
+    for (const each of handled) {
+      if (!each.to.size && !each.unknown) continue
+      const from = each.path || 'anywhere'
+      const targets = [...each.to, ...(each.unknown ? ['?'] : [])]
+      lines.push(`    ${from.padEnd(16)} ${each.on.padEnd(18)} → ${targets.join(' | ')}`)
+    }
     if (stays.length) lines.push(`  changes data only: ${stays.join(', ')}`)
     if (answers.length) lines.push(`  answers: ${answers.join(', ')}`)
     if (startsStates.length) lines.push(`  starts: ${startsStates.join(', ')}`)
@@ -2069,6 +2117,7 @@ export function analyseGraphs(
       states: declared,
       moves,
       stays,
+      unknown,
       answers,
       starts: startsStates,
       follows,
@@ -2077,6 +2126,7 @@ export function analyseGraphs(
       arms,
       reaches,
       findings,
+      complete,
       text: lines.join('\n').replaceAll('\r\n', '\n'),
     }
   }
@@ -2231,48 +2281,47 @@ export function analyseGraphs(
   for (const file of resolved) {
     const graphs: StateGraph[] = []
     const source = program.getSourceFile(file)
-    const visit = (node: any): void => {
-      if (ts.isCallExpression(node) && node.arguments.length === 1 && !hasLeadingExpectError(source, node)) {
-        const returned = checker.getTypeAtLocation(node)
-        const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
-        if (
-          returned.symbol?.name === 'State' &&
-          returned.getProperty('def') &&
-          returned.getProperty('_') &&
-          isStateBuilderCall(node, stateFile)
-        ) {
-          const [shapeType, eventType, askType] = checker.getTypeArguments(returned)
-          if (shapeType) {
-            const builder = unwrapConst(node.expression)
-            const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
-            const titleNode =
-              firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
-            const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
-            const events = eventType
-              ? members(eventType).flatMap((m: Type) => {
-                  const t = m.getProperty?.('type')
-                  return t ? literalsOf(typeOf(t)) : []
-                })
-              : []
-            const asks = askType ? askType.getProperties().map((p: any) => p.name as string) : []
-            const arg = node.arguments[0]
-            graphs.push(
-              analyse(
-                title,
-                shapeType,
-                events,
-                asks,
-                checker.getTypeAtLocation(arg),
-                arg,
-                stateFile,
-                file,
-                source,
-                node,
-              ),
-            )
-          }
-        }
+    const visitCall = (node: any): void => {
+      const returned = checker.getTypeAtLocation(node)
+      const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
+      if (
+        returned.symbol?.name !== 'State' ||
+        !returned.getProperty('def') ||
+        !returned.getProperty('_') ||
+        !isStateBuilderCall(node, stateFile)
+      )
+        return
+      if (hasLeadingExpectError(source, node)) {
+        const pos = source.getLineAndCharacterOfPosition(node.getStart(source))
+        options?.onSkipped?.({
+          file,
+          line: pos.line + 1,
+          column: pos.character + 1,
+          reason: 'suppressed by @ts-expect-error or @ts-ignore directive',
+        })
+        return
       }
+      const [shapeType, eventType, askType] = checker.getTypeArguments(returned)
+      if (!shapeType) return
+      const builder = unwrapConst(node.expression)
+      const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
+      const titleNode =
+        firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
+      const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
+      const events = eventType
+        ? members(eventType).flatMap((m: Type) => {
+            const t = m.getProperty?.('type')
+            return t ? literalsOf(typeOf(t)) : []
+          })
+        : []
+      const asks = askType ? askType.getProperties().map((p: any) => p.name as string) : []
+      const arg = node.arguments[0]
+      graphs.push(
+        analyse(title, shapeType, events, asks, checker.getTypeAtLocation(arg), arg, stateFile, file, source, node),
+      )
+    }
+    const visit = (node: any): void => {
+      if (ts.isCallExpression(node) && node.arguments.length === 1) visitCall(node)
       ts.forEachChild(node, visit)
     }
     if (source) visit(source)
@@ -2326,8 +2375,21 @@ export function runGraphCli(
     return 1
   }
   try {
-    const all = analyseGraphs(files, tsconfig ? { tsconfig } : undefined)
-    for (const graphs of all.values()) out(formatGraphs(graphs))
+    const skippedByFile = new Map<string, SkippedDefinition[]>()
+    const all = analyseGraphs(files, {
+      ...(tsconfig ? { tsconfig } : {}),
+      onSkipped: (entry) => {
+        const list = skippedByFile.get(entry.file) ?? []
+        list.push(entry)
+        skippedByFile.set(entry.file, list)
+      },
+    })
+    for (const [file, graphs] of all) {
+      for (const skipped of skippedByFile.get(file) ?? [])
+        err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.reason}\n`)
+      if (!graphs.length && !(skippedByFile.get(file)?.length ?? 0)) err(`No state definitions found in ${file}\n`)
+      out(formatGraphs(graphs))
+    }
     return 0
   } catch (error) {
     err(`${error instanceof Error ? error.message : String(error)}\n`)
