@@ -29,8 +29,7 @@ type LibraryAsks = {
   GET_DOCUMENT: { args: { id: string }; answer: { document: { id: string; name: string } }; refuses: 'not-found' }
 }
 
-type BrainEvent =
-  | { type: 'TRIGGER_BRAIN_EVENT'; eventType: string; payload: { threadId: string } }
+type BrainEvent = { type: 'TRIGGER_BRAIN_EVENT'; eventType: string; payload: { threadId: string } }
 type BrainAsks = {
   COUNT_FIRED: { args: {}; answer: number }
 }
@@ -62,13 +61,13 @@ type ThreadsSurfaceEvent =
   | { type: 'SEND'; documentId?: string }
   // broadcast by the backend to every window
   | { type: 'THREAD_CREATED'; threadId: string; title: string }
-  | { type: 'REPLY_TEXT'; threadId: string; text: string }       // each piece of a reply, as it is written
-  | { type: 'THREAD_CHANGED'; threadId: string; reply: string }  // a reply is whole
+  | { type: 'REPLY_TEXT'; threadId: string; text: string } // each piece of a reply, as it is written
+  | { type: 'THREAD_CHANGED'; threadId: string; reply: string } // a reply is whole
 
 type App = {
   systems: {
     library: { events: never; asks: LibraryAsks }
-    brain:   { events: BrainEvent; asks: BrainAsks }
+    brain: { events: BrainEvent; asks: BrainAsks }
     threads: { events: ThreadsEvent; asks: ThreadsAsks }
   }
   surfaces: {
@@ -132,14 +131,20 @@ export function thread(inference: Inference) {
     states: {
       idle: {
         // Accepting and starting to write are one step, so two messages at once cannot both be accepted.
-        answers: { WRITE: ({ text, attached }) => answered('accepted' as const, { at: 'writing', data: { text, attached } }) },
+        answers: {
+          WRITE: ({ text, attached }) => answered('accepted' as const, { at: 'writing', data: { text, attached } }),
+        },
       },
 
       writing: {
         data: { text: given, attached: given },
 
         // The innermost state that answers an ask wins: while writing, another message is refused.
-        answers: { WRITE: (_, { data, refuse }) => { throw refuse('busy', `A reply is already being written in ${data.threadId}.`) } },
+        answers: {
+          WRITE: (_, { data, refuse }) => {
+            throw refuse('busy', `A reply is already being written in ${data.threadId}.`)
+          },
+        },
 
         async run({ data, tell, broadcast, signal }) {
           const { threadId } = data
@@ -154,11 +159,20 @@ export function thread(inference: Inference) {
           }
 
           broadcast('threads', { type: 'THREAD_CHANGED', threadId, reply })
-          return { at: 'idle', data: (d) => { d.messages.push(d.text, reply) } }
+          return {
+            at: 'idle',
+            data: (d) => {
+              d.messages.push(d.text, reply)
+            },
+          }
         },
 
         failed: (error, { data, broadcast }) => {
-          broadcast('threads', { type: 'THREAD_CHANGED', threadId: data.threadId, reply: `(no reply: ${error instanceof Error ? error.message : String(error)})` })
+          broadcast('threads', {
+            type: 'THREAD_CHANGED',
+            threadId: data.threadId,
+            reply: `(no reply: ${error instanceof Error ? error.message : String(error)})`,
+          })
           return { at: 'idle' }
         },
       },
@@ -188,7 +202,14 @@ function threads(inference: Inference) {
         const threadId = `THR-${Object.keys(data.titles).length + 1}`
         // to that surface in every window
         broadcast('threads', { type: 'THREAD_CREATED', threadId, title })
-        return answered({ threadId }, { data: (d) => { d.titles[threadId] = title } })
+        return answered(
+          { threadId },
+          {
+            data: (d) => {
+              d.titles[threadId] = title
+            },
+          },
+        )
       },
 
       // Checks the message, for whoever asked: if they go, this stops, and nothing has been started.
@@ -216,8 +237,7 @@ function threads(inference: Inference) {
 // Window: the draft a thread's composer holds. Private to the surface, which starts it.
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
-type DraftEvent =
-  | { type: 'DRAFT_CHANGED'; text: string }
+type DraftEvent = { type: 'DRAFT_CHANGED'; text: string }
 
 const draft = state<{ data: { text: string } }, DraftEvent>()({
   data: { text: '' },
@@ -248,7 +268,8 @@ export type ThreadsSurface = {
   }
 }
 
-const withUnseen = (unseen: readonly string[], threadId: string): readonly string[] => (unseen.includes(threadId) ? unseen : [...unseen, threadId])
+const withUnseen = (unseen: readonly string[], threadId: string): readonly string[] =>
+  unseen.includes(threadId) ? unseen : [...unseen, threadId]
 
 function threadsSurface(log: (line: string) => void) {
   return state<ThreadsSurface, ThreadsSurfaceEvent>()({
@@ -257,8 +278,8 @@ function threadsSurface(log: (line: string) => void) {
 
     // Taken in every state, unless a state further in takes the same event first.
     on: {
-      NEW_THREAD:  ({ title }) => ({ at: 'creating', data: { title } }),
-      BACK:        ()          => ({ at: 'list' }),
+      NEW_THREAD: ({ title }) => ({ at: 'creating', data: { title } }),
+      BACK: () => ({ at: 'list' }),
 
       OPEN_THREAD: ({ threadId }, { data }) => ({
         at: 'thread',
@@ -302,15 +323,19 @@ function threadsSurface(log: (line: string) => void) {
         },
 
         on: {
-          TYPE: ({ text }, { tell, child }) => { tell(child('draft'), { type: 'DRAFT_CHANGED', text }) },
+          TYPE: ({ text }, { tell, child }) => {
+            tell(child('draft'), { type: 'DRAFT_CHANGED', text })
+          },
 
           // A reply is broadcast as it is written, whoever sent the message it answers: this window shows it for the
           // thread it has open, and for no other.
-          REPLY_TEXT: ({ threadId, text }, { data }) => (threadId === data.threadId ? { data: { streamed: data.streamed + text } } : undefined),
+          REPLY_TEXT: ({ threadId, text }, { data }) =>
+            threadId === data.threadId ? { data: { streamed: data.streamed + text } } : undefined,
 
-          THREAD_CHANGED: ({ threadId, reply }, { data }) => (threadId === data.threadId
-            ? { data: { lastReply: reply, streamed: '' } }
-            : { data: { unseen: withUnseen(data.unseen, threadId) } }),
+          THREAD_CHANGED: ({ threadId, reply }, { data }) =>
+            threadId === data.threadId
+              ? { data: { lastReply: reply, streamed: '' } }
+              : { data: { unseen: withUnseen(data.unseen, threadId) } },
         },
 
         states: {
@@ -329,16 +354,28 @@ function threadsSurface(log: (line: string) => void) {
 
             // Waits only for the message to be accepted. The reply arrives by broadcast, above.
             async run({ data, ask }) {
-              const sent = await ask('threads', 'USER_MSG', { threadId: data.threadId, text: data.text, documentId: data.documentId ?? undefined })
+              const sent = await ask('threads', 'USER_MSG', {
+                threadId: data.threadId,
+                text: data.text,
+                documentId: data.documentId ?? undefined,
+              })
 
               if (sent.ok) return { at: 'thread.idle' }
               // Checking the kind narrows to what that refusal carries
-              if (sent.failure.kind === 'attachment-missing') return { at: 'thread.idle', data: { problem: `Could not attach ${sent.failure.documentId}: ${sent.failure.message}` } }
-              if (sent.failure.kind === 'disconnected') return { at: 'thread.idle', data: { problem: 'The connection was lost while sending.' } }
+              if (sent.failure.kind === 'attachment-missing')
+                return {
+                  at: 'thread.idle',
+                  data: { problem: `Could not attach ${sent.failure.documentId}: ${sent.failure.message}` },
+                }
+              if (sent.failure.kind === 'disconnected')
+                return { at: 'thread.idle', data: { problem: 'The connection was lost while sending.' } }
               return { at: 'thread.idle', data: { problem: sent.failure.message } }
             },
 
-            failed: (error) => ({ at: 'thread.idle', data: { problem: error instanceof Error ? error.message : String(error) } }),
+            failed: (error) => ({
+              at: 'thread.idle',
+              data: { problem: error instanceof Error ? error.message : String(error) },
+            }),
 
             on: {
               // While sending, typing is ignored: the innermost state that takes an event wins.
@@ -351,19 +388,33 @@ function threadsSurface(log: (line: string) => void) {
   })
 }
 
-
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 // Running it: one backend, two windows.
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 if (globalThis.process?.argv?.[1]?.endsWith('threads.mts')) {
-  const turns = (count: number): Promise<void> => new Promise((resolve) => { let left = count; const tick = (): void => { if (left-- <= 0) resolve(); else nextTurn(tick) }; tick() })
+  const turns = (count: number): Promise<void> =>
+    new Promise((resolve) => {
+      let left = count
+      const tick = (): void => {
+        if (left-- <= 0) resolve()
+        else nextTurn(tick)
+      }
+      tick()
+    })
   const lines: string[] = []
-  const say = (line: string): void => { lines.push(line) }
+  const say = (line: string): void => {
+    lines.push(line)
+  }
   // What each step must leave behind. The lines printed at the end are for reading; these are what is checked.
   let held = 0
   const holds = (what: string, actual: unknown, expected: unknown): void => {
-    try { deepStrictEqual(actual, expected) } catch (error) { console.log(lines.join('\n')); throw new Error(`${what}\n${String(error)}`) }
+    try {
+      deepStrictEqual(actual, expected)
+    } catch (error) {
+      console.log(lines.join('\n'))
+      throw new Error(`${what}\n${String(error)}`)
+    }
     held++
   }
 
@@ -373,7 +424,10 @@ if (globalThis.process?.argv?.[1]?.endsWith('threads.mts')) {
     async *streamText(prompt: string, signal: AbortSignal): AsyncIterable<string> {
       for (const piece of ['You said: ', prompt, '.']) {
         await turns(3)
-        if (signal.aborted) { aborted++; throw signal.reason }
+        if (signal.aborted) {
+          aborted++
+          throw signal.reason
+        }
         yield piece
       }
     },
@@ -381,20 +435,37 @@ if (globalThis.process?.argv?.[1]?.endsWith('threads.mts')) {
 
   const backend = system({ side: 'backend' })
   // Finding a document takes a while, so that a window can go while it is being found.
-  backend.start('library', library(async (id) => { await turns(4); return documents.get(id) }))
+  backend.start(
+    'library',
+    library(async (id) => {
+      await turns(4)
+      return documents.get(id)
+    }),
+  )
   const theBrain = backend.start('brain', brain)
   backend.start('threads', threads(inference))
 
   const open = (name: string) => {
     const window = system({ side: 'window' })
     const link = connect(window, backend)
-    const surface = window.start('threads', threadsSurface((line) => say(`      ${name}   (${line})`)))
+    const surface = window.start(
+      'threads',
+      threadsSurface((line) => say(`      ${name}   (${line})`)),
+    )
     window.subscribe(() => {
       const now = window.read(surface)
       if (!now) return
       const d = now.data as Record<string, unknown>
-      const shown = [`at ${now.at}`, 'threadId' in d && d.threadId, d.streamed && `streamed "${d.streamed}"`, d.lastReply && `lastReply "${d.lastReply}"`,
-        now.data.unseen.length && `unseen ${now.data.unseen.join(',')}`, now.data.problem && `problem "${now.data.problem}"`].filter(Boolean).join(' | ')
+      const shown = [
+        `at ${now.at}`,
+        'threadId' in d && d.threadId,
+        d.streamed && `streamed "${d.streamed}"`,
+        d.lastReply && `lastReply "${d.lastReply}"`,
+        now.data.unseen.length && `unseen ${now.data.unseen.join(',')}`,
+        now.data.problem && `problem "${now.data.problem}"`,
+      ]
+        .filter(Boolean)
+        .join(' | ')
       say(`      ${name}   ${shown}`)
     })
     return { window, link, surface }
@@ -404,52 +475,144 @@ if (globalThis.process?.argv?.[1]?.endsWith('threads.mts')) {
   /** What a window shows, with the fields that are only there in some states as null where they are not. */
   const shows = (of: typeof a) => {
     const now = of.window.read(of.surface)
-    const d = now.data as { threadId?: string; lastReply?: string | null; streamed?: string; unseen: readonly string[]; problem: string | null }
-    return { at: now.at, threadId: d.threadId ?? null, streamed: d.streamed ?? null, lastReply: d.lastReply ?? null, unseen: d.unseen, problem: d.problem }
+    const d = now.data as {
+      threadId?: string
+      lastReply?: string | null
+      streamed?: string
+      unseen: readonly string[]
+      problem: string | null
+    }
+    return {
+      at: now.at,
+      threadId: d.threadId ?? null,
+      streamed: d.streamed ?? null,
+      lastReply: d.lastReply ?? null,
+      unseen: d.unseen,
+      problem: d.problem,
+    }
   }
   const stored = (): string[] => (backend.snapshot()['threads/thread/THR-1'] as { data: Thread['data'] }).data.messages
 
   say('A creates a thread: both windows hear THREAD_CREATED, only A opens it')
-  a.window.send(a.surface, { type: 'NEW_THREAD', title: 'Plan' });                 await turns(8)
-  holds('A is in the thread it made', shows(a), { at: 'thread.idle', threadId: 'THR-1', streamed: '', lastReply: null, unseen: [], problem: null })
-  holds('B is still at its list', shows(b), { at: 'list', threadId: null, streamed: null, lastReply: null, unseen: [], problem: null })
+  a.window.send(a.surface, { type: 'NEW_THREAD', title: 'Plan' })
+  await turns(8)
+  holds('A is in the thread it made', shows(a), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: '',
+    lastReply: null,
+    unseen: [],
+    problem: null,
+  })
+  holds('B is still at its list', shows(b), {
+    at: 'list',
+    threadId: null,
+    streamed: null,
+    lastReply: null,
+    unseen: [],
+    problem: null,
+  })
 
   say('A types and sends: the message is accepted at once, and the reply is written by the thread and broadcast')
   a.window.send(a.surface, { type: 'TYPE', text: 'hello' })
-  a.window.send(a.surface, { type: 'SEND' });                                      await turns(6)
-  holds('A is no longer sending, and sees the reply as far as it has been written', shows(a), { at: 'thread.idle', threadId: 'THR-1', streamed: 'You said: ', lastReply: null, unseen: [], problem: null })
+  a.window.send(a.surface, { type: 'SEND' })
+  await turns(6)
+  holds('A is no longer sending, and sees the reply as far as it has been written', shows(a), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: 'You said: ',
+    lastReply: null,
+    unseen: [],
+    problem: null,
+  })
 
   say('A sends again while the reply is being written: the thread refuses it')
-  a.window.send(a.surface, { type: 'SEND' });                                      await turns(3)
+  a.window.send(a.surface, { type: 'SEND' })
+  await turns(3)
   holds('the second message is refused as busy', shows(a).problem, 'A reply is already being written in THR-1.')
   await turns(14)
-  holds('A has the whole reply', shows(a), { at: 'thread.idle', threadId: 'THR-1', streamed: '', lastReply: 'You said: hello.', unseen: [], problem: 'A reply is already being written in THR-1.' })
-  holds('B was told the thread changed, and shows none of the reply', shows(b), { at: 'list', threadId: null, streamed: null, lastReply: null, unseen: ['THR-1'], problem: null })
+  holds('A has the whole reply', shows(a), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: '',
+    lastReply: 'You said: hello.',
+    unseen: [],
+    problem: 'A reply is already being written in THR-1.',
+  })
+  holds('B was told the thread changed, and shows none of the reply', shows(b), {
+    at: 'list',
+    threadId: null,
+    streamed: null,
+    lastReply: null,
+    unseen: ['THR-1'],
+    problem: null,
+  })
 
   say('A sends with an attachment the library does not have: a typed refusal')
-  a.window.send(a.surface, { type: 'SEND', documentId: 'DOC-404' });               await turns(14)
-  holds('the refusal carries the document it could not attach', shows(a), { at: 'thread.idle', threadId: 'THR-1', streamed: '', lastReply: 'You said: hello.', unseen: [], problem: 'Could not attach DOC-404: Document not found' })
+  a.window.send(a.surface, { type: 'SEND', documentId: 'DOC-404' })
+  await turns(14)
+  holds('the refusal carries the document it could not attach', shows(a), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: '',
+    lastReply: 'You said: hello.',
+    unseen: [],
+    problem: 'Could not attach DOC-404: Document not found',
+  })
 
   say('A sends with one it does have: threads asks the library, then the thread writes')
-  a.window.send(a.surface, { type: 'SEND', documentId: 'DOC-1' });                 await turns(26)
-  holds('the reply names the document the library gave', shows(a), { at: 'thread.idle', threadId: 'THR-1', streamed: '', lastReply: 'You said: hello [with Launch plan].', unseen: [], problem: null })
+  a.window.send(a.surface, { type: 'SEND', documentId: 'DOC-1' })
+  await turns(26)
+  holds('the reply names the document the library gave', shows(a), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: '',
+    lastReply: 'You said: hello [with Launch plan].',
+    unseen: [],
+    problem: null,
+  })
 
   say('B opens the thread, sends, and goes back to its list while the reply is being written')
   b.window.send(b.surface, { type: 'OPEN_THREAD', threadId: 'THR-1' })
   b.window.send(b.surface, { type: 'TYPE', text: 'anyone there' })
-  b.window.send(b.surface, { type: 'SEND' });                                      await turns(6)
-  b.window.send(b.surface, { type: 'BACK' });                                      await turns(16)
-  holds('the reply was written all the same: A, which has the thread open, shows it', shows(a).lastReply, 'You said: anyone there.')
-  holds('B, at its list, is told the thread changed', shows(b), { at: 'list', threadId: null, streamed: null, lastReply: null, unseen: ['THR-1'], problem: null })
-  holds('and the thread holds the message and its reply', stored().slice(-2), ['anyone there', 'You said: anyone there.'])
+  b.window.send(b.surface, { type: 'SEND' })
+  await turns(6)
+  b.window.send(b.surface, { type: 'BACK' })
+  await turns(16)
+  holds(
+    'the reply was written all the same: A, which has the thread open, shows it',
+    shows(a).lastReply,
+    'You said: anyone there.',
+  )
+  holds('B, at its list, is told the thread changed', shows(b), {
+    at: 'list',
+    threadId: null,
+    streamed: null,
+    lastReply: null,
+    unseen: ['THR-1'],
+    problem: null,
+  })
+  holds('and the thread holds the message and its reply', stored().slice(-2), [
+    'anyone there',
+    'You said: anyone there.',
+  ])
 
   say('B opens it again, sends with an attachment, and its connection closes while the library is still looking')
   b.window.send(b.surface, { type: 'OPEN_THREAD', threadId: 'THR-1' })
   b.window.send(b.surface, { type: 'TYPE', text: 'one more' })
-  b.window.send(b.surface, { type: 'SEND', documentId: 'DOC-1' });                 await turns(2)
+  b.window.send(b.surface, { type: 'SEND', documentId: 'DOC-1' })
+  await turns(2)
   const before = stored().length
-  b.link.close();                                                                  await turns(20)
-  holds('B is told the connection was lost', shows(b), { at: 'thread.idle', threadId: 'THR-1', streamed: '', lastReply: null, unseen: [], problem: 'The connection was lost while sending.' })
+  b.link.close()
+  await turns(20)
+  holds('B is told the connection was lost', shows(b), {
+    at: 'thread.idle',
+    threadId: 'THR-1',
+    streamed: '',
+    lastReply: null,
+    unseen: [],
+    problem: 'The connection was lost while sending.',
+  })
   holds('checking the message was for B, so it stopped with B: nothing was written', stored().length, before)
 
   say('from outside: ask the brain how many events it was told')
@@ -457,11 +620,19 @@ if (globalThis.process?.argv?.[1]?.endsWith('threads.mts')) {
   say(`      backend    COUNT_FIRED → ${JSON.stringify(fired)}`)
   say(`      backend    THR-1 holds ${JSON.stringify(stored())}`)
   holds('the brain was told of each message that was accepted, and of no other', fired, { ok: true, value: 3 })
-  holds('the thread holds what was said and answered', stored(), ['hello', 'You said: hello.', 'hello', 'You said: hello [with Launch plan].', 'anyone there', 'You said: anyone there.'])
+  holds('the thread holds what was said and answered', stored(), [
+    'hello',
+    'You said: hello.',
+    'hello',
+    'You said: hello [with Launch plan].',
+    'anyone there',
+    'You said: anyone there.',
+  ])
   holds('no reply was cut short by a window going', aborted, 0)
 
   console.log(lines.join('\n'))
   console.log(`\n${held} things held`)
-  a.window.stop(); b.window.stop(); backend.stop()
+  a.window.stop()
+  b.window.stop()
+  backend.stop()
 }
-

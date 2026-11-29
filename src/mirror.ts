@@ -25,12 +25,29 @@ type Pending = Record<string, boolean | number | Record<string, boolean>>
 type Armed = Record<string, boolean | Record<string, boolean>>
 type Held = { at?: string; data: Record<string, unknown>; pending?: Pending; armed?: Armed }
 /** What a reader is handed: where the state is, its fields, pending calls, and armed timers. None of it can be written. */
-type Shown = { readonly at: string | undefined; readonly data: Readonly<Record<string, unknown>>; readonly pending?: Readonly<Pending>; readonly armed?: Readonly<Armed> }
+type Shown = {
+  readonly at: string | undefined
+  readonly data: Readonly<Record<string, unknown>>
+  readonly pending?: Readonly<Pending>
+  readonly armed?: Readonly<Armed>
+}
 /** A read-only reactive view backed by a Vue `shallowReactive(Map)`, so no key (`__proto__`, `hasOwnProperty`, etc.) is reserved. */
-interface Tracked<V> { readonly raw: Map<string | symbol, V>; readonly map: Map<string | symbol, V>; readonly view: Readonly<Record<string, V>> }
-interface TrackedGroup { readonly outer: Tracked<boolean | number | Readonly<Record<string, boolean>>>; readonly each: Map<string, Tracked<boolean>> }
+interface Tracked<V> {
+  readonly raw: Map<string | symbol, V>
+  readonly map: Map<string | symbol, V>
+  readonly view: Readonly<Record<string, V>>
+}
+interface TrackedGroup {
+  readonly outer: Tracked<boolean | number | Readonly<Record<string, boolean>>>
+  readonly each: Map<string, Tracked<boolean>>
+}
 /** The same, as the mirror writes it. */
-interface Written { readonly whole: { at: string | undefined }; readonly data: Tracked<unknown>; readonly pending: TrackedGroup | undefined; readonly armed: TrackedGroup | undefined }
+interface Written {
+  readonly whole: { at: string | undefined }
+  readonly data: Tracked<unknown>
+  readonly pending: TrackedGroup | undefined
+  readonly armed: TrackedGroup | undefined
+}
 
 const deny = (): false => false
 const tracked = <V>(proto: object | null, shallow: boolean): Tracked<V> => {
@@ -45,16 +62,23 @@ const tracked = <V>(proto: object | null, shallow: boolean): Tracked<V> => {
     },
     has: (_, prop) => map.has(prop) || (proto !== null && prop in proto),
     ownKeys: () => [...map.keys()],
-    getOwnPropertyDescriptor: (_, prop) => (
-      raw.has(prop) ? { configurable: true, enumerable: true, writable: false, value: raw.get(prop) } : undefined
-    ),
-    set: deny, deleteProperty: deny, defineProperty: deny, setPrototypeOf: deny, preventExtensions: deny,
+    getOwnPropertyDescriptor: (_, prop) =>
+      raw.has(prop) ? { configurable: true, enumerable: true, writable: false, value: raw.get(prop) } : undefined,
+    set: deny,
+    deleteProperty: deny,
+    defineProperty: deny,
+    setPrototypeOf: deny,
+    preventExtensions: deny,
   })
   return { raw, map, view }
 }
 
 /** One running state, mirrored once for everything that reads it. @internal */
-export interface Shared { readonly ref: string; readonly box: { now: Shown | undefined }; readers: number }
+export interface Shared {
+  readonly ref: string
+  readonly box: { now: Shown | undefined }
+  readers: number
+}
 
 /**
  * The mirrors of one system. A state is mirrored once however many read it, from the first reader until the last has
@@ -86,7 +110,10 @@ export function mirrors(sys: System): Mirrors {
   /** What the kernel says is in flight, written into a record of its own a key at a time. */
   const follow = (into: TrackedGroup, from: Pending): void => {
     for (const [name, now] of Object.entries(from)) {
-      if (typeof now !== 'object') { into.outer.map.set(name, now); continue }
+      if (typeof now !== 'object') {
+        into.outer.map.set(name, now)
+        continue
+      }
       let keys = into.each.get(name)
       if (!keys) {
         keys = tracked<boolean>(null, true)
@@ -106,7 +133,11 @@ export function mirrors(sys: System): Mirrors {
 
   /** Shows a state as it is now, or as nothing if it is not running. */
   const show = (shared: Shared, now: Held | undefined): void => {
-    if (!now) { written.delete(shared); shared.box.now = undefined; return }
+    if (!now) {
+      written.delete(shared)
+      shared.box.now = undefined
+      return
+    }
     // Shallow on purpose: a field's value is the state's own object, which is never written to, so there is nothing
     // inside it to track.
     const data = tracked<unknown>(Object.prototype, true)
@@ -123,20 +154,28 @@ export function mirrors(sys: System): Mirrors {
     shared.box.now = shallowReadonly(whole) as Shown
   }
 
-  const onStep = (changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>>): void => {
+  const onStep = (
+    changed: readonly string[],
+    fields: Readonly<Record<string, readonly string[]>>,
+    changes: Readonly<Record<string, { moved: boolean; pending: boolean; armed: boolean }>>,
+  ): void => {
     for (const ref of changed) {
       const shared = byRef.get(ref)
       if (!shared) continue
       const latest = read(ref)
       const into = written.get(shared)
       // It stopped, or it has only now started: there is nothing to write into, or nothing written yet.
-      if (!latest || !into) { show(shared, latest); continue }
+      if (!latest || !into) {
+        show(shared, latest)
+        continue
+      }
       if (changes[ref]?.moved) into.whole.at = latest.at
       if (changes[ref]?.pending && into.pending && latest.pending) follow(into.pending, latest.pending)
       if (changes[ref]?.armed && into.armed && latest.armed) follow(into.armed, latest.armed)
       // A field the state replaced is written, and one it no longer has, having left the state that held it, goes.
       for (const field of fields[ref] ?? []) {
-        if (Object.hasOwn(latest.data, field)) into.data.map.set(field, latest.data[field]); else into.data.map.delete(field)
+        if (Object.hasOwn(latest.data, field)) into.data.map.set(field, latest.data[field])
+        else into.data.map.delete(field)
       }
     }
   }
@@ -157,9 +196,14 @@ export function mirrors(sys: System): Mirrors {
       if (--shared.readers > 0 || byRef.get(shared.ref) !== shared) return
       byRef.delete(shared.ref)
       written.delete(shared)
-      if (!byRef.size) { unsubscribe?.(); unsubscribe = undefined }
+      if (!byRef.size) {
+        unsubscribe?.()
+        unsubscribe = undefined
+      }
     },
-    get size() { return byRef.size },
+    get size() {
+      return byRef.size
+    },
   }
   made.set(sys, all)
   return all
@@ -170,11 +214,25 @@ export function mirrors(sys: System): Mirrors {
  * as nothing until it is, and as nothing again once it has stopped, and a reader that read it runs again each time.
  * @internal
  */
-export function mirror<V extends { data: object }>(sys: System, handle: Started<V, never, Asks, any>): { readonly value: V | undefined; stop(): void }
-export function mirror<V extends { data: object }>(sys: System, handle: Handle<V, never, Asks>): { readonly value: V; stop(): void }
+export function mirror<V extends { data: object }>(
+  sys: System,
+  handle: Started<V, never, Asks, any>,
+): { readonly value: V | undefined; stop(): void }
+export function mirror<V extends { data: object }>(
+  sys: System,
+  handle: Handle<V, never, Asks>,
+): { readonly value: V; stop(): void }
 export function mirror(sys: System, handle: { readonly ref: string }): { readonly value: unknown; stop(): void } {
   const all = mirrors(sys)
   let shared: Shared | undefined = all.acquire(handle.ref)
   const box = shared.box
-  return { get value() { return box.now }, stop: () => { if (shared) all.release(shared); shared = undefined } }
+  return {
+    get value() {
+      return box.now
+    },
+    stop: () => {
+      if (shared) all.release(shared)
+      shared = undefined
+    },
+  }
 }

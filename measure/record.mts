@@ -3,12 +3,18 @@
 // run alone, they are only printed.
 import { writeFileSync } from 'node:fs'
 
-export interface Reading { readonly name: string; readonly value: number; readonly unit: string }
+export interface Reading {
+  readonly name: string
+  readonly value: number
+  readonly unit: string
+}
 const readings: Reading[] = []
 let section = ''
 
 /** The section what follows is read under: a heading, as it is printed. */
-export const under = (heading: string): void => { section = heading.trim() }
+export const under = (heading: string): void => {
+  section = heading.trim()
+}
 /** One reading. */
 export const reading = (name: string, value: number, unit: string): void => {
   readings.push({ name: section ? `${section}: ${name.trim()}` : name.trim(), value, unit })

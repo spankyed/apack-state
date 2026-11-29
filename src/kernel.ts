@@ -22,7 +22,29 @@
 
 import { freeze, produce, put } from './draft.ts'
 import { nextTurn } from './turn.ts'
-import { ANSWERED, given, type AllStarts, type Answered, type AnyEvent, type AnyOutcome, type Asks, type Each, type Handle, type HandleOf, type Net, type OutcomeOf, type ProgressOf, type Read, type RootGiven, type Shape, type Started, type State, type Value, type ViewHost, type ViewUpdate } from './types.ts'
+import {
+  ANSWERED,
+  given,
+  type AllStarts,
+  type Answered,
+  type AnyEvent,
+  type AnyOutcome,
+  type Asks,
+  type Each,
+  type Handle,
+  type HandleOf,
+  type Net,
+  type OutcomeOf,
+  type ProgressOf,
+  type Read,
+  type RootGiven,
+  type Shape,
+  type Started,
+  type State,
+  type Value,
+  type ViewHost,
+  type ViewUpdate,
+} from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
 
 /** A null-prototype record for runtime-keyed maps, so keys like `toString` or `__proto__` never collide with `Object.prototype`. */
@@ -32,9 +54,8 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
   return out
 }
 /** Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on `Object.prototype`. */
-const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (
+const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
   table && Object.hasOwn(table, key) ? table[key] : undefined
-)
 const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
 /** Extracts this package's directory prefix from the running engine's stack trace. @internal */
 export const ownDirOf = (stack: string | undefined): string | undefined =>
@@ -57,7 +78,10 @@ export const isOwnFrame = (line: string, dir = OWN_DIR): boolean => {
  * and of an ask's handler; nothing has to catch it.
  */
 export class Cancelled extends Error {
-  constructor(what: string) { super(`${what} was cancelled before it finished`); this.name = 'Cancelled' }
+  constructor(what: string) {
+    super(`${what} was cancelled before it finished`)
+    this.name = 'Cancelled'
+  }
 }
 
 /** What `outside` gives: a promise that knows whether anything has waited for it, so a failure nothing took can be said. */
@@ -66,7 +90,10 @@ class Waited<T> extends Promise<T> {
   heard = false
   // A promise's own `then`, kept and noted: `await` reaches a subclass through it.
   // oxlint-disable-next-line unicorn/no-thenable
-  override then<A = T, B = never>(kept?: ((value: T) => A | PromiseLike<A>) | null, failed?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
+  override then<A = T, B = never>(
+    kept?: ((value: T) => A | PromiseLike<A>) | null,
+    failed?: ((reason: unknown) => B | PromiseLike<B>) | null,
+  ): Promise<A | B> {
     this.heard = true
     return super.then(kept, failed)
   }
@@ -77,9 +104,11 @@ class Waited<T> extends Promise<T> {
  * `push`, `pop`, `sort` and the like come to. `kernel-check.mts` makes each kind of write and fails when one of them
  * is no longer said this way, which is what a change of engine would do.
  */
-const WRITE_TO_FROZEN = /^Cannot (assign to read only property|add property|delete property|define property|redefine property)\b/
+const WRITE_TO_FROZEN =
+  /^Cannot (assign to read only property|add property|delete property|define property|redefine property)\b/
 /** What is added to such an error, since what the engine says names neither the mistake nor what to do. @internal */
-export const WROTE_TO_WHAT_WAS_READ = 'That is what a write to data read from a state throws. Data is not written where it is read: it is changed by returning a change, `{ data: (d) => { … } }`, and `d` is what may be written to'
+export const WROTE_TO_WHAT_WAS_READ =
+  'That is what a write to data read from a state throws. Data is not written where it is read: it is changed by returning a change, `{ data: (d) => { … } }`, and `d` is what may be written to'
 /**
  * An error as the kernel reports it. A write to what a state holds throws where it was tried, in a handler or in a
  * helper the handler passed the value to, and the engine's words for it are about a property and an object. So
@@ -89,55 +118,143 @@ export const WROTE_TO_WHAT_WAS_READ = 'That is what a write to data read from a 
 export const said = (error: unknown): string => {
   try {
     if (error instanceof Error) {
-      return error instanceof TypeError && WRITE_TO_FROZEN.test(error.message) ? `${error.message}. ${WROTE_TO_WHAT_WAS_READ}` : error.message
+      return error instanceof TypeError && WRITE_TO_FROZEN.test(error.message)
+        ? `${error.message}. ${WROTE_TO_WHAT_WAS_READ}`
+        : error.message
     }
-    try { return String(error) } catch { return Object.prototype.toString.call(error) }
+    try {
+      return String(error)
+    } catch {
+      return Object.prototype.toString.call(error)
+    }
   } catch {
     return '[unprintable error]'
   }
 }
-class Refusal extends Error { constructor(readonly kind: string, message: string, readonly data?: object) { super(message) } }
+class Refusal extends Error {
+  constructor(
+    readonly kind: string,
+    message: string,
+    readonly data?: object,
+  ) {
+    super(message)
+  }
+}
 class Question {
   settled = false
   constructor(private readonly settle: (outcome: AnyOutcome) => void) {}
-  end(outcome: AnyOutcome): void { if (!this.settled) { this.settled = true; this.settle(outcome) } }
+  end(outcome: AnyOutcome): void {
+    if (!this.settled) {
+      this.settled = true
+      this.settle(outcome)
+    }
+  }
 }
 /** FIFO queue with O(1) amortized dequeue and mark/cut rollback for `inside` and `outside`. */
 class Queue<T> {
   private items: Array<T | undefined> = []
   private head = 0
-  get any(): boolean { return this.head < this.items.length }
-  peek(): T { return this.items[this.head]! }
-  push(item: T): void { this.items.push(item) }
+  get any(): boolean {
+    return this.head < this.items.length
+  }
+  peek(): T {
+    return this.items[this.head]!
+  }
+  push(item: T): void {
+    this.items.push(item)
+  }
   shift(): T {
     const item = this.items[this.head]!
     this.items[this.head++] = undefined
-    if (this.head === this.items.length) { this.items.length = 0; this.head = 0 }
+    if (this.head === this.items.length) {
+      this.items.length = 0
+      this.head = 0
+    }
     return item
   }
   drain(): T[] {
     const out = this.items.slice(this.head) as T[]
-    this.items.length = 0; this.head = 0
+    this.items.length = 0
+    this.head = 0
     return out
   }
-  mark(): number { return this.items.length }
+  mark(): number {
+    return this.items.length
+  }
   cut(since: number): T[] {
     const out = this.items.splice(since) as T[]
-    if (this.head === this.items.length) { this.items.length = 0; this.head = 0 }
+    if (this.head === this.items.length) {
+      this.items.length = 0
+      this.head = 0
+    }
     return out
   }
 }
-const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({ ok: false, failure: { ...data, kind, message } })
+const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
+  ok: false,
+  failure: { ...data, kind, message },
+})
 
 type Plain = Record<string, unknown>
-type LooseDef = { data?: Plain; initial?: string; on?: Record<string, Function>; internal?: Record<string, Function>; answers?: Record<string, Function>; listen?: Function; run?: Function; failed?: Function; states?: Record<string, LooseDef>; starts?: (start: Function) => Record<string, { def: unknown; resolve?: (name: string) => string } | { state: { def: unknown; resolve?: (name: string) => string }; given: Function; each?: string }>
-  follows?: (follow: Function) => Record<string, { feature: string; view: string; each?: string; from?: readonly string[]; args?: Function; updated: Function }>
-  loads?: (load: Function) => Record<string, { of?: string; ask?: string; work?: Function; each?: string; from?: readonly string[]; args?: Function; done: Function; progress?: Function }>
-  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<string, { kind: 'single' | 'each' | 'many'; of?: string; ask?: string; work?: Function; args?: Function; done: Function; progress?: Function }>
-  arms?: (arms: { single: Function; each: Function }) => Record<string, { kind: 'single' | 'each'; after?: number; whenArmed?: 'restart' | 'ignore'; expired?: Function; not?: string }>
+/** A state as `starts` names it: its definition, and how its bare names resolve. */
+type LooseState = { def: unknown; resolve?: (name: string) => string }
+/** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
+type LooseStart = LooseState | { state: LooseState; given: Function; each?: string }
+type LooseFollow = {
+  feature: string
+  view: string
+  each?: string
+  from?: readonly string[]
+  args?: Function
+  updated: Function
+}
+type LooseLoad = {
+  of?: string
+  ask?: string
+  work?: Function
+  each?: string
+  from?: readonly string[]
+  args?: Function
+  done: Function
+  progress?: Function
+}
+type LooseCall = {
+  kind: 'single' | 'each' | 'many'
+  of?: string
+  ask?: string
+  work?: Function
+  args?: Function
+  done: Function
+  progress?: Function
+}
+/** A timer entry, or with `not` what was wrong with the options it was declared with. */
+type LooseArm = {
+  kind: 'single' | 'each'
+  after?: number
+  whenArmed?: 'restart' | 'ignore'
+  expired?: Function
+  not?: string
+}
+type LooseDef = {
+  data?: Plain
+  initial?: string
+  on?: Record<string, Function>
+  internal?: Record<string, Function>
+  answers?: Record<string, Function>
+  listen?: Function
+  run?: Function
+  failed?: Function
+  states?: Record<string, LooseDef>
+  starts?: (start: Function) => Record<string, LooseStart>
+  follows?: (follow: Function) => Record<string, LooseFollow>
+  loads?: (load: Function) => Record<string, LooseLoad>
+  calls?: (calls: { single: Function; each: Function; many: Function }) => Record<string, LooseCall>
+  arms?: (arms: { single: Function; each: Function }) => Record<string, LooseArm>
 }
 
-interface Armed { stop?: () => void }
+interface Armed {
+  stop?: () => void
+}
 
 interface Active {
   readonly top: Running
@@ -168,7 +285,12 @@ interface Active {
  * stop it, which deliveries led to it being asked, and (for own work) how to detach its cancel listener once `done` is
  * taken.
  */
-interface Live { seen: readonly unknown[]; readonly because: ReadonlySet<string>; stop: () => void; done?: () => void }
+interface Live {
+  seen: readonly unknown[]
+  readonly because: ReadonlySet<string>
+  stop: () => void
+  done?: () => void
+}
 interface Running {
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
   calls: Map<string, 'single' | 'each' | 'many'>
@@ -180,25 +302,78 @@ interface Running {
   readonly resolved: Map<string, string>
   /** Fields of this running state already traced as `LARGE`, freed when the state stops. */
   readonly reported: Set<string>
-  ref: string; data: Plain; root: Active; starter?: { readonly ref: string; readonly from: string }
+  ref: string
+  data: Plain
+  root: Active
+  starter?: { readonly ref: string; readonly from: string }
 }
 
-type Item = Led & (
-  | { kind: 'event'; ref: string; event: AnyEvent; /** Sent by the state to itself. */ own?: true; /** Came through this system's port. */ across?: true }
-  | { kind: 'ask'; ref: string; name: string; args: object; question: Question; progress?: (update: unknown) => void; gone?: AbortSignal; chain?: readonly string[]; /** Came through this system's port. */ across?: true }
-  | { kind: 'result'; of: Active; value: unknown }
-  | { kind: 'failure'; of: Active; error: unknown }
-  | { kind: 'view'; of: Active; name: string; id: string; key: string | undefined; live: Live; update: ViewUpdate<unknown>; opId: number }
-  | { kind: 'done'; made: boolean; of: Active; name: string; id: string; key: string | undefined; hasInput?: boolean; input?: unknown; live: Live; outcome: AnyOutcome; opId: number }
-  | { kind: 'progress'; made: boolean; of: Active; name: string; id: string; key: string | undefined; hasInput?: boolean; input?: unknown; live: Live; updates: unknown[]; opId: number }
-  | { kind: 'call'; of: Active; name: string; key: string | undefined; hasInput: boolean; input: unknown }
-  | { kind: 'cancel'; of: Active; name: string; key: string | undefined }
-  | { kind: 'arm'; of: Active; name: string; key: string | undefined; ms: number | undefined }
-  | { kind: 'disarm'; of: Active; name: string; key: string | undefined }
-  | { kind: 'expired'; of: Active; name: string; id: string; key: string | undefined; live: Armed }
-  | { kind: 'answer'; question: Question; outcome: AnyOutcome; change?: { of: Active; next: unknown } }
-  | { kind: 'out'; leave: () => void; said?: Said }
-)
+type Item = Led &
+  (
+    | {
+        kind: 'event'
+        ref: string
+        event: AnyEvent
+        /** Sent by the state to itself. */ own?: true
+        /** Came through this system's port. */ across?: true
+      }
+    | {
+        kind: 'ask'
+        ref: string
+        name: string
+        args: object
+        question: Question
+        progress?: (update: unknown) => void
+        gone?: AbortSignal
+        chain?: readonly string[]
+        /** Came through this system's port. */ across?: true
+      }
+    | { kind: 'result'; of: Active; value: unknown }
+    | { kind: 'failure'; of: Active; error: unknown }
+    | {
+        kind: 'view'
+        of: Active
+        name: string
+        id: string
+        key: string | undefined
+        live: Live
+        update: ViewUpdate<unknown>
+        opId: number
+      }
+    | {
+        kind: 'done'
+        made: boolean
+        of: Active
+        name: string
+        id: string
+        key: string | undefined
+        hasInput?: boolean
+        input?: unknown
+        live: Live
+        outcome: AnyOutcome
+        opId: number
+      }
+    | {
+        kind: 'progress'
+        made: boolean
+        of: Active
+        name: string
+        id: string
+        key: string | undefined
+        hasInput?: boolean
+        input?: unknown
+        live: Live
+        updates: unknown[]
+        opId: number
+      }
+    | { kind: 'call'; of: Active; name: string; key: string | undefined; hasInput: boolean; input: unknown }
+    | { kind: 'cancel'; of: Active; name: string; key: string | undefined }
+    | { kind: 'arm'; of: Active; name: string; key: string | undefined; ms: number | undefined }
+    | { kind: 'disarm'; of: Active; name: string; key: string | undefined }
+    | { kind: 'expired'; of: Active; name: string; id: string; key: string | undefined; live: Armed }
+    | { kind: 'answer'; question: Question; outcome: AnyOutcome; change?: { of: Active; next: unknown } }
+    | { kind: 'out'; leave: () => void; said?: Said }
+  )
 
 /** What is queued, and the earlier step that led to it, where it was queued outside any step by something a step began. */
 type Led = { since?: number | undefined }
@@ -216,7 +391,20 @@ export type Transact = <T>(run: () => T) => T
 
 /** One thing a step handled, as its log says it: what kind, for which running state, and its name. Never what it carried. */
 export interface Handled {
-  readonly kind: 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'answer'
+  readonly kind:
+    | 'event'
+    | 'ask'
+    | 'result'
+    | 'failure'
+    | 'view'
+    | 'done'
+    | 'progress'
+    | 'call'
+    | 'cancel'
+    | 'arm'
+    | 'disarm'
+    | 'expired'
+    | 'answer'
   readonly ref: string
   /** An event's type, an ask's name, what is followed, loaded, called, or armed, as the state declares it. */
   readonly name?: string
@@ -244,7 +432,18 @@ export interface Handled {
 }
 /** One thing that was sent at a step's commit, or that began or ended in it (a view followed or unfollowed, an ask `cancelled` by whoever made it): what kind, to whom, and its name. Never what it carried. */
 export interface Sent {
-  readonly kind: 'answer' | 'abandoned' | 'cancelled' | 'progress' | 'tell' | 'peer' | 'ask' | 'work' | 'broadcast' | 'follow' | 'unfollow'
+  readonly kind:
+    | 'answer'
+    | 'abandoned'
+    | 'cancelled'
+    | 'progress'
+    | 'tell'
+    | 'peer'
+    | 'ask'
+    | 'work'
+    | 'broadcast'
+    | 'follow'
+    | 'unfollow'
   readonly to?: string
   readonly name?: string
   /** How an answer finished (`ok`, or its failure's kind), or `dropped` / `failed` for a peer tell. */
@@ -267,11 +466,21 @@ export interface StepLog {
   /** Everything it handled, in order: the first is what began it. */
   readonly handled: readonly Handled[]
   /** Each running state that changed: the fields of its data that did, whether it moved and where it is, and whether its pending calls or armed timers changed. */
-  readonly changed: Readonly<Record<string, { readonly fields: readonly string[]; readonly moved: boolean; readonly at: string; readonly pending: boolean; readonly armed: boolean }>>
+  readonly changed: Readonly<
+    Record<
+      string,
+      {
+        readonly fields: readonly string[]
+        readonly moved: boolean
+        readonly at: string
+        readonly pending: boolean
+        readonly armed: boolean
+      }
+    >
+  >
   /** What was sent at the commit, in order, after what ended outside any step since the step before: a view unfollowed as a window left its backend, an ask given up as the work that made it ended. */
   readonly sent: readonly Sent[]
 }
-
 
 /** What changed in one running state in one step: whether it moved to another state, and whether its pending calls or armed timers changed. */
 export interface Changes {
@@ -301,20 +510,39 @@ export type TypedPeer<E = unknown> =
   | { tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>): void }
 
 export interface System<N extends Net = Net> {
-  start<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(ref: string, made: State<S, E, A, G>, ...given: [G] extends [never] ? [] : [given: RootGiven<State<S, E, A, G>>]): Handle<Value<S>, E, A, AllStarts<S>>
+  start<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
+    ref: string,
+    made: State<S, E, A, G>,
+    ...given: [G] extends [never] ? [] : [given: RootGiven<State<S, E, A, G>>]
+  ): Handle<Value<S>, E, A, AllStarts<S>>
   /**
    * A state that this one starts, by the name it is declared under, and by key where there is one for each. This is
    * how something outside a handler reaches one: a component reading one card of many.
    */
-  child<C, K extends keyof C & string>(of: Handle<unknown, any, any, C>, name: K, ...key: C[K] extends Each<any> ? [key: string] : []): HandleOf<C[K]>
+  child<C, K extends keyof C & string>(
+    of: Handle<unknown, any, any, C>,
+    name: K,
+    ...key: C[K] extends Each<any> ? [key: string] : []
+  ): HandleOf<C[K]>
   send<E extends AnyEvent>(to: Handle<unknown, E, Asks>, event: Read<E>): void
-  ask<A extends Asks, Q extends keyof A & string>(of: Handle<unknown, never, A>, name: Q, args: Read<A[Q]['args']>, progress?: (updates: ReadonlyArray<ProgressOf<A[Q]>>) => void): Promise<OutcomeOf<A[Q]>>
+  ask<A extends Asks, Q extends keyof A & string>(
+    of: Handle<unknown, never, A>,
+    name: Q,
+    args: Read<A[Q]['args']>,
+    progress?: (updates: ReadonlyArray<ProgressOf<A[Q]>>) => void,
+  ): Promise<OutcomeOf<A[Q]>>
   read<V>(of: Started<V, never, Asks, any>): V | undefined
   read<V>(of: Handle<V, never, Asks>): V
   /** Every running state here, as of the last commit. */
   snapshot(): Record<string, unknown>
   /** Called once per step that changed anything, after it has committed, until what it returns is called. */
-  subscribe(listener: (changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void): () => void
+  subscribe(
+    listener: (
+      changed: readonly string[],
+      fields: Readonly<Record<string, readonly string[]>>,
+      changes: Readonly<Record<string, Changes>>,
+    ) => void,
+  ): () => void
   /** What this system offers another across a link: pass straight to `@apackdev/link`'s `join`. */
   readonly port: Port
   /**
@@ -327,9 +555,17 @@ export interface System<N extends Net = Net> {
    * event to it after the step commits, with no view hold. Accepts either a direct event callback or a
    * `PeerPort`-shaped object. Duplicate names throw.
    */
-  peer<K extends NonNullable<N['peers']> extends Record<string, { events: AnyEvent }> ? keyof NonNullable<N['peers']> & string : never>(
+  peer<
+    K extends (NonNullable<N['peers']> extends Record<string, { events: AnyEvent }>
+      ? keyof NonNullable<N['peers']> & string
+      : never),
+  >(
     name: K,
-    peer: TypedPeer<NonNullable<N['peers']> extends Record<string, { events: AnyEvent }> ? NonNullable<N['peers']>[K]['events'] : never>,
+    peer: TypedPeer<
+      NonNullable<N['peers']> extends Record<string, { events: AnyEvent }>
+        ? NonNullable<N['peers']>[K]['events']
+        : never
+    >,
   ): () => void
   /**
    * Whether nothing is under way here: no work a state is doing, no ask being answered or waited on, nothing put off
@@ -395,7 +631,11 @@ export function system<N extends Net = Net>(host: {
   limit?: number
 }): System<N> {
   const called = host.name ?? host.side
-  const putOff = host.later ?? ((_: Lane, run: () => void): void => { nextTurn(run) })
+  const putOff =
+    host.later ??
+    ((_: Lane, run: () => void): void => {
+      nextTurn(run)
+    })
   const frames: Lane = { label: `${called}'s frame` }
   const waits: Lane = { label: `${called}'s outside work` }
 
@@ -404,7 +644,13 @@ export function system<N extends Net = Net>(host: {
   /** Refs whose `start()` is queued behind an active flush, until `begin()` runs. */
   const starting = new Set<string>()
   const committed = new Map<string, unknown>()
-  const listeners: Array<(changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void> = []
+  const listeners: Array<
+    (
+      changed: readonly string[],
+      fields: Readonly<Record<string, readonly string[]>>,
+      changes: Readonly<Record<string, Changes>>,
+    ) => void
+  > = []
   /** A window's attached backend port. */
   let up: Port | undefined
   /** A backend's attached window ports. */
@@ -412,7 +658,16 @@ export function system<N extends Net = Net>(host: {
   /** This system's non-window peers, by name. */
   const peers = new Map<string, PeerPort>()
   /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
-  const declared = new WeakMap<LooseDef, { starts: ReturnType<NonNullable<LooseDef['starts']>>; follows: ReturnType<NonNullable<LooseDef['follows']>>; loads: ReturnType<NonNullable<LooseDef['loads']>>; calls: ReturnType<NonNullable<LooseDef['calls']>>; arms: ReturnType<NonNullable<LooseDef['arms']>> }>()
+  const declared = new WeakMap<
+    LooseDef,
+    {
+      starts: Record<string, LooseStart>
+      follows: Record<string, LooseFollow>
+      loads: Record<string, LooseLoad>
+      calls: Record<string, LooseCall>
+      arms: Record<string, LooseArm>
+    }
+  >()
   /** For each ask a state here was asked, which it was: what its answer is said to be to. */
   const askedOf = new WeakMap<Question, { readonly ref: string; readonly name: string; readonly id: number }>()
   /** The state answering each ask it answers later, until the answer is taken; and each ask it left unanswered. */
@@ -450,7 +705,8 @@ export function system<N extends Net = Net>(host: {
    * anything: whatever else arrives here hands over what was gathered first (`handOver`), so progress is merged only
    * with progress that came straight after it, and its order against every other message is the order it was sent in.
    */
-  const gathered: Array<{ hears: (updates: unknown[]) => void; signal: AbortSignal | undefined; updates: unknown[] }> = []
+  const gathered: Array<{ hears: (updates: unknown[]) => void; signal: AbortSignal | undefined; updates: unknown[] }> =
+    []
   let due = false
 
   // ── Step scratch (cleared at commit, rollback, or step exit) ─────────────────
@@ -475,14 +731,20 @@ export function system<N extends Net = Net>(host: {
    */
   let hearing: { readonly id: string; readonly because: ReadonlySet<string> } | undefined
   /** The step being logged: what it has handled, and, once it finishes, what changed and what was sent. */
-  let logging: { now?: number; handled: Handled[]; changed: StepLog['changed']; sent: Sent[]; status: StepLog['status'] } | undefined
+  let logging:
+    | { now?: number; handled: Handled[]; changed: StepLog['changed']; sent: Sent[]; status: StepLog['status'] }
+    | undefined
 
   // ── Reentrancy flags ─────────────────────────────────────────────────────────
   let stepping = false
   let settling = false
   let flushing = false
 
-  const trace = (line: string): void => { try { host.trace?.(line) } catch {} }
+  const trace = (line: string): void => {
+    try {
+      host.trace?.(line)
+    } catch {}
+  }
   const defect = (message: string, ref?: string, error?: unknown): void => {
     trace(`DEFECT: ${message}`)
     if (!host.onDefect) return
@@ -492,23 +754,50 @@ export function system<N extends Net = Net>(host: {
       ...(error === undefined ? {} : { error }),
       ...(activeStep === undefined ? {} : { step: activeStep }),
     }
-    try { host.onDefect(entry) } catch {}
+    try {
+      host.onDefect(entry)
+    } catch {}
   }
   /** Counts a promise as under way until it settles, and whatever its settling does is done. */
-  const under = <T,>(made: Promise<T>, done: (value: T) => void, failed: (error: unknown) => void): void => {
+  const under = <T>(made: Promise<T>, done: (value: T) => void, failed: (error: unknown) => void): void => {
     pending++
-    made.then((value) => { try { done(value) } finally { pending-- } }, (error) => { try { failed(error) } finally { pending-- } })
+    made.then(
+      (value) => {
+        try {
+          done(value)
+        } finally {
+          pending--
+        }
+      },
+      (error) => {
+        try {
+          failed(error)
+        } finally {
+          pending--
+        }
+      },
+    )
   }
-  const later = (lane: Lane, run: () => void): void => { pending++; putOff(lane, () => { pending--; run() }) }
+  const later = (lane: Lane, run: () => void): void => {
+    pending++
+    putOff(lane, () => {
+      pending--
+      run()
+    })
+  }
   const frame = host.frame ?? ((run: () => void): void => later(frames, run))
   /** Code that is not the kernel's, called where its throwing must not stop the step it is in. */
   const safely = (what: string, call: () => unknown, ref?: string): void => {
     try {
       const result = call()
       if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
-        (result as PromiseLike<unknown>).then(undefined, (error) => { defect(`${what} threw: ${said(error)}`, ref, error) })
+        ;(result as PromiseLike<unknown>).then(undefined, (error) => {
+          defect(`${what} threw: ${said(error)}`, ref, error)
+        })
       }
-    } catch (error) { defect(`${what} threw: ${said(error)}`, ref, error) }
+    } catch (error) {
+      defect(`${what} threw: ${said(error)}`, ref, error)
+    }
   }
   const recordSent = (told: typeof logging, said: Said | undefined, lostAnswer?: true): void => {
     if (!told || !said) return
@@ -525,10 +814,15 @@ export function system<N extends Net = Net>(host: {
   const NOT_MADE = false
   const TAKEN_BACK = 'What made this ask was not made, so it was never asked'
   /** Where what has been said in this step stands: what is waiting to be handled in it, and what is waiting to leave. */
-  const sayings = (): { readonly inside: number; readonly leaving: number } => ({ inside: inside.mark(), leaving: leaving.length })
+  const sayings = (): { readonly inside: number; readonly leaving: number } => ({
+    inside: inside.mark(),
+    leaving: leaving.length,
+  })
   /** Ends an ask whose handler was not made, once the step ends: nothing runs while a transaction is open. */
   const abandon = (question: Question): void => {
-    const done = (): void => { question.end(refusal('abandoned', TAKEN_BACK)) }
+    const done = (): void => {
+      question.end(refusal('abandoned', TAKEN_BACK))
+    }
     leaving.push(Object.assign(done, { lost: done }))
   }
   /**
@@ -540,25 +834,49 @@ export function system<N extends Net = Net>(host: {
   const unsay = (since: { readonly inside: number; readonly leaving: number }): void => {
     const cut = leaving.splice(since.leaving)
     for (const item of inside.cut(since.inside)) if (item.kind === 'ask') abandon(item.question)
-    for (const leave of cut) { if (leave.anyway) leaving.push(leave); else leave.unsaid?.() }
+    for (const leave of cut) {
+      if (leave.anyway) leaving.push(leave)
+      else leave.unsaid?.()
+    }
   }
   /** An answer leaves when the step's rows are kept. If they cannot be, whoever asked is told that it failed. */
   const answer = (question: Question, outcome: AnyOutcome): void => {
     const asked = askedOf.get(question)
-    const said: Sent = { kind: 'answer', ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}), outcome: outcome.ok ? 'ok' : outcome.failure.kind }
-    leaving.push(Object.assign(() => question.end(outcome), { lost: () => question.end(refusal('failed', 'What this step wrote could not be kept, so nothing was changed')), said, anyway: true as const }))
+    const said: Sent = {
+      kind: 'answer',
+      ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}),
+      outcome: outcome.ok ? 'ok' : outcome.failure.kind,
+    }
+    leaving.push(
+      Object.assign(() => question.end(outcome), {
+        lost: () => question.end(refusal('failed', 'What this step wrote could not be kept, so nothing was changed')),
+        said,
+        anyway: true as const,
+      }),
+    )
   }
   const mark = (ref: string, field?: string): void => {
     changed.add(ref)
     const now = stale.get(ref)
-    if (field === undefined) stale.set(ref, 'all'); else if (now !== 'all') stale.set(ref, (now ?? new Set<string>()).add(field))
+    if (field === undefined) stale.set(ref, 'all')
+    else if (now !== 'all') stale.set(ref, (now ?? new Set<string>()).add(field))
   }
-  const touch = (ref: string, field: string): void => { mark(ref, field); fields.set(ref, (fields.get(ref) ?? new Set()).add(field)) }
-  const placesOf = (ref: string) => places.get(ref) ?? places.set(ref, { moved: false, pending: false, armed: false }).get(ref)!
+  const touch = (ref: string, field: string): void => {
+    mark(ref, field)
+    fields.set(ref, (fields.get(ref) ?? new Set()).add(field))
+  }
+  const placesOf = (ref: string) =>
+    places.get(ref) ?? places.set(ref, { moved: false, pending: false, armed: false }).get(ref)!
   /** What a state has pending changed. That is not its data, so nothing it starts, follows or loads is looked at again. */
-  const pendingChanged = (top: Running): void => { changed.add(top.ref); placesOf(top.ref).pending = true }
+  const pendingChanged = (top: Running): void => {
+    changed.add(top.ref)
+    placesOf(top.ref).pending = true
+  }
   /** What timers a state has armed changed. That is not its data, so nothing it starts, follows or loads is looked at again. */
-  const armedChanged = (top: Running): void => { changed.add(top.ref); placesOf(top.ref).armed = true }
+  const armedChanged = (top: Running): void => {
+    changed.add(top.ref)
+    placesOf(top.ref).armed = true
+  }
   /** A move can add and remove fields as states are left and entered: each one that differs afterwards changed. */
   const moved = (top: Running, was: Plain): void => {
     mark(top.ref)
@@ -567,34 +885,44 @@ export function system<N extends Net = Net>(host: {
     const by = logging?.handled.at(-1) as { ref: string; at?: string } | undefined
     if (by?.ref === top.ref) by.at = valueOf(top).at as string
     for (const field of new Set([...Object.keys(was), ...Object.keys(top.data)])) {
-      if (Object.hasOwn(was, field) !== Object.hasOwn(top.data, field) || !Object.is(was[field], top.data[field])) touch(top.ref, field)
+      if (Object.hasOwn(was, field) !== Object.hasOwn(top.data, field) || !Object.is(was[field], top.data[field]))
+        touch(top.ref, field)
     }
   }
 
-  const innermost = (top: Running): Active => { let active = top.root; while (active.inside) active = active.inside; return active }
+  const innermost = (top: Running): Active => {
+    let active = top.root
+    while (active.inside) active = active.inside
+    return active
+  }
+  const pendingOf = (top: Running): Plain => {
+    // Which of the imperative asks it declares are currently in flight, in the active states.
+    const pending: Plain = Object.fromEntries(
+      [...top.calls].map(([name, kind]) => [name, kind === 'each' ? dict() : kind === 'many' ? 0 : false]),
+    )
+    for (let active: Active | undefined = top.root; active; active = active.inside) {
+      for (const id of active.pending.keys()) {
+        const cut = id.indexOf('/')
+        if (cut < 0) pending[id] = true
+        else {
+          const name = id.slice(0, cut)
+          if (top.calls.get(name) === 'many') pending[name] = (pending[name] as number) + 1
+          else (pending[name] as Plain)[id.slice(cut + 1)] = true
+        }
+      }
+    }
+    return freeze(pending)
+  }
   const valueOf = (top: Running): Plain => {
     const at = innermost(top).path
     const data = freeze(top.data)
     const value: Plain = at ? { at, data } : { data }
-    if (top.calls.size) {
-      // Which of the imperative asks it declares are currently in flight, in the active states.
-      const pending: Plain = Object.fromEntries([...top.calls].map(([name, kind]) => [name, kind === 'each' ? dict() : kind === 'many' ? 0 : false]))
-      for (let active: Active | undefined = top.root; active; active = active.inside) {
-        for (const id of active.pending.keys()) {
-          const cut = id.indexOf('/')
-          if (cut < 0) pending[id] = true
-          else {
-            const name = id.slice(0, cut)
-            if (top.calls.get(name) === 'many') pending[name] = (pending[name] as number) + 1
-            else (pending[name] as Plain)[id.slice(cut + 1)] = true
-          }
-        }
-      }
-      value.pending = freeze(pending)
-    }
+    if (top.calls.size) value.pending = pendingOf(top)
     if (top.arms.size) {
       // Which of the imperative timers it declares are currently armed, in the active states.
-      const armed: Plain = Object.fromEntries([...top.arms].map(([name, kind]) => [name, kind === 'each' ? dict() : false]))
+      const armed: Plain = Object.fromEntries(
+        [...top.arms].map(([name, kind]) => [name, kind === 'each' ? dict() : false]),
+      )
       for (let active: Active | undefined = top.root; active; active = active.inside) {
         for (const id of active.armed.keys()) {
           const cut = id.indexOf('/')
@@ -608,7 +936,8 @@ export function system<N extends Net = Net>(host: {
   }
   const refOf = (to: string | { ref: string }): string => (typeof to === 'string' ? to : to.ref)
   const isSurface = (to: unknown): to is { surface: string } => typeof to === 'object' && to !== null && 'surface' in to
-  const isPeer = (to: string | { ref: string } | { surface: string } | { peer: string }): to is { peer: string } => typeof to === 'object' && 'peer' in to
+  const isPeer = (to: string | { ref: string } | { surface: string } | { peer: string }): to is { peer: string } =>
+    typeof to === 'object' && 'peer' in to
 
   /** Something to leave at the commit: of this step, or of one of its own if none is running. */
   /**
@@ -616,16 +945,31 @@ export function system<N extends Net = Net>(host: {
    * is said with what leaves at the next commit: this step's, or if none is under way, first in the next one's. No
    * step is taken to say it.
    */
-  const say = (said: Sent): void => { const noop = (): void => {}; leaving.push(Object.assign(noop, { lost: noop, said, anyway: true as const })) }
-  const out = (leave: () => void, said?: Said, unsaid?: () => void): void => { if (stepping) leaving.push(Object.assign(leave, { said, unsaid })); else arrive({ kind: 'out', leave, ...(said ? { said } : {}) }) }
+  const say = (said: Sent): void => {
+    const noop = (): void => {}
+    leaving.push(Object.assign(noop, { lost: noop, said, anyway: true as const }))
+  }
+  const out = (leave: () => void, said?: Said, unsaid?: () => void): void => {
+    if (stepping) leaving.push(Object.assign(leave, { said, unsaid }))
+    else arrive({ kind: 'out', leave, ...(said ? { said } : {}) })
+  }
 
   /** A name is a backend system: here on the backend, across the link from a window. A handle is always here. */
   const isAcross = (to: string | { ref: string }): boolean => typeof to === 'string' && host.side === 'window'
 
-  const tell = (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent, since?: number): void => {
+  const tell = (
+    to: string | { ref: string } | { surface: string } | { peer: string },
+    event: AnyEvent,
+    since?: number,
+  ): void => {
     if (isSurface(to)) {
       // A surface is in a window, and is told there. The backend has one of it in every window, and broadcasts.
-      if (host.side !== 'window') { defect(`${called} told the surface ${to.surface} ${event.type}. A surface is told from its own window, and broadcast to from the backend`); return }
+      if (host.side !== 'window') {
+        defect(
+          `${called} told the surface ${to.surface} ${event.type}. A surface is told from its own window, and broadcast to from the backend`,
+        )
+        return
+      }
       enqueue({ kind: 'event', ref: to.surface, event }, since)
       return
     }
@@ -634,72 +978,146 @@ export function system<N extends Net = Net>(host: {
       out(
         () => {
           const target = peers.get(to.peer)
-          if (!target) { outcome = 'dropped'; trace(`no peer named ${to.peer} to tell ${event.type}`); return }
-          try { target.tell(to.peer, event) } catch (error) { outcome = 'failed'; throw error }
+          if (!target) {
+            outcome = 'dropped'
+            trace(`no peer named ${to.peer} to tell ${event.type}`)
+            return
+          }
+          try {
+            target.tell(to.peer, event)
+          } catch (error) {
+            outcome = 'failed'
+            throw error
+          }
         },
         () => ({ kind: 'peer', to: to.peer, name: event.type, ...(outcome ? { outcome } : {}) }),
       )
       return
     }
     const ref = refOf(to)
-    if (!isAcross(to)) { enqueue({ kind: 'event', ref, event }, since); return }
+    if (!isAcross(to)) {
+      enqueue({ kind: 'event', ref, event }, since)
+      return
+    }
     const mine = up
-    if (!mine) { trace(`nothing to tell ${ref}: not connected`); return }
+    if (!mine) {
+      trace(`nothing to tell ${ref}: not connected`)
+      return
+    }
     out(() => mine.tell(ref, event), { kind: 'tell', to: ref, name: event.type })
   }
 
   const handOver = (): void => {
     due = false
-    for (const each of gathered.splice(0)) if (!each.signal?.aborted) safely('what hears progress', () => each.hears(each.updates))
+    for (const each of gathered.splice(0))
+      if (!each.signal?.aborted) safely('what hears progress', () => each.hears(each.updates))
   }
-  const gather = (hears: (updates: unknown[]) => void, signal: AbortSignal | undefined) => (update: unknown): void => {
-    const last = gathered[gathered.length - 1]
-    if (last?.hears === hears) last.updates.push(update); else gathered.push({ hears, signal, updates: [update] })
-    if (!due) { due = true; frame(handOver) }
-  }
+  const gather =
+    (hears: (updates: unknown[]) => void, signal: AbortSignal | undefined) =>
+    (update: unknown): void => {
+      const last = gathered[gathered.length - 1]
+      if (last?.hears === hears) last.updates.push(update)
+      else gathered.push({ hears, signal, updates: [update] })
+      if (!due) {
+        due = true
+        frame(handOver)
+      }
+    }
 
   /** An ask is under way from when it is made until it ends, however it ends. */
-  const asked = <T,>(made: Promise<T>): Promise<T> => { under(made, () => {}, () => {}); return made }
-  const ask = (to: string | { ref: string }, name: string, args: object, signal: AbortSignal | undefined, onProgress: ((updates: unknown[]) => void) | undefined, opId = ++causalSeq, chain?: readonly string[], since?: number): Promise<never> => asked(new Promise((resolve, reject) => {
-    const ref = refOf(to)
-    const progress = onProgress && gather(onProgress, signal)
-    // Whoever asked has gone: the ask ends where it is awaited, with `Cancelled`, so the code that asked unwinds.
-    const left = (): void => { trace(`an ask of ${ref} for ${name} was left unanswered by whoever made it`); reject(new Cancelled(name)) }
-    // Given up while it was under way, it is said to be: the log is where anything else learns the ask is over.
-    const givenUp = (): void => { say({ kind: 'cancelled', to: ref, name, id: opId }); left() }
-    // What was gathered is handed over before the answer, so an answer is never ahead of progress sent before it.
-    const question = new Question((outcome) => { handOver(); signal?.removeEventListener('abort', givenUp); if (!signal?.aborted) (resolve as unknown as (outcome: AnyOutcome) => void)(outcome) })
-    // Which ask it is, for what is logged of how it ends: here or across the link, it may end without being taken.
-    askedOf.set(question, { ref, name, id: opId })
-    // Made by what had already gone, it was never asked, and nothing is said of it.
-    if (signal?.aborted) { left(); return }
-    signal?.addEventListener('abort', givenUp, { once: true })
-    // In the same system the asker's own signal tells the answerer; across a link, the port does.
-    if (!isAcross(to)) { enqueue({ kind: 'ask', ref, name, args, question, progress, gone: signal, chain }, since); return }
-    const peer = up
-    if (!peer) { question.end(refusal('disconnected', `Not connected, so ${ref} cannot be asked`)); return }
-    // Only a state asks across a link, so it always has a signal.
-    const abort = signal!
-    out(() => {
-      // Whoever asked may have left before the step committed: then the ask is never sent.
-      if (abort.aborted) return
-      // What lets the ask go is only wired once the port returns without already settling: if `peer.ask` throws, the
-      // question still settles as `failed` instead of stranding `pending`, and the defect is logged by `safely`.
-      let settled = false
-      let leave: () => void
-      const gone = (): void => { leave() }
-      try {
-        leave = peer.ask(ref, name, args,
-          (update) => progress?.(update),
-          (outcome) => { settled = true; abort.removeEventListener('abort', gone); arrive({ kind: 'answer', question, outcome: outcome as AnyOutcome }) })
-      } catch (error) {
-        if (!settled) arrive({ kind: 'answer', question, outcome: refusal('failed', said(error)) })
-        throw error
-      }
-      if (settled) return
-      abort.addEventListener('abort', gone, { once: true })
-    }, { kind: 'ask', to: ref, name, id: opId }, () => abandon(question))
-  }))
+  const asked = <T>(made: Promise<T>): Promise<T> => {
+    under(
+      made,
+      () => {},
+      () => {},
+    )
+    return made
+  }
+  const ask = (
+    to: string | { ref: string },
+    name: string,
+    args: object,
+    signal: AbortSignal | undefined,
+    onProgress: ((updates: unknown[]) => void) | undefined,
+    opId = ++causalSeq,
+    chain?: readonly string[],
+    since?: number,
+  ): Promise<never> =>
+    asked(
+      new Promise((resolve, reject) => {
+        const ref = refOf(to)
+        const progress = onProgress && gather(onProgress, signal)
+        // Whoever asked has gone: the ask ends where it is awaited, with `Cancelled`, so the code that asked unwinds.
+        const left = (): void => {
+          trace(`an ask of ${ref} for ${name} was left unanswered by whoever made it`)
+          reject(new Cancelled(name))
+        }
+        // Given up while it was under way, it is said to be: the log is where anything else learns the ask is over.
+        const givenUp = (): void => {
+          say({ kind: 'cancelled', to: ref, name, id: opId })
+          left()
+        }
+        // What was gathered is handed over before the answer, so an answer is never ahead of progress sent before it.
+        const question = new Question((outcome) => {
+          handOver()
+          signal?.removeEventListener('abort', givenUp)
+          if (!signal?.aborted) (resolve as unknown as (outcome: AnyOutcome) => void)(outcome)
+        })
+        // Which ask it is, for what is logged of how it ends: here or across the link, it may end without being taken.
+        askedOf.set(question, { ref, name, id: opId })
+        // Made by what had already gone, it was never asked, and nothing is said of it.
+        if (signal?.aborted) {
+          left()
+          return
+        }
+        signal?.addEventListener('abort', givenUp, { once: true })
+        // In the same system the asker's own signal tells the answerer; across a link, the port does.
+        if (!isAcross(to)) {
+          enqueue({ kind: 'ask', ref, name, args, question, progress, gone: signal, chain }, since)
+          return
+        }
+        const peer = up
+        if (!peer) {
+          question.end(refusal('disconnected', `Not connected, so ${ref} cannot be asked`))
+          return
+        }
+        // Only a state asks across a link, so it always has a signal.
+        const abort = signal!
+        out(
+          () => {
+            // Whoever asked may have left before the step committed: then the ask is never sent.
+            if (abort.aborted) return
+            // What lets the ask go is only wired once the port returns without already settling: if `peer.ask` throws, the
+            // question still settles as `failed` instead of stranding `pending`, and the defect is logged by `safely`.
+            let settled = false
+            let leave: () => void
+            const gone = (): void => {
+              leave()
+            }
+            try {
+              leave = peer.ask(
+                ref,
+                name,
+                args,
+                (update) => progress?.(update),
+                (outcome) => {
+                  settled = true
+                  abort.removeEventListener('abort', gone)
+                  arrive({ kind: 'answer', question, outcome: outcome as AnyOutcome })
+                },
+              )
+            } catch (error) {
+              if (!settled) arrive({ kind: 'answer', question, outcome: refusal('failed', said(error)) })
+              throw error
+            }
+            if (settled) return
+            abort.addEventListener('abort', gone, { once: true })
+          },
+          { kind: 'ask', to: ref, name, id: opId },
+          () => abandon(question),
+        )
+      }),
+    )
 
   const readNow = (): number => {
     if (!host.clock) throw new Error(`${called} was given no clock; pass clock to system()`)
@@ -715,49 +1133,83 @@ export function system<N extends Net = Net>(host: {
    * `Cancelled` as an ask does: the work is not stopped by that, which is what `signal` is handed to it for, and what it
    * ends with then is taken and goes nowhere.
    */
-  const doing = (work: Function, args: unknown, signal: AbortSignal, ref: string, name: string, opId: number, live: Live): Promise<AnyOutcome> => asked(new Promise<AnyOutcome>((resolve, reject) => {
-    let started = false
-    const aborted = (): void => {
-      if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
-      reject(new Cancelled(name))
-    }
-    // The signal is this one's own, made as it was asked for, so it has not aborted yet. The listener stays attached
-    // until `done` is handled, so cancelling between settlement and `done` still logs `cancelled` and clears the
-    // inspector's in-flight entry.
-    signal.addEventListener('abort', aborted)
-    live.done = () => { signal.removeEventListener('abort', aborted) }
-    const failed = (error: unknown): void => { const failure = { kind: 'failed', message: said(error), error }; resolve({ ok: false, failure }) }
-    out(() => {
-      // Given up before its step committed, as by a state left later in that step, it is not started at all.
-      if (signal.aborted) return
-      started = true
-      try { Promise.resolve(work(args, { signal })).then((value) => { resolve({ ok: true, value }) }, failed) } catch (error) { failed(error) }
-    }, () => (started ? { kind: 'work', to: ref, name, id: opId } : undefined))
-  }))
+  const doing = (
+    work: Function,
+    args: unknown,
+    signal: AbortSignal,
+    ref: string,
+    name: string,
+    opId: number,
+    live: Live,
+  ): Promise<AnyOutcome> =>
+    asked(
+      new Promise<AnyOutcome>((resolve, reject) => {
+        let started = false
+        const aborted = (): void => {
+          if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
+          reject(new Cancelled(name))
+        }
+        // The signal is this one's own, made as it was asked for, so it has not aborted yet. The listener stays attached
+        // until `done` is handled, so cancelling between settlement and `done` still logs `cancelled` and clears the
+        // inspector's in-flight entry.
+        signal.addEventListener('abort', aborted)
+        live.done = () => {
+          signal.removeEventListener('abort', aborted)
+        }
+        const failed = (error: unknown): void => {
+          const failure = { kind: 'failed', message: said(error), error }
+          resolve({ ok: false, failure })
+        }
+        out(
+          () => {
+            // Given up before its step committed, as by a state left later in that step, it is not started at all.
+            if (signal.aborted) return
+            started = true
+            try {
+              Promise.resolve(work(args, { signal })).then((value) => {
+                resolve({ ok: true, value })
+              }, failed)
+            } catch (error) {
+              failed(error)
+            }
+          },
+          () => (started ? { kind: 'work', to: ref, name, id: opId } : undefined),
+        )
+      }),
+    )
   const sleep = (ms: number, signal: AbortSignal): Promise<void> => {
     const clock = host.clock
     if (!clock) return Promise.reject(new Error(`${called} was given no clock; pass clock to system()`))
-    if (!Number.isFinite(ms)) return Promise.reject(new RangeError(`${called}'s sleep delay must be finite: ${String(ms)}`))
-    return asked(new Promise<void>((resolve, reject) => {
-      if (signal.aborted) { reject(new Cancelled('sleep')); return }
-      let fired = false
-      let cancel!: () => void
-      const aborted = (): void => { safely('cancelling a sleep', cancel); reject(new Cancelled('sleep')) }
-      try {
-        cancel = clock.after(ms, () => {
-          fired = true
-          signal.removeEventListener('abort', aborted)
-          resolve()
-        })
-      } catch (error) {
-        reject(error)
-        return
-      }
-      if (!fired) {
-        if (signal.aborted) aborted()
-        else signal.addEventListener('abort', aborted)
-      }
-    }))
+    if (!Number.isFinite(ms))
+      return Promise.reject(new RangeError(`${called}'s sleep delay must be finite: ${String(ms)}`))
+    return asked(
+      new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Cancelled('sleep'))
+          return
+        }
+        let fired = false
+        let cancel!: () => void
+        const aborted = (): void => {
+          safely('cancelling a sleep', cancel)
+          reject(new Cancelled('sleep'))
+        }
+        try {
+          cancel = clock.after(ms, () => {
+            fired = true
+            signal.removeEventListener('abort', aborted)
+            resolve()
+          })
+        } catch (error) {
+          reject(error)
+          return
+        }
+        if (!fired) {
+          if (signal.aborted) aborted()
+          else signal.addEventListener('abort', aborted)
+        }
+      }),
+    )
   }
 
   const resolveFor = (top: Running, name: string): string | undefined => {
@@ -765,7 +1217,9 @@ export function system<N extends Net = Net>(host: {
     const cached = top.resolved.get(name)
     if (cached !== undefined) return cached
     let target: unknown
-    try { target = top.resolve(name) } catch (error) {
+    try {
+      target = top.resolve(name)
+    } catch (error) {
       defect(`${top.ref} could not resolve ${name}: ${said(error)}`, top.ref, error)
       return undefined
     }
@@ -783,11 +1237,19 @@ export function system<N extends Net = Net>(host: {
     // What this scope sends once its step is over was led to by that step.
     const began = activeStep
     const scope = {
-      get data() { return mine.top.data },
-      get snapshot() { return valueOf(mine.top) },
-      get now() { return stepNow ?? readNow() },
+      get data() {
+        return mine.top.data
+      },
+      get snapshot() {
+        return valueOf(mine.top)
+      },
+      get now() {
+        return stepNow ?? readNow()
+      },
       signal: mine.controller.signal,
-      raise: (event: AnyEvent) => { if (alive()) enqueue({ kind: 'event', ref, event, own: true }, began) },
+      raise: (event: AnyEvent) => {
+        if (alive()) enqueue({ kind: 'event', ref, event, own: true }, began)
+      },
       tell: (to: string | { ref: string } | { surface: string } | { peer: string }, event: AnyEvent) => {
         if (!alive()) return
         if (typeof to === 'string') {
@@ -806,30 +1268,54 @@ export function system<N extends Net = Net>(host: {
         if (!alive()) return
         const target = resolveFor(mine.top, to)
         if (target === undefined) return
-        out(() => { for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event)) }, { kind: 'broadcast', to: target, name: event.type })
+        out(
+          () => {
+            for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event))
+          },
+          { kind: 'broadcast', to: target, name: event.type },
+        )
       },
       call: (name: string, ...rest: unknown[]) => {
         if (!alive()) return
         const kind = mine.top.calls.get(name)
-        const key = kind === 'each' ? rest[0] as string : undefined
+        const key = kind === 'each' ? (rest[0] as string) : undefined
         const hasInput = kind === 'each' ? rest.length > 1 : rest.length > 0
         const input = hasInput ? freeze(kind === 'each' ? rest[1] : rest[0]) : undefined
         enqueue({ kind: 'call', of: mine, name, key, hasInput, input }, began)
       },
-      cancel: (name: string, k?: string) => { if (alive()) enqueue({ kind: 'cancel', of: mine, name, key: k }, began) },
+      cancel: (name: string, k?: string) => {
+        if (alive()) enqueue({ kind: 'cancel', of: mine, name, key: k }, began)
+      },
       arm: (name: string, ...rest: unknown[]) => {
         if (!alive()) return
         const each = mine.top.arms.get(name) === 'each'
-        enqueue({ kind: 'arm', of: mine, name, key: each ? rest[0] as string : undefined, ms: (each ? rest[1] : rest[0]) as number | undefined }, began)
+        enqueue(
+          {
+            kind: 'arm',
+            of: mine,
+            name,
+            key: each ? (rest[0] as string) : undefined,
+            ms: (each ? rest[1] : rest[0]) as number | undefined,
+          },
+          began,
+        )
       },
-      disarm: (name: string, k?: string) => { if (alive()) enqueue({ kind: 'disarm', of: mine, name, key: k }, began) },
+      disarm: (name: string, k?: string) => {
+        if (alive()) enqueue({ kind: 'disarm', of: mine, name, key: k }, began)
+      },
       report: (event: AnyEvent) => {
         if (!alive()) return
         const starter = mine.top.starter
-        if (!starter) { trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`); return }
+        if (!starter) {
+          trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`)
+          return
+        }
         enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }, began)
       },
-      read: (target: { ref: string }) => { const found = running.get(target.ref); return found ? valueOf(found) : undefined },
+      read: (target: { ref: string }) => {
+        const found = running.get(target.ref)
+        return found ? valueOf(found) : undefined
+      },
       child: (name: string, k?: string) => ({ ref: k === undefined ? `${ref}/${name}` : `${ref}/${name}/${k}` }),
       onExit: (release: () => void | PromiseLike<void>) => {
         if (alive()) mine.releases.add(() => release())
@@ -838,11 +1324,19 @@ export function system<N extends Net = Net>(host: {
     }
     return key === undefined ? scope : Object.assign(scope, { key })
   }
-  const workScopeOf = (mine: Active, signal: AbortSignal, own: AbortSignal, workSignal: AbortSignal, chain?: readonly string[]) => {
+  const workScopeOf = (
+    mine: Active,
+    signal: AbortSignal,
+    own: AbortSignal,
+    workSignal: AbortSignal,
+    chain?: readonly string[],
+  ) => {
     const began = activeStep
     const base = eventScopeOf(mine, undefined, own)
     const deferred = new Set<() => unknown>()
-    const runRelease = (fn: () => unknown): void => { safely(`a release of ${mine.top.ref}`, fn, mine.top.ref) }
+    const runRelease = (fn: () => unknown): void => {
+      safely(`a release of ${mine.top.ref}`, fn, mine.top.ref)
+    }
     // On state exit, `exit()` drains `mine.releases` (both `onExit` and `defer`) in reverse registration order after
     // aborting `active.controller`. When work ends or an asker leaves while the state stays, drain only its `defer`s.
     workSignal.addEventListener('abort', () => {
@@ -861,7 +1355,10 @@ export function system<N extends Net = Net>(host: {
       const entry = (): unknown => release()
       deferred.add(entry)
       mine.releases.add(entry)
-      return () => { deferred.delete(entry); mine.releases.delete(entry) }
+      return () => {
+        deferred.delete(entry)
+        mine.releases.delete(entry)
+      }
     }
     return Object.assign(base, {
       signal,
@@ -872,9 +1369,10 @@ export function system<N extends Net = Net>(host: {
         if (!workSignal.aborted && chain && !isAcross(target) && chain.length >= MAX_ASK_DEPTH) {
           const edge = `${refOf(target)} ${name}`
           const repeat = chain.lastIndexOf(edge)
-          const message = repeat !== -1
-            ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
-            : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
+          const message =
+            repeat !== -1
+              ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
+              : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
           defect(message, mine.top.ref)
           return Promise.resolve(refusal('failed', message))
         }
@@ -889,7 +1387,7 @@ export function system<N extends Net = Net>(host: {
         waiting.catch(() => {})
         return waiting
       },
-      outside: <T,>(
+      outside: <T>(
         work: (signal: AbortSignal) => PromiseLike<T> | T,
         options?: {
           readonly defer?: (value: Awaited<T>) => void | PromiseLike<void>
@@ -902,8 +1400,17 @@ export function system<N extends Net = Net>(host: {
         const onLeave = options?.onExit
         const cleanup = onDefer ?? onLeave ?? options?.onCancel
         const waiting = new Waited<Awaited<T>>((resolve, reject) => {
-          const left = ['abort', (): void => { reject(new Cancelled('waiting for outside work')) }] as const
-          const release = cleanup && ((with_: unknown): void => { safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref) })
+          const left = [
+            'abort',
+            (): void => {
+              reject(new Cancelled('waiting for outside work'))
+            },
+          ] as const
+          const release =
+            cleanup &&
+            ((with_: unknown): void => {
+              safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref)
+            })
           // It is always taken, so that work failing after its owner has gone is not a failure of the process.
           const onLate = (failed: boolean, with_: unknown): void => {
             if (failed) trace(`${where} was no longer waiting for outside work when it failed: ${said(with_)}`)
@@ -912,25 +1419,47 @@ export function system<N extends Net = Net>(host: {
           // What the work ends with is given on a later turn and not as it ends. Nothing is then queued between the wait
           // ending and its work going on, so an owner that goes first, by anything queued behind the work's ending, is
           // `Cancelled` here and its work does not go on.
-          const ended = <V,>(settle: (with_: V) => void, failed: boolean) => (with_: V): void => {
-            if (workSignal.aborted) { onLate(failed, with_); return }
-            later(waits, () => {
-              if (workSignal.aborted) { onLate(failed, with_); return }
-              workSignal.removeEventListener(...left)
-              if (!failed && release) {
-                if (onDefer) defer(() => release(with_))
-                else if (onLeave) base.onExit(() => release(with_))
-                else if (!waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) release(with_) })
+          const ended =
+            <V>(settle: (with_: V) => void, failed: boolean) =>
+            (with_: V): void => {
+              if (workSignal.aborted) {
+                onLate(failed, with_)
+                return
               }
-              settle(with_)
-              // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
-              if (failed && !waiting.heard) workSignal.addEventListener('abort', () => { if (!waiting.heard) trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`) })
-            })
+              later(waits, () => {
+                if (workSignal.aborted) {
+                  onLate(failed, with_)
+                  return
+                }
+                workSignal.removeEventListener(...left)
+                if (!failed && release) {
+                  if (onDefer) defer(() => release(with_))
+                  else if (onLeave) base.onExit(() => release(with_))
+                  else if (!waiting.heard)
+                    workSignal.addEventListener('abort', () => {
+                      if (!waiting.heard) release(with_)
+                    })
+                }
+                settle(with_)
+                // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+                if (failed && !waiting.heard)
+                  workSignal.addEventListener('abort', () => {
+                    if (!waiting.heard)
+                      trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`)
+                  })
+              })
+            }
+          if (workSignal.aborted) {
+            left[1]()
+            return
           }
-          if (workSignal.aborted) { left[1](); return }
           workSignal.addEventListener(...left)
           let started: Promise<Awaited<T>>
-          try { started = Promise.resolve(work(workSignal)) } catch (error) { started = Promise.reject(error) }
+          try {
+            started = Promise.resolve(work(workSignal))
+          } catch (error) {
+            started = Promise.reject(error)
+          }
           started.then(ended(resolve, false), ended(reject, true))
         })
         // One that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the
@@ -942,20 +1471,40 @@ export function system<N extends Net = Net>(host: {
   }
   /** Aborts a handler's own signal after `unsay` has ended any taken-back asks, so taken-back asks resolve before aborting. */
   const abortAfterUnsay = (own: AbortController): void => {
-    const stop = (): void => { own.abort() }
+    const stop = (): void => {
+      own.abort()
+    }
     leaving.push(Object.assign(stop, { anyway: true as const, lost: stop }))
   }
 
-  const isPlainObject = (value: unknown): value is Plain => typeof value === 'object' && value !== null && !Array.isArray(value)
+  const isPlainObject = (value: unknown): value is Plain =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
 
   const enter = (top: Running, def: LooseDef, name: string, around: Active | undefined, entering: Plain): Active => {
     const path = around?.path ? `${around.path}.${name}` : name
-    const active: Active = { top, def, name, path, around, inside: undefined, controller: new AbortController(), releases: new Set(), questions: new Set(), started: new Set(), following: new Map(), awaiting: new Map(), pending: new Map(), armed: new Map() }
-    if (around) around.inside = active; else top.root = active
+    const active: Active = {
+      top,
+      def,
+      name,
+      path,
+      around,
+      inside: undefined,
+      controller: new AbortController(),
+      releases: new Set(),
+      questions: new Set(),
+      started: new Set(),
+      following: new Map(),
+      awaiting: new Map(),
+      pending: new Map(),
+      armed: new Map(),
+    }
+    if (around) around.inside = active
+    else top.root = active
     const entries = Object.entries(def.data ?? {})
     if (entries.length) {
       const nextData: Plain = { ...top.data }
-      for (const [field, initial] of entries) put(nextData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
+      for (const [field, initial] of entries)
+        put(nextData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
       top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
@@ -1003,7 +1552,10 @@ export function system<N extends Net = Net>(host: {
           throw UNDONE
         }
         const cannot = cannotGo(top, at, nextData)
-        if (cannot) { defect(`${top.ref} ${cannot}`, top.ref); throw UNDONE }
+        if (cannot) {
+          defect(`${top.ref} ${cannot}`, top.ref)
+          throw UNDONE
+        }
         if (typeof data === 'function') {
           if (!apply(active, { data })) throw UNDONE
           deferred = { at }
@@ -1012,19 +1564,29 @@ export function system<N extends Net = Net>(host: {
         }
       }
       const before = sayings()
-      try { if (host.transact) host.transact(runNow); else runNow() } catch (error) {
+      try {
+        if (host.transact) host.transact(runNow)
+        else runNow()
+      } catch (error) {
         unsay(before)
         abortAfterUnsay(own)
         if (error !== UNDONE && !(error instanceof Cancelled)) inside.push({ kind: 'failure', of: active, error })
         return active
       }
       if (made instanceof Promise) {
-        under(made,
-          (value) => { own.abort(); if (!active.controller.signal.aborted) arrive({ kind: 'result', of: active, value, since: began }) },
+        under(
+          made,
+          (value) => {
+            own.abort()
+            if (!active.controller.signal.aborted) arrive({ kind: 'result', of: active, value, since: began })
+          },
           (error) => {
             own.abort()
             if (error instanceof Cancelled) return
-            if (active.controller.signal.aborted) { leftFailed(active, error); return }
+            if (active.controller.signal.aborted) {
+              leftFailed(active, error)
+              return
+            }
             arrive({ kind: 'failure', of: active, error, since: began })
           },
         )
@@ -1043,7 +1605,11 @@ export function system<N extends Net = Net>(host: {
     for (const live of [...active.following.values(), ...active.awaiting.values()]) live.stop()
     active.following.clear()
     active.awaiting.clear()
-    if (active.pending.size) { for (const live of active.pending.values()) live.stop(); active.pending.clear(); pendingChanged(active.top) }
+    if (active.pending.size) {
+      for (const live of active.pending.values()) live.stop()
+      active.pending.clear()
+      pendingChanged(active.top)
+    }
     if (active.armed.size) {
       const armed = [...active.armed.values()]
       active.armed.clear()
@@ -1057,11 +1623,16 @@ export function system<N extends Net = Net>(host: {
       abandoned.add(question)
       const asked = askedOf.get(question)
       const endAbandoned = (): void => question.end(refusal('abandoned', 'It stopped before answering'))
-      leaving.push(Object.assign(endAbandoned, {
-        lost: endAbandoned,
-        anyway: true as const,
-        said: { kind: 'abandoned', ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}) } satisfies Sent,
-      }))
+      leaving.push(
+        Object.assign(endAbandoned, {
+          lost: endAbandoned,
+          anyway: true as const,
+          said: {
+            kind: 'abandoned',
+            ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}),
+          } satisfies Sent,
+        }),
+      )
     }
     for (const release of [...active.releases].reverse()) {
       if (active.releases.delete(release)) safely(`a release of ${active.top.ref}`, release, active.top.ref)
@@ -1091,7 +1662,10 @@ export function system<N extends Net = Net>(host: {
     const names = at.split('.')
     let kept = top.root
     let shared = 0
-    while (shared < names.length - 1 && kept.inside?.name === names[shared]) { kept = kept.inside!; shared++ }
+    while (shared < names.length - 1 && kept.inside?.name === names[shared]) {
+      kept = kept.inside!
+      shared++
+    }
     if (kept.inside) exit(kept.inside)
     descend(kept, names.slice(shared), entering)
   }
@@ -1100,40 +1674,69 @@ export function system<N extends Net = Net>(host: {
    * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused: anything
    * passed where they go that is not an object of them, and a `whenArmed` that is neither of the two it can be.
    */
-  const armEntry = (kind: 'single' | 'each', options?: unknown): { kind: 'single' | 'each'; after?: number; whenArmed?: 'restart' | 'ignore'; expired?: Function; not?: string } => {
-    const given = options === null ? 'null' : Array.isArray(options) ? 'an array' : typeof options === 'object' || options === undefined ? undefined : `a ${typeof options}`
+  const armEntry = (kind: 'single' | 'each', options?: unknown): LooseArm => {
+    const given =
+      options === null
+        ? 'null'
+        : Array.isArray(options)
+          ? 'an array'
+          : typeof options === 'object' || options === undefined
+            ? undefined
+            : `a ${typeof options}`
     if (given) return { kind, not: `${given} where its options go: a timer takes { after, whenArmed, expired }` }
-    const { after, whenArmed, expired } = (options ?? {}) as { after?: number; whenArmed?: 'restart' | 'ignore'; expired?: Function }
+    const { after, whenArmed, expired } = (options ?? {}) as Pick<LooseArm, 'after' | 'whenArmed' | 'expired'>
     if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore') {
-      return { kind, not: `whenArmed ${typeof whenArmed === 'string' ? `'${whenArmed as string}'` : String(whenArmed)}: it is 'restart' or 'ignore'` }
+      return {
+        kind,
+        not: `whenArmed ${typeof whenArmed === 'string' ? `'${whenArmed as string}'` : String(whenArmed)}: it is 'restart' or 'ignore'`,
+      }
     }
     return { kind, after, whenArmed, expired }
   }
   /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = (of: string | object, ask?: string, options?: object): { of?: string; ask?: string; work?: Function } =>
+  const entryOf = (of: string | object, ask?: string, options?: object): Pick<LooseLoad, 'of' | 'ask' | 'work'> =>
     typeof of === 'object' ? of : { of, ask: ask!, ...options }
   const declaredBy = (def: LooseDef) => {
     let found = declared.get(def)
     if (!found) {
       found = {
-        starts: def.starts?.((state: unknown, options: { each?: string; given: Function }) => ({ each: options.each, state, given: options.given })) ?? {},
-        follows: def.follows?.((feature: string, view: string, options: object) => ({ feature, view, ...options })) ?? {},
+        starts:
+          def.starts?.((state: unknown, options: { each?: string; given: Function }) => ({
+            each: options.each,
+            state,
+            given: options.given,
+          })) ?? {},
+        follows:
+          def.follows?.((feature: string, view: string, options: object) => ({ feature, view, ...options })) ?? {},
         loads: def.loads?.((of: string | object, ask?: string, options?: object) => entryOf(of, ask, options)) ?? {},
-        calls: def.calls?.({
-          single: (of: string | object, ask?: string, options?: object) => ({ kind: 'single', ...entryOf(of, ask, options) }),
-          each: (of: string | object, ask?: string, options?: object) => ({ kind: 'each', ...entryOf(of, ask, options) }),
-          many: (of: string | object, ask?: string, options?: object) => ({ kind: 'many', ...entryOf(of, ask, options) }),
-        }) ?? {},
-        arms: def.arms?.({
-          single: (options?: unknown) => armEntry('single', options),
-          each: (options?: unknown) => armEntry('each', options),
-        }) ?? {},
+        calls:
+          def.calls?.({
+            single: (of: string | object, ask?: string, options?: object) => ({
+              kind: 'single',
+              ...entryOf(of, ask, options),
+            }),
+            each: (of: string | object, ask?: string, options?: object) => ({
+              kind: 'each',
+              ...entryOf(of, ask, options),
+            }),
+            many: (of: string | object, ask?: string, options?: object) => ({
+              kind: 'many',
+              ...entryOf(of, ask, options),
+            }),
+          }) ?? {},
+        arms:
+          def.arms?.({
+            single: (options?: unknown) => armEntry('single', options),
+            each: (options?: unknown) => armEntry('each', options),
+          }) ?? {},
       }
       declared.set(def, found)
     }
     return found
   }
-  const keysOf = (held: unknown): string[] => [...new Set(Array.isArray(held) ? held as string[] : Object.keys((held ?? {}) as object))]
+  const keysOf = (held: unknown): string[] => [
+    ...new Set(Array.isArray(held) ? (held as string[]) : Object.keys((held ?? {}) as object)),
+  ]
   /** Where an error was thrown, outside the kernel and the draft: the line of the handler that did it. */
   const whereOf = (error: unknown): string => {
     const frames = error instanceof Error && error.stack ? error.stack.split('\n').slice(1) : []
@@ -1155,24 +1758,54 @@ export function system<N extends Net = Net>(host: {
       const at = active
       for (const [name, declared] of Object.entries(declaredBy(at.def).starts)) {
         const under = `${top.ref}/${name}`
-        const start = (ref: string, def: unknown, from: string, given: () => Plain, resolve?: (name: string) => string): void => {
+        const start = (
+          ref: string,
+          def: unknown,
+          from: string,
+          given: () => Plain,
+          resolve?: (name: string) => string,
+        ): void => {
           let entering: Plain
-          try { entering = given() } catch (error) { defect(`${top.ref} could not say what to give ${ref}: ${said(error)}`, top.ref, error); return }
+          try {
+            entering = given()
+          } catch (error) {
+            defect(`${top.ref} could not say what to give ${ref}: ${said(error)}`, top.ref, error)
+            return
+          }
           const problem = cannotBegin(def as LooseDef, entering)
-          if (problem) { defect(`${ref} ${problem}`, ref); return }
+          if (problem) {
+            defect(`${ref} ${problem}`, ref)
+            return
+          }
           at.started.add(ref)
           begin(ref, def as LooseDef, entering, { ref: top.ref, from }, resolve)
         }
-        if ('def' in declared) { if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve); continue }
-        if (declared.each === undefined) { if (!at.started.has(under)) start(under, declared.state.def, name, () => declared.given(top.data) as Plain, declared.state.resolve); continue }
+        if ('def' in declared) {
+          if (!at.started.has(under)) start(under, declared.def, name, () => ({}), declared.resolve)
+          continue
+        }
+        if (declared.each === undefined) {
+          if (!at.started.has(under))
+            start(under, declared.state.def, name, () => declared.given(top.data) as Plain, declared.state.resolve)
+          continue
+        }
         if (!looks(declared.each)) continue
         trace(`${top.ref} looked at ${declared.each} for which ${name} to run`)
         const wanted = new Map<string, string>()
         for (const key of keysOf(top.data[declared.each])) {
-          if (key.includes('/')) defect(`${top.ref} has a ${name} under ${JSON.stringify(key)}, and a key cannot hold a slash`, top.ref); else wanted.set(`${under}/${key}`, key)
+          if (key.includes('/'))
+            defect(`${top.ref} has a ${name} under ${JSON.stringify(key)}, and a key cannot hold a slash`, top.ref)
+          else wanted.set(`${under}/${key}`, key)
         }
-        for (const ref of [...at.started]) if (ref.startsWith(`${under}/`) && !wanted.has(ref)) { at.started.delete(ref); end(ref) }
-        for (const [ref, key] of wanted) if (!at.started.has(ref)) start(ref, declared.state.def, key, () => declared.given(key, top.data) as Plain, declared.state.resolve)
+        for (const ref of [...at.started]) {
+          if (ref.startsWith(`${under}/`) && !wanted.has(ref)) {
+            at.started.delete(ref)
+            end(ref)
+          }
+        }
+        for (const [ref, key] of wanted)
+          if (!at.started.has(ref))
+            start(ref, declared.state.def, key, () => declared.given(key, top.data) as Plain, declared.state.resolve)
       }
 
       /**
@@ -1180,26 +1813,43 @@ export function system<N extends Net = Net>(host: {
        * after its key where it is one of many: the data is never changed in place, so a field that changed is a
        * different value, and comparing the two says whether to ask again without working anything out.
        */
-      const settle = (live: Map<string, Live>, id: string, seen: readonly unknown[], args: () => unknown, begin: (what: unknown, entry: Live) => (() => void) | undefined): void => {
+      const settle = (
+        live: Map<string, Live>,
+        id: string,
+        seen: readonly unknown[],
+        args: () => unknown,
+        begin: (what: unknown, entry: Live) => (() => void) | undefined,
+      ): void => {
         const now = live.get(id)
-        if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index]))) return
+        if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index])))
+          return
         let what: unknown
-        try { what = args() } catch (error) {
+        try {
+          what = args()
+        } catch (error) {
           defect(`${top.ref} could not say what to ask ${id} for: ${said(error)}`, top.ref, error)
           // What it could not say for is what it has now seen: it is not asked to say again until one of those values
           // changes. What was asked before goes on as it was, and where nothing was, nothing is.
-          if (now) now.seen = seen; else live.set(id, { seen, because: new Set(), stop: () => {} })
+          if (now) now.seen = seen
+          else live.set(id, { seen, because: new Set(), stop: () => {} })
           return
         }
         // There is nothing to ask for now: what was asked is given up, and nothing can come round.
-        if (what === null || what === undefined || what === false) { now?.stop(); live.set(id, { seen, because: new Set(), stop: () => {} }); return }
+        if (what === null || what === undefined || what === false) {
+          now?.stop()
+          live.set(id, { seen, because: new Set(), stop: () => {} })
+          return
+        }
         const here = `${top.ref}#${id}`
         // A circle would be asked again, deliver again, and never come to rest, each round a read. It is refused
         // where it closes: this one goes on as it was.
         if (now && hearing && (hearing.id === here || hearing.because.has(here))) {
-          defect(hearing.id === here
-            ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
-            : `what ${hearing.id} delivered changed a field ${here} is asked from, and ${here} is what led to ${hearing.id} being asked. ${here} goes on as it was`, top.ref)
+          defect(
+            hearing.id === here
+              ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
+              : `what ${hearing.id} delivered changed a field ${here} is asked from, and ${here} is what led to ${hearing.id} being asked. ${here} goes on as it was`,
+            top.ref,
+          )
           // What it was refused for is what it has now seen: it is not asked again for these values at some later look.
           now.seen = seen
           return
@@ -1211,20 +1861,33 @@ export function system<N extends Net = Net>(host: {
         const entry: Live = { seen, because, stop: () => {} }
         live.set(id, entry)
         const stop = begin(what, entry)
-        if (stop) entry.stop = stop; else live.delete(id)
+        if (stop) entry.stop = stop
+        else live.delete(id)
       }
-      const picked = (from: readonly string[]): Plain => Object.fromEntries(from.map((field) => [field, top.data[field]]))
+      const picked = (from: readonly string[]): Plain =>
+        Object.fromEntries(from.map((field) => [field, top.data[field]]))
       /**
        * For one declared with `each`: the keys to look at now. Where the field changed, those are its keys, with what
        * went stopped. Where only a field named in `from` did, they are the keys there already were, each to be asked
        * again. Where neither did, none.
        */
-      const keysNow = (live: Map<string, Live>, name: string, field: string, from: readonly string[], what: string): string[] => {
+      const keysNow = (
+        live: Map<string, Live>,
+        name: string,
+        field: string,
+        from: readonly string[],
+        what: string,
+      ): string[] => {
         if (!looks(field)) return from.some(looks) ? keysOf(top.data[field]) : []
         trace(`${top.ref} looked at ${field} for which ${name} to ${what}`)
         const keys = keysOf(top.data[field])
         const wanted = new Set(keys.map((key) => `${name}/${key}`))
-        for (const [id, entry] of [...live]) if (id.startsWith(`${name}/`) && !wanted.has(id)) { entry.stop(); live.delete(id) }
+        for (const [id, entry] of [...live]) {
+          if (id.startsWith(`${name}/`) && !wanted.has(id)) {
+            entry.stop()
+            live.delete(id)
+          }
+        }
         return keys
       }
 
@@ -1235,25 +1898,47 @@ export function system<N extends Net = Net>(host: {
       // by its backend's, as the step commits.
       const serves = host.views
       const followVia = serves
-        ? (feature: string, view: string, args: object, updated: (update: ViewUpdate<unknown>) => void, opId: number) => {
+        ? (
+            feature: string,
+            view: string,
+            args: object,
+            updated: (update: ViewUpdate<unknown>) => void,
+            opId: number,
+          ) => {
             const running = serves(feature, view, args, updated)
             say({ kind: 'follow', to: feature, name: view, id: opId })
             return () => {
               say({ kind: 'unfollow', to: feature, name: view, id: opId })
-              if (typeof running === 'function') running(); else running.stop()
+              if (typeof running === 'function') running()
+              else running.stop()
             }
           }
-        : (peer && ((feature: string, view: string, args: object, updated: (update: ViewUpdate<unknown>) => void, opId: number) => {
+        : peer &&
+          ((
+            feature: string,
+            view: string,
+            args: object,
+            updated: (update: ViewUpdate<unknown>) => void,
+            opId: number,
+          ) => {
             let following: Following | undefined
             let stopped = false
-            out(() => {
-              if (stopped) return
-              following = peer.follow(
-                feature, view, args,
-                (update) => updated(update as ViewUpdate<unknown>),
-                (failure) => { following = undefined; updated({ ok: false, failure }) },
-              )
-            }, { kind: 'follow', to: feature, name: view, id: opId })
+            out(
+              () => {
+                if (stopped) return
+                following = peer.follow(
+                  feature,
+                  view,
+                  args,
+                  (update) => updated(update as ViewUpdate<unknown>),
+                  (failure) => {
+                    following = undefined
+                    updated({ ok: false, failure })
+                  },
+                )
+              },
+              { kind: 'follow', to: feature, name: view, id: opId },
+            )
             // It is unfollowed in the log whether or not the port still holds it: a follow the link ended, or one
             // stopped before it left, was still said to be followed.
             return () => {
@@ -1264,36 +1949,58 @@ export function system<N extends Net = Net>(host: {
               // In a step, the port is told as the step commits. Leaving its backend takes no step: the port is told
               // at once, and the next step to be logged says it.
               if (stepping) out(() => live?.stop(), unfollowed)
-              else { live?.stop(); say(unfollowed) }
+              else {
+                live?.stop()
+                say(unfollowed)
+              }
             }
-          }))
-      if (followVia) for (const [name, declared] of Object.entries(declaredBy(at.def).follows)) {
-        const feature = resolveFor(top, declared.feature)
-        if (feature === undefined) continue
-        const followed = (id: string, key: string | undefined, seen: readonly unknown[], args: () => unknown): void => {
-          settle(at.following, id, seen, args, (what, live) => {
-            const opId = ++causalSeq
-            let runningView: () => void
-            try {
-              runningView = followVia(feature, declared.view, what as object, (update) => {
-                if (!at.controller.signal.aborted && at.following.get(id) === live) arrive({ kind: 'view', of: at, name, id, key, live, update, opId })
-              }, opId)
-            } catch (error) {
-              defect(`${top.ref} could not follow ${id}: ${said(error)}`, top.ref, error)
-              return undefined
-            }
-            return () => safely(`stopping ${top.ref}'s view ${id}`, runningView, top.ref)
           })
-        }
-        const from = declared.from ?? []
-        const read = from.map((field) => top.data[field])
-        if (declared.each !== undefined) {
-          for (const key of keysNow(at.following, name, declared.each, from, 'follow')) followed(`${name}/${key}`, key, [key, ...read], () => (declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {}))
-        } else {
-          if (!from.some(looks) && at.following.has(name)) continue
-          followed(name, undefined, read, () => (declared.args ? declared.args(picked(from)) : {}))
+      const matchFollows = (): void => {
+        if (!followVia) return
+        for (const [name, declared] of Object.entries(declaredBy(at.def).follows)) {
+          const feature = resolveFor(top, declared.feature)
+          if (feature === undefined) continue
+          const followed = (
+            id: string,
+            key: string | undefined,
+            seen: readonly unknown[],
+            args: () => unknown,
+          ): void => {
+            settle(at.following, id, seen, args, (what, live) => {
+              const opId = ++causalSeq
+              let runningView: () => void
+              try {
+                runningView = followVia(
+                  feature,
+                  declared.view,
+                  what as object,
+                  (update) => {
+                    if (!at.controller.signal.aborted && at.following.get(id) === live)
+                      arrive({ kind: 'view', of: at, name, id, key, live, update, opId })
+                  },
+                  opId,
+                )
+              } catch (error) {
+                defect(`${top.ref} could not follow ${id}: ${said(error)}`, top.ref, error)
+                return undefined
+              }
+              return () => safely(`stopping ${top.ref}'s view ${id}`, runningView, top.ref)
+            })
+          }
+          const from = declared.from ?? []
+          const read = from.map((field) => top.data[field])
+          if (declared.each !== undefined) {
+            for (const key of keysNow(at.following, name, declared.each, from, 'follow'))
+              followed(`${name}/${key}`, key, [key, ...read], () =>
+                declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {},
+              )
+          } else {
+            if (!from.some(looks) && at.following.has(name)) continue
+            followed(name, undefined, read, () => (declared.args ? declared.args(picked(from)) : {}))
+          }
         }
       }
+      matchFollows()
 
       for (const [name, declared] of Object.entries(declaredBy(at.def).loads)) {
         const of = declared.work ? undefined : resolveFor(top, declared.of!)
@@ -1305,17 +2012,31 @@ export function system<N extends Net = Net>(host: {
             const given = new AbortController()
             const signal = AbortSignal.any([at.controller.signal, given.signal])
             const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
-            const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) })
-            const made = declared.work ? doing(declared.work, what, signal, top.ref, name, opId, live) : ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>
+            const hears =
+              declared.progress &&
+              ((updates: unknown[]): void => {
+                if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId })
+              })
+            const made = declared.work
+              ? doing(declared.work, what, signal, top.ref, name, opId, live)
+              : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
             // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
-            made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) }, () => {})
+            made.then(
+              (outcome) => {
+                if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId })
+              },
+              () => {},
+            )
             return () => given.abort()
           })
         }
         const from = declared.from ?? []
         const read = from.map((field) => top.data[field])
         if (declared.each !== undefined) {
-          for (const key of keysNow(at.awaiting, name, declared.each, from, 'await')) awaited(`${name}/${key}`, key, [key, ...read], () => (declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {}))
+          for (const key of keysNow(at.awaiting, name, declared.each, from, 'await'))
+            awaited(`${name}/${key}`, key, [key, ...read], () =>
+              declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {},
+            )
         } else {
           if (!from.some(looks) && at.awaiting.has(name)) continue
           awaited(name, undefined, read, () => (declared.args ? declared.args(picked(from)) : {}))
@@ -1325,7 +2046,13 @@ export function system<N extends Net = Net>(host: {
   }
   /** Matches every state that changed, and whatever that starts, until nothing is left to match. */
   const matchStale = (): void => {
-    while (stale.size) for (const [ref, touched] of [...stale]) { stale.delete(ref); const top = running.get(ref); if (top) match(top, touched) }
+    while (stale.size) {
+      for (const [ref, touched] of [...stale]) {
+        stale.delete(ref)
+        const top = running.get(ref)
+        if (top) match(top, touched)
+      }
+    }
   }
 
   /**
@@ -1352,10 +2079,13 @@ export function system<N extends Net = Net>(host: {
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
       kept = index < names.length - 1 && kept?.inside?.name === name ? kept.inside : undefined
       if (kept) for (const field of Object.keys(inner.data ?? {})) after.add(field)
-      else { const problem = enters(inner, path); if (problem) return problem }
+      else {
+        const problem = enters(inner, path)
+        if (problem) return problem
+      }
       def = inner
     }
-    for (let path = at; def.initial !== undefined; ) {
+    for (let path = at; def.initial !== undefined;) {
       path = `${path}.${def.initial}`
       def = own(def.states, def.initial) ?? {}
       const problem = enters(def, path)
@@ -1380,11 +2110,14 @@ export function system<N extends Net = Net>(host: {
       path: string,
     ): string | undefined => {
       const ownData = Object.keys(node.data ?? {})
-      for (const field of ownData) if (aboveData.has(field)) return `declares ${field} again at ${path}, shadowing an enclosing state`
+      for (const field of ownData)
+        if (aboveData.has(field)) return `declares ${field} again at ${path}, shadowing an enclosing state`
       const ownCalls = Object.keys(declaredBy(node).calls)
-      for (const name of ownCalls) if (aboveCalls.has(name)) return `declares call ${name} again at ${path}, shadowing an enclosing state`
+      for (const name of ownCalls)
+        if (aboveCalls.has(name)) return `declares call ${name} again at ${path}, shadowing an enclosing state`
       const ownArms = Object.keys(declaredBy(node).arms)
-      for (const name of ownArms) if (aboveArms.has(name)) return `declares timer ${name} again at ${path}, shadowing an enclosing state`
+      for (const name of ownArms)
+        if (aboveArms.has(name)) return `declares timer ${name} again at ${path}, shadowing an enclosing state`
       if (!node.states) return undefined
       const nextData = new Set([...aboveData, ...ownData])
       const nextCalls = new Set([...aboveCalls, ...ownCalls])
@@ -1402,13 +2135,15 @@ export function system<N extends Net = Net>(host: {
     const conflicts = (node: LooseDef): string | undefined => {
       for (const [name, entry] of Object.entries(declaredBy(node).calls)) {
         const prev = seenCalls.get(name)
-        if (prev && prev !== entry.kind) return `declares call ${name} with conflicting kinds (${prev} and ${entry.kind})`
+        if (prev && prev !== entry.kind)
+          return `declares call ${name} with conflicting kinds (${prev} and ${entry.kind})`
         seenCalls.set(name, entry.kind)
       }
       for (const [name, entry] of Object.entries(declaredBy(node).arms)) {
         if (entry.not) return `declares timer ${name} with ${entry.not}`
         const prev = seenArms.get(name)
-        if (prev && prev !== entry.kind) return `declares timer ${name} with conflicting kinds (${prev} and ${entry.kind})`
+        if (prev && prev !== entry.kind)
+          return `declares timer ${name} with conflicting kinds (${prev} and ${entry.kind})`
         seenArms.set(name, entry.kind)
       }
       for (const inner of Object.values(node.states ?? {})) {
@@ -1420,9 +2155,13 @@ export function system<N extends Net = Net>(host: {
     // One for each key of a field is not also asked again from that field: each key there would give up and ask again
     // whenever another came or went.
     const twice = (node: LooseDef, path: string): string | undefined => {
-      for (const [kind, table] of [['follows', declaredBy(node).follows], ['loads', declaredBy(node).loads]] as const) {
+      for (const [kind, table] of [
+        ['follows', declaredBy(node).follows],
+        ['loads', declaredBy(node).loads],
+      ] as const) {
         for (const [name, entry] of Object.entries(table)) {
-          if (entry.from?.includes(entry.each!)) return `${kind} ${name}${path ? ` at ${path}` : ''} for each key of ${entry.each} and again from ${entry.each}: name it once`
+          if (entry.from?.includes(entry.each!))
+            return `${kind} ${name}${path ? ` at ${path}` : ''} for each key of ${entry.each} and again from ${entry.each}: name it once`
         }
       }
       for (const [name, inner] of Object.entries(node.states ?? {})) {
@@ -1435,7 +2174,7 @@ export function system<N extends Net = Net>(host: {
     if (named) return named
     const conflict = conflicts(def)
     if (conflict) return conflict
-    for (let cur = def, path = ''; cur.initial !== undefined; ) {
+    for (let cur = def, path = ''; cur.initial !== undefined;) {
       const nextName = cur.initial
       path = path ? `${path}.${nextName}` : nextName
       const inner = own(cur.states, nextName)
@@ -1448,7 +2187,13 @@ export function system<N extends Net = Net>(host: {
     return undefined
   }
 
-  const begin = (ref: string, def: LooseDef, entering: Plain = {}, starter?: Running['starter'], resolve?: (name: string) => string): void => {
+  const begin = (
+    ref: string,
+    def: LooseDef,
+    entering: Plain = {},
+    starter?: Running['starter'],
+    resolve?: (name: string) => string,
+  ): void => {
     const calls = new Map<string, 'single' | 'each' | 'many'>()
     const arms = new Map<string, 'single' | 'each'>()
     const survey = (of: LooseDef): void => {
@@ -1459,7 +2204,17 @@ export function system<N extends Net = Net>(host: {
     survey(def)
     restarted.add(ref)
     mark(ref)
-    const top: Running = { ref, data: Object.freeze({}), root: undefined as unknown as Active, starter, calls, arms, resolve, resolved: new Map(), reported: new Set() }
+    const top: Running = {
+      ref,
+      data: Object.freeze({}),
+      root: undefined as unknown as Active,
+      starter,
+      calls,
+      arms,
+      resolve,
+      resolved: new Map(),
+      reported: new Set(),
+    }
     running.set(ref, top)
     descend(enter(top, def, '', undefined, entering), [], {})
   }
@@ -1491,10 +2246,15 @@ export function system<N extends Net = Net>(host: {
       // An edit that is refused changes nothing, and the move it came with is not made either.
       // A move is looked at before the edit is made: one that cannot be made takes its edit with it.
       const cannot = at === undefined ? undefined : cannotGo(top, at, {})
-      if (cannot) { defect(`${top.ref} ${cannot}`, top.ref); return NOT_MADE }
+      if (cannot) {
+        defect(`${top.ref} ${cannot}`, top.ref)
+        return NOT_MADE
+      }
       // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
       // The write that tries throws there and then, and an edit that throws has changed nothing.
-      try { made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) } catch (error) {
+      try {
+        made = produce(before, data, { fixed: true, topLevel: true, freeze: true })
+      } catch (error) {
         // A change that came with an answer may refuse, with one of the refusals its ask declares.
         if (mayRefuse && error instanceof Refusal) throw error
         defect(`${top.ref}: ${said(error)}${whereOf(error)}`, top.ref, error)
@@ -1504,16 +2264,29 @@ export function system<N extends Net = Net>(host: {
       for (const path of touched) touch(top.ref, path[0]!)
       top.data = touched.length ? value : before
       for (const field of fields.get(top.ref) ?? []) large(top, field)
-      if (at !== undefined) { const was = top.data; go(top, at, {}); moved(top, was) }
+      if (at !== undefined) {
+        const was = top.data
+        go(top, at, {})
+        moved(top, was)
+      }
       return MADE
     }
-    if (!isPlainObject(data)) { defect(`${top.ref} cannot change data with a non-object value`, top.ref); return NOT_MADE }
+    if (!isPlainObject(data)) {
+      defect(`${top.ref} cannot change data with a non-object value`, top.ref)
+      return NOT_MADE
+    }
     // The same rule for fields as for an edit: every one of them has to be a field there will be, or none is taken.
     // Without a move those are the fields there are. With one, they are the fields of the states the move leaves it in.
-    const cannot = at === undefined
-      ? Object.keys(data).filter((field) => !Object.hasOwn(top.data, field)).map((field) => `has no field ${field} to change`)[0]
-      : cannotGo(top, at, data)
-    if (cannot) { defect(`${top.ref} ${cannot}`, top.ref); return NOT_MADE }
+    const cannot =
+      at === undefined
+        ? Object.keys(data)
+            .filter((field) => !Object.hasOwn(top.data, field))
+            .map((field) => `has no field ${field} to change`)[0]
+        : cannotGo(top, at, data)
+    if (cannot) {
+      defect(`${top.ref} ${cannot}`, top.ref)
+      return NOT_MADE
+    }
     // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
     let nextData: Plain | undefined
     for (const [field, value] of Object.entries(data)) {
@@ -1527,7 +2300,11 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
       for (const field of fields.get(top.ref) ?? []) large(top, field)
     }
-    if (at !== undefined) { const was = top.data; go(top, at, data); moved(top, was) }
+    if (at !== undefined) {
+      const was = top.data
+      go(top, at, data)
+      moved(top, was)
+    }
     return MADE
   }
 
@@ -1540,12 +2317,23 @@ export function system<N extends Net = Net>(host: {
    * failure is only reported.
    */
   const fail = (active: Active, error: unknown): boolean => {
-    if (active.controller.signal.aborted) { leftFailed(active, error); return MADE }
+    if (active.controller.signal.aborted) {
+      leftFailed(active, error)
+      return MADE
+    }
     const where = `${active.top.ref}${active.path ? ` in ${active.path}` : ''}`
     trace(`${where} failed: ${said(error)}`)
     const failed = active.def.failed
-    if (!failed) { defect(`${where} says nowhere to go when its work fails, and stays as it is`, active.top.ref, error); return MADE }
-    try { return apply(active, failed(error, eventScopeOf(active))) } catch (thrown) { defect(`${where}'s failed threw: ${said(thrown)}`, active.top.ref, thrown); return NOT_MADE }
+    if (!failed) {
+      defect(`${where} says nowhere to go when its work fails, and stays as it is`, active.top.ref, error)
+      return MADE
+    }
+    try {
+      return apply(active, failed(error, eventScopeOf(active)))
+    } catch (thrown) {
+      defect(`${where}'s failed threw: ${said(thrown)}`, active.top.ref, thrown)
+      return NOT_MADE
+    }
   }
 
   /**
@@ -1555,15 +2343,24 @@ export function system<N extends Net = Net>(host: {
    */
   const withChange = (of: Active, next: unknown, outcome: AnyOutcome): AnyOutcome => {
     let made: boolean
-    try { made = apply(of, next, true) } catch (error) {
+    try {
+      made = apply(of, next, true)
+    } catch (error) {
       if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
       throw error
     }
-    return made ? outcome : refusal('failed', 'The change that came with the answer was refused, so nothing was changed')
+    return made
+      ? outcome
+      : refusal('failed', 'The change that came with the answer was refused, so nothing was changed')
   }
-  const isAnswered = (made: unknown): made is Answered<unknown, unknown> => typeof made === 'object' && made !== null && ANSWERED in made
+  const isAnswered = (made: unknown): made is Answered<unknown, unknown> =>
+    typeof made === 'object' && made !== null && ANSWERED in made
 
-  const taker = (top: Running, table: 'on' | 'internal' | 'answers', name: string): { handler: Function; of: Active } | undefined => {
+  const taker = (
+    top: Running,
+    table: 'on' | 'internal' | 'answers',
+    name: string,
+  ): { handler: Function; of: Active } | undefined => {
     for (let of: Active | undefined = innermost(top); of; of = of.around) {
       const handler = own(of.def[table], name)
       if (handler) return { handler, of }
@@ -1574,16 +2371,55 @@ export function system<N extends Net = Net>(host: {
   /** What a log says of a thing handled: its kind, the state, and the name it was declared or sent by. */
   /** What is on the other side of this system's port. */
   const acrossFrom = host.side === 'backend' ? 'window' : 'backend'
-  const handledOf = (item: Exclude<Item, { kind: 'out' }>): Handled => (item.since === undefined ? notedOf(item) : { ...notedOf(item), since: item.since })
+  const handledOf = (item: Exclude<Item, { kind: 'out' }>): Handled =>
+    item.since === undefined ? notedOf(item) : { ...notedOf(item), since: item.since }
   const notedOf = (item: Exclude<Item, { kind: 'out' }>): Handled => {
     switch (item.kind) {
-      case 'event': return { kind: 'event', ref: item.ref, name: item.event.type, ...(item.own ? { own: true as const } : {}), ...(item.across ? { across: acrossFrom } : {}) }
-      case 'ask': return { kind: 'ask', ref: item.ref, name: item.name, id: askedOf.get(item.question)!.id, ...(item.across ? { across: acrossFrom } : {}) }
-      case 'result': case 'failure': return { kind: item.kind, ref: item.of.top.ref, name: item.of.path || item.of.name }
-      case 'view': case 'done': case 'progress': return { kind: item.kind, ref: item.of.top.ref, name: item.name, ...(item.key === undefined ? {} : { key: item.key }), id: item.opId }
-      case 'call': case 'cancel': case 'arm': case 'disarm': case 'expired': return { kind: item.kind, ref: item.of.top.ref, name: item.name, ...(item.key === undefined ? {} : { key: item.key }) }
+      case 'event':
+        return {
+          kind: 'event',
+          ref: item.ref,
+          name: item.event.type,
+          ...(item.own ? { own: true as const } : {}),
+          ...(item.across ? { across: acrossFrom } : {}),
+        }
+      case 'ask':
+        return {
+          kind: 'ask',
+          ref: item.ref,
+          name: item.name,
+          id: askedOf.get(item.question)!.id,
+          ...(item.across ? { across: acrossFrom } : {}),
+        }
+      case 'result':
+      case 'failure':
+        return { kind: item.kind, ref: item.of.top.ref, name: item.of.path || item.of.name }
+      case 'view':
+      case 'done':
+      case 'progress':
+        return {
+          kind: item.kind,
+          ref: item.of.top.ref,
+          name: item.name,
+          ...(item.key === undefined ? {} : { key: item.key }),
+          id: item.opId,
+        }
+      case 'call':
+      case 'cancel':
+      case 'arm':
+      case 'disarm':
+      case 'expired':
+        return {
+          kind: item.kind,
+          ref: item.of.top.ref,
+          name: item.name,
+          ...(item.key === undefined ? {} : { key: item.key }),
+        }
       // Every ask an answer comes back to was noted where it was made, or where it arrived to be answered.
-      case 'answer': { const asked = askedOf.get(item.question)!; return { kind: 'answer', ref: asked.ref, name: asked.name, id: asked.id } }
+      case 'answer': {
+        const asked = askedOf.get(item.question)!
+        return { kind: 'answer', ref: asked.ref, name: asked.name, id: asked.id }
+      }
     }
   }
   /**
@@ -1596,12 +2432,163 @@ export function system<N extends Net = Net>(host: {
     const within = host.transact
     let made = NOT_MADE
     if (!within) made = take(item)
-    else try { within(() => { made = take(item); if (!made) throw UNDONE }) } catch (error) { if (error !== UNDONE) throw error }
+    else {
+      try {
+        within(() => {
+          made = take(item)
+          if (!made) throw UNDONE
+        })
+      } catch (error) {
+        if (error !== UNDONE) throw error
+      }
+    }
     if (!made) unsay(before)
+  }
+  const cancelCall = (
+    at: Active,
+    top: Running,
+    kind: 'single' | 'each' | 'many',
+    name: string,
+    key: string | undefined,
+  ): boolean => {
+    if (kind === 'many') {
+      const prefix = `${name}/`
+      let any = false
+      for (const [entryId, live] of [...at.pending]) {
+        if (!entryId.startsWith(prefix)) continue
+        live.stop()
+        at.pending.delete(entryId)
+        any = true
+      }
+      if (any) pendingChanged(top)
+      return MADE
+    }
+    const id = key === undefined ? name : `${name}/${key}`
+    const now = at.pending.get(id)
+    if (!now) return MADE
+    now.stop()
+    at.pending.delete(id)
+    pendingChanged(top)
+    return MADE
+  }
+  const disarmTimer = (
+    at: Active,
+    top: Running,
+    kind: 'single' | 'each',
+    name: string,
+    key: string | undefined,
+  ): boolean => {
+    if (kind === 'each' && key === undefined) {
+      const prefix = `${name}/`
+      let any = false
+      for (const [entryId, live] of [...at.armed]) {
+        if (!entryId.startsWith(prefix)) continue
+        at.armed.delete(entryId)
+        live.stop!()
+        any = true
+      }
+      if (any) armedChanged(top)
+      return MADE
+    }
+    const id = key === undefined ? name : `${name}/${key}`
+    const now = at.armed.get(id)
+    if (!now) return MADE
+    at.armed.delete(id)
+    now.stop!()
+    armedChanged(top)
+    return MADE
+  }
+  const takeAsk = (
+    item: Extract<Item, { kind: 'ask' }>,
+    top: Running | undefined,
+    note: (handled: Exclude<Item, { kind: 'out' }>) => void,
+  ): boolean => {
+    const { name, args, question, progress, gone } = item
+    // Whoever asked already left (or finished its work) before this ask was taken: do not run the handler.
+    if (gone?.aborted) return MADE
+    const askId = askedOf.get(question)?.id ?? ++causalSeq
+    askedOf.set(question, { ref: item.ref, name, id: askId })
+    note(item)
+    const found = top && taker(top, 'answers', name)
+    if (!found) {
+      answer(question, refusal('unavailable', `${item.ref} does not take ${name}`))
+      return MADE
+    }
+    const signal = gone ? AbortSignal.any([found.of.controller.signal, gone]) : found.of.controller.signal
+    const own = new AbortController()
+    const workSignal = AbortSignal.any([signal, own.signal])
+    const failed = (error: unknown): AnyOutcome => {
+      if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
+      // The handler was itself asking, and whoever asked it went: it stopped answering, it did not fail.
+      if (error instanceof Cancelled) return refusal('abandoned', error.message)
+      // Whoever asked is told it failed. Where it failed is said here, since the asker may be in another process.
+      const message = said(error)
+      // Work that was passed `signal` throws when it aborts. That is the handler stopping as it was asked to.
+      if (signal.aborted) {
+        trace(`${item.ref} stopped answering ${name}, as whoever asked had gone: ${message}`)
+        return refusal('abandoned', message)
+      }
+      trace(`${item.ref} failed answering ${name}: ${message}`)
+      return refusal('failed', message)
+    }
+    const nextChain = [...(item.chain ?? []), `${item.ref} ${name}`]
+    try {
+      const made = found.handler(
+        args,
+        Object.assign(workScopeOf(found.of, signal, own.signal, workSignal, nextChain), {
+          refuse: (kind: string, message: string, data?: object) => new Refusal(kind, message, data),
+          progress: (update: unknown) => {
+            if (!workSignal.aborted) out(() => progress?.(update), { kind: 'progress', to: item.ref, name, id: askId })
+          },
+        }),
+      )
+      if (made instanceof Promise) {
+        found.of.questions.add(question)
+        answeringOf.set(question, found.of)
+        under(
+          made,
+          (value) => {
+            own.abort()
+            if (!abandoned.has(question))
+              arrive(
+                isAnswered(value)
+                  ? {
+                      kind: 'answer',
+                      question,
+                      outcome: { ok: true, value: value.answer },
+                      change: { of: found.of, next: value.next },
+                    }
+                  : { kind: 'answer', question, outcome: { ok: true, value } },
+              )
+          },
+          (error) => {
+            const outcome = failed(error)
+            own.abort()
+            if (!abandoned.has(question)) arrive({ kind: 'answer', question, outcome })
+          },
+        )
+        // What it wrote before it waited is kept: it answers in a later step, and this one is made.
+        return MADE
+      }
+      const outcome: AnyOutcome = isAnswered(made)
+        ? withChange(found.of, made.next, { ok: true, value: made.answer })
+        : { ok: true, value: made }
+      answer(question, outcome)
+      if (outcome.ok) own.abort()
+      else abortAfterUnsay(own)
+      return outcome.ok
+    } catch (error) {
+      const outcome = failed(error)
+      abortAfterUnsay(own)
+      answer(question, outcome)
+      return NOT_MADE
+    }
   }
   const take = (item: Item): boolean => {
     // What is handled is logged as it is taken: an event or ask held for a state not running yet is taken later.
-    const note = (handled: Exclude<Item, { kind: 'out' }>): void => { if (logging) logging.handled.push(handledOf(handled)) }
+    const note = (handled: Exclude<Item, { kind: 'out' }>): void => {
+      if (logging) logging.handled.push(handledOf(handled))
+    }
     switch (item.kind) {
       case 'out':
         leaving.push(Object.assign(item.leave, { said: item.said }))
@@ -1616,8 +2603,14 @@ export function system<N extends Net = Net>(host: {
         note(item)
         const followed = declaredBy(item.of.def).follows[item.name]!
         hearing = { id: `${item.of.top.ref}#${item.id}`, because: item.live.because }
-        try { return apply(item.of, followed.updated(item.update, eventScopeOf(item.of, item.key))) } catch (error) {
-          defect(`${item.of.top.ref} threw in ${item.id} updated, and nothing changed: ${said(error)}`, item.of.top.ref, error)
+        try {
+          return apply(item.of, followed.updated(item.update, eventScopeOf(item.of, item.key)))
+        } catch (error) {
+          defect(
+            `${item.of.top.ref} threw in ${item.id} updated, and nothing changed: ${said(error)}`,
+            item.of.top.ref,
+            error,
+          )
           return NOT_MADE
         }
       }
@@ -1632,27 +2625,7 @@ export function system<N extends Net = Net>(host: {
         const at = of
         const top = at.top
         const declared = declaredBy(at.def).calls[name]!
-        if (item.kind === 'cancel') {
-          if (declared.kind === 'many') {
-            const prefix = `${name}/`
-            let any = false
-            for (const [entryId, live] of [...at.pending]) {
-              if (!entryId.startsWith(prefix)) continue
-              live.stop()
-              at.pending.delete(entryId)
-              any = true
-            }
-            if (any) pendingChanged(top)
-            return MADE
-          }
-          const id = key === undefined ? name : `${name}/${key}`
-          const now = at.pending.get(id)
-          if (!now) return MADE
-          now.stop()
-          at.pending.delete(id)
-          pendingChanged(top)
-          return MADE
-        }
+        if (item.kind === 'cancel') return cancelCall(at, top, declared.kind, name, key)
         if (declared.kind === 'each' && typeof key !== 'string') {
           defect(`${top.ref} cannot call ${name} without a string key`, top.ref)
           return NOT_MADE
@@ -1663,9 +2636,15 @@ export function system<N extends Net = Net>(host: {
         let asked: object
         try {
           if (declared.args) {
-            asked = (declared.kind === 'each'
-              ? (item.hasInput ? declared.args(key, item.input, top.data) : declared.args(key, top.data))
-              : (item.hasInput ? declared.args(item.input, top.data) : declared.args(top.data))) as object
+            asked = (
+              declared.kind === 'each'
+                ? item.hasInput
+                  ? declared.args(key, item.input, top.data)
+                  : declared.args(key, top.data)
+                : item.hasInput
+                  ? declared.args(item.input, top.data)
+                  : declared.args(top.data)
+            ) as object
           } else {
             asked = (item.hasInput ? item.input : {}) as object
           }
@@ -1683,10 +2662,23 @@ export function system<N extends Net = Net>(host: {
         at.pending.set(id, live)
         pendingChanged(top)
         const { hasInput, input } = item
-        const hears = declared.progress && ((updates: unknown[]): void => { if (mine()) arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId }) })
-        const made = declared.work ? doing(declared.work, asked, signal, top.ref, name, opId, live) : ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>
+        const hears =
+          declared.progress &&
+          ((updates: unknown[]): void => {
+            if (mine())
+              arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId })
+          })
+        const made = declared.work
+          ? doing(declared.work, asked, signal, top.ref, name, opId, live)
+          : (ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>)
         // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
-        made.then((outcome) => { if (mine()) arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId }) }, () => {})
+        made.then(
+          (outcome) => {
+            if (mine())
+              arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId })
+          },
+          () => {},
+        )
         return MADE
       }
       case 'arm':
@@ -1699,27 +2691,7 @@ export function system<N extends Net = Net>(host: {
         const at = of
         const top = at.top
         const declared = declaredBy(at.def).arms[name]!
-        if (item.kind === 'disarm') {
-          if (declared.kind === 'each' && key === undefined) {
-            const prefix = `${name}/`
-            let any = false
-            for (const [entryId, live] of [...at.armed]) {
-              if (!entryId.startsWith(prefix)) continue
-              at.armed.delete(entryId)
-              live.stop!()
-              any = true
-            }
-            if (any) armedChanged(top)
-            return MADE
-          }
-          const id = key === undefined ? name : `${name}/${key}`
-          const now = at.armed.get(id)
-          if (!now) return MADE
-          at.armed.delete(id)
-          now.stop!()
-          armedChanged(top)
-          return MADE
-        }
+        if (item.kind === 'disarm') return disarmTimer(at, top, declared.kind, name, key)
         if (declared.kind === 'each' && typeof key !== 'string') {
           defect(`${top.ref} cannot arm ${name} without a string key`, top.ref)
           return NOT_MADE
@@ -1745,7 +2717,8 @@ export function system<N extends Net = Net>(host: {
             if (at.armed.get(id) === live) arrive({ kind: 'expired', of: at, name, id, key, live, since })
           })
         } catch (error) {
-          if (prev) at.armed.set(id, prev); else at.armed.delete(id)
+          if (prev) at.armed.set(id, prev)
+          else at.armed.delete(id)
           defect(`${top.ref} could not arm ${id}: ${said(error)}`, top.ref, error)
           return NOT_MADE
         }
@@ -1761,7 +2734,9 @@ export function system<N extends Net = Net>(host: {
         item.of.armed.delete(item.id)
         armedChanged(top)
         if (!declared.expired) return MADE
-        try { return apply(item.of, declared.expired(eventScopeOf(item.of, item.key))) } catch (error) {
+        try {
+          return apply(item.of, declared.expired(eventScopeOf(item.of, item.key)))
+        } catch (error) {
           defect(`${top.ref} threw in ${item.id} expired, and nothing changed: ${said(error)}`, top.ref, error)
           return NOT_MADE
         }
@@ -1778,16 +2753,29 @@ export function system<N extends Net = Net>(host: {
         // What a read delivers may not lead round to itself. An imperative call has nothing to come round to.
         hearing = item.made ? undefined : { id: `${top.ref}#${item.id}`, because: item.live.because }
         if (item.kind === 'progress') {
-          try { return apply(item.of, declared.progress!(item.updates, given)) } catch (error) { defect(`${top.ref} threw in ${item.id} progress, and nothing changed: ${said(error)}`, top.ref, error); return NOT_MADE }
+          try {
+            return apply(item.of, declared.progress!(item.updates, given))
+          } catch (error) {
+            defect(`${top.ref} threw in ${item.id} progress, and nothing changed: ${said(error)}`, top.ref, error)
+            return NOT_MADE
+          }
         }
         // One that was called has finished, so it is no longer pending. That is the kernel's to say, and it is said before
         // the handler, which may call it again.
         item.live.done?.()
-        if (item.made) { live.delete(item.id); pendingChanged(top) }
+        if (item.made) {
+          live.delete(item.id)
+          pendingChanged(top)
+        }
         // A read that has ended stays as what was asked, so that it is not asked again until its fields change. There
         // is nothing left of it to give up: stopping it later tells nobody.
         else item.live.stop = () => {}
-        try { return apply(item.of, declared.done(item.outcome, given)) } catch (error) { defect(`${top.ref} threw in ${item.id} done, and nothing changed: ${said(error)}`, top.ref, error); return NOT_MADE }
+        try {
+          return apply(item.of, declared.done(item.outcome, given))
+        } catch (error) {
+          defect(`${top.ref} threw in ${item.id} done, and nothing changed: ${said(error)}`, top.ref, error)
+          return NOT_MADE
+        }
       }
       case 'answer': {
         note(item)
@@ -1803,72 +2791,44 @@ export function system<N extends Net = Net>(host: {
         const top = running.get(item.ref)
         // Sent to a state that is not running. It may be one this step is about to start, so it waits until what runs
         // has been matched to the data.
-        if (!top && !settling) { held.push(item); return MADE }
+        if (!top && !settling) {
+          held.push(item)
+          return MADE
+        }
         switch (item.kind) {
           case 'event': {
             // What a state raises is looked for among what only it raises, and then among what anyone may. What
             // comes from outside is looked for among what anyone may send, and nowhere else.
-            const found = top && ((item.own ? taker(top, 'internal', item.event.type) : undefined) ?? taker(top, 'on', item.event.type))
+            const found =
+              top &&
+              ((item.own ? taker(top, 'internal', item.event.type) : undefined) ?? taker(top, 'on', item.event.type))
             const internal = !found && !!top && !item.own && !!taker(top, 'internal', item.event.type)
-            if (logging) logging.handled.push(found ? handledOf(item) : { ...handledOf(item), ignored: internal ? 'internal' : 'unhandled' })
+            if (logging)
+              logging.handled.push(
+                found ? handledOf(item) : { ...handledOf(item), ignored: internal ? 'internal' : 'unhandled' },
+              )
             if (!found) {
-              trace(internal
-                ? `${item.ref} was sent ${item.event.type} from outside, which only it raises: ignored`
-                : `${item.ref} ignored ${item.event.type}`)
+              trace(
+                internal
+                  ? `${item.ref} was sent ${item.event.type} from outside, which only it raises: ignored`
+                  : `${item.ref} ignored ${item.event.type}`,
+              )
               return MADE
             }
             // A handler that throws changes nothing: the state is as it was before the event, which it could handle.
-            try { return apply(found.of, found.handler(item.event, eventScopeOf(found.of))) } catch (error) {
-              defect(`${item.ref} threw handling ${item.event.type}, and nothing changed: ${said(error)}`, item.ref, error)
+            try {
+              return apply(found.of, found.handler(item.event, eventScopeOf(found.of)))
+            } catch (error) {
+              defect(
+                `${item.ref} threw handling ${item.event.type}, and nothing changed: ${said(error)}`,
+                item.ref,
+                error,
+              )
               return NOT_MADE
             }
           }
-          case 'ask': {
-            const { name, args, question, progress, gone } = item
-            // Whoever asked already left (or finished its work) before this ask was taken: do not run the handler.
-            if (gone?.aborted) return MADE
-            const askId = askedOf.get(question)?.id ?? ++causalSeq
-            askedOf.set(question, { ref: item.ref, name, id: askId })
-            note(item)
-            const found = top && taker(top, 'answers', name)
-            if (!found) { answer(question, refusal('unavailable', `${item.ref} does not take ${name}`)); return MADE }
-            const signal = gone ? AbortSignal.any([found.of.controller.signal, gone]) : found.of.controller.signal
-            const own = new AbortController()
-            const workSignal = AbortSignal.any([signal, own.signal])
-            const failed = (error: unknown): AnyOutcome => {
-              if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
-              // The handler was itself asking, and whoever asked it went: it stopped answering, it did not fail.
-              if (error instanceof Cancelled) return refusal('abandoned', error.message)
-              // Whoever asked is told it failed. Where it failed is said here, since the asker may be in another process.
-              const message = said(error)
-              // Work that was passed `signal` throws when it aborts. That is the handler stopping as it was asked to.
-              if (signal.aborted) { trace(`${item.ref} stopped answering ${name}, as whoever asked had gone: ${message}`); return refusal('abandoned', message) }
-              trace(`${item.ref} failed answering ${name}: ${message}`)
-              return refusal('failed', message)
-            }
-            const nextChain = [...(item.chain ?? []), `${item.ref} ${name}`]
-            try {
-              const made = found.handler(args, Object.assign(workScopeOf(found.of, signal, own.signal, workSignal, nextChain), {
-                refuse: (kind: string, message: string, data?: object) => new Refusal(kind, message, data),
-                progress: (update: unknown) => { if (!workSignal.aborted) out(() => progress?.(update), { kind: 'progress', to: item.ref, name, id: askId }) },
-              }))
-              if (made instanceof Promise) {
-                found.of.questions.add(question)
-                answeringOf.set(question, found.of)
-                under(made,
-                  (value) => { own.abort(); if (!abandoned.has(question)) arrive(isAnswered(value) ? { kind: 'answer', question, outcome: { ok: true, value: value.answer }, change: { of: found.of, next: value.next } } : { kind: 'answer', question, outcome: { ok: true, value } }) },
-                  (error) => { const outcome = failed(error); own.abort(); if (!abandoned.has(question)) arrive({ kind: 'answer', question, outcome }) },
-                )
-                // What it wrote before it waited is kept: it answers in a later step, and this one is made.
-                return MADE
-              } else {
-                const outcome: AnyOutcome = isAnswered(made) ? withChange(found.of, made.next, { ok: true, value: made.answer }) : { ok: true, value: made }
-                answer(question, outcome)
-                if (outcome.ok) own.abort(); else abortAfterUnsay(own)
-                return outcome.ok
-              }
-            } catch (error) { const outcome = failed(error); abortAfterUnsay(own); answer(question, outcome); return NOT_MADE }
-          }
+          case 'ask':
+            return takeAsk(item, top, note)
         }
       }
     }
@@ -1880,11 +2840,20 @@ export function system<N extends Net = Net>(host: {
    * steps, so that nobody is left waiting on one.
    */
   const turnAway = (items: Queued[], why: string): void => {
-    for (const item of items) if (item.kind === 'ask') safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
+    for (const item of items)
+      if (item.kind === 'ask')
+        safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
   }
   const STOPPED = 'It stopped when it could not keep what a step wrote'
   const HALTED = 'The step was halted after running away'
   const LIMIT_REACHED = 'It has taken every step it is allowed'
+  const clearScratch = (): void => {
+    changed.clear()
+    fields.clear()
+    places.clear()
+    stale.clear()
+    restarted.clear()
+  }
   /**
    * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The
    * states are ahead of the rows now, and the system stops, all of it: an ask in the step is told it failed, one
@@ -1893,8 +2862,12 @@ export function system<N extends Net = Net>(host: {
    */
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
-    defect(`${called} could not keep what a step wrote, and has stopped: its states were ahead of its rows. ${said(error)}`, undefined, error)
-    changed.clear(); fields.clear(); places.clear(); stale.clear(); restarted.clear()
+    defect(
+      `${called} could not keep what a step wrote, and has stopped: its states were ahead of its rows. ${said(error)}`,
+      undefined,
+      error,
+    )
+    clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
     if (told) told.status = 'lost'
     for (const leave of leaving.splice(0)) {
@@ -1902,10 +2875,12 @@ export function system<N extends Net = Net>(host: {
       safely('what leaves at the commit', leave.lost)
       recordSent(told, leave.said, true)
     }
-    turnAway(inside.drain(), STOPPED); turnAway(outside.drain(), STOPPED); turnAway(held.splice(0), STOPPED)
+    turnAway(inside.drain(), STOPPED)
+    turnAway(outside.drain(), STOPPED)
+    turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const refs = [...changed]
-    changed.clear(); fields.clear(); places.clear(); stale.clear(); restarted.clear()
+    clearScratch()
     committed.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
@@ -1917,24 +2892,32 @@ export function system<N extends Net = Net>(host: {
       turnAway(outside.drain(), STOPPED)
     }
   }
+  const diffRestarted = (
+    ref: string,
+    before: { at?: string; data: Plain },
+    after: { at?: string; data: Plain },
+  ): void => {
+    if (before.at !== after.at) placesOf(ref).moved = true
+    for (const field of new Set([...Object.keys(before.data), ...Object.keys(after.data)])) {
+      if (
+        Object.hasOwn(before.data, field) !== Object.hasOwn(after.data, field) ||
+        !Object.is(before.data[field], after.data[field])
+      ) {
+        fields.set(ref, (fields.get(ref) ?? new Set()).add(field))
+      }
+    }
+  }
   const prepareCommit = (told: typeof logging): (() => void) => {
     if (changed.size) {
       const refs = [...changed]
       changed.clear()
       for (const ref of refs) {
-        const before = restarted.has(ref) ? committed.get(ref) as { at?: string; data: Plain } | undefined : undefined
+        const before = restarted.has(ref) ? (committed.get(ref) as { at?: string; data: Plain } | undefined) : undefined
         const top = running.get(ref)
         if (top) {
           const after = valueOf(top) as { at?: string; data: Plain }
           committed.set(ref, after)
-          if (before) {
-            if (before.at !== after.at) placesOf(ref).moved = true
-            for (const field of new Set([...Object.keys(before.data), ...Object.keys(after.data)])) {
-              if (Object.hasOwn(before.data, field) !== Object.hasOwn(after.data, field) || !Object.is(before.data[field], after.data[field])) {
-                fields.set(ref, (fields.get(ref) ?? new Set()).add(field))
-              }
-            }
-          }
+          if (before) diffRestarted(ref, before, after)
         } else {
           committed.delete(ref)
         }
@@ -1944,11 +2927,25 @@ export function system<N extends Net = Net>(host: {
       fields.clear()
       const where = dict(places)
       places.clear()
-      if (told) told.changed = dict(refs.map((ref) => [ref, {
-        fields: which[ref] ?? [], moved: where[ref]?.moved ?? false, pending: where[ref]?.pending ?? false, armed: where[ref]?.armed ?? false,
-        at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
-      }] as const))
-      leaving.push(() => { for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where)) })
+      if (told)
+        told.changed = dict(
+          refs.map(
+            (ref) =>
+              [
+                ref,
+                {
+                  fields: which[ref] ?? [],
+                  moved: where[ref]?.moved ?? false,
+                  pending: where[ref]?.pending ?? false,
+                  armed: where[ref]?.armed ?? false,
+                  at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
+                },
+              ] as const,
+          ),
+        )
+      leaving.push(() => {
+        for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where))
+      })
     }
     const now = leaving.splice(0)
     return () => {
@@ -1962,12 +2959,20 @@ export function system<N extends Net = Net>(host: {
   /** One step: something from outside, then everything it caused inside, then the commit. */
   const step = (first: () => void, stopping = false): void => {
     if (!stopping && host.limit !== undefined && steps >= host.limit) {
-      if (!spent) { spent = true; defect(`${called} took ${host.limit} steps and takes no more: something leads to something else without end`) }
+      if (!spent) {
+        spent = true
+        defect(`${called} took ${host.limit} steps and takes no more: something leads to something else without end`)
+      }
       // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
-      turnAway(inside.drain(), LIMIT_REACHED); turnAway(outside.drain(), LIMIT_REACHED)
+      turnAway(inside.drain(), LIMIT_REACHED)
+      turnAway(outside.drain(), LIMIT_REACHED)
       return
     }
-    if (broken) { turnAway(inside.drain(), STOPPED); turnAway(outside.drain(), STOPPED); return }
+    if (broken) {
+      turnAway(inside.drain(), STOPPED)
+      turnAway(outside.drain(), STOPPED)
+      return
+    }
     stepping = true
     const log = host.log
     // Whether everything was handled. A throw before that is the kernel's own; one after is the database not keeping it.
@@ -1981,12 +2986,19 @@ export function system<N extends Net = Net>(host: {
       for (;;) {
         for (; inside.any; count++) {
           const item = inside.shift()
-          if (count < RUNAWAY) { handle(item); continue }
+          if (count < RUNAWAY) {
+            handle(item)
+            continue
+          }
           // What it had done is committed, so that the states can be read and the report says where they got to.
           halted = true
-          defect(`a step was halted after ${RUNAWAY} things, at ${'ref' in item ? item.ref : item.kind}: something tells something else without end`, 'ref' in item ? item.ref : undefined)
+          defect(
+            `a step was halted after ${RUNAWAY} things, at ${'ref' in item ? item.ref : item.kind}: something tells something else without end`,
+            'ref' in item ? item.ref : undefined,
+          )
           if (told) told.status = 'halted'
-          if (item.kind === 'ask') safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED)))
+          if (item.kind === 'ask')
+            safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED)))
           turnAway(inside.drain(), HALTED)
           turnAway(held.splice(0), HALTED)
           break
@@ -1995,44 +3007,76 @@ export function system<N extends Net = Net>(host: {
         // states run depends on the data the step leaves and not on the way it got there: a key taken out and put
         // back is a key that stayed, whether one handler did both or two did one each.
         matchStale()
-        if (halted) { turnAway(inside.drain(), HALTED); turnAway(held.splice(0), HALTED); break }
+        if (halted) {
+          turnAway(inside.drain(), HALTED)
+          turnAway(held.splice(0), HALTED)
+          break
+        }
         const ready = held.filter((item) => running.has(item.ref))
         if (!ready.length && !inside.any) break
-        for (const item of ready) { held.splice(held.indexOf(item), 1); inside.push(item) }
+        for (const item of ready) {
+          held.splice(held.indexOf(item), 1)
+          inside.push(item)
+        }
       }
       // What is still waiting was sent to nothing that runs.
       settling = true
-      try { for (const item of held.splice(0)) handle(item) } finally { settling = false }
+      try {
+        for (const item of held.splice(0)) handle(item)
+      } finally {
+        settling = false
+      }
       handled = true
     }
     try {
       if (host.clock) {
-        if (stopping) { try { stepNow = readNow() } catch { stepNow = lastNow } }
-        else stepNow = readNow()
+        if (stopping) {
+          try {
+            stepNow = readNow()
+          } catch {
+            stepNow = lastNow
+          }
+        } else stepNow = readNow()
       }
       steps++
       activeStep = logged + 1
-      told = log ? { ...(stepNow === undefined ? {} : { now: stepNow }), handled: [], changed: dict(), sent: [], status: 'committed' } : undefined
+      told = log
+        ? {
+            ...(stepNow === undefined ? {} : { now: stepNow }),
+            handled: [],
+            changed: dict(),
+            sent: [],
+            status: 'committed',
+          }
+        : undefined
       logging = told
       // The step is one unit: its rows are kept as `transact` returns, and only then does anything leave.
-      try { if (host.transact) host.transact(all); else all() } catch (error) {
+      try {
+        if (host.transact) host.transact(all)
+        else all()
+      } catch (error) {
         // The kernel's own throw: not a step that ended any way a log says, and not logged. Its number is still its
         // own: a defect it reported names it, and the next step is not given it.
         if (!handled) {
           logged++
           told = undefined
-          changed.clear(); fields.clear(); places.clear(); stale.clear(); restarted.clear()
+          clearScratch()
           throw error
         }
         flush = lost(error, told)
       }
       if (!flush) flush = prepareCommit(told)
     } finally {
-      stepping = false; stepNow = undefined; hearing = undefined; logging = undefined
+      stepping = false
+      stepNow = undefined
+      hearing = undefined
+      logging = undefined
       if (!flush) activeStep = undefined
     }
     flushing = true
-    try { flush() } finally {
+    try {
+      flush()
+    } finally {
       const number = ++logged
       if (log && told) safely('the step log', () => log({ number, ...told }))
       activeStep = undefined
@@ -2044,7 +3088,14 @@ export function system<N extends Net = Net>(host: {
    * or has armed it, or has begun it again, so that what is held under its name is another.
    */
   const isStale = (item: Delivery): boolean => {
-    const kept: ReadonlyMap<string, Live | Armed> = item.kind === 'view' ? item.of.following : item.kind === 'expired' ? item.of.armed : item.made ? item.of.pending : item.of.awaiting
+    const kept: ReadonlyMap<string, Live | Armed> =
+      item.kind === 'view'
+        ? item.of.following
+        : item.kind === 'expired'
+          ? item.of.armed
+          : item.made
+            ? item.of.pending
+            : item.of.awaiting
     return kept.get(item.id) !== item.live
   }
   const pump = (): void => {
@@ -2052,21 +3103,41 @@ export function system<N extends Net = Net>(host: {
       const next = outside.peek()
       // A delivery only ever arrives from outside a step, so this is where each has its turn: one that is stale by
       // then takes no step, is not logged, and counts for nothing against the limit.
-      if ('live' in next && isStale(next)) { outside.shift(); continue }
-      if (next.kind === 'run') { outside.shift(); step(next.fn, next.stopping) }
-      else step(() => { outside.shift(); handle(next) })
+      if ('live' in next && isStale(next)) {
+        outside.shift()
+        continue
+      }
+      if (next.kind === 'run') {
+        outside.shift()
+        step(next.fn, next.stopping)
+      } else {
+        step(() => {
+          outside.shift()
+          handle(next)
+        })
+      }
     }
   }
   const run = (fn: () => void, stopping = false): void => {
-    if (stepping) { fn(); return }
+    if (stepping) {
+      fn()
+      return
+    }
     outside.push({ kind: 'run', fn, stopping })
     pump()
   }
-  const arrive = (item: Item): void => { handOver(); outside.push(item); pump() }
+  const arrive = (item: Item): void => {
+    handOver()
+    outside.push(item)
+    pump()
+  }
   /** What is queued within a step is handled in it. Queued outside one, it is led to by the step that began what queued it. */
   const enqueue = (item: Item, since?: number): void => {
     if (stepping) inside.push(item)
-    else { item.since = since; arrive(item) }
+    else {
+      item.since = since
+      arrive(item)
+    }
   }
 
   const port: Port = {
@@ -2074,7 +3145,10 @@ export function system<N extends Net = Net>(host: {
     ask: (to, name, args, progress, done) => {
       const gone = new AbortController()
       arrive({
-        kind: 'ask', ref: to, name, args: args as object,
+        kind: 'ask',
+        ref: to,
+        name,
+        args: args as object,
         question: new Question((outcome) => done(outcome as PortOutcome)),
         progress,
         gone: gone.signal,
@@ -2083,7 +3157,10 @@ export function system<N extends Net = Net>(host: {
       return () => gone.abort(new Error('Whoever asked has gone'))
     },
     follow: (feature, view, args, updated, failed) => {
-      if (!host.views) { failed({ kind: 'unavailable', message: `${called} runs no views` }); return { stop: () => {} } }
+      if (!host.views) {
+        failed({ kind: 'unavailable', message: `${called} runs no views` })
+        return { stop: () => {} }
+      }
       const running = host.views(feature, view, args as object, (update) => updated(update))
       const following: Following = typeof running === 'function' ? { stop: running } : running
       return {
@@ -2097,7 +3174,8 @@ export function system<N extends Net = Net>(host: {
     port,
     start: (ref, made, ...entering) => {
       if (broken) throw new Error(`${called} cannot start ${ref}: ${STOPPED}`)
-      if (host.limit !== undefined && steps >= host.limit) throw new Error(`${called} cannot start ${ref}: ${LIMIT_REACHED}`)
+      if (host.limit !== undefined && steps >= host.limit)
+        throw new Error(`${called} cannot start ${ref}: ${LIMIT_REACHED}`)
       if (running.has(ref) || starting.has(ref)) throw new Error(`${called} already has a running state named ${ref}`)
       const def = made.def as LooseDef
       const initial = entering[0] as Plain | undefined
@@ -2105,38 +3183,51 @@ export function system<N extends Net = Net>(host: {
       if (problem) throw new Error(`${ref} ${problem}`)
       starting.add(ref)
       try {
-        run(() => { starting.delete(ref); begin(ref, def, initial, undefined, made.resolve) })
+        run(() => {
+          starting.delete(ref)
+          begin(ref, def, initial, undefined, made.resolve)
+        })
       } catch (error) {
         starting.delete(ref)
         throw error
       }
       return { ref }
     },
-    child: ((of: { ref: string }, name: string, key?: string) => ({ ref: key === undefined ? `${of.ref}/${name}` : `${of.ref}/${name}/${key}` })) as unknown as System['child'],
+    child: ((of: { ref: string }, name: string, key?: string) => ({
+      ref: key === undefined ? `${of.ref}/${name}` : `${of.ref}/${name}/${key}`,
+    })) as unknown as System['child'],
     send: (to, event) => arrive({ kind: 'event', ref: to.ref, event }),
     ask: (of, name, args, hears) => ask(of, name, args, undefined, hears as ((updates: unknown[]) => void) | undefined),
     read: (of) => committed.get(of.ref) as never,
     snapshot: () => dict(committed),
     subscribe: (listener) => {
       listeners.push(listener)
-      return () => { const index = listeners.indexOf(listener); if (index >= 0) listeners.splice(index, 1) }
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      }
     },
     peer: ((name: string, peer: PeerPort | ((event: AnyEvent) => void)) => {
-      const port: PeerPort = typeof peer === 'function'
-        ? { tell: (_peer, event) => peer(event as AnyEvent) }
-        : peer
+      const port: PeerPort = typeof peer === 'function' ? { tell: (_peer, event) => peer(event as AnyEvent) } : peer
       if (peers.has(name)) throw new Error(`${called} already has a peer named ${name}`)
       peers.set(name, port)
-      return () => { if (peers.get(name) === port) peers.delete(name) }
+      return () => {
+        if (peers.get(name) === port) peers.delete(name)
+      }
     }) as System['peer'],
     attach: (port) => {
       if (host.side === 'backend') {
         down.add(port)
-        return () => { down.delete(port) }
+        return () => {
+          down.delete(port)
+        }
       }
       if (up) throw new Error(`${called} is already attached to a backend`)
       up = port
-      if (!host.views && running.size && !broken) run(() => { for (const ref of running.keys()) stale.set(ref, 'all') })
+      if (!host.views && running.size && !broken)
+        run(() => {
+          for (const ref of running.keys()) stale.set(ref, 'all')
+        })
       return () => {
         if (up !== port) return
         up = undefined
@@ -2151,7 +3242,12 @@ export function system<N extends Net = Net>(host: {
     },
     idle: () => pending === 0 && !due && !stepping && !flushing && !outside.any,
     stop: (of) => {
-      if (of === undefined) { run(() => { for (const ref of [...running.keys()].reverse()) end(ref) }, true); return }
+      if (of === undefined) {
+        run(() => {
+          for (const ref of [...running.keys()].reverse()) end(ref)
+        }, true)
+        return
+      }
       const cannotStopChild = (starterRef: string): string =>
         `${called} cannot stop ${of.ref}: it was started by ${starterRef}; change its starter's data to stop it`
       const existing = running.get(of.ref)
@@ -2160,11 +3256,16 @@ export function system<N extends Net = Net>(host: {
       run(() => {
         const top = running.get(of.ref)
         if (!top) return
-        if (top.starter) { defect(cannotStopChild(top.starter.ref), of.ref); return }
+        if (top.starter) {
+          defect(cannotStopChild(top.starter.ref), of.ref)
+          return
+        }
         end(of.ref)
       }, true)
     },
-    [Symbol.dispose]: () => { self.stop() },
+    [Symbol.dispose]: () => {
+      self.stop()
+    },
   }
   return self as System<N>
 }

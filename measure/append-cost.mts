@@ -28,14 +28,19 @@ for (const count of [10_000, 100_000]) {
       let data = { results: [] as Row[] }
       for (let i = 0; i < count; i += each) {
         const batch = Array.from({ length: each }, (_, k) => row(i + k))
-        data = produce(data, (d) => { d.results.push(...batch) }).value
+        data = produce(data, (d) => {
+          d.results.push(...batch)
+        }).value
       }
     })
   }
 }
 await time('100000 pieces of text, 1 per change', () => {
   let data = { streamed: '' }
-  for (let i = 0; i < 100_000; i++) data = produce(data, (d) => { d.streamed += 'token ' }).value
+  for (let i = 0; i < 100_000; i++)
+    data = produce(data, (d) => {
+      d.streamed += 'token '
+    }).value
 })
 
 // ── through an ask ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -73,7 +78,14 @@ const panel = state<Panel, PanelEvent>()({
         return { at: 'idle' }
       },
       failed: () => ({ at: 'idle' }),
-      on: { FOUND: ({ results }) => ({ data: (d) => { d.results.push(...results); d.changes++ } }) },
+      on: {
+        FOUND: ({ results }) => ({
+          data: (d) => {
+            d.results.push(...results)
+            d.changes++
+          },
+        }),
+      },
     },
   },
 })
@@ -84,14 +96,28 @@ for (const count of [10_000, 100_000]) {
   const notes: string[] = []
   const backend = system({ side: 'backend' })
   backend.start('finder', finder)
-  const window = system({ side: 'window', trace: (line) => { if (line.startsWith('LARGE')) notes.push(line) } })
+  const window = system({
+    side: 'window',
+    trace: (line) => {
+      if (line.startsWith('LARGE')) notes.push(line)
+    },
+  })
   const link = connect(window, backend)
   const surface = window.start('panel', panel)
-  await time(`${count} results streamed`, () => new Promise<void>((resolve) => {
-    window.subscribe(() => { const now = window.read(surface); if (now?.at === 'idle' && now.data.results.length === count) resolve() })
-    window.send(surface, { type: 'FIND', count })
-  }))
+  await time(
+    `${count} results streamed`,
+    () =>
+      new Promise<void>((resolve) => {
+        window.subscribe(() => {
+          const now = window.read(surface)
+          if (now?.at === 'idle' && now.data.results.length === count) resolve()
+        })
+        window.send(surface, { type: 'FIND', count })
+      }),
+  )
   console.log(`    arrived as ${window.read(surface).data.changes} changes`)
   for (const note of notes) console.log(`    ${note}`)
-  link.close(); window.stop(); backend.stop()
+  link.close()
+  window.stop()
+  backend.stop()
 }

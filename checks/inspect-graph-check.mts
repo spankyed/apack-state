@@ -17,40 +17,66 @@ const here = dirname(fileURLToPath(import.meta.url))
 const file = join(here, 'graphs', 'moved.mts')
 
 await run([
-  ['every move the graph tool reads from a state\'s types is the move coverage saw it make, named the same', async () => {
-    // In the order the file declares them, which is the order the tool reads them in.
-    const names = ['sent', 'viewing', 'slow', 'calling', 'resting', 'breaking', 'shifting']
-    const read = analyseGraphs([file], { tsconfig: join(here, '..', 'tsconfig.json') }).get(file)!
-    const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
+  [
+    "every move the graph tool reads from a state's types is the move coverage saw it make, named the same",
+    async () => {
+      // In the order the file declares them, which is the order the tool reads them in.
+      const names = ['sent', 'viewing', 'slow', 'calling', 'resting', 'breaking', 'shifting']
+      const read = analyseGraphs([file], { tsconfig: join(here, '..', 'tsconfig.json') }).get(file)!
+      const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
 
-    const inspector = createInspector()
-    const due: Array<() => void> = []
-    const clock: Clock = { now: () => 0, after: (_ms, expire) => { due.push(expire); return () => {} } }
-    const views: ViewHost = (_feature, _view, _args, updated) => { updated({ ok: true, value: 1 }); return () => {} }
-    const sys = system({ side: 'backend', clock, views, ...inspector.hooks('one') })
-    sys.send(sys.start('sent', sent), { type: 'WAIT' })
-    sys.start('viewing', viewing)
-    sys.start('slow', slow)
-    sys.send(sys.start('calling', calling), { type: 'GO' })
-    sys.start('resting', resting)
-    sys.start('breaking', breaking)
-    const asked = sys.start('shifting', shifting)
-    await sys.ask(asked, 'SHIFT', {})
-    await sys.ask(asked, 'LATER', {})
-    await rest()
-    for (const expire of due.splice(0)) expire()
-    await rest()
+      const inspector = createInspector()
+      const due: Array<() => void> = []
+      const clock: Clock = {
+        now: () => 0,
+        after: (_ms, expire) => {
+          due.push(expire)
+          return () => {}
+        },
+      }
+      const views: ViewHost = (_feature, _view, _args, updated) => {
+        updated({ ok: true, value: 1 })
+        return () => {}
+      }
+      const sys = system({ side: 'backend', clock, views, ...inspector.hooks('one') })
+      sys.send(sys.start('sent', sent), { type: 'WAIT' })
+      sys.start('viewing', viewing)
+      sys.start('slow', slow)
+      sys.send(sys.start('calling', calling), { type: 'GO' })
+      sys.start('resting', resting)
+      sys.start('breaking', breaking)
+      const asked = sys.start('shifting', shifting)
+      await sys.ask(asked, 'SHIFT', {})
+      await sys.ask(asked, 'LATER', {})
+      await rest()
+      for (const expire of due.splice(0)) expire()
+      await rest()
 
-    const covered = Object.fromEntries(inspector.coverage(graphs).map((each) => [each.ref, each]))
-    // Each declared move was made, but for work that could have failed and did not.
-    deepStrictEqual(Object.fromEntries(names.map((name) => [name, covered[name]!.declaredMoves.filter((move) => !move.hit).map((move) => move.on)])), {
-      sent: [], viewing: [], slow: [], calling: [], resting: ['(its work fails)'], breaking: [], shifting: [],
-    })
-    // And nothing was seen to move for a reason its graph does not give.
-    for (const name of names) {
-      const declared = new Set(graphs[name]!.moves.map((move) => move.on))
-      deepStrictEqual(covered[name]!.observedMoves.filter((move) => !declared.has(move.on)), [])
-      deepStrictEqual(covered[name]!.unvisitedStates, [])
-    }
-  }],
+      const covered = Object.fromEntries(inspector.coverage(graphs).map((each) => [each.ref, each]))
+      // Each declared move was made, but for work that could have failed and did not.
+      deepStrictEqual(
+        Object.fromEntries(
+          names.map((name) => [name, covered[name]!.declaredMoves.filter((move) => !move.hit).map((move) => move.on)]),
+        ),
+        {
+          sent: [],
+          viewing: [],
+          slow: [],
+          calling: [],
+          resting: ['(its work fails)'],
+          breaking: [],
+          shifting: [],
+        },
+      )
+      // And nothing was seen to move for a reason its graph does not give.
+      for (const name of names) {
+        const declared = new Set(graphs[name]!.moves.map((move) => move.on))
+        deepStrictEqual(
+          covered[name]!.observedMoves.filter((move) => !declared.has(move.on)),
+          [],
+        )
+        deepStrictEqual(covered[name]!.unvisitedStates, [])
+      }
+    },
+  ],
 ])

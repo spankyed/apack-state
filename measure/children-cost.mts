@@ -12,12 +12,17 @@ const card = state<{ data: { id: string; bumps: number } }, { type: 'BUMP' }>()(
   data: { id: given, bumps: 0 },
   on: { BUMP: (_, { data }) => ({ data: { bumps: data.bumps + 1 } }) },
 })
-const board = state<{ data: { ids: string[] }; starts: { card: Each<typeof card> } }, { type: 'SET'; ids: string[] } | { type: 'BUMP'; id: string }>()({
+const board = state<
+  { data: { ids: string[] }; starts: { card: Each<typeof card> } },
+  { type: 'SET'; ids: string[] } | { type: 'BUMP'; id: string }
+>()({
   data: { ids: [] },
   starts: (start) => ({ card: start(card, { each: 'ids', given: (id) => ({ id }) }) }),
   on: {
     SET: ({ ids }) => ({ data: { ids } }),
-    BUMP: ({ id }, { tell, child }) => { tell(child('card', id), { type: 'BUMP' }) },
+    BUMP: ({ id }, { tell, child }) => {
+      tell(child('card', id), { type: 'BUMP' })
+    },
   },
 })
 

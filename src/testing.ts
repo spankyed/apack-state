@@ -14,7 +14,17 @@ import { createInspector, type Inspector, type InspectorHooks } from './inspect.
 
 export type { InspectorHooks } from './inspect.ts'
 
-export { everyOrder, explore, replay, sample, type Clock, type Explored, type ExploreOptions, type Scenario, type Schedule } from '@apackdev/orderings'
+export {
+  everyOrder,
+  explore,
+  replay,
+  sample,
+  type Clock,
+  type Explored,
+  type ExploreOptions,
+  type Scenario,
+  type Schedule,
+} from '@apackdev/orderings'
 export type { Defect } from './kernel.ts'
 
 /** A window and a backend joined across `@apackdev/link` over an in-memory transport. */
@@ -30,23 +40,51 @@ export interface Connected {
  * Joins a window and a backend across `@apackdev/link` over an in-memory transport. Given a schedule, each direction
  * of the link is a lane of its own, so every ordering of the two systems and the link is explored together.
  */
-export function connect(window: System, backend: System, schedule?: Pick<Schedule, 'later'>, name = 'the window'): Connected {
+export function connect(
+  window: System,
+  backend: System,
+  schedule?: Pick<Schedule, 'later'>,
+  name = 'the window',
+): Connected {
   const up: Lane = { label: `${name} to its backend` }
   const down: Lane = { label: `the backend to ${name}` }
   const [windowSide, backendSide] = schedule
-    ? memoryPair((run) => schedule.later(up, run), (run) => schedule.later(down, run))
+    ? memoryPair(
+        (run) => schedule.later(up, run),
+        (run) => schedule.later(down, run),
+      )
     : memoryPair()
   const windowLink = dial(windowSide)
   const backendLink = listen(backendSide)
   const toBackend = join(windowLink, window.port)
   let detachBackend: () => void
-  try { detachBackend = window.attach(toBackend) } catch (error) { windowLink.close(); throw error }
+  try {
+    detachBackend = window.attach(toBackend)
+  } catch (error) {
+    windowLink.close()
+    throw error
+  }
   const toWindow = join(backendLink, backend.port)
   let detachWindow: () => void
-  try { detachWindow = backend.attach(toWindow) } catch (error) { detachBackend(); windowLink.close(); throw error }
+  try {
+    detachWindow = backend.attach(toWindow)
+  } catch (error) {
+    detachBackend()
+    windowLink.close()
+    throw error
+  }
   windowLink.onEnd(detachBackend)
   backendLink.onEnd(detachWindow)
-  return { close: () => { windowLink.close() }, [Symbol.dispose]: () => { windowLink.close() }, window: windowLink, backend: backendLink }
+  return {
+    close: () => {
+      windowLink.close()
+    },
+    [Symbol.dispose]: () => {
+      windowLink.close()
+    },
+    window: windowLink,
+    backend: backendLink,
+  }
 }
 
 /**
@@ -54,9 +92,16 @@ export function connect(window: System, backend: System, schedule?: Pick<Schedul
  * lane of their own, and its clock is the schedule's clock, so the schedule chooses when each runs. Spread into
  * `system({ side, ...onSchedule(schedule) })`.
  */
-export function onSchedule(schedule: Schedule, name = 'a system'): { later(lane: Lane, run: () => void): void; frame(run: () => void): void; clock: Clock } {
+export function onSchedule(
+  schedule: Schedule,
+  name = 'a system',
+): { later(lane: Lane, run: () => void): void; frame(run: () => void): void; clock: Clock } {
   const frames: Lane = { label: `${name}'s frame` }
-  return { later: (lane, run) => schedule.later(lane, run), frame: (run) => schedule.later(frames, run), clock: schedule.clock }
+  return {
+    later: (lane, run) => schedule.later(lane, run),
+    frame: (run) => schedule.later(frames, run),
+    clock: schedule.clock,
+  }
 }
 
 /** Numbers drawn from a seed: the same seed, the same draws. */
@@ -68,10 +113,19 @@ export interface Random {
 }
 const seeded = (seed: number): Random => {
   let state = seed >>> 0
-  const next = (): number => { state = (state + 0x6d2b79f5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  const next = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
   return {
     int: (below) => Math.floor(next() * below),
-    pick: (from) => { if (!from.length) throw new Error('There is nothing to pick from'); return from[Math.floor(next() * from.length)]! },
+    pick: (from) => {
+      if (!from.length) throw new Error('There is nothing to pick from')
+      return from[Math.floor(next() * from.length)]!
+    },
   }
 }
 
@@ -110,7 +164,9 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G ex
  * another as a user would, under an ordering drawn from the same seed, and `always` is held after every step that
  * changed anything. Throws for the first run that fails, naming the seed that makes it again and the events it sent.
  */
-export async function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(options: FromEvents<S, E, A, G>): Promise<void> {
+export async function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
+  options: FromEvents<S, E, A, G>,
+): Promise<void> {
   const types = [...declared(options.state.def)].sort()
   const missing = types.filter((type) => !Object.hasOwn(options.events, type))
   if (missing.length) throw new Error(`No way to make ${missing.join(', ')}, which the state declares it takes`)
@@ -119,40 +175,63 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
     const seed = (options.seed + run) >>> 0
     const random = seeded(seed)
     const sent: E[] = []
-    const events = Array.from({ length: options.steps }, () => (options.events as Record<string, (random: Random) => E>)[random.pick(types)]!(random))
+    const events = Array.from({ length: options.steps }, () =>
+      (options.events as Record<string, (random: Random) => E>)[random.pick(types)]!(random),
+    )
     // The ordering is drawn from a seed of its own, drawn from the run's after its events: drawn from the run's seed
     // itself, its first choices would be the events' first draws, and some pairings of event and order never made.
     const ordering = random.int(0x100000000)
     let sys: System | undefined
     const inspector = createInspector()
     try {
-      const explored = await sample((schedule) => {
-        const hooks = inspector.hooks('the window')
-        sys = kernel({ side: 'window', ...onSchedule(schedule, 'the window'), ...hooks })
-        const running = sys
-        options.around?.(running, schedule)
-        const handle = (running.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>)('under test', options.state, options.given)
-        let failure: unknown
-        const unsubscribe = running.subscribe(() => {
-          if (failure !== undefined) return
-          try { options.always(running.read(handle) as Value<S>, sent) } catch (error) { failure = error }
-        })
-        // Once something has not held, nothing more is sent: what the run sent is what it failed after.
-        schedule.does('the user', ...events.map((event) => [event.type, () => {
-          if (failure !== undefined) return
-          sent.push(event)
-          running.send(handle, event as never)
-        }] as const))
-        return () => {
-          // What stopping does is not a step of the state's.
-          unsubscribe()
-          if (failure !== undefined) throw failure
-        }
-      }, { seed: ordering, runs: 1 })
+      const explored = await sample(
+        (schedule) => {
+          const hooks = inspector.hooks('the window')
+          sys = kernel({ side: 'window', ...onSchedule(schedule, 'the window'), ...hooks })
+          const running = sys
+          options.around?.(running, schedule)
+          const handle = (
+            running.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>
+          )('under test', options.state, options.given)
+          let failure: unknown
+          const unsubscribe = running.subscribe(() => {
+            if (failure !== undefined) return
+            try {
+              options.always(running.read(handle) as Value<S>, sent)
+            } catch (error) {
+              failure = error
+            }
+          })
+          // Once something has not held, nothing more is sent: what the run sent is what it failed after.
+          schedule.does(
+            'the user',
+            ...events.map(
+              (event) =>
+                [
+                  event.type,
+                  () => {
+                    if (failure !== undefined) return
+                    sent.push(event)
+                    running.send(handle, event as never)
+                  },
+                ] as const,
+            ),
+          )
+          return () => {
+            // What stopping does is not a step of the state's.
+            unsubscribe()
+            if (failure !== undefined) throw failure
+          }
+        },
+        { seed: ordering, runs: 1 },
+      )
       if (explored.failure) {
         const error = explored.failure.error
         // The trace is read here, before anything is stopped: what stopping does is no part of how the run failed.
-        throw new Error(`Run ${run + 1}, from seed ${seed}, failed after sending ${sent.map((event) => event.type).join(', ') || 'nothing'}:\n${error instanceof Error ? error.message : String(error)}\n\nCausal trace:\n${inspector.format({ last: 20 })}`, { cause: error })
+        throw new Error(
+          `Run ${run + 1}, from seed ${seed}, failed after sending ${sent.map((event) => event.type).join(', ') || 'nothing'}:\n${error instanceof Error ? error.message : String(error)}\n\nCausal trace:\n${inspector.format({ last: 20 })}`,
+          { cause: error },
+        )
       }
     } finally {
       // However the run ended, what it started is stopped.
@@ -189,7 +268,10 @@ export async function inspectOrder(
   if (explored.failure) {
     const { error, taken, choices } = explored.failure
     const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`Ordering failed (${explored.orderings} explored): ${detail}\n  after: ${taken.join(' → ')}\n  replay: [${choices.join(', ')}]\n\nCausal trace:\n${latest.format({ last })}`, { cause: error })
+    throw new Error(
+      `Ordering failed (${explored.orderings} explored): ${detail}\n  after: ${taken.join(' → ')}\n  replay: [${choices.join(', ')}]\n\nCausal trace:\n${latest.format({ last })}`,
+      { cause: error },
+    )
   }
   return explored
 }
@@ -230,10 +312,17 @@ export function waitFor<V>(
   if (options.signal?.aborted) return Promise.reject(options.signal.reason)
   const current = sys.read(handle) as V | undefined
   if (current === undefined) return Promise.reject(new Error(`${handle.ref} is not running`))
-  try { if (predicate(current)) return Promise.resolve(current) } catch (error) { return Promise.reject(error) }
+  try {
+    if (predicate(current)) return Promise.resolve(current)
+  } catch (error) {
+    return Promise.reject(error)
+  }
   return new Promise<V>((resolve, reject) => {
     let cancelTimer: (() => void) | undefined
-    const onAbort = (): void => { cleanup(); reject(options.signal!.reason) }
+    const onAbort = (): void => {
+      cleanup()
+      reject(options.signal!.reason)
+    }
     const cleanup = (): void => {
       unsubscribe()
       cancelTimer?.()
@@ -242,14 +331,34 @@ export function waitFor<V>(
     const unsubscribe = sys.subscribe((changed) => {
       if (!changed.includes(handle.ref)) return
       const next = sys.read(handle) as V | undefined
-      if (next === undefined) { cleanup(); reject(new Error(`${handle.ref} stopped before waitFor matched`)); return }
-      try { if (predicate(next)) { cleanup(); resolve(next) } } catch (error) { cleanup(); reject(error) }
+      if (next === undefined) {
+        cleanup()
+        reject(new Error(`${handle.ref} stopped before waitFor matched`))
+        return
+      }
+      try {
+        if (predicate(next)) {
+          cleanup()
+          resolve(next)
+        }
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
     })
     options.signal?.addEventListener('abort', onAbort)
     if (options.timeout !== undefined) {
-      const onTimeout = (): void => { cleanup(); reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`)) }
+      const onTimeout = (): void => {
+        cleanup()
+        reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`))
+      }
       if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
-      else { const id = setTimeout(onTimeout, options.timeout); cancelTimer = () => { clearTimeout(id) } }
+      else {
+        const id = setTimeout(onTimeout, options.timeout)
+        cancelTimer = () => {
+          clearTimeout(id)
+        }
+      }
     }
   })
 }
@@ -281,8 +390,10 @@ export function defectGuard(forward?: (defect: Defect) => void): DefectGuard {
   const allowed = new Set<string | RegExp | ((defect: Defect) => boolean)>()
   const matches = (defect: Defect): boolean => {
     for (const pattern of allowed) {
-      if (typeof pattern === 'function') { if (pattern(defect)) return true }
-      else if (typeof pattern === 'string' ? defect.message.includes(pattern) : defect.message.search(pattern) >= 0) return true
+      if (typeof pattern === 'function') {
+        if (pattern(defect)) return true
+      } else if (typeof pattern === 'string' ? defect.message.includes(pattern) : defect.message.search(pattern) >= 0)
+        return true
     }
     return false
   }
@@ -299,7 +410,9 @@ export function defectGuard(forward?: (defect: Defect) => void): DefectGuard {
       forward?.(defect)
     },
     defects,
-    allow: (pattern) => { allowed.add(pattern) },
+    allow: (pattern) => {
+      allowed.add(pattern)
+    },
     assertNone,
     [Symbol.dispose]: assertNone,
   }

@@ -19,7 +19,11 @@ const reports = path.join(root, 'etc')
 // The declarations, emitted afresh from the source into a folder of their own: the reports are of the source, not of
 // whatever `dist/` holds.
 fs.rmSync(types, { recursive: true, force: true })
-const tsc = spawnSync(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.api.json'], { cwd: root, stdio: 'inherit' })
+const tsc = spawnSync(
+  process.execPath,
+  [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.api.json'],
+  { cwd: root, stdio: 'inherit' },
+)
 if (tsc.status !== 0) process.exit(1)
 
 /** Each entry, by the name its report is given, and the declaration its `types` names, as emitted from the source. */
@@ -37,7 +41,12 @@ for (const [name, declaration] of entries) {
       mainEntryPointFilePath: declaration,
       newlineKind: 'lf',
       compiler: { tsconfigFilePath: path.join(root, 'tsconfig.api.json') },
-      apiReport: { enabled: true, reportFolder: reports, reportFileName: `${name}.api.md`, reportTempFolder: path.join(root, '.temp') },
+      apiReport: {
+        enabled: true,
+        reportFolder: reports,
+        reportFileName: `${name}.api.md`,
+        reportTempFolder: path.join(root, '.temp'),
+      },
       docModel: { enabled: false },
       dtsRollup: { enabled: false },
       tsdocMetadata: { enabled: false },
@@ -65,7 +74,9 @@ for (const [name, declaration] of entries) {
   const result = Extractor.invoke(config, { localBuild: local, showVerboseMessages: false })
   if (!result.succeeded) {
     failed++
-    console.error(`${name}: ${result.apiReportChanged ? 'the report is not what the source says: run npm run api:update and commit it' : `${result.errorCount} errors, ${result.warningCount} warnings`}`)
+    console.error(
+      `${name}: ${result.apiReportChanged ? 'the report is not what the source says: run npm run api:update and commit it' : `${result.errorCount} errors, ${result.warningCount} warnings`}`,
+    )
   } else console.log(`${name}: ${local && result.apiReportChanged ? 'written' : 'as the source says'}`)
 }
 process.exit(failed ? 1 : 0)

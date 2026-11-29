@@ -13,7 +13,17 @@ import * as path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..')
 // Each tool's own script, run by this Node: no shell, which on Windows would split a path at its spaces.
-const npmCli = process.env.npm_execpath?.endsWith('.js') ? process.env.npm_execpath : path.join(path.dirname(process.execPath), process.platform === 'win32' ? '' : '..', process.platform === 'win32' ? '' : 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+const npmCli = process.env.npm_execpath?.endsWith('.js')
+  ? process.env.npm_execpath
+  : path.join(
+      path.dirname(process.execPath),
+      process.platform === 'win32' ? '' : '..',
+      process.platform === 'win32' ? '' : 'lib',
+      'node_modules',
+      'npm',
+      'bin',
+      'npm-cli.js',
+    )
 /** The script a package installed here runs as `name`, from what its manifest says. */
 const bin = (pkg, name) => {
   const dir = path.join(root, 'node_modules', pkg)
@@ -23,7 +33,13 @@ const bin = (pkg, name) => {
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'apack-state-pack-'))
 let failed = false
 try {
-  const [packed] = JSON.parse(execFileSync(process.execPath, [npmCli, 'pack', '--json', '--pack-destination', out], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
+  const [packed] = JSON.parse(
+    execFileSync(process.execPath, [npmCli, 'pack', '--json', '--pack-destination', out], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }),
+  )
   const tarball = path.join(out, packed.filename)
   for (const [what, command, args] of [
     ['publint', bin('publint', 'publint'), ['run', tarball, '--strict', '--level', 'suggestion']],

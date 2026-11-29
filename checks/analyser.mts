@@ -7,7 +7,15 @@
 //
 // The thread loads `src/graph.ts` itself, as Node strips its types, so what it runs is the analyser and nothing the
 // check runner put in front of it.
-import { isMainThread, MessageChannel, type MessagePort, parentPort, receiveMessageOnPort, Worker, workerData } from 'node:worker_threads'
+import {
+  isMainThread,
+  MessageChannel,
+  type MessagePort,
+  parentPort,
+  receiveMessageOnPort,
+  Worker,
+  workerData,
+} from 'node:worker_threads'
 import type { GraphOptions, StateGraph } from '../src/graph.ts'
 
 type Request =
@@ -37,16 +45,26 @@ const LOOK_MS = 250
 const SOME_WORK_MS = LOOK_MS / 10
 
 /** The bounds a reading is held to. */
-export interface Bounds { readonly cpuCeilingMs: number; readonly idleMs: number }
+export interface Bounds {
+  readonly cpuCeilingMs: number
+  readonly idleMs: number
+}
 const BOUNDS: Bounds = { cpuCeilingMs: CPU_CEILING_MS, idleMs: IDLE_MS }
 
-interface Thread { readonly worker: Worker; readonly answered: Int32Array; readonly replies: MessagePort }
+interface Thread {
+  readonly worker: Worker
+  readonly answered: Int32Array
+  readonly replies: MessagePort
+}
 let thread: Thread | undefined
 
 const start = (): Thread => {
   const answered = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
-  const worker = new Worker(new URL(import.meta.url), { workerData: { analyser: true, answered, replies: port2 }, transferList: [port2] })
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { analyser: true, answered, replies: port2 },
+    transferList: [port2],
+  })
   // A thread waiting for its next reading does not keep the process alive.
   worker.unref()
   return { worker, answered, replies: port1 }
@@ -57,11 +75,18 @@ const stop = (): void => {
   void was?.worker.terminate()
   was?.replies.close()
 }
-const workDone = (): number => { const used = process.cpuUsage(); return (used.user + used.system) / 1000 }
+const workDone = (): number => {
+  const used = process.cpuUsage()
+  return (used.user + used.system) / 1000
+}
 /** Where the reading thread is, from the report Node makes of each thread; only asked of one that is running. */
 const whereItIs = (threadId: number): string => {
-  const report = process.report.getReport() as { workers?: Array<{ header?: { threadId?: number }; javascriptStack?: { stack?: string[] } }> }
-  const match = report.workers?.find((one) => one.header?.threadId === threadId) ?? report.workers?.find((one) => one.javascriptStack?.stack?.length)
+  const report = process.report.getReport() as {
+    workers?: Array<{ header?: { threadId?: number }; javascriptStack?: { stack?: string[] } }>
+  }
+  const match =
+    report.workers?.find((one) => one.header?.threadId === threadId) ??
+    report.workers?.find((one) => one.javascriptStack?.stack?.length)
   const stack = match?.javascriptStack?.stack ?? []
   return stack.length ? `\n  it was at:\n    ${stack.slice(0, 12).join('\n    ')}` : ''
 }
@@ -97,17 +122,23 @@ const read = (what: string, request: Request, bounds = BOUNDS): Reply => {
     if (now - looked >= SOME_WORK_MS) lastWorked = Date.now()
     else if (Date.now() - lastWorked > bounds.idleMs) {
       stop()
-      throw new Error(`reading ${what} did no work for ${Math.round(bounds.idleMs / 1000)}s: it is waiting on what never comes`)
+      throw new Error(
+        `reading ${what} did no work for ${Math.round(bounds.idleMs / 1000)}s: it is waiting on what never comes`,
+      )
     }
     looked = now
   }
 }
 
 /** A reading that does not end, held to `bounds`: what fails it, said as it fails a case. */
-export const readWithoutEnd = (kind: 'spin' | 'block', bounds: Bounds): Reply => read(`one that ${kind === 'spin' ? 'goes round' : 'waits'} without end`, { kind }, bounds)
+export const readWithoutEnd = (kind: 'spin' | 'block', bounds: Bounds): Reply =>
+  read(`one that ${kind === 'spin' ? 'goes round' : 'waits'} without end`, { kind }, bounds)
 
 /** `analyseGraphs`, read on the thread. */
-export const analyseGraphs = (files: readonly string[], options?: GraphOptions): ReadonlyMap<string, readonly StateGraph[]> => {
+export const analyseGraphs = (
+  files: readonly string[],
+  options?: GraphOptions,
+): ReadonlyMap<string, readonly StateGraph[]> => {
   const reply = read(files.join(', '), { kind: 'analyse', files, ...(options ? { options } : {}) })
   if (reply.kind === 'threw') rethrow(reply)
   if (reply.kind !== 'analysed') throw new Error(`analyseGraphs was answered ${reply.kind}`)
@@ -153,12 +184,21 @@ if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyse
         case 'cli': {
           let out = ''
           let err = ''
-          const status = graph.runGraphCli(request.argv, { out: (text) => { out += text }, err: (text) => { err += text } })
+          const status = graph.runGraphCli(request.argv, {
+            out: (text) => {
+              out += text
+            },
+            err: (text) => {
+              err += text
+            },
+          })
           reply = { kind: 'ran', out, err, status }
           break
         }
         case 'spin':
-          for (;;) { /* without end */ }
+          for (;;) {
+            /* without end */
+          }
         case 'block':
           for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
       }

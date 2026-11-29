@@ -5,6 +5,12 @@
   },
   "overrides": [
     {
+      "files": ["src/*.ts"],
+      "rules": {
+        "max-depth": ["error", 4]
+      }
+    },
+    {
       "files": ["checks/*.mts"],
       "rules": {
         "unicorn/no-unnecessary-await": "off",

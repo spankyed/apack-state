@@ -1,4 +1,5 @@
-# What tools write and check is written with LF, and a checkout keeps it so on every system.
+# Keep LF across every checkout (matches oxfmt's default LF on Windows, macOS, and Linux).
+* text=auto eol=lf
 etc/** text eol=lf
 docs/errors.md text eol=lf
 

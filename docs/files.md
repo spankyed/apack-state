@@ -17,7 +17,8 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `scripts/workflows-check.mjs` | Fails a workflow or package script that could publish to npm or hold a token for it |
 | `scripts/deps.mjs` | The siblings' packages this repository installs, and where each comes from: `deps:pin`, `deps:local`, `deps:released`, `deps:check` |
 | `scripts/package-lint.mjs` | Packs the package and runs publint and attw (`esm-only`) over the tarball |
-| `.oxlintrc.json` | oxlint's rules: its defaults, less those whose findings here are deliberate |
+| `.oxlintrc.json` | oxlint's rules: its defaults (plus `max-depth` on `src/`), less those whose findings here are deliberate |
+| `.oxfmtrc.json` | oxfmt's formatter settings (`semi: false`, `singleQuote: true`, `printWidth: 120`): `npm run format` writes, `npm run format:check` (run by `npm run lint`) holds the source to it |
 | `scripts/api.mjs` | Writes or checks those reports, from declarations emitted afresh from the source |
 | `src/types.ts` | The types a state's code is checked against: its shape, its definition, what a handler is handed and may return, and how one state reaches another |
 | `src/kernel.ts` | The kernel: systems, steps, asks, and the port boundary between a backend and its windows |

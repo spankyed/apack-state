@@ -100,11 +100,16 @@ if (args[0] === '--prune') {
         const detail = [
           removedMutants > 0 ? `${removedMutants} out-of-scope mutant(s)` : '',
           removedFiles > 0 ? `${removedFiles} out-of-scope file(s)` : '',
-        ].filter(Boolean).join(' and ')
-        console.error(`Expected no out-of-scope results for ${mutate} in ${reportPath}, found ${detail}: ${samples.join(', ')}`)
+        ]
+          .filter(Boolean)
+          .join(' and ')
+        console.error(
+          `Expected no out-of-scope results for ${mutate} in ${reportPath}, found ${detail}: ${samples.join(', ')}`,
+        )
       } else {
         fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`)
-        const what = removedMutants > 0 ? `${removedMutants} out-of-scope mutant(s)` : `${removedFiles} out-of-scope file(s)`
+        const what =
+          removedMutants > 0 ? `${removedMutants} out-of-scope mutant(s)` : `${removedFiles} out-of-scope file(s)`
         console.log(`Pruned ${what} from ${reportPath}`)
       }
     }
@@ -117,23 +122,31 @@ const validateEntries = (allowed) => {
     console.error('mutants.allowed.json must be a JSON array')
     process.exit(1)
   }
-  const invalid = allowed.filter((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.key !== 'string')
+  const invalid = allowed.filter(
+    (entry) => !entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.key !== 'string',
+  )
   if (invalid.length) {
-    console.error(`Each entry in mutants.allowed.json must be an object with a string key; found ${invalid.length} invalid entr${invalid.length === 1 ? 'y' : 'ies'}`)
+    console.error(
+      `Each entry in mutants.allowed.json must be an object with a string key; found ${invalid.length} invalid entr${invalid.length === 1 ? 'y' : 'ies'}`,
+    )
     process.exit(1)
   }
   // An entry allows one mutant: the one of its key that changes what it names. One that names nothing would allow every
   // mutant its key has, the ones nobody looked at among them.
   const unnamed = allowed.filter((entry) => typeof entry.original !== 'string' || !entry.original.trim())
   if (unnamed.length) {
-    console.error(`Each entry in mutants.allowed.json names the part of the line it allows (original); these do not:\n${unnamed.map((entry) => `- ${entry.key}`).join('\n')}`)
+    console.error(
+      `Each entry in mutants.allowed.json names the part of the line it allows (original); these do not:\n${unnamed.map((entry) => `- ${entry.key}`).join('\n')}`,
+    )
     process.exit(1)
   }
   // An entry says why no spec can tell its mutant from the code. `npm run mutants:list` writes one without, for its
   // author to fill in.
   const whyless = allowed.filter((entry) => typeof entry.why !== 'string' || !entry.why.trim())
   if (whyless.length) {
-    console.error(`Each entry in mutants.allowed.json says why its mutant survives (why); these do not:\n${whyless.map((entry) => `- ${entry.key}, changing ${entry.original}`).join('\n')}`)
+    console.error(
+      `Each entry in mutants.allowed.json says why its mutant survives (why); these do not:\n${whyless.map((entry) => `- ${entry.key}, changing ${entry.original}`).join('\n')}`,
+    )
     process.exit(1)
   }
 }
@@ -146,11 +159,17 @@ if (args[0] === '--check-list') {
   const sourceOf = (file) => {
     if (!sources.has(file)) {
       const full = path.resolve(checkRoot, file)
-      const canonical = file.startsWith('src/') && !file.includes('\\') && path.relative(checkRoot, full).split(path.sep).join('/') === file
+      const canonical =
+        file.startsWith('src/') &&
+        !file.includes('\\') &&
+        path.relative(checkRoot, full).split(path.sep).join('/') === file
       if (!canonical || !fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
         sources.set(file, null)
       } else {
-        const rawLines = fs.readFileSync(full, 'utf8').split('\n').map((l) => l.trim())
+        const rawLines = fs
+          .readFileSync(full, 'utf8')
+          .split('\n')
+          .map((l) => l.trim())
         const normLines = rawLines.map((l) => l.replace(/\s+/g, ' '))
         const byLine = new Map()
         for (let i = 0; i < rawLines.length; i++) {
@@ -173,7 +192,10 @@ if (args[0] === '--check-list') {
       continue
     }
     const id = nameOf(entry.key, entry.original)
-    if (seen.has(id)) { problems.push(`Duplicate entry: ${entry.key}, changing ${entry.original}`); continue }
+    if (seen.has(id)) {
+      problems.push(`Duplicate entry: ${entry.key}, changing ${entry.original}`)
+      continue
+    }
     seen.add(id)
     const first = entry.key.indexOf(' | ')
     const second = first < 0 ? -1 : entry.key.indexOf(' | ', first + 3)
@@ -184,13 +206,22 @@ if (args[0] === '--check-list') {
     }
     const file = entry.key.slice(0, first)
     const source = sourceOf(file)
-    if (!source) { problems.push(`Missing or non-src file ${file}: ${entry.key}`); continue }
+    if (!source) {
+      problems.push(`Missing or non-src file ${file}: ${entry.key}`)
+      continue
+    }
     let indices
     for (let pos = last; pos > second + 3; pos = entry.key.lastIndexOf(' | ', pos - 1)) {
       const found = source.byLine.get(entry.key.slice(second + 3, pos))
-      if (found) { indices = found; break }
+      if (found) {
+        indices = found
+        break
+      }
     }
-    if (!indices) { problems.push(`Orphaned line in ${file}: ${entry.key}`); continue }
+    if (!indices) {
+      problems.push(`Orphaned line in ${file}: ${entry.key}`)
+      continue
+    }
     const anchored = indices.some((idx) => {
       const line = source.normLines[idx]
       if (line.includes(entry.original)) return true
@@ -203,7 +234,9 @@ if (args[0] === '--check-list') {
     }
   }
   if (problems.length) {
-    console.error(`mutants.allowed.json has ${problems.length} problem(s):\n${problems.map((p) => `- ${p}`).join('\n')}`)
+    console.error(
+      `mutants.allowed.json has ${problems.length} problem(s):\n${problems.map((p) => `- ${p}`).join('\n')}`,
+    )
     process.exit(1)
   }
   console.log(`mutants.allowed.json: ${allowed.length} entries match source`)
@@ -224,12 +257,32 @@ const stale = all ? allowed.filter((entry) => !seen.has(nameOf(entry.key, entry.
 const unlisted = survived.filter((one) => !one.listed)
 
 const lines = [
-  `Mutants: ${Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(', ')}`,
+  `Mutants: ${Object.entries(counts)
+    .map(([status, count]) => `${count} ${status}`)
+    .join(', ')}`,
   '',
-  ...(unlisted.length ? ['Survived, and not listed in mutants.allowed.json:', '', ...unlisted.map((one) => `- line ${one.line} (${one.status}): \`${one.key}\`, changing \`${one.original}\``), ''] : []),
-  ...(survived.length - unlisted.length ? [`${survived.length - unlisted.length} survived and are listed with why.`, ''] : []),
-  ...(stale.length ? ['Listed, and no longer surviving: take them off the list.', '', ...stale.map((entry) => `- \`${entry.key}\`, changing \`${entry.original}\``), ''] : []),
-  ...(unlisted.length || stale.length ? ['`npm run mutants:list -- <run id>` writes the list from this run, each new entry for its why.', ''] : []),
+  ...(unlisted.length
+    ? [
+        'Survived, and not listed in mutants.allowed.json:',
+        '',
+        ...unlisted.map((one) => `- line ${one.line} (${one.status}): \`${one.key}\`, changing \`${one.original}\``),
+        '',
+      ]
+    : []),
+  ...(survived.length - unlisted.length
+    ? [`${survived.length - unlisted.length} survived and are listed with why.`, '']
+    : []),
+  ...(stale.length
+    ? [
+        'Listed, and no longer surviving: take them off the list.',
+        '',
+        ...stale.map((entry) => `- \`${entry.key}\`, changing \`${entry.original}\``),
+        '',
+      ]
+    : []),
+  ...(unlisted.length || stale.length
+    ? ['`npm run mutants:list -- <run id>` writes the list from this run, each new entry for its why.', '']
+    : []),
 ]
 console.log(lines.join('\n'))
 if (summary) fs.appendFileSync(summary, `${lines.join('\n')}\n`)

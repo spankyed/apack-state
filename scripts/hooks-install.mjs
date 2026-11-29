@@ -8,10 +8,19 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-const hooksPath = (() => { try { return git('config', '--get', 'core.hooksPath') } catch { return '' } })()
+const git = (...args) =>
+  execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+const hooksPath = (() => {
+  try {
+    return git('config', '--get', 'core.hooksPath')
+  } catch {
+    return ''
+  }
+})()
 if (hooksPath) {
-  console.error(`core.hooksPath is set (${hooksPath}): a hook written there runs for every repository that uses it. Nothing written.`)
+  console.error(
+    `core.hooksPath is set (${hooksPath}): a hook written there runs for every repository that uses it. Nothing written.`,
+  )
   process.exit(1)
 }
 const hooks = join(resolve(root, git('rev-parse', '--git-common-dir')), 'hooks')

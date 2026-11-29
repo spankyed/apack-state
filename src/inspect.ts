@@ -34,7 +34,22 @@ export interface CausalEdge {
    * `tell` and `broadcast` are between systems. The rest are what the later step handled: within one system for all
    * of them, and between two for an `ask`, its `progress` and its `answer`.
    */
-  readonly kind: 'ask' | 'answer' | 'progress' | 'done' | 'view' | 'tell' | 'broadcast' | 'event' | 'result' | 'failure' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired'
+  readonly kind:
+    | 'ask'
+    | 'answer'
+    | 'progress'
+    | 'done'
+    | 'view'
+    | 'tell'
+    | 'broadcast'
+    | 'event'
+    | 'result'
+    | 'failure'
+    | 'call'
+    | 'cancel'
+    | 'arm'
+    | 'disarm'
+    | 'expired'
   readonly fromSystem: string
   readonly fromStep: number
   readonly toSystem: string
@@ -101,7 +116,12 @@ export interface StateCoverage {
   readonly declaredStates: readonly string[]
   readonly visitedStates: readonly string[]
   readonly unvisitedStates: readonly string[]
-  readonly declaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string; readonly hit: boolean }>
+  readonly declaredMoves: ReadonlyArray<{
+    readonly from: string
+    readonly on: string
+    readonly to: string
+    readonly hit: boolean
+  }>
   readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
   readonly defects: number
   readonly currentAt?: string
@@ -185,7 +205,9 @@ export interface Inspector {
    * Overlays observed runtime transitions and defects onto static `@apackdev/state/graph` `StateGraph`s: one overlay
    * for each system that ran a state under a ref a graph is given for, since two systems may each run one.
    */
-  coverage(graphs: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[]
+  coverage(
+    graphs: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined),
+  ): readonly StateCoverage[]
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
   snapshots(): Readonly<Record<string, Record<string, unknown>>>
   /** Formats steps, defects, and causal links into a compact human- and agent-readable timeline. */
@@ -257,31 +279,45 @@ interface Op {
 const errorText = (error: unknown): string => {
   try {
     if (error instanceof Error) return error.message || error.name
-    try { return String(error) } catch { return Object.prototype.toString.call(error) }
+    try {
+      return String(error)
+    } catch {
+      return Object.prototype.toString.call(error)
+    }
   } catch {
     return '[unprintable error]'
   }
 }
 
 /** A count someone gave: the whole number at or below it, no less than `least`, and `least` for what is not a number. */
-const countOf = (given: number, least: number): number => (Number.isNaN(given) ? least : Math.max(least, Math.floor(given)))
+const countOf = (given: number, least: number): number =>
+  Number.isNaN(given) ? least : Math.max(least, Math.floor(given))
 
 const stepTouchesRef = (step: InspectedStep, ref: string): boolean =>
-  Object.hasOwn(step.log.changed, ref)
-  || step.log.handled.some((h) => h.ref === ref)
-  || step.log.sent.some((s) => s.to === ref)
+  Object.hasOwn(step.log.changed, ref) ||
+  step.log.handled.some((h) => h.ref === ref) ||
+  step.log.sent.some((s) => s.to === ref)
 
 /** What began a move, as `@apackdev/state/graph` names it in a `StateGraph`'s moves. */
 const graphTriggerOf = (h: Handled): string => {
   switch (h.kind) {
-    case 'done': return `${h.name} (done)`
-    case 'progress': return `${h.name} (progress)`
-    case 'view': return `${h.name} (updated)`
-    case 'expired': return `${h.name} (expired)`
-    case 'result': return '(its work ends)'
-    case 'failure': return '(its work fails)'
-    case 'ask': case 'answer': return `${h.name} (answering)`
-    default: return `${h.name}`
+    case 'done':
+      return `${h.name} (done)`
+    case 'progress':
+      return `${h.name} (progress)`
+    case 'view':
+      return `${h.name} (updated)`
+    case 'expired':
+      return `${h.name} (expired)`
+    case 'result':
+      return '(its work ends)'
+    case 'failure':
+      return '(its work fails)'
+    case 'ask':
+    case 'answer':
+      return `${h.name} (answering)`
+    default:
+      return `${h.name}`
   }
 }
 
@@ -330,7 +366,9 @@ export function formatCausalTrace(steps: readonly InspectedStep[], defects: read
   }
   for (const d of defects) {
     if (attachedDefectSeqs.has(d.seq)) continue
-    lines.push(`${d.system}${d.step === undefined ? '' : `#${d.step}`} ⚠ DEFECT${d.ref ? ` (${d.ref})` : ''}: ${d.message}`)
+    lines.push(
+      `${d.system}${d.step === undefined ? '' : `#${d.step}`} ⚠ DEFECT${d.ref ? ` (${d.ref})` : ''}: ${d.message}`,
+    )
   }
   return lines.join('\n')
 }
@@ -390,7 +428,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     capMap(ops, max)
   }
   /** What a map holds under a key, made if it is not there, and the newest in the map again. */
-  const touch = <V,>(map: Map<string, V>, key: string, make: () => V, max: number): V => {
+  const touch = <V>(map: Map<string, V>, key: string, make: () => V, max: number): V => {
     const value = map.get(key) ?? make()
     map.delete(key)
     map.set(key, value)
@@ -398,14 +436,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     return value
   }
 
-  const pushBounded = <T,>(list: T[], item: T): void => {
+  const pushBounded = <T>(list: T[], item: T): void => {
     list.push(item)
     if (list.length > limit) list.shift()
   }
 
   const emit = (update: InspectorUpdate): void => {
     for (const listener of [...listeners]) {
-      try { listener(update) } catch {}
+      try {
+        listener(update)
+      } catch {}
     }
   }
 
@@ -414,14 +454,20 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     ch.map.delete(key)
     if (!pool.entries.length && !pool.blind) return
     ch.map.set(key, pool)
-    if (ch.map.size > limit) { ch.overflowed = true; ch.map.clear() }
+    if (ch.map.size > limit) {
+      ch.overflowed = true
+      ch.map.clear()
+    }
   }
   /** Something was sent under a name. More of them than are kept cannot be told apart, and none of those is given an edge. */
   const leave = (ch: Channel, key: string, pending: Pending): void => {
     if (ch.overflowed) return
     const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
     if (pool.blind) pool.blind++
-    else if (pool.entries.push(pending) > limit) { pool.blind = pool.entries.length; pool.entries = [] }
+    else if (pool.entries.push(pending) > limit) {
+      pool.blind = pool.entries.length
+      pool.entries = []
+    }
     keep(ch, key, pool)
   }
   /**
@@ -437,8 +483,15 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     let found: Pending | undefined
     if (pool.blind) pool.blind--
     else if (!first) pool.blind = Infinity
-    else if (pool.entries.every((each) => each.system === first.system) && !(first.cancelled && pool.entries.length > 1)) found = pool.entries.shift()
-    else { pool.blind = pool.entries.length - 1; pool.entries = [] }
+    else if (
+      pool.entries.every((each) => each.system === first.system) &&
+      !(first.cancelled && pool.entries.length > 1)
+    )
+      found = pool.entries.shift()
+    else {
+      pool.blind = pool.entries.length - 1
+      pool.entries = []
+    }
     keep(ch, key, pool)
     return found
   }
@@ -449,7 +502,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
    * were, which a window that missed one never does. Taken with none waiting, it is not from what is inspected, and
    * what this system takes under the name is never trusted again.
    */
-  const blindShouts = (): undefined => { shoutsOverflowed = true; shouts.clear(); return undefined }
+  const blindShouts = (): undefined => {
+    shoutsOverflowed = true
+    shouts.clear()
+    return undefined
+  }
   const shoutsOf = (key: string): Shouts | undefined => {
     if (shoutsOverflowed) return undefined
     const existing = shouts.get(key)
@@ -468,7 +525,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     const waiting = all.sent - mine.upTo
     if (waiting === 1 && !mine.unsure) return all.last.get(mine.upTo++)
     mine.unsure = waiting ? mine.unsure + 1 : Infinity
-    if (mine.unsure === waiting) { mine.upTo = all.sent; mine.unsure = 0 }
+    if (mine.unsure === waiting) {
+      mine.upTo = all.sent
+      mine.unsure = 0
+    }
     return undefined
   }
 
@@ -494,8 +554,22 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // An edge is kept beside the steps while the step it is from is: the step it leads to always says what it came of.
       if (steps.some((step) => step.system === from.system && step.log.number === from.step)) edges.push(edge)
     }
-    const begin = (kind: InFlightOp['kind'], opId: number, to: string, name: string, more: Pick<Op, 'across' | 'asker' | 'sent'> = {}): void => {
-      const flight: InFlightOp = { kind, system: systemName, opId, startedStep: log.number, ...(log.now === undefined ? {} : { startedAt: log.now }), to, name }
+    const begin = (
+      kind: InFlightOp['kind'],
+      opId: number,
+      to: string,
+      name: string,
+      more: Pick<Op, 'across' | 'asker' | 'sent'> = {},
+    ): void => {
+      const flight: InFlightOp = {
+        kind,
+        system: systemName,
+        opId,
+        startedStep: log.number,
+        ...(log.now === undefined ? {} : { startedAt: log.now }),
+        to,
+        name,
+      }
       ops.set(`${systemName}\0${opId}`, { flight, open: true, ...more })
       capOps(limit * 4)
     }
@@ -504,7 +578,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     for (const h of log.handled) {
       const key = `${h.ref}\0${h.name}`
       // What an earlier step of this system led to, where no id says so.
-      if (h.since !== undefined) cause(h.kind as CausalEdge['kind'], { system: systemName, step: h.since, opId: undefined }, h)
+      if (h.since !== undefined)
+        cause(h.kind as CausalEdge['kind'], { system: systemName, step: h.since, opId: undefined }, h)
       if (h.kind === 'event') {
         if (h.ignored) {
           pushBounded(ignored, {
@@ -514,24 +589,35 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
             kind: 'event',
             ref: h.ref,
             name: h.name!,
-            detail: h.ignored === 'internal' ? `${h.ref} was sent ${h.name} from outside, which only it raises: ignored` : `${h.ref} ignored ${h.name}`,
+            detail:
+              h.ignored === 'internal'
+                ? `${h.ref} was sent ${h.name} from outside, which only it raises: ignored`
+                : `${h.ref} ignored ${h.name}`,
           })
         }
-        const sent = h.across === 'window' ? arrive(tells, key) : h.across === 'backend' ? hear(key, systemName) : undefined
+        const sent =
+          h.across === 'window' ? arrive(tells, key) : h.across === 'backend' ? hear(key, systemName) : undefined
         if (sent) cause(h.across === 'window' ? 'tell' : 'broadcast', sent, h)
         continue
       }
       const opKey = `${systemName}\0${h.id}`
       if (h.kind === 'ask') {
         const asker = h.across ? arrive(asks, key) : undefined
-        begin('ask', h.id!, h.ref, h.name!, { ...(h.across ? { across: true as const } : {}), ...(asker ? { asker } : {}) })
+        begin('ask', h.id!, h.ref, h.name!, {
+          ...(h.across ? { across: true as const } : {}),
+          ...(asker ? { asker } : {}),
+        })
         if (asker) cause('ask', asker, h)
         continue
       }
       const op = ops.get(opKey)
       if (!op) continue
       // What is done with an answer follows the step that answered; everything before follows the step it began in.
-      cause(h.kind as CausalEdge['kind'], { system: systemName, step: op.answered ?? op.flight.startedStep, opId: h.id }, h)
+      cause(
+        h.kind as CausalEdge['kind'],
+        { system: systemName, step: op.answered ?? op.flight.startedStep, opId: h.id },
+        h,
+      )
       // What is heard is a list of what was said, oldest first: the oldest not yet heard is surely in it. Whether a
       // later one is, nothing in a log says, so with more than one waiting none after the first is told apart again.
       if (h.kind === 'progress' && op.said) {
@@ -617,9 +703,17 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
 
     // 3. Where each state that changed is now, and each move that took it there, for coverage.
-    const seenOf = (ref: string): Seen => touch(seen, `${systemName}\0${ref}`, () => ({ system: systemName, ref, states: new Set<string>(), moves: [] }), limit)
+    const seenOf = (ref: string): Seen =>
+      touch(
+        seen,
+        `${systemName}\0${ref}`,
+        () => ({ system: systemName, ref, states: new Set<string>(), moves: [] }),
+        limit,
+      )
     // In a state, it is in each state that one is inside.
-    const visit = (ref: string, at: string): void => { at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.'))) }
+    const visit = (ref: string, at: string): void => {
+      at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.')))
+    }
     // A step may handle several things, and each that moved its state says where to: a move is from where the state
     // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
     for (const h of log.handled) {
@@ -691,7 +785,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const key = `${systemName}#${d.step}`
         const list = pendingDefects.get(key)
         if (list) pushBounded(list, entry)
-        else { pendingDefects.set(key, [entry]); capMap(pendingDefects, limit) }
+        else {
+          pendingDefects.set(key, [entry])
+          capMap(pendingDefects, limit)
+        }
       }
     }
     emit({ kind: 'defect', defect: entry })
@@ -707,7 +804,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // What was broadcast before a system was hooked was not sent to it.
       for (const all of shouts.values()) {
         all.heard.set(systemName, { upTo: all.sent, unsure: 0 })
-        if (all.heard.size > limit) { blindShouts(); break }
+        if (all.heard.size > limit) {
+          blindShouts()
+          break
+        }
       }
       systems.add(systemName)
       return {
@@ -725,14 +825,25 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     bind(systemName: string, sys: { snapshot(): Record<string, unknown> }): () => void {
       systems.add(systemName)
       bound.set(systemName, sys)
-      return () => { if (bound.get(systemName) === sys) bound.delete(systemName) }
+      return () => {
+        if (bound.get(systemName) === sys) bound.delete(systemName)
+      }
     },
 
-    get steps(): readonly InspectedStep[] { return [...steps] },
-    get defects(): readonly InspectedDefect[] { return [...defects] },
-    get edges(): readonly CausalEdge[] { return [...edges] },
+    get steps(): readonly InspectedStep[] {
+      return [...steps]
+    },
+    get defects(): readonly InspectedDefect[] {
+      return [...defects]
+    },
+    get edges(): readonly CausalEdge[] {
+      return [...edges]
+    },
 
-    explain(ref: string, { field, system }: { readonly field?: string; readonly system?: string } = {}): CausalExplanation {
+    explain(
+      ref: string,
+      { field, system }: { readonly field?: string; readonly system?: string } = {},
+    ): CausalExplanation {
       const index = new Map<string, InspectedStep>()
       for (const s of steps) index.set(`${s.system}#${s.log.number}`, s)
 
@@ -741,13 +852,23 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const s = steps[i]!
         if (system !== undefined && s.system !== system) continue
         if (field !== undefined) {
-          if (Object.hasOwn(s.log.changed, ref) && s.log.changed[ref]!.fields.includes(field)) { target = s; break }
+          if (Object.hasOwn(s.log.changed, ref) && s.log.changed[ref]!.fields.includes(field)) {
+            target = s
+            break
+          }
         } else if (stepTouchesRef(s, ref)) {
-          target = s; break
+          target = s
+          break
         }
       }
       if (!target) {
-        return { ref, ...(field === undefined ? {} : { field }), steps: [], edges: [], text: `(no recorded step touched ${field === undefined ? ref : `${ref}.data.${field}`})` }
+        return {
+          ref,
+          ...(field === undefined ? {} : { field }),
+          steps: [],
+          edges: [],
+          text: `(no recorded step touched ${field === undefined ? ref : `${ref}.data.${field}`})`,
+        }
       }
 
       const visited = new Set<string>()
@@ -784,9 +905,19 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       return ref === undefined ? [...ignored] : ignored.filter((entry) => entry.ref === ref)
     },
 
-    coverage(graphs: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[] {
-      const graphOf = typeof graphs === 'function' ? graphs : (ref: string): StateGraph | undefined => (Object.hasOwn(graphs, ref) ? graphs[ref] : undefined)
-      const overlay = (graph: StateGraph, ref: string, system: string | undefined, was: Seen | undefined): StateCoverage => {
+    coverage(
+      graphs: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined),
+    ): readonly StateCoverage[] {
+      const graphOf =
+        typeof graphs === 'function'
+          ? graphs
+          : (ref: string): StateGraph | undefined => (Object.hasOwn(graphs, ref) ? graphs[ref] : undefined)
+      const overlay = (
+        graph: StateGraph,
+        ref: string,
+        system: string | undefined,
+        was: Seen | undefined,
+      ): StateCoverage => {
         const visited = was?.states ?? new Set<string>()
         const moves = was?.moves ?? []
         // A graph no system ran is nowhere: nothing is kept under no system.
@@ -803,10 +934,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
               from: m.from,
               on: m.on,
               to,
-              hit: moves.some((obs) =>
-                (obs.to === to || obs.to.startsWith(`${to}.`))
-                && (m.from === 'anywhere' || obs.from === m.from || obs.from.startsWith(`${m.from}.`))
-                && obs.on === m.on,
+              hit: moves.some(
+                (obs) =>
+                  (obs.to === to || obs.to.startsWith(`${to}.`)) &&
+                  (m.from === 'anywhere' || obs.from === m.from || obs.from.startsWith(`${m.from}.`)) &&
+                  obs.on === m.on,
               ),
             })),
           ),
@@ -818,7 +950,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // Each state a system ran, and each a defect was reported of, under a ref a graph is given for.
       const ran = new Map<string, { system: string; ref: string }>()
       for (const { system, ref } of seen.values()) ran.set(`${system}\0${ref}`, { system, ref })
-      for (const d of defects) if (d.ref !== undefined) ran.set(`${d.system}\0${d.ref}`, { system: d.system, ref: d.ref })
+      for (const d of defects)
+        if (d.ref !== undefined) ran.set(`${d.system}\0${d.ref}`, { system: d.system, ref: d.ref })
       const out: StateCoverage[] = []
       const given = new Set<string>()
       for (const [key, { system, ref }] of ran) {
@@ -829,7 +962,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       }
       // A graph given by name that no system ran is all still to visit.
       // A function names none.
-      if (typeof graphs !== 'function') for (const [ref, graph] of Object.entries(graphs)) if (!given.has(ref)) out.push(overlay(graph, ref, undefined, undefined))
+      if (typeof graphs !== 'function')
+        for (const [ref, graph] of Object.entries(graphs))
+          if (!given.has(ref)) out.push(overlay(graph, ref, undefined, undefined))
       return out
     },
 
@@ -844,13 +979,15 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       const keep = countOf(opts.last ?? Infinity, 0)
       selected = selected.slice(selected.length - Math.min(selected.length, keep))
       const minSeq = selected.length && (opts.last !== undefined || droppedSeq > 0) ? selected[0]!.seq : undefined
-      const selectedDefects = opts.last !== undefined && minSeq === undefined && (droppedSeq > 0 || keep === 0)
-        ? []
-        : defects.filter((d) =>
-            (opts.system === undefined || d.system === opts.system)
-            && (opts.ref === undefined || d.ref === opts.ref)
-            && (minSeq === undefined || d.seq >= minSeq),
-          )
+      const selectedDefects =
+        opts.last !== undefined && minSeq === undefined && (droppedSeq > 0 || keep === 0)
+          ? []
+          : defects.filter(
+              (d) =>
+                (opts.system === undefined || d.system === opts.system) &&
+                (opts.ref === undefined || d.ref === opts.ref) &&
+                (minSeq === undefined || d.seq >= minSeq),
+            )
       return formatCausalTrace(selected, selectedDefects)
     },
 
@@ -867,7 +1004,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
 
     subscribe(listener: (update: InspectorUpdate) => void): () => void {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
 
     clear(): void {

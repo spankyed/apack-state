@@ -14,7 +14,10 @@ import { reading, under } from './record.mts'
 
 const root = join(import.meta.dirname, '..')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
-const sizes = process.argv.slice(2).map(Number).filter((n) => n > 0)
+const sizes = process.argv
+  .slice(2)
+  .map(Number)
+  .filter((n) => n > 0)
 
 /** One state, as a pack writes one. */
 const stateFile = (at: number): string => `import { answered, given, type Outcome } from '../../../../src/index.ts'
@@ -99,9 +102,12 @@ export const state = forNet<App>()
 `
 
 /** TypeScript's own account of a check, from `--extendedDiagnostics`. */
-const diagnostic = (out: string, what: string): number => Number(new RegExp(`^${what}:\\s+([\\d.]+)`, 'm').exec(out)?.[1] ?? NaN)
+const diagnostic = (out: string, what: string): number =>
+  Number(new RegExp(`^${what}:\\s+([\\d.]+)`, 'm').exec(out)?.[1] ?? NaN)
 
-console.log(`${new Date().toISOString().slice(0, 10)}, ${cpus()[0]?.model}, node ${process.version}, load ${process.platform === 'win32' ? 'unread' : loadavg()[0]!.toFixed(1)}, TypeScript ${execFileSync(process.execPath, [tsc, '--version'], { encoding: 'utf8' }).trim()}`)
+console.log(
+  `${new Date().toISOString().slice(0, 10)}, ${cpus()[0]?.model}, node ${process.version}, load ${process.platform === 'win32' ? 'unread' : loadavg()[0]!.toFixed(1)}, TypeScript ${execFileSync(process.execPath, [tsc, '--version'], { encoding: 'utf8' }).trim()}`,
+)
 under('checking N states')
 for (const count of sizes.length ? sizes : [10, 100, 300]) {
   const dir = join(root, '.temp', 'compile', String(count))
@@ -111,13 +117,28 @@ for (const count of sizes.length ? sizes : [10, 100, 300]) {
     mkdirSync(join(dir, 'states'), { recursive: true })
     writeFileSync(join(dir, 'states', 'app.ts'), appFile)
     for (let at = 0; at < count; at++) writeFileSync(join(dir, 'states', `state${at}.ts`), stateFile(at))
-    writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ extends: '../../../tsconfig.json', compilerOptions: { noEmit: true, types: [] }, include: ['states/*.ts'] }, null, 2))
+    writeFileSync(
+      join(dir, 'tsconfig.json'),
+      JSON.stringify(
+        { extends: '../../../tsconfig.json', compilerOptions: { noEmit: true, types: [] }, include: ['states/*.ts'] },
+        null,
+        2,
+      ),
+    )
     const check = (): { wall: number; out: string } => {
       const began = process.hrtime.bigint()
       let out: string
-      try { out = execFileSync(process.execPath, [tsc, '-p', dir, '--extendedDiagnostics'], { encoding: 'utf8' }) } catch (error) {
+      try {
+        out = execFileSync(process.execPath, [tsc, '-p', dir, '--extendedDiagnostics'], { encoding: 'utf8' })
+      } catch (error) {
         // What is measured has to compile: a state that does not is not what a pack writes.
-        throw new Error(`The generated states do not compile:\n${(error as { stdout?: string }).stdout?.split('\n').filter((line) => line.includes('error')).slice(0, 10).join('\n')}`)
+        throw new Error(
+          `The generated states do not compile:\n${(error as { stdout?: string }).stdout
+            ?.split('\n')
+            .filter((line) => line.includes('error'))
+            .slice(0, 10)
+            .join('\n')}`,
+        )
       }
       return { wall: Number(process.hrtime.bigint() - began) / 1e6, out }
     }
@@ -130,7 +151,9 @@ for (const count of sizes.length ? sizes : [10, 100, 300]) {
     reading(`${count} states: wall time`, wall, 'ms')
     reading(`${count} states: types`, types, 'types')
     reading(`${count} states: memory`, memory, 'MB')
-    console.log(`  ${String(count).padStart(4)} states   check ${checkTime.toFixed(0).padStart(6)} ms   wall ${wall.toFixed(0).padStart(6)} ms   ${types.toFixed(0).padStart(8)} types   ${memory.toFixed(0).padStart(5)} MB   (${(checkTime / count).toFixed(1)} ms a state)`)
+    console.log(
+      `  ${String(count).padStart(4)} states   check ${checkTime.toFixed(0).padStart(6)} ms   wall ${wall.toFixed(0).padStart(6)} ms   ${types.toFixed(0).padStart(8)} types   ${memory.toFixed(0).padStart(5)} MB   (${(checkTime / count).toFixed(1)} ms a state)`,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -26,6 +26,7 @@ export default {
   jsonReporter: { fileName: 'reports/mutation/mutation.json' },
   timeoutMS: 15_000,
   timeoutFactor: 3,
+  dryRunTimeoutMinutes: 10,
   // CI's Linux runners have four cores.
   concurrency: 4,
   tempDirName: '.stryker-tmp',

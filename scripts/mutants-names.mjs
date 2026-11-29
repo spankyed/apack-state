@@ -4,7 +4,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 export const root = path.resolve(import.meta.dirname, '..')
-export const LIST = process.env.MUTANTS_ALLOWED ? path.resolve(process.env.MUTANTS_ALLOWED) : path.join(root, 'mutants.allowed.json')
+export const LIST = process.env.MUTANTS_ALLOWED
+  ? path.resolve(process.env.MUTANTS_ALLOWED)
+  : path.join(root, 'mutants.allowed.json')
 
 /** What names a mutant across edits elsewhere in its file: its file, what it does, and the line it changes, as written. */
 export const keyOf = (file, mutant, source) => {
@@ -19,9 +21,14 @@ export const keyOf = (file, mutant, source) => {
 export const originalOf = (mutant, source) => {
   const lines = source.split('\n')
   const { start, end } = mutant.location
-  const text = start.line === end.line
-    ? lines[start.line - 1].slice(start.column - 1, end.column - 1)
-    : [lines[start.line - 1].slice(start.column - 1), ...lines.slice(start.line, end.line - 1), lines[end.line - 1].slice(0, end.column - 1)].join('\n')
+  const text =
+    start.line === end.line
+      ? lines[start.line - 1].slice(start.column - 1, end.column - 1)
+      : [
+          lines[start.line - 1].slice(start.column - 1),
+          ...lines.slice(start.line, end.line - 1),
+          lines[end.line - 1].slice(0, end.column - 1),
+        ].join('\n')
   return text.replace(/\s+/g, ' ').trim()
 }
 
@@ -39,7 +46,15 @@ export const survivorsOf = (reports) => {
       for (const mutant of mutants) {
         counts[mutant.status] = (counts[mutant.status] ?? 0) + 1
         if (mutant.status !== 'Survived' && mutant.status !== 'NoCoverage') continue
-        survived.push({ file: rel, mutator: mutant.mutatorName, replacement: mutant.replacement ?? '', key: keyOf(rel, mutant, source), original: originalOf(mutant, source), line: mutant.location.start.line, status: mutant.status })
+        survived.push({
+          file: rel,
+          mutator: mutant.mutatorName,
+          replacement: mutant.replacement ?? '',
+          key: keyOf(rel, mutant, source),
+          original: originalOf(mutant, source),
+          line: mutant.location.start.line,
+          status: mutant.status,
+        })
       }
     }
   }

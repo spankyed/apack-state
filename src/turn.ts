@@ -7,10 +7,18 @@ const immediate = (globalThis as { setImmediate?: (run: () => void) => unknown }
 
 /** Runs `run` on the next turn. @internal */
 export const nextTurn: (run: () => void) => void = immediate
-  ? (run) => { immediate(run) }
+  ? (run) => {
+      immediate(run)
+    }
   : (() => {
       const waiting: Array<() => void> = []
       const channel = new MessageChannel()
-      channel.port1.onmessage = () => { const run = waiting.shift(); run?.() }
-      return (run: () => void) => { waiting.push(run); channel.port2.postMessage(0) }
+      channel.port1.onmessage = () => {
+        const run = waiting.shift()
+        run?.()
+      }
+      return (run: () => void) => {
+        waiting.push(run)
+        channel.port2.postMessage(0)
+      }
     })()
