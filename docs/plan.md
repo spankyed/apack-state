@@ -419,9 +419,10 @@ points at.
     variable (`let`, `var`, or reassigned parameter) is read from its initializer and every assignment in its
     enclosing handler (including inside closures, destructuring, and `for..of`/`for..in`), and a call to a helper
     written in source (function, overload implementation, `const` arrow, object method, default export, or IIFE) is
-    read from what that helper returns. An outer or imported `let`, a loop variable, or a call whose body cannot be
-    read is read by its type alone (using the declared symbol type for outer `let`s): where that type says less than
-    the value, the move is not read.
+    read from what that helper returns (for a generic helper whose return type already exposes its type parameter in
+    `at`, that type parameter is read from the call site's instantiated type rather than widening to anywhere). An
+    outer or imported `let`, a `const` loop variable, or a call whose body cannot be read is read by its type alone
+    (using the declared symbol type for outer `let`s): where that type says less than the value, the move is not read.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.

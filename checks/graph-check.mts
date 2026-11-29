@@ -2936,200 +2936,203 @@ export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
     },
   ],
   [
-    'returned local let tracks closure, shorthand-destructuring, for-of, destructured-decl, and inner-helper assignments',
+    'returned local let tracks closure reassignments without losing dead-state precision',
     () => {
-      const read = (body: string, outer = ''): StateGraph =>
-        graphsIn(`
-type Data = { data: { n: number } }
-type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
-const toB = { data: { n: 1 }, at: 'b' as const }
-${outer}
-export const s = state<Shape, { type: 'GO' }>()({
-  data: { n: 0 }, initial: 'a',
-  on: { GO: () => { ${body} } },
-  states: { a: {}, b: {}, c: {} },
-})`)[0]!
-      const closureLet = read(
+      const closureLet = readLetGraph(
         `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { next = { at: 'b' } }; flip(); return next`,
       )
       deepStrictEqual(closureLet.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
       deepStrictEqual(dead(messages(closureLet)), ['c is never entered'])
 
-      const narrowClosure = read(
+      const narrowClosure = readLetGraph(
         `let next: Data = { data: { n: 0 } }; const flip = () => { next = toB }; flip(); return next`,
       )
       deepStrictEqual(narrowClosure.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       deepStrictEqual(dead(messages(narrowClosure)), ['c is never entered'])
 
-      const unusedMember = read(`let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; return next`)
+      const unusedMember = readLetGraph(`let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; return next`)
       deepStrictEqual(unusedMember.moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
       deepStrictEqual(dead(messages(unusedMember)), ['b is never entered', 'c is never entered'])
-
-      const outerLet = read(
+    },
+  ],
+  [
+    'outer let uses its declared type and local let tracks destructuring, for-of, destructured declarations, and inner helpers',
+    () => {
+      const outerLet = readLetGraph(
         `shared = { at: 'a' }; mutate(); return shared`,
         `let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }; const mutate = () => { shared = { at: 'b' } }`,
       )
       deepStrictEqual(outerLet.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
 
-      const shorthandDestructure = read(
+      const shorthandDestructure = readLetGraph(
         `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { ({ next } = { next: { at: 'b' } }) }; flip(); return next`,
       )
       deepStrictEqual(shorthandDestructure.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
 
-      const forOfAssign = read(
+      const forOfAssign = readLetGraph(
         `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const items: Array<{ at: 'a' } | { at: 'b' }> = [{ at: 'b' }]; const flip = () => { for (next of items) {} }; flip(); return next`,
       )
       deepStrictEqual(forOfAssign.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
 
-      const destructuredDecl = read(
+      const destructuredDecl = readLetGraph(
         `let [next]: Array<{ at: 'a' } | { at: 'b' }> = [{ at: 'a' }]; const flip = () => { next = { at: 'b' } }; if (next && next.at === 'a') { flip(); return next }`,
       )
       deepStrictEqual(destructuredDecl.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
 
-      const viaInnerHelper = read(
+      const viaInnerHelper = readLetGraph(
         `let next: Data = { data: { n: 0 } }; const flip = () => { next = toB }; const getNext = () => next; flip(); return getNext()`,
       )
       deepStrictEqual(viaInnerHelper.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
     },
   ],
   [
-    'helper calls with narrower return types are followed across overloads, methods, default exports, assertions, and dual-branch answers',
+    'local and imported helpers with narrower return types are followed (functions, arrows, overloads, assertions, recursion, default export)',
     () => {
-      const beside = {
-        'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
-        'default-helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
-      }
-      const read = (handlers: string): StateGraph =>
-        graphsIn(
-          `
-import { importedHelper, overloaded } from './helper.ts'
-import defaultHelper from './default-helper.ts'
-declare const flag: boolean
-type Data = { data: { n: number } }
-type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
-type Asks = { GET: { args: {}; answer: unknown } }
-const going = { data: { n: 1 }, at: 'b' as const }
-function fnHelper(): Data { return going }
-const arrowHelper = (): Data => going
-const typedArrow: () => Data = () => going
-const assertedArrow = (() => going) as () => Data
-const helpers = { method(): Data { return going }, prop: (): Data => going, arrowHelper }
-function recHelper(n: number): Data { return n > 0 ? recHelper(n - 1) : going }
-const answerMove = () => answered({ at: 'c' }, going)
-const answerPlain = (): { at: 'b' } => ({ at: 'b' })
-let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
-const mutateShared = () => { shared = { at: 'b' } }
-export const s = state<Shape, { type: 'GO' }, Asks>()({
-  data: { n: 0 }, initial: 'a',
-  ${handlers},
-  states: { a: {}, b: {}, c: {} },
-})`,
-          beside,
-        )[0]!
       for (const call of [
         'fnHelper()',
         'arrowHelper()',
         'typedArrow()',
         'assertedArrow()',
-        'helpers.method()',
-        'helpers.prop()',
-        'helpers.arrowHelper()',
         'recHelper(2)',
         'importedHelper()',
         'overloaded(1)',
         'defaultHelper()',
       ]) {
-        const g = read(`on: { GO: () => ${call} }`)
+        const g = readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }], call)
         deepStrictEqual(g.stays, [], call)
         deepStrictEqual(dead(messages(g)), ['c is never entered'], call)
       }
-      const ansMove = read(`answers: { GET: () => answerMove() }`)
+    },
+  ],
+  [
+    'object method, property, and shorthand property helpers with narrower return types are followed',
+    () => {
+      for (const call of ['helpers.method()', 'helpers.prop()', 'helpers.arrowHelper()']) {
+        const g = readHelperGraph(`on: { GO: () => ${call} }`)
+        deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }], call)
+        deepStrictEqual(g.stays, [], call)
+        deepStrictEqual(dead(messages(g)), ['c is never entered'], call)
+      }
+    },
+  ],
+  [
+    'answers helpers separate answered() changes from plain objects and keep moves when returned in both branches',
+    () => {
+      const ansMove = readHelperGraph(`answers: { GET: () => answerMove() }`)
       deepStrictEqual(ansMove.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['b'] }])
-      const ansPlain = read(`answers: { GET: () => answerPlain() }`)
+
+      const ansPlain = readHelperGraph(`answers: { GET: () => answerPlain() }`)
       deepStrictEqual(ansPlain.moves, [])
       deepStrictEqual(dead(messages(ansPlain)), ['b is never entered', 'c is never entered'])
-      // Same helper, local let, and outer let returned first plainly (`change=false`) and then in `answered()` (`change=true`).
-      const dualHelper = read(`answers: { GET: () => (flag ? fnHelper() : answered(1, fnHelper())) }`)
+
+      const dualHelper = readHelperGraph(`answers: { GET: () => (flag ? fnHelper() : answered(1, fnHelper())) }`)
       deepStrictEqual(dualHelper.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['b'] }])
-      const dualLocalLet = read(
+
+      const dualLocalLet = readHelperGraph(
         `answers: { GET: () => { let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { next = { at: 'b' } }; flip(); if (flag) return next; return answered(1, next) } }`,
       )
       deepStrictEqual(dualLocalLet.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['a', 'b'] }])
-      const dualOuterLet = read(
+
+      const dualOuterLet = readHelperGraph(
         `answers: { GET: () => { shared = { at: 'a' }; mutateShared(); if (flag) return shared; return answered(1, shared) } }`,
       )
       deepStrictEqual(dualOuterLet.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['a', 'b'] }])
     },
   ],
   [
-    '@ts-expect-error skips only definitions with a direct leading directive (including export default and stacked comments), never inner comments or JSDoc',
+    'generic helpers keep dead-state detection when their return type exposes the type parameter in at, and still catch hidden moves',
+    () => {
+      const exposed = readHelperGraph(`on: { GO: () => genericGo('b') }`)
+      deepStrictEqual(exposed.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(dead(messages(exposed)), ['c is never entered'])
+
+      const exposedAnswer = readHelperGraph(`answers: { GET: () => genericReply('b') }`)
+      deepStrictEqual(exposedAnswer.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['b'] }])
+      deepStrictEqual(dead(messages(exposedAnswer)), ['c is never entered'])
+
+      const hiddenLiteral = readHelperGraph(`on: { GO: () => genericHiddenLiteral(1) }`)
+      deepStrictEqual(hiddenLiteral.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(dead(messages(hiddenLiteral)), ['c is never entered'])
+
+      const hiddenParam = readHelperGraph(`on: { GO: () => genericHiddenParam('b') }`)
+      deepStrictEqual(dead(messages(hiddenParam)), [])
+
+      const dualOverload = readHelperGraph(
+        `on: { GO: () => (flag ? genericDual('a', false) : genericDual('b', true)) }`,
+      )
+      deepStrictEqual(dead(messages(dualOverload)), [])
+
+      const factoryParam = graphsIn(`
+type Shape = { states: { a: {}; b: {}; c: {} } }
+const genericGo = <T extends 'a' | 'b' | 'c'>(at: T) => ({ at })
+export function make<U extends 'a' | 'b' | 'c'>(target: U) {
+  return state<Shape, { type: 'GO' }>()({
+    initial: 'a',
+    on: { GO: () => genericGo(target) },
+    states: { a: {}, b: {}, c: {} },
+  })
+}`)[0]!
+      deepStrictEqual(dead(messages(factoryParam)), [])
+    },
+  ],
+  [
+    '@ts-expect-error inside a handler, in prose, after a blank line, or in multiline JSDoc does not skip the definition',
     () => {
       const gs = graphsIn(`
 type InnerShape = { states: { a: {}; b: {} } }
 type ProseShape = { states: { a: {}; b: {} } }
 type AfterBlankShape = { states: { a: {}; b: {} } }
 type JsdocShape = { states: { a: {}; b: {} } }
-type SkippedConst = { states: { a: {}; b: {} } }
-type SkippedStacked = { states: { a: {}; b: {} } }
-type SkippedDefault = { states: { a: {}; b: {} } }
 export const innerDirective = state<InnerShape, { type: 'GO' }>()({
   initial: 'a',
-  on: {
-    GO: () => {
-      // @ts-expect-error deliberate inner suppression
-      const x: number = 'bad'
-      void x
-      return { at: 'b' }
-    },
-  },
+  on: { GO: () => { // @ts-expect-error deliberate inner suppression
+    const x: number = 'bad'; void x; return { at: 'b' } } },
   states: { a: {}, b: {} },
 })
 // Note: @ts-expect-error is only for type-tests
 export const proseMention = state<ProseShape, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
 // @ts-expect-error blank line below means this does not target the state
 
 export const afterBlankLine = state<AfterBlankShape, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })
 /**
  * @ts-expect-error inside multiline JSDoc is not a TS directive
  */
 export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
-})
-// @ts-expect-error directly targeting this definition
-export const skipped = state<SkippedConst, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
-})
-// @ts-expect-error stacked above a regular comment
-// still targets the definition below
-export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
-})
-// @ts-expect-error targeting default export
-export default state<SkippedDefault, { type: 'GO' }>()({
-  initial: 'a',
-  on: { GO: () => ({ at: 'b' }) },
-  states: { a: {}, b: {} },
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
 })`)
       deepStrictEqual(
         gs.map((g) => g.title),
         ['InnerShape', 'ProseShape', 'AfterBlankShape', 'JsdocShape'],
       )
       for (const g of gs) deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+    },
+  ],
+  [
+    '@ts-expect-error directly above a const, stacked comment, or export default skips the definition',
+    () => {
+      const gs = graphsIn(`
+type SkippedConst = { states: { a: {}; b: {} } }
+type SkippedStacked = { states: { a: {}; b: {} } }
+type SkippedDefault = { states: { a: {}; b: {} } }
+// @ts-expect-error directly targeting this definition
+export const skipped = state<SkippedConst, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+// @ts-expect-error stacked above a regular comment
+// still targets the definition below
+export const skippedStacked = state<SkippedStacked, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+// @ts-expect-error targeting default export
+export default state<SkippedDefault, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})`)
+      deepStrictEqual(gs, [])
     },
   ],
   [
@@ -3194,16 +3197,11 @@ export const built = makeFactory(1)`,
         },
         states: { a: {}, b: {} },
       })
-      const logs: StepLog[] = []
-      const sys = system({ side: 'backend', log: (step) => logs.push(step) })
-      const h1 = sys.start('s1', live)
-      const h2 = sys.start('s2', live)
-      sys.send(h1, { type: 'LET' })
-      sys.send(h2, { type: 'HELPER' })
-      strictEqual(sys.read(h1).at, 'b')
-      strictEqual(sys.read(h2).at, 'b')
-      sys.stop()
-
+      const observed = runKernelMoves(live, [{ type: 'LET' }, { type: 'HELPER' }])
+      deepStrictEqual(observed, [
+        { on: 'LET', to: 'b' },
+        { on: 'HELPER', to: 'b' },
+      ])
       const g = graphsIn(`
 type Shape = { data: { n: number }; states: { a: {}; b: {} } }
 type Data = { data: { n: number } }
@@ -3218,25 +3216,87 @@ export const live = make({
   },
   states: { a: {}, b: {} },
 })`)[0]!
-      const observed = logs.flatMap((step) =>
-        step.handled
-          .filter((h) => h.kind === 'event' && step.changed[h.ref]?.moved)
-          .map((h) => ({ on: h.name, to: step.changed[h.ref]!.at })),
-      )
-      deepStrictEqual(observed, [
-        { on: 'LET', to: 'b' },
-        { on: 'HELPER', to: 'b' },
-      ])
       for (const { on, to } of observed) {
-        ok(
-          g.moves.some((m) => m.on === on && m.to.includes(to)),
-          `${on} -> ${to} missing from ${JSON.stringify(g.moves)}`,
-        )
-        ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)), messages(g).join('; '))
+        ok(g.moves.some((m) => m.on === on && m.to.includes(to)))
+        ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)))
       }
     },
   ],
 ])
+
+function readLetGraph(body: string, outer = ''): StateGraph {
+  return graphsIn(`
+type Data = { data: { n: number } }
+type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
+const toB = { data: { n: 1 }, at: 'b' as const }
+${outer}
+export const s = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'a',
+  on: { GO: () => { ${body} } },
+  states: { a: {}, b: {}, c: {} },
+})`)[0]!
+}
+
+function readHelperGraph(handlers: string): StateGraph {
+  const beside = {
+    'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
+    'default-helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
+  }
+  return graphsIn(
+    `
+import { importedHelper, overloaded } from './helper.ts'
+import defaultHelper from './default-helper.ts'
+declare const flag: boolean
+type Data = { data: { n: number } }
+type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
+type Asks = { GET: { args: {}; answer: unknown } }
+const going = { data: { n: 1 }, at: 'b' as const }
+function fnHelper(): Data { return going }
+const arrowHelper = (): Data => going
+const typedArrow: () => Data = () => going
+const assertedArrow = (() => going) as () => Data
+const helpers = { method(): Data { return going }, prop: (): Data => going, arrowHelper }
+function recHelper(n: number): Data { return n > 0 ? recHelper(n - 1) : going }
+const answerMove = () => answered({ at: 'c' }, going)
+const answerPlain = (): { at: 'b' } => ({ at: 'b' })
+const genericGo = <T extends 'a' | 'b' | 'c'>(at: T) => ({ at })
+const genericReply = <T extends 'a' | 'b' | 'c'>(at: T) => answered(1, { at })
+const genericHiddenLiteral = <T>(n: T): Data => ({ data: { n: Number(n) }, at: 'b' as const })
+const genericHiddenParam = <T extends 'b'>(at: T): Data => ({ data: { n: 1 }, at })
+function genericDual<T extends 'a' | 'b'>(at: T, hide: true): Data
+function genericDual<T extends 'a' | 'b'>(at: T, hide: false): { at: T }
+function genericDual<T extends 'a' | 'b'>(at: T, hide: boolean): Data | { at: T } { return hide ? { data: { n: 1 }, at } : { at } }
+let shared: { at: 'a' } | { at: 'b' } = { at: 'a' }
+const mutateShared = () => { shared = { at: 'b' } }
+export const s = state<Shape, { type: 'GO' }, Asks>()({
+  data: { n: 0 }, initial: 'a',
+  ${handlers},
+  states: { a: {}, b: {}, c: {} },
+})`,
+    beside,
+  )[0]!
+}
+
+function runKernelMoves(
+  def: ReturnType<
+    ReturnType<typeof state<{ data: { n: number }; states: { a: {}; b: {} } }, { type: 'LET' } | { type: 'HELPER' }>>
+  >,
+  events: Array<{ type: 'LET' } | { type: 'HELPER' }>,
+): Array<{ on: string | undefined; to: string }> {
+  const logs: StepLog[] = []
+  const sys = system({ side: 'backend', log: (step) => logs.push(step) })
+  events.forEach((event, index) => {
+    const h = sys.start(`s${index}`, def)
+    sys.send(h, event)
+    strictEqual(sys.read(h).at, 'b')
+  })
+  sys.stop()
+  return logs.flatMap((step) =>
+    step.handled
+      .filter((h) => h.kind === 'event' && step.changed[h.ref]?.moved)
+      .map((h) => ({ on: h.name, to: step.changed[h.ref]!.at })),
+  )
+}
 
 function inWork(body: string): string[] {
   return findingsIn(`

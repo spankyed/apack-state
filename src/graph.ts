@@ -555,6 +555,40 @@ export function analyseGraphs(
       const declaredTypes = new Map<any, Type>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
+      const exposedTypeParams = new Set<Type>()
+      const unexposedHelpers = new Set<any>()
+      const changeTypesOf = (exprType: Type, isChange: boolean): Type[] => {
+        const out: Type[] = []
+        for (const made of unwrap(exprType)) {
+          const withChange = made.getProperty?.('next') && made.getProperty?.('answer')
+          if (isChange) out.push(made)
+          else if (withChange) out.push(...real(typeOf(made.getProperty('next'))))
+          else if (!answering) out.push(made)
+        }
+        return out
+      }
+      const recordExposedTypeParams = (callExpr: any, helper: any, isChange: boolean): void => {
+        const helperSig = checker.getSignatureFromDeclaration(helper)
+        const ownParams = helperSig?.getTypeParameters()
+        if (!ownParams?.length) return
+        const callChanges = changeTypesOf(checker.getTypeAtLocation(callExpr), isChange)
+        const sigChanges = changeTypesOf(checker.getReturnTypeOfSignature(helperSig), isChange)
+        if (!callChanges.length && !sigChanges.length) return
+        if (!callChanges.some((c) => Boolean(c.getProperty?.('at')))) {
+          unexposedHelpers.add(helper)
+          for (const tp of ownParams) exposedTypeParams.delete(tp)
+          return
+        }
+        if (unexposedHelpers.has(helper)) return
+        const ownSet = new Set<Type>(ownParams)
+        for (const each of sigChanges) {
+          const next = each.getProperty?.('at')
+          if (!next) continue
+          for (const member of real(typeOf(next))) {
+            if (member.flags & ts.TypeFlags.TypeParameter && ownSet.has(member)) exposedTypeParams.add(member)
+          }
+        }
+      }
       const gatherFrom = (targetFn: any, change: boolean): void => {
         const gather = (node: any): void => {
           if (ts.isReturnStatement(node)) {
@@ -596,18 +630,8 @@ export function analyseGraphs(
             ts.isNonNullExpression(expression)
           )
             value(expression.expression, change, scopeFn)
-          else if (ts.isCallExpression(expression)) {
-            if (expression.arguments[1] && isAnswered(expression.expression))
-              value(expression.arguments[1], true, scopeFn)
-            else {
-              const helper = calledFunction(expression.expression)
-              const bucket = seenFns[change ? 1 : 0]
-              if (helper && !bucket.has(helper)) {
-                bucket.add(helper)
-                gatherFrom(helper, change)
-              }
-            }
-          } else {
+          else if (ts.isCallExpression(expression)) followCall(expression, change, scopeFn)
+          else {
             // A `const` is what it was given, whatever type it was given beside.
             const given = unwrapConst(expression)
             const kept = constOf(expression)
@@ -617,6 +641,19 @@ export function analyseGraphs(
             else if (ts.isIdentifier(expression)) followMutableVar(expression, change, scopeFn)
           }
         }
+      }
+      const followCall = (expression: any, change: boolean, scopeFn: any): void => {
+        if (expression.arguments[1] && isAnswered(expression.expression)) {
+          value(expression.arguments[1], true, scopeFn)
+          return
+        }
+        const helper = calledFunction(expression.expression)
+        if (!helper) return
+        recordExposedTypeParams(expression, helper, change)
+        const bucket = seenFns[change ? 1 : 0]
+        if (bucket.has(helper)) return
+        bucket.add(helper)
+        gatherFrom(helper, change)
       }
       const followMutableVar = (expression: any, change: boolean, scopeFn: any): void => {
         const raw = checker.getSymbolAtLocation(expression)
@@ -650,7 +687,7 @@ export function analyseGraphs(
           if (member.isStringLiteral()) {
             at.moves.add(member.value as string)
             listed().to.add(member.value as string)
-          } else {
+          } else if (!(member.flags & ts.TypeFlags.TypeParameter && exposedTypeParams.has(member))) {
             anywhere()
           }
         }
