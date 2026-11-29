@@ -29,12 +29,23 @@ import {
   type Answered,
   type AnyEvent,
   type AnyOutcome,
+  type AnyState,
+  type ArmedEach,
+  type ArmedSingle,
   type Asks,
+  type CalledEach,
+  type CalledMany,
+  type CalledSingle,
   type Each,
+  type EachOf,
+  type Followed,
   type Handle,
   type HandleOf,
+  type Loaded,
   type Net,
+  type OneOf,
   type OutcomeOf,
+  type OwnWork,
   type ProgressOf,
   type Read,
   type RootGiven,
@@ -196,54 +207,31 @@ const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
 })
 
 type Plain = Record<string, unknown>
-/** A state as `starts` names it: its definition, and how its bare names resolve. */
-type LooseState = { def: unknown; resolve?: (name: string) => string }
+// What a definition declares, as the kernel reads it: the entries `types.ts` has its builders make, without the types
+// of the state they were declared in, which the builders checked. Every state's entries are the same to the kernel.
 /** A `starts` entry: a state started once, or one given what it starts with, for each key of `each` when it has one. */
-type LooseStart = LooseState | { state: LooseState; given: Function; each?: string }
-type LooseFollow = {
-  feature: string
-  view: string
-  each?: string
-  from?: readonly string[]
-  args?: Function
-  updated: Function
-}
-type LooseLoad = {
-  of?: string
-  ask?: string
-  work?: Function
-  each?: string
-  from?: readonly string[]
-  args?: Function
-  done: Function
-  progress?: Function
-}
-type LooseCall = {
-  kind: 'single' | 'each' | 'many'
-  of?: string
-  ask?: string
-  work?: Function
-  args?: Function
-  done: Function
-  progress?: Function
-}
+type LooseStart = AnyState | EachOf<any, AnyState> | (OneOf<any, AnyState> & { readonly each?: undefined })
+type LooseFollow = Followed<unknown, string, AnyEvent, Net>
+type LooseLoad = Loaded<unknown, string, AnyEvent, Net>
+type LooseCall =
+  | CalledSingle<unknown, string, AnyEvent, Net, unknown>
+  | CalledEach<unknown, string, AnyEvent, Net, unknown>
+  | CalledMany<unknown, string, AnyEvent, Net, unknown>
 /** A timer entry, or with `not` what was wrong with the options it was declared with. */
-type LooseArm = {
-  kind: 'single' | 'each'
-  after?: number
-  whenArmed?: 'restart' | 'ignore'
-  expired?: Function
-  not?: string
+type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
+  readonly not?: string
 }
+/** What handles an event, an ask's args or a failure: given it and the handler's scope, it says what happens next. */
+type LooseHandler = (handled: unknown, scope: object) => unknown
 type LooseDef = {
   data?: Plain
   initial?: string
-  on?: Record<string, Function>
-  internal?: Record<string, Function>
-  answers?: Record<string, Function>
-  listen?: Function
-  run?: Function
-  failed?: Function
+  on?: Record<string, LooseHandler>
+  internal?: Record<string, LooseHandler>
+  answers?: Record<string, LooseHandler>
+  listen?: (scope: object) => unknown
+  run?: (scope: object) => unknown
+  failed?: LooseHandler
   states?: Record<string, LooseDef>
   starts?: (start: Function) => Record<string, LooseStart>
   follows?: (follow: Function) => Record<string, LooseFollow>
@@ -1134,7 +1122,7 @@ export function system<N extends Net = Net>(host: {
    * ends with then is taken and goes nowhere.
    */
   const doing = (
-    work: Function,
+    work: OwnWork<unknown, unknown>,
     args: unknown,
     signal: AbortSignal,
     ref: string,
@@ -1786,7 +1774,7 @@ export function system<N extends Net = Net>(host: {
         }
         if (declared.each === undefined) {
           if (!at.started.has(under))
-            start(under, declared.state.def, name, () => declared.given(top.data) as Plain, declared.state.resolve)
+            start(under, declared.state.def, name, () => declared.given(top.data), declared.state.resolve)
           continue
         }
         if (!looks(declared.each)) continue
@@ -1805,7 +1793,7 @@ export function system<N extends Net = Net>(host: {
         }
         for (const [ref, key] of wanted)
           if (!at.started.has(ref))
-            start(ref, declared.state.def, key, () => declared.given(key, top.data) as Plain, declared.state.resolve)
+            start(ref, declared.state.def, key, () => declared.given(key, top.data), declared.state.resolve)
       }
 
       /**
@@ -2360,7 +2348,7 @@ export function system<N extends Net = Net>(host: {
     top: Running,
     table: 'on' | 'internal' | 'answers',
     name: string,
-  ): { handler: Function; of: Active } | undefined => {
+  ): { handler: LooseHandler; of: Active } | undefined => {
     for (let of: Active | undefined = innermost(top); of; of = of.around) {
       const handler = own(of.def[table], name)
       if (handler) return { handler, of }
@@ -2636,11 +2624,12 @@ export function system<N extends Net = Net>(host: {
         let asked: object
         try {
           if (declared.args) {
+            // An `each` called without a string key was refused above, so `key` is one here.
             asked = (
               declared.kind === 'each'
                 ? item.hasInput
-                  ? declared.args(key, item.input, top.data)
-                  : declared.args(key, top.data)
+                  ? declared.args(key!, item.input, top.data)
+                  : declared.args(key!, top.data)
                 : item.hasInput
                   ? declared.args(item.input, top.data)
                   : declared.args(top.data)
