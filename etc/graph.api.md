@@ -11,6 +11,14 @@ export function analyseGraphs(files: readonly string[], options?: GraphOptions):
 export function formatGraphs(graphs: readonly StateGraph[]): string;
 
 // @public
+export interface GraphFinding {
+    readonly column: number;
+    readonly file: string;
+    readonly line: number;
+    readonly message: string;
+}
+
+// @public
 export interface GraphOptions {
     readonly tsconfig?: string;
 }
@@ -29,8 +37,7 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
-    // (undocumented)
-    readonly findings: readonly string[];
+    readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
     // (undocumented)

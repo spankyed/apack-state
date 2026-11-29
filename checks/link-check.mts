@@ -4,7 +4,7 @@
 //
 //   npx vitest run link
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { explore, sample, type Schedule } from '@apackdev/orderings'
 import { answered, forNet, type Each, type Failure, type Port, type StepLog, type ViewHost } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
@@ -48,14 +48,6 @@ const panel = state<Panel, PanelEvents, PanelAsks>()({
     },
   },
 })
-
-/** What a promise settles to within a few turns, or that it did not: a case that would wait for good fails instead. */
-const soon = async <T,>(made: Promise<T>): Promise<T | 'never settled'> => {
-  let settled: { value: T } | undefined
-  void made.then((value) => { settled = { value } })
-  for (let turns = 0; turns < 50 && !settled; turns++) await new Promise<void>((resolve) => { nextTurn(resolve) })
-  return settled ? settled.value : 'never settled'
-}
 
 /** A window's state that says how its ask of the backend ended: what was made, or the kind of failure. */
 const asker = state<{}, never, { MAKE: { args: { id: string }; answer: string } }>()({
@@ -121,9 +113,12 @@ await run([
     const store = memory()
     // The views say they have caught up when this check says so, and not before: the answer is held until then.
     const waiting: Array<() => void> = []
+    let held = (): void => {}
+    /** The views being asked whether they have caught up, which is an answer being held until they say so. */
+    const holds = (): Promise<void> => reached(new Promise<void>((resolve) => { held = resolve }))
     const views: ViewHost = (feature, view, args, heard) => {
       const running = viewsOf(store, true)(feature, view, args, heard)
-      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { waiting.push(then) } }
+      return { stop: () => (typeof running === 'function' ? running() : running.stop()), caughtUp: (then) => { waiting.push(then); held() } }
     }
     const traced: string[] = []
     const trace = (line: string): void => { traced.push(line) }
@@ -134,15 +129,16 @@ await run([
     window.start('panel', panel)
     const asking = window.start('asker', asker)
     await rest()
+    const first = holds()
     const asked = window.ask(asking, 'MAKE', { id: 'a' })
-    for (let turns = 0; turns < 50 && store.count('thread') === 0; turns++) await new Promise<void>((resolve) => { nextTurn(resolve) })
+    await first
     strictEqual(store.count('thread'), 1)
     ok(waiting.length > 0, 'nothing was held')
     joined.close()
     // The ask of the backend ended disconnected, and the window's state was told so.
-    deepStrictEqual(await soon(asked), { ok: true, value: 'disconnected' })
+    deepStrictEqual(await reached(asked), { ok: true, value: 'disconnected' })
     // Asked again with the link gone, it is told at once, and nothing breaks.
-    deepStrictEqual(await soon(window.ask(asking, 'MAKE', { id: 'b' })), { ok: true, value: 'disconnected' })
+    deepStrictEqual(await reached(window.ask(asking, 'MAKE', { id: 'b' })), { ok: true, value: 'disconnected' })
     for (const then of waiting.splice(0)) then()
     await rest()
     // The backend goes on: another window, on a link of its own, asks and is answered.
@@ -151,9 +147,9 @@ await run([
     const again = another.start('asker', asker)
     await rest()
     const answered = another.ask(again, 'MAKE', { id: 'c' })
-    for (let turns = 0; turns < 50 && store.count('thread') < 2; turns++) await new Promise<void>((resolve) => { nextTurn(resolve) })
-    for (const then of waiting.splice(0)) then()
-    deepStrictEqual(await soon(answered), { ok: true, value: 'made' })
+    // This window follows nothing, so no view holds its answer: it comes to rest answered.
+    await rest()
+    deepStrictEqual(await reached(answered), { ok: true, value: 'made' })
     await rest()
     strictEqual(store.count('thread'), 2)
     deepStrictEqual(traced.filter((line) => line.startsWith('DEFECT')), [])
@@ -185,9 +181,9 @@ await run([
     // Detaching the first again leaves the second attached.
     detachFirst()
     const asking = window.start('asker', asker)
-    deepStrictEqual(await soon(window.ask(asking, 'MAKE', { id: 'x' })), { ok: true, value: 'made' })
+    deepStrictEqual(await reached(window.ask(asking, 'MAKE', { id: 'x' })), { ok: true, value: 'made' })
     detachSecond()
-    deepStrictEqual(await soon(window.ask(asking, 'MAKE', { id: 'y' })), { ok: true, value: 'disconnected' })
+    deepStrictEqual(await reached(window.ask(asking, 'MAKE', { id: 'y' })), { ok: true, value: 'disconnected' })
 
     // Following a view on a backend with no views reports `unavailable` via `over` and returns a callable `stop`.
     const overs: Failure[] = []
@@ -248,7 +244,7 @@ await run([
     strictEqual(asked, 0)
 
     const asking = window.start('asker', asker)
-    deepStrictEqual(await soon(window.ask(asking, 'MAKE', { id: 'x' })), { ok: true, value: 'made' })
+    deepStrictEqual(await reached(window.ask(asking, 'MAKE', { id: 'x' })), { ok: true, value: 'made' })
     strictEqual(asked, 1)
     window.stop()
     await rest()
@@ -266,7 +262,7 @@ await run([
       follow: () => ({ stop: () => {} }),
     })
     const asyncAsker = asyncWindow.start('asker', asker)
-    deepStrictEqual(await soon(asyncWindow.ask(asyncAsker, 'MAKE', { id: 'y' })), { ok: true, value: 'made' })
+    deepStrictEqual(await reached(asyncWindow.ask(asyncAsker, 'MAKE', { id: 'y' })), { ok: true, value: 'made' })
     asyncWindow.stop()
     await rest()
     strictEqual(asyncLeft, 0)
@@ -280,7 +276,7 @@ await run([
       follow: () => ({ stop: () => {} }),
     })
     const failing = broken.start('asker', asker)
-    deepStrictEqual(await soon(broken.ask(failing, 'MAKE', { id: 'z' })), { ok: true, value: 'failed' })
+    deepStrictEqual(await reached(broken.ask(failing, 'MAKE', { id: 'z' })), { ok: true, value: 'failed' })
     await rest()
     ok(broken.idle())
     strictEqual(traced.filter((line) => line.startsWith('DEFECT') && line.includes('ask broke')).length, 1)
@@ -300,7 +296,7 @@ await run([
       follow: () => ({ stop: () => {} }),
     })
     const doubleAsker = doubleBroken.start('asker', asker)
-    deepStrictEqual(await soon(doubleBroken.ask(doubleAsker, 'MAKE', { id: 'w' })), { ok: true, value: 'made' })
+    deepStrictEqual(await reached(doubleBroken.ask(doubleAsker, 'MAKE', { id: 'w' })), { ok: true, value: 'made' })
     await rest()
     ok(doubleBroken.idle())
     strictEqual(doubleTraced.filter((line) => line.startsWith('DEFECT') && line.includes('ask broke after answering')).length, 1)

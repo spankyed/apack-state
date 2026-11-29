@@ -76,6 +76,14 @@ export interface FormatOptions {
 }
 
 // @public
+export interface GraphFinding {
+    readonly column: number;
+    readonly file: string;
+    readonly line: number;
+    readonly message: string;
+}
+
+// @public
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
@@ -211,7 +219,7 @@ export type InspectorUpdate = {
 export interface Sent {
     readonly id?: number;
     // (undocumented)
-    readonly kind: 'answer' | 'abandoned' | 'cancelled' | 'progress' | 'tell' | 'peer' | 'ask' | 'broadcast' | 'follow' | 'unfollow';
+    readonly kind: 'answer' | 'abandoned' | 'cancelled' | 'progress' | 'tell' | 'peer' | 'ask' | 'work' | 'broadcast' | 'follow' | 'unfollow';
     // (undocumented)
     readonly name?: string;
     readonly outcome?: string;
@@ -259,8 +267,7 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
-    // (undocumented)
-    readonly findings: readonly string[];
+    readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
     // (undocumented)

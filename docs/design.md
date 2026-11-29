@@ -78,6 +78,32 @@ beside `at` and `data`, as `pending`.
 | Push | `call('push')` |
 | Stop a push | `cancel('push')` |
 
+A read or a write need not be a system's to answer. In place of a system and an ask, a state may give options with
+`work` of its own: a function that is given what `args` made (or `{}` / the call's `input` when `args` is omitted) and
+a `signal`, and gives a value or a promise of one.
+
+```ts
+loads: (load) => ({
+  exists: load({
+    from: ['id'],
+    args: ({ id }) => id,
+    work: (id, { signal }) => client.entityExists(id, signal),
+    done: (outcome) => ({ data: outcome.ok ? { exists: outcome.value } : { error: outcome.failure.message } }),
+  }),
+}),
+```
+
+Write `work` after `args` in the options literal so TypeScript infers its parameter type from what `args` returns (or
+from the call's `input` when `args` is omitted); putting `work` before `args` leaves its parameter typed as `unknown`.
+When the parameter type is inferred, `readonly` is preserved on both objects and arrays read from state data (an
+explicit mutable object annotation such as `(box: { n: number }) => …` still compiles—a TypeScript assignability limit
+on `readonly` object properties—and throws at runtime against the frozen value). It is read again, given up, `pending`
+and `each` as an ask is. It starts as the step that asked for it commits, and not at all when that step is taken back,
+and what it gives or throws reaches `done` as an outcome: `ok` with its value, or a `failed` one whose `error` is what
+it threw. What follows it is a handler, which runs only while the state holds the very one it belongs to, so there is
+no code after an `await` to guard. Given up, its `signal` aborts; the work itself goes on if it does not listen, and
+what it ends with then goes nowhere.
+
 Keeping the two apart is what Elm does with subscriptions and commands, and TanStack Query with queries and
 mutations. It matters for three reasons: the kernel never changes a state's data, one thing owns the record of what
 is in flight, and restoring a state reads again but does not write again.
@@ -198,13 +224,15 @@ follows: (follow) => ({
 | What it is | Use |
 |---|---|
 | A value fetched for some arguments | `loads`, with `from` |
+| A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
 | A value fetched for each of many things | `loads`, with `each` |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
 | A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`) |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
+| A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask |
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
 | Something the surface is *in*, where what it accepts changes | A state with `run`, like `searching` |
-| Work outside the kernel that a state waits for (a client's call, a file) | `run`, waiting with `outside(work)` so that the wait ends with the state |
+| One long piece of work outside the kernel, waited for step by step | `run`, waiting with `outside(work)` so that each wait ends with the state |
 | External push events (emitters, watchers, DOM listeners) | `listen` (state-lifetime scope, automatic cleanup, keeps `idle()` true) |
 | A thing with a life of its own, one for each id | `starts`, with `each` |
 | Data from the database that keeps changing | `follows` |
@@ -269,9 +297,9 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   stale when its turn comes (the state no longer follows, awaits, has pending or has armed the one it belongs to) takes
   no step, so no log names it and the numbers have no gap for it.
 - **What was sent at the commit (`sent`)**, in order: answers, with `ok` or the failure's kind; progress; tells, peer tells (with
-  `dropped` when no peer has that name, or `failed` when its `tell` threw), asks, broadcasts; asks abandoned when
-  their state ended, and asks `cancelled`, given up by whoever made them while they were under way. Each by kind, to
-  whom, and name, with the `id` of the ask or view it is of.
+  `dropped` when no peer has that name, or `failed` when its `tell` threw), asks, a state's own work started,
+  broadcasts; asks abandoned when their state ended, and asks `cancelled`, given up by whoever made them while they
+  were under way. Each by kind, to whom, and name, with the `id` of the ask or view it is of.
 - **What a state follows is said as it begins and as it ends**, wherever the view is served: `follow` and `unfollow`
   in `sent`, by one `id`, for a view of the system's own as for one across a link. An unfollow is said once, whether
   or not the link still held the view.
@@ -321,7 +349,8 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   work went on is `Cancelled` like any other. Awaited bare, a promise resumes the work whenever it settles: what the
   work then says through its scope does nothing, and what it does outside the kernel happens. `outside` does not stop
   the work it waits for, which is what handing it `signal` is for. One that fails with nothing having waited for it
-  by the time its work ends is traced.
+  by the time its work ends is traced. The graph check says where a `run` awaits bare and goes on to what cannot be
+  taken back.
 - **Handlers are pure; work is not.** A handler's result depends only on its data, the event and the step's `now` (recorded in `StepLog.now`). In `run` or an ask's handler after an `await`, `now` reads the clock live and is not logged, so a decision that must be replayable belongs in the handler that receives the work's result.
 - **What is no longer held is not heard from.** What a view delivers, how a read or a write ended, what it said
   before it ended, and a timer's expiry reach a handler only while the state holds the very one they belong to. One

@@ -45,6 +45,7 @@ export {
   type OneOf,
   type Outcome,
   type OutcomeOf,
+  type OwnWork,
   type ProgressOf,
   type Read,
   type Scope,
@@ -56,6 +57,8 @@ export {
   type Value,
   type ViewHost,
   type ViewUpdate,
+  type WorkFailure,
+  type WorkScope,
 } from './types.ts'
 
 // What runs it: a system, its steps, and what it is given.

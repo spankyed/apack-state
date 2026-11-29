@@ -80,7 +80,8 @@ No call site. `all`, `race` and `timeout` would be three exports and a tree of s
 under every ordering, for code apack does not contain. [CLAUDE.md](../CLAUDE.md) asks for the call sites first, and
 there are none to name.
 
-Where two asks must both be made, `loads` and `calls` make them, each cancelled alone. Where one is given up on after
+Where two asks must both be made, `loads` and `calls` make them, each cancelled alone, and they take work of the
+state's own as they take an ask ([the design](../design.md), A write is called once). Where one is given up on after
 a while, `arms` declares the timer and its `expired` handler says what happens, in a step and in the log.
 
 ## Why not generators
@@ -147,7 +148,8 @@ work ends with is given on a later turn, with nothing queued ahead of the body g
   work that must be replayed step by step, which needs the kernel to own every resumption
   ([durable outbox](durable-outbox.md)).
 
-## Open
+## What says where a wait is not the scope's
 
-- Whether the graph check should say where work awaits something that did not come from its scope. It reads `run`
-  already, and it would make the one row the kernel does not own a finding.
+The graph check reads each `run` that is written out, and says where it awaits something outside its scope and
+goes on to what the kernel cannot take back ([the plan](../plan.md), What can happen is one analysis). What it does
+not read is a function the work calls.

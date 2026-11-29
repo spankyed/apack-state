@@ -3,10 +3,9 @@
 //
 //   npx vitest run log
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { connect, rest, run, system } from './checks.mts'
+import { connect, reached, rest, run, system } from './checks.mts'
 import { given, forNet, type Defect, type Handled, type Sent, type StepLog, type ViewHost } from '../src/index.ts'
 import { memory, type Rows } from './store.mts'
-import { nextTurn } from '../src/turn.ts'
 
 const MARK = 'MARKER-5d0c'
 
@@ -136,8 +135,20 @@ const teller = kinds<{ states: { telling: {}; told: {} } }, never>()({
 const countOf = (store: Rows): ViewHost => (_feature, _view, _args, heard) => store.watch(() => store.count('thread'), (value) => heard({ ok: true, value }))
 const handledIn = (logs: readonly StepLog[]): Handled[] => logs.flatMap((step) => step.handled)
 const sentIn = (logs: readonly StepLog[]): Sent[] => logs.flatMap((step) => step.sent)
-/** While an ask is held unanswered nothing comes to rest, so a few turns are let pass instead. */
-const turns = async (): Promise<void> => { for (let turn = 0; turn < 20; turn++) await new Promise<void>((resolve) => { nextTurn(resolve) }) }
+/** A log that can be waited on. While an ask is held unanswered nothing comes to rest, so a check waits for the step it reads next. */
+const kept = () => {
+  const logs: StepLog[] = []
+  let told = (): void => {}
+  return {
+    logs,
+    log: (step: StepLog): void => { logs.push(step); told() },
+    /** Waits until a step has handled what `one` is true of, or for nothing if one has. */
+    handles: (one: (handled: Handled) => boolean): Promise<void> => {
+      const has = (): boolean => handledIn(logs).some(one)
+      return has() ? Promise.resolve() : reached(new Promise<void>((resolve) => { told = () => { if (has()) resolve() } }))
+    },
+  }
+}
 const has = <T,>(all: readonly T[], one: T): void => { ok(all.some((each) => { try { deepStrictEqual(each, one); return true } catch { return false } }), `${JSON.stringify(one)} is not among ${JSON.stringify(all)}`) }
 
 /** A backend and a window, each logging its steps. */
@@ -219,10 +230,8 @@ await run([
     const made = backend.start('jobs', jobs)
     const writer = backend.start('writer', kinds<{}, { type: 'WRITE' }>()({ on: { WRITE: () => { store.put('thread', 'w', { topic: 'w' }) } } }))
     backend.send(made, { type: 'ADD', id: 'never' })
-    await turns()
     store.failNext('the disk is full')
     backend.send(writer, { type: 'WRITE' })
-    await turns()
     const lost = logs.find((step) => step.status === 'lost')
     ok(lost, JSON.stringify(logs.map((step) => step.status)))
     has(lost.sent, { kind: 'abandoned', to: 'worker', name: 'RUN', id: 1 })
@@ -241,9 +250,7 @@ await run([
     const backend = system({ side: 'backend', log: (step) => { logs.push(step) } })
     const open = backend.start('shuttable', shuttable(letGo))
     const asked = backend.ask(open, 'RUN', { id: 'x' })
-    await turns()
     backend.send(open, { type: 'CLOSE' })
-    await turns()
     const outcome = await asked
     ok(!outcome.ok && outcome.failure.kind === 'abandoned')
     held.get('x')!()
@@ -275,10 +282,10 @@ await run([
   }],
   ['what a step handled is each thing by its kind, the state it is for and the name it was declared by, and the key of one of each', async () => {
     const store = memory()
-    const logs: StepLog[] = []
+    const { logs, log, handles } = kept()
     const held = new Map<string, () => void>()
     const letGo = (id: string): Promise<void> => (id === 'now' ? Promise.resolve() : new Promise((resolve) => { held.set(id, resolve) }))
-    const backend = system({ side: 'backend', transact: store.transact, views: countOf(store), log: (step) => { logs.push(step) } })
+    const backend = system({ side: 'backend', transact: store.transact, views: countOf(store), log })
     backend.start('worker', worker(letGo))
     const made = backend.start('jobs', jobs)
     backend.start('ends', runs(false))
@@ -289,9 +296,8 @@ await run([
     has(handledIn(logs), { kind: 'result', ref: 'nested', name: 'outer.inner', since: 6 })
     backend.send(made, { type: 'ADD', id: 'now' })
     backend.send(made, { type: 'ADD', id: 'later' })
-    await turns()
+    await handles((one) => one.kind === 'done' && one.ref === 'jobs' && one.key === 'now')
     backend.send(made, { type: 'DROP', id: 'later' })
-    await turns()
     const handled = handledIn(logs)
     has(handled, { kind: 'call', ref: 'jobs', name: 'run', key: 'now' })
     has(handled, { kind: 'progress', ref: 'jobs', name: 'run', key: 'now', id: 2 })
@@ -331,29 +337,28 @@ await run([
     has(sentIn(logs.window), { kind: 'unfollow', to: 'threads', name: 'count', id: 1 })
     // The worker is asked, and never answers: it stops first.
     backend.send(made, { type: 'ADD', id: 'never' })
-    await turns()
     backend.stop()
-    await turns()
     has(sentIn(logs.backend), { kind: 'abandoned', to: 'worker', name: 'RUN', id: 1 })
   }],
   ['an ask across the link that the link ends is logged as answered: which ask it was, and that it ended', async () => {
     const store = memory()
-    const logs: StepLog[] = []
+    const { logs, log, handles } = kept()
+    let began!: () => void
+    const answering = reached(new Promise<void>((resolve) => { began = resolve }))
     const backend = system({ side: 'backend', transact: store.transact })
-    backend.start('worker', worker(() => new Promise(() => {})))
-    const window = system({ side: 'window', log: (step) => { logs.push(step) } })
+    backend.start('worker', worker(() => { began(); return new Promise(() => {}) }))
+    const window = system({ side: 'window', log })
     const link = connect(window, backend)
     window.start('asker', asker)
-    await turns()
+    await answering
     link.close()
-    await turns()
+    await handles((one) => one.kind === 'answer')
     has(handledIn(logs), { kind: 'answer', ref: 'worker', name: 'RUN', id: 1 })
   }],
   ['a step that runs away is logged as halted', async () => {
     const logs: StepLog[] = []
     const window = system({ side: 'window', log: (step) => { logs.push(step) }, trace: () => {} })
     window.send(window.start('runaway', runaway), { type: 'AGAIN' })
-    await turns()
     ok(logs.some((step) => step.status === 'halted'), JSON.stringify(logs.map((step) => step.status)))
   }],
   ['a window that starts and stops following in one turn logs both follow and unfollow and stops the view', async () => {
@@ -593,52 +598,56 @@ await run([
     ])
   }],
   ['an ask its asker gives up is said as it leaves, by the id it was asked with: cancelled, left with its state, or made and cancelled in one step', async () => {
-    const logs = { backend: [] as StepLog[], window: [] as StepLog[] }
-    const backend = system({ side: 'backend', log: (step) => { logs.backend.push(step) } })
-    const window = system({ side: 'window', log: (step) => { logs.window.push(step) } })
+    const back = kept()
+    const win = kept()
+    const backend = system({ side: 'backend', log: back.log })
+    const window = system({ side: 'window', log: win.log })
     connect(window, backend)
-    backend.start('worker', worker(() => new Promise(() => {})))
+    const began = new Map<string, () => void>()
+    const started = (id: string): Promise<void> => reached(new Promise<void>((resolve) => { began.set(id, resolve) }))
+    backend.start('worker', worker((id) => { began.get(id)?.(); return new Promise(() => {}) }))
     const made = window.start('jobs', jobs)
+    const firstStarted = started('first')
     window.send(made, { type: 'ADD', id: 'first' })
-    await turns()
+    await firstStarted
     window.send(made, { type: 'DROP', id: 'first' })
-    await turns()
-    const asked = sentIn(logs.window).find((each) => each.kind === 'ask')!
-    deepStrictEqual(logs.window.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: asked.id }])
+    const asked = sentIn(win.logs).find((each) => each.kind === 'ask')!
+    deepStrictEqual(win.logs.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: asked.id }])
     // Made and given up in one step: it is said to be asked and then cancelled, in that order, and was never sent.
     const once = kinds<{ calls: { run: 'single' } }, { type: 'BOTH' }>()({
       calls: ({ single }) => ({ run: single('worker', 'RUN', { args: () => ({ id: 'once' }), done: () => undefined }) }),
       on: { BOTH: (_, { call, cancel }) => { call('run'); cancel('run') } },
     })
-    const before = handledIn(logs.backend).filter((each) => each.kind === 'ask').length
+    const before = handledIn(back.logs).filter((each) => each.kind === 'ask').length
     window.send(window.start('once', once), { type: 'BOTH' })
-    await turns()
-    const step = logs.window.at(-1)!
+    const step = win.logs.at(-1)!
     deepStrictEqual(step.sent.map((each) => each.kind), ['ask', 'cancelled'])
     strictEqual(step.sent[0]!.id, step.sent[1]!.id)
-    strictEqual(handledIn(logs.backend).filter((each) => each.kind === 'ask').length, before)
+    strictEqual(handledIn(back.logs).filter((each) => each.kind === 'ask').length, before)
     // One a state was asking as it stopped is given up with it. One made here, of a state here, is said the same way.
+    const secondStarted = started('second')
     window.send(made, { type: 'ADD', id: 'second' })
-    await turns()
-    const second = sentIn(logs.window).filter((each) => each.kind === 'ask').at(-1)!
+    await secondStarted
+    const second = sentIn(win.logs).filter((each) => each.kind === 'ask').at(-1)!
     window.stop(made)
-    deepStrictEqual(logs.window.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: second.id }])
+    deepStrictEqual(win.logs.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: second.id }])
     const local = backend.start('jobs', jobs)
+    const hereStarted = started('here')
     backend.send(local, { type: 'ADD', id: 'here' })
-    await turns()
-    const here = handledIn(logs.backend).filter((each) => each.kind === 'ask' && !each.across).at(-1)!
+    await hereStarted
+    const here = handledIn(back.logs).filter((each) => each.kind === 'ask' && !each.across).at(-1)!
     backend.send(local, { type: 'DROP', id: 'here' })
-    deepStrictEqual(logs.backend.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: here.id }])
+    deepStrictEqual(back.logs.at(-1)!.sent, [{ kind: 'cancelled', to: 'worker', name: 'RUN', id: here.id }])
     // An ask that was answered was not given up, and nothing says it was.
-    const answered = system({ side: 'backend', log: (step) => { logs.backend.push(step) } })
+    const answered = system({ side: 'backend', log: back.log })
     answered.start('worker', worker(() => Promise.resolve()))
-    const start = logs.backend.length
+    const start = back.logs.length
     const quick = answered.start('jobs', jobs)
     answered.send(quick, { type: 'ADD', id: 'now' })
-    await turns()
+    await back.handles((one) => one.kind === 'done')
     deepStrictEqual(answered.read(quick).data.done, ['now'])
     answered.stop()
-    deepStrictEqual(sentIn(logs.backend.slice(start)).filter((each) => each.kind === 'cancelled'), [])
+    deepStrictEqual(sentIn(back.logs.slice(start)).filter((each) => each.kind === 'cancelled'), [])
   }],
   ['a window that leaves its backend takes no step to stop following, and the next step logged says each unfollow before what it sent', async () => {
     const store = memory()
@@ -686,6 +695,8 @@ await run([
   ['a step the kernel threw out of is in no log, and its number is not given to the next: a defect it reported names no other step', async () => {
     const logs: StepLog[] = []
     const defects: Defect[] = []
+    let sawLate!: () => void
+    const lateDefect = reached(new Promise<void>((resolve) => { sawLate = resolve }))
     let unit = 0
     let failAt = 0
     const sys = system({
@@ -693,7 +704,7 @@ await run([
       // The third unit of a step is the second thing it handles after what began it: failing there is the kernel's own throw.
       transact: (inner) => { unit++; if (unit === failAt) throw new Error('the database went away'); return inner() },
       log: (step) => { logs.push(step) },
-      onDefect: (defect) => { defects.push(defect) },
+      onDefect: (defect) => { defects.push(defect); if (defect.message.includes('too late to release')) sawLate() },
     })
     const chain = kinds<{ data: { hits: number }; internal: { type: 'BREAK' } | { type: 'AFTER' } }, { type: 'GO' } | { type: 'HIT' }>()({
       data: { hits: 0 },
@@ -715,7 +726,7 @@ await run([
     const broke = defects.find((each) => each.message.includes('it broke'))!
     // With the step thrown out of, no step is under way: a defect reported now names none.
     release()
-    await turns()
+    await lateDefect
     strictEqual('step' in defects.find((each) => each.message.includes('too late to release'))!, false)
     sys.send(made, { type: 'HIT' })
     const next = logs.at(-1)!

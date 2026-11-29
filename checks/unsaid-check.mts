@@ -374,7 +374,6 @@ await run([
     const theDesk = backend.start('desk', desk((outcome) => { ended.push(outcome) }))
     // Gather a progress update and hold its frame so it waits in `gathered` when the failing ask runs.
     const slowAsk = backend.ask(theEar, 'SLOW', { text: 'p' }, (updates) => { observed.push({ inTransaction, updates }) })
-    await new Promise<void>((resolve) => { nextTurn(resolve) })
     strictEqual(frames.length > 0, true)
     await backend.ask(theDesk, 'DO', { how: 'throws' })
     release()
@@ -541,7 +540,6 @@ await run([
     })
     const h = sys.start('worker', worker)
     const pending = sys.ask(h, 'SLOW', {})
-    await new Promise<void>((resolve) => { nextTurn(resolve) })
     failCommit = true
     sys.send(h, { type: 'LEAVE' })
     const outcome = await pending

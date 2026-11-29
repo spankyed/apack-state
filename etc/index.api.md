@@ -127,20 +127,11 @@ export type AskShape = {
 // @public
 export type AsksOf<T> = T extends State<any, any, infer A, any> ? A : never;
 
-// Warning: (ae-forgotten-export) The symbol "SystemsOf" needs to be exported by the entry point index.d.ts
-// Warning: (ae-forgotten-export) The symbol "EachArgsOpt" needs to be exported by the entry point index.d.ts
-// Warning: (ae-forgotten-export) The symbol "DataAt" needs to be exported by the entry point index.d.ts
-// Warning: (ae-forgotten-export) The symbol "AskOf" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "CallEachWork" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "CallEachAsk" needs to be exported by the entry point index.d.ts
 //
 // @public
-export type CallEach<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
-    done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & {
-        readonly key: string;
-    } & InputScope<NoInfer<I>>) => Next<R, H> | void;
-    progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & {
-        readonly key: string;
-    } & InputScope<NoInfer<I>>) => Next<R, H> | void;
-}) => CalledEach<R, H, E, N, I>;
+export type CallEach<R, H extends string, E extends AnyEvent, N extends Net> = CallEachWork<R, H, E, N> & CallEachAsk<R, H, E, N>;
 
 // @public
 export interface CalledEach<R, H extends string, E extends AnyEvent, N extends Net, I = never> {
@@ -155,15 +146,17 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
     // (undocumented)
     readonly args?: Function;
     // (undocumented)
-    readonly ask: string;
+    readonly ask?: string;
     // (undocumented)
     readonly done: Function;
     // (undocumented)
     readonly kind: 'each';
     // (undocumented)
-    readonly of: string;
+    readonly of?: string;
     // (undocumented)
     readonly progress?: Function;
+    // (undocumented)
+    readonly work?: Function;
 }
 
 // @public
@@ -179,15 +172,17 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
     // (undocumented)
     readonly args?: Function;
     // (undocumented)
-    readonly ask: string;
+    readonly ask?: string;
     // (undocumented)
     readonly done: Function;
     // (undocumented)
     readonly kind: 'many';
     // (undocumented)
-    readonly of: string;
+    readonly of?: string;
     // (undocumented)
     readonly progress?: Function;
+    // (undocumented)
+    readonly work?: Function;
 }
 
 // @public
@@ -203,30 +198,30 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
     // (undocumented)
     readonly args?: Function;
     // (undocumented)
-    readonly ask: string;
+    readonly ask?: string;
     // (undocumented)
     readonly done: Function;
     // (undocumented)
     readonly kind: 'single';
     // (undocumented)
-    readonly of: string;
+    readonly of?: string;
     // (undocumented)
     readonly progress?: Function;
+    // (undocumented)
+    readonly work?: Function;
 }
 
-// Warning: (ae-forgotten-export) The symbol "UnkeyedArgsOpt" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "CallManyWork" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "CallManyAsk" needs to be exported by the entry point index.d.ts
 //
 // @public
-export type CallMany<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
-    done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void;
-    progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void;
-}) => CalledMany<R, H, E, N, I>;
+export type CallMany<R, H extends string, E extends AnyEvent, N extends Net> = CallManyWork<R, H, E, N> & CallManyAsk<R, H, E, N>;
 
+// Warning: (ae-forgotten-export) The symbol "CallSingleWork" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "CallSingleAsk" needs to be exported by the entry point index.d.ts
+//
 // @public
-export type CallSingle<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, I = never>(of: S, ask: Q, options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
-    done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void;
-    progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>) => Next<R, H> | void;
-}) => CalledSingle<R, H, E, N, I>;
+export type CallSingle<R, H extends string, E extends AnyEvent, N extends Net> = CallSingleWork<R, H, E, N> & CallSingleAsk<R, H, E, N>;
 
 // @public
 export class Cancelled extends Error {
@@ -433,11 +428,11 @@ export interface Lane {
     readonly label: string;
 }
 
+// Warning: (ae-forgotten-export) The symbol "LoadWork" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "LoadAsk" needs to be exported by the entry point index.d.ts
+//
 // @public
-export type Load<R, H extends string, E extends AnyEvent, N extends Net> = <S extends SystemsOf<N>, Q extends keyof N['systems'][S]['asks'] & string, K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined, From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [K] extends [never] ? undefined : readonly Exclude<K, Many>[]>(of: S, ask: Q, options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> & EachOpt<Many> & {
-    done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
-    progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
-}) => Loaded<R, H, E, N>;
+export type Load<R, H extends string, E extends AnyEvent, N extends Net> = LoadWork<R, H, E, N> & LoadAsk<R, H, E, N>;
 
 // @public
 export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> {
@@ -451,7 +446,7 @@ export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> 
     // (undocumented)
     readonly args?: Function;
     // (undocumented)
-    readonly ask: string;
+    readonly ask?: string;
     // (undocumented)
     readonly done: Function;
     // (undocumented)
@@ -459,9 +454,11 @@ export interface Loaded<R, H extends string, E extends AnyEvent, N extends Net> 
     // (undocumented)
     readonly from?: readonly string[];
     // (undocumented)
-    readonly of: string;
+    readonly of?: string;
     // (undocumented)
     readonly progress?: Function;
+    // (undocumented)
+    readonly work?: Function;
 }
 
 // @public
@@ -503,6 +500,9 @@ export type Outcome<V, F = AskFailure> = {
 export type OutcomeOf<A extends AskShape> = Outcome<A['answer'], AskFailure<A>>;
 
 // @public
+export type OwnWork<A, T> = (args: A, scope: WorkScope) => T | PromiseLike<T>;
+
+// @public
 export type PeerPort = Pick<Port, 'tell'>;
 
 // @public
@@ -540,6 +540,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     // Warning: (ae-forgotten-export) The symbol "ArmsAt" needs to be exported by the entry point index.d.ts
     // Warning: (ae-forgotten-export) The symbol "ArmParams" needs to be exported by the entry point index.d.ts
     arm<K extends keyof ArmsAt<R, H> & string>(name: K, ...rest: ArmParams<ArmsAt<R, H>[K]>): void;
+    // Warning: (ae-forgotten-export) The symbol "AskOf" needs to be exported by the entry point index.d.ts
     ask<K extends SystemsOf<N>, Q extends keyof N['systems'][K]['asks'] & string>(of: K, name: Q, args: Read<AskOf<N, K, Q>['args']>, progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, K, Q>>>) => void): Promise<OutcomeOf<AskOf<N, K, Q>>>;
     // (undocumented)
     ask<A2 extends Asks, Q extends keyof A2 & string>(of: Handle<unknown, never, A2>, name: Q, args: Read<A2[Q]['args']>, progress?: (updates: ReadonlyArray<ProgressOf<A2[Q]>>) => void): Promise<OutcomeOf<A2[Q]>>;
@@ -565,6 +566,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     readonly signal: AbortSignal;
     sleep(ms: number): Promise<void>;
     readonly snapshot: Value<R>;
+    // Warning: (ae-forgotten-export) The symbol "SystemsOf" needs to be exported by the entry point index.d.ts
     tell<K extends SystemsOf<N>>(to: K, event: Read<N['systems'][K]['events']>): void;
     // (undocumented)
     tell<E2 extends AnyEvent>(to: Handle<unknown, E2, Asks>, event: Read<E2>): void;
@@ -582,7 +584,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
 export interface Sent {
     readonly id?: number;
     // (undocumented)
-    readonly kind: 'answer' | 'abandoned' | 'cancelled' | 'progress' | 'tell' | 'peer' | 'ask' | 'broadcast' | 'follow' | 'unfollow';
+    readonly kind: 'answer' | 'abandoned' | 'cancelled' | 'progress' | 'tell' | 'peer' | 'ask' | 'work' | 'broadcast' | 'follow' | 'unfollow';
     // (undocumented)
     readonly name?: string;
     readonly outcome?: string;
@@ -769,28 +771,44 @@ export function within<V extends {
     readonly at: P | `${P}.${string}`;
 }>;
 
+// @public
+export interface WorkFailure {
+    // (undocumented)
+    readonly error: unknown;
+    // (undocumented)
+    readonly kind: 'failed';
+    // (undocumented)
+    readonly message: string;
+}
+
+// @public
+export interface WorkScope {
+    // (undocumented)
+    readonly signal: AbortSignal;
+}
+
 // Warnings were encountered during analysis:
 //
-// .temp/api-types/types.d.ts:286:5 - (ae-forgotten-export) The symbol "PendingOf" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:288:5 - (ae-forgotten-export) The symbol "ArmedOf" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:528:5 - (ae-forgotten-export) The symbol "On" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:533:5 - (ae-forgotten-export) The symbol "InternalOf" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:535:5 - (ae-forgotten-export) The symbol "Answering" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:547:5 - (ae-forgotten-export) The symbol "Given" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:558:5 - (ae-forgotten-export) The symbol "NeedsGiven" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:579:5 - (ae-forgotten-export) The symbol "CallKind" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:579:5 - (ae-forgotten-export) The symbol "CallInput" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:593:5 - (ae-forgotten-export) The symbol "ArmKind" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:593:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:611:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:741:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:822:5 - (ae-forgotten-export) The symbol "InputScope" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:822:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:910:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:915:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:915:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:915:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:915:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:301:5 - (ae-forgotten-export) The symbol "PendingOf" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:303:5 - (ae-forgotten-export) The symbol "ArmedOf" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:543:5 - (ae-forgotten-export) The symbol "On" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:548:5 - (ae-forgotten-export) The symbol "InternalOf" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:550:5 - (ae-forgotten-export) The symbol "Answering" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:562:5 - (ae-forgotten-export) The symbol "Given" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:573:5 - (ae-forgotten-export) The symbol "DataAt" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:573:5 - (ae-forgotten-export) The symbol "NeedsGiven" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:594:5 - (ae-forgotten-export) The symbol "CallKind" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:594:5 - (ae-forgotten-export) The symbol "CallInput" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:608:5 - (ae-forgotten-export) The symbol "ArmKind" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:608:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:626:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:757:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:757:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:984:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:989:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:989:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:989:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:989:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

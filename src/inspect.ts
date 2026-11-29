@@ -15,7 +15,7 @@
 import type { StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
-export type { StateGraph } from './graph.ts'
+export type { GraphFinding, StateGraph } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
 /** A structured defect captured by the inspector (serializable, with error reduced to text). */
