@@ -256,7 +256,8 @@ await run([
     one.deliver(one.up) // one's earlier PING arrives: must NOT get a false edge to two
     deepStrictEqual(t.came('backend', 'PING'), [[]])
 
-    // 2. Clearing while a tell, ask, or broadcast is still in flight blinds that channel against false post-clear edges.
+    // 2. Clearing while a tell, ask, or broadcast is still in flight suppresses stale pre-clear edges,
+    // and edges recover cleanly once the in-flight messages drain.
     const midClear = createInspector()
     const c = byHand(midClear)
     const w1 = c.window('w1')
@@ -273,21 +274,57 @@ await run([
     deepStrictEqual(c.came('backend', 'PING'), [[]])
     deepStrictEqual(c.came('backend', 'WORK'), [[]])
     deepStrictEqual(c.came('w1', 'NOTE'), [[]])
+    // Drain the remaining post-clear messages (and the answer to w1's earlier ask) sent while pre-clear ones were in flight.
+    w2.deliver(w2.up, 2)
+    w1.deliver(w1.down, 2)
+    w2.deliver(w2.down, 3)
+    // Now caught up: fresh tells, asks, and broadcasts all get exact edges again.
+    const nextTell = w1.send({ type: 'TELL' })
+    const nextAsk = w1.send({ type: 'ASK', key: 'c' })
+    c.backend.send(c.made, { type: 'SHOUT' })
+    const nextShout = midClear.steps.at(-1)!.log.number
+    w1.deliver(w1.up, 2)
+    w1.deliver(w1.down)
+    deepStrictEqual(c.came('backend', 'PING').at(-1), [`tell w1#${nextTell}`])
+    deepStrictEqual(c.came('backend', 'WORK').at(-1), [`ask w1#${nextAsk}`])
+    deepStrictEqual(c.came('w1', 'NOTE').at(-1), [`broadcast backend#${nextShout}`])
 
-    // 2b. Clearing while nothing is in flight keeps tells, asks, and broadcasts unblinded.
+    // 2b. Clearing after a completed broadcast (nothing in flight) keeps broadcast edges working,
+    // both for the same broadcast name and for a name first broadcast afterward.
     const cleanClear = createInspector()
     const cc = byHand(cleanClear)
     const cw = cc.window('cw')
+    cw.send({ type: 'TELL' })
+    cw.send({ type: 'ASK', key: 'a' })
+    cc.backend.send(cc.made, { type: 'SHOUT' })
+    cw.deliver(cw.up, 2)
+    cw.deliver(cw.down, 2)
     cleanClear.clear()
     const tStep = cw.send({ type: 'TELL' })
-    const aStep = cw.send({ type: 'ASK', key: 'a' })
+    const aStep = cw.send({ type: 'ASK', key: 'b' })
     cc.backend.send(cc.made, { type: 'SHOUT' })
     const bStep = cleanClear.steps.at(-1)!.log.number
     cw.deliver(cw.up, 2)
-    cw.deliver(cw.down)
+    cw.deliver(cw.down, 2)
     deepStrictEqual(cc.came('backend', 'PING'), [[`tell cw#${tStep}`]])
     deepStrictEqual(cc.came('backend', 'WORK'), [[`ask cw#${aStep}`]])
     deepStrictEqual(cc.came('cw', 'NOTE'), [[`broadcast backend#${bStep}`]])
+    // A brand-new broadcast name first sent after clear also gets its edge.
+    const bHook = cleanClear.hooks('freshBackend')
+    const wHook = cleanClear.hooks('freshWin')
+    bHook.log({ number: 99, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'broadcast', to: 'pane', name: 'FRESH' }] })
+    wHook.log({ number: 99, status: 'committed', handled: [{ kind: 'event', ref: 'pane', name: 'FRESH', across: 'backend' }], changed: {}, sent: [] })
+    deepStrictEqual(cleanClear.steps.at(-1)!.causes.map((e) => `${e.kind} ${e.fromSystem}#${e.fromStep}`), ['broadcast freshBackend#99'])
+
+    // 2c. A tell/ask name poisoned before clear (arrived with none waiting) stays blind after clear.
+    const poisoned = createInspector()
+    const pBack = poisoned.hooks('backend')
+    const pWin = poisoned.hooks('win')
+    pBack.log({ number: 1, status: 'committed', handled: [{ kind: 'event', ref: 'hub', name: 'GHOST', across: 'window' }], changed: {}, sent: [] })
+    poisoned.clear()
+    pWin.log({ number: 2, status: 'committed', handled: [], changed: {}, sent: [{ kind: 'tell', to: 'hub', name: 'GHOST' }] })
+    pBack.log({ number: 2, status: 'committed', handled: [{ kind: 'event', ref: 'hub', name: 'GHOST', across: 'window' }], changed: {}, sent: [] })
+    deepStrictEqual(poisoned.steps.at(-1)!.causes, [])
 
     // 3. Overflowing shouts by distinct broadcast names OR by hooked/hearing systems > limit blinds broadcasts cleanly.
     const overShouts = createInspector({ limit: 1 })

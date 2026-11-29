@@ -862,10 +862,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       defects.length = 0
       edges.length = 0
       ignored.length = 0
-      if (tells.map.size) tells.overflowed = true
-      if (asks.map.size) asks.overflowed = true
-      if (shouts.size) shoutsOverflowed = true
-      for (const kept of [pendingDefects, ops, tells.map, asks.map, shouts, lastAt, seen]) kept.clear()
+      // Keep per-name in-flight counts and broadcast cursors while dropping step references:
+      // messages already in flight get no stale edge, and everything sent afterward recovers cleanly.
+      for (const ch of [tells, asks]) {
+        for (const pool of ch.map.values()) {
+          pool.blind += pool.entries.length
+          pool.entries = []
+        }
+      }
+      for (const all of shouts.values()) all.last.clear()
+      for (const kept of [pendingDefects, ops, lastAt, seen]) kept.clear()
     },
   }
 
