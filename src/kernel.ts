@@ -226,6 +226,7 @@ type LooseCall =
 type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
   readonly not?: string
 }
+/** `Omit` distributed over each member of a union, so discriminated forms stay separate. */
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 type LooseStartOptions = Without<Exclude<LooseStart, AnyState>, 'state'>
 type LooseLoadBuilder = (of: string | LooseLoad, ask?: string, options?: Without<LooseLoad, 'of' | 'ask'>) => LooseLoad
