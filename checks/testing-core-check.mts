@@ -201,6 +201,72 @@ await run([
     },
   ],
   [
+    'waitFor cleans up system subscription and abort listener when clock.after throws synchronously',
+    async () => {
+      const clock = manualClock(0)
+      const counter = state<{ data: { count: number } }, { type: 'INC' }>()({
+        data: { count: 0 },
+        on: { INC: (_, { data }) => ({ data: { count: data.count + 1 } }) },
+      })
+      using sys = system({ side: 'window', clock })
+      const h = sys.start('counter', counter)
+
+      let subscribes = 0
+      let unsubscribes = 0
+      const trackedSys: typeof sys = {
+        ...sys,
+        subscribe: (listener) => {
+          subscribes++
+          const off = sys.subscribe(listener)
+          return () => {
+            unsubscribes++
+            off()
+          }
+        },
+      }
+
+      let abortAdds = 0
+      const abortListeners = new Set<unknown>()
+      const controller = new AbortController()
+      const { addEventListener, removeEventListener } = controller.signal
+      controller.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'abort') {
+          abortAdds++
+          abortListeners.add(listener)
+        }
+        addEventListener.call(controller.signal, type, listener)
+      }) as AbortSignal['addEventListener']
+      controller.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'abort') abortListeners.delete(listener)
+        removeEventListener.call(controller.signal, type, listener)
+      }) as AbortSignal['removeEventListener']
+
+      let predicateCalls = 0
+      const pending = waitFor(
+        trackedSys,
+        h,
+        (v) => {
+          predicateCalls++
+          return v.data.count === 1
+        },
+        { timeout: Number.NaN, clock, signal: controller.signal },
+      )
+      const settled = rejects(pending, RangeError)
+      strictEqual(subscribes, 1)
+      strictEqual(unsubscribes, 1)
+      strictEqual(abortAdds, 1)
+      strictEqual(abortListeners.size, 0)
+      await settled
+
+      // Neither subsequent state updates nor aborting the controller should invoke leaked listeners.
+      const callsBefore = predicateCalls
+      sys.send(h, { type: 'INC' })
+      controller.abort(new Error('late abort'))
+      strictEqual(predicateCalls, callsBefore)
+      strictEqual(unsubscribes, 1)
+    },
+  ],
+  [
     'defectGuard(inspector) captures live kernel defects via inspector.hooks and fails on dispose',
     () => {
       const faulty = state<{ data: { n: number } }, { type: 'OK' } | { type: 'BOOM' }>()({

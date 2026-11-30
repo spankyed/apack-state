@@ -140,12 +140,17 @@ export function waitFor<V>(
         cleanup()
         reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`))
       }
-      if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
-      else {
-        const id = setTimeout(onTimeout, options.timeout)
-        cancelTimer = () => {
-          clearTimeout(id)
+      try {
+        if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
+        else {
+          const id = setTimeout(onTimeout, options.timeout)
+          cancelTimer = () => {
+            clearTimeout(id)
+          }
         }
+      } catch (error) {
+        cleanup()
+        reject(error)
       }
     }
   })
