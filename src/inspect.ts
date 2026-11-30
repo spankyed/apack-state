@@ -123,6 +123,10 @@ export interface StateCoverage {
     readonly hit: boolean
   }>
   readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
+  /** Observed runtime moves not covered by `graph.moves` or `graph.unknown` (indicates a static-analysis soundness hole). */
+  readonly undeclaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
+  /** Observed runtime moves taken through a handler listed in `graph.unknown` (reported separately from holes). */
+  readonly unknownMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
   readonly defects: number
   readonly currentAt?: string
 }
@@ -319,6 +323,23 @@ const graphTriggerOf = (h: Handled): string => {
     default:
       return `${h.name}`
   }
+}
+
+/** Whether an observed origin `obsFrom` matches a declared handler location `declaredFrom`. */
+const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
+  declaredFrom === 'anywhere' ||
+  (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
+
+/** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
+const matchesTarget = (obsTo: string, target: string, initials: StateGraph['initials']): boolean => {
+  if (obsTo === target) return true
+  if (!Object.hasOwn(initials, target)) return false
+  const init = initials[target]!
+  if (init === 'any') {
+    const child = obsTo.slice(target.length + 1).split('.')[0]!
+    return matchesTarget(obsTo, `${target}.${child}`, initials)
+  }
+  return init.some((child) => matchesTarget(obsTo, `${target}.${child}`, initials))
 }
 
 const formatHandled = (h: Handled): string => {
@@ -700,40 +721,41 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       const mine = `${systemName}\0`
       for (const key of [...lastAt.keys()]) if (key.startsWith(mine)) lastAt.delete(key)
       for (const key of [...ops.keys()]) if (key.startsWith(mine)) ops.delete(key)
-    }
-
-    // 3. Where each state that changed is now, and each move that took it there, for coverage.
-    const seenOf = (ref: string): Seen =>
-      touch(
-        seen,
-        `${systemName}\0${ref}`,
-        () => ({ system: systemName, ref, states: new Set<string>(), moves: [] }),
-        limit,
-      )
-    // In a state, it is in each state that one is inside.
-    const visit = (ref: string, at: string): void => {
-      at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.')))
-    }
-    // A step may handle several things, and each that moved its state says where to: a move is from where the state
-    // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
-    for (const h of log.handled) {
-      if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
-      const stateKey = `${systemName}\0${h.ref}`
-      const from = lastAt.get(stateKey)
-      lastAt.set(stateKey, h.at)
-      visit(h.ref, h.at)
-      if (from === undefined) continue
-      const move = { from, on: graphTriggerOf(h), to: h.at }
-      const { moves } = seenOf(h.ref)
-      if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
-    }
-    for (const [ref, change] of Object.entries(log.changed)) {
-      const stateKey = `${systemName}\0${ref}`
-      lastAt.delete(stateKey)
-      if (!change.at) continue
-      lastAt.set(stateKey, change.at)
-      capMap(lastAt, limit * 4)
-      visit(ref, change.at)
+    } else {
+      // 3. Where each state that changed is now, and each move that took it there, for coverage.
+      const seenOf = (ref: string): Seen =>
+        touch(
+          seen,
+          `${systemName}\0${ref}`,
+          () => ({ system: systemName, ref, states: new Set<string>(), moves: [] }),
+          limit,
+        )
+      // In a state, it is in each state that one is inside.
+      const visit = (ref: string, at: string): void => {
+        at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.')))
+      }
+      // A step may handle several things, and each that moved its state says where to: a move is from where the state
+      // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
+      for (const h of log.handled) {
+        if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
+        const stateKey = `${systemName}\0${h.ref}`
+        const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
+        lastAt.set(stateKey, h.at)
+        visit(h.ref, h.at)
+        if (from === undefined) continue
+        if (from) visit(h.ref, from)
+        const move = { from, on: graphTriggerOf(h), to: h.at }
+        const { moves } = seenOf(h.ref)
+        if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
+      }
+      for (const [ref, change] of Object.entries(log.changed)) {
+        const stateKey = `${systemName}\0${ref}`
+        lastAt.delete(stateKey)
+        if (!change.at) continue
+        lastAt.set(stateKey, change.at)
+        capMap(lastAt, limit * 4)
+        visit(ref, change.at)
+      }
     }
 
     const sys = captureSnapshots ? (bound.get(systemName) ?? bound.get(namedFor.get(systemName)!)) : undefined
@@ -920,6 +942,19 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       ): StateCoverage => {
         const visited = was?.states ?? new Set<string>()
         const moves = was?.moves ?? []
+        const matchesMove = (
+          obs: { readonly from: string; readonly on: string; readonly to: string },
+          from: string,
+          on: string,
+          to: string,
+        ): boolean => obs.on === on && matchesFrom(obs.from, from) && matchesTarget(obs.to, to, graph.initials)
+        const undeclaredMoves: Array<{ readonly from: string; readonly on: string; readonly to: string }> = []
+        const unknownMoves: Array<{ readonly from: string; readonly on: string; readonly to: string }> = []
+        for (const obs of moves) {
+          if (graph.moves.some((m) => m.to.some((to) => matchesMove(obs, m.from, m.on, to)))) continue
+          if (graph.unknown.some((u) => obs.on === u.on && matchesFrom(obs.from, u.from))) unknownMoves.push(obs)
+          else undeclaredMoves.push(obs)
+        }
         // A graph no system ran is nowhere: nothing is kept under no system.
         const currentAt = system === undefined ? undefined : lastAt.get(`${system}\0${ref}`)
         return {
@@ -934,15 +969,12 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
               from: m.from,
               on: m.on,
               to,
-              hit: moves.some(
-                (obs) =>
-                  (obs.to === to || obs.to.startsWith(`${to}.`)) &&
-                  (m.from === 'anywhere' || obs.from === m.from || obs.from.startsWith(`${m.from}.`)) &&
-                  obs.on === m.on,
-              ),
+              hit: moves.some((obs) => matchesMove(obs, m.from, m.on, to)),
             })),
           ),
           observedMoves: [...moves],
+          undeclaredMoves,
+          unknownMoves,
           defects: defects.filter((d) => d.ref === ref && d.system === system).length,
           ...(currentAt === undefined ? {} : { currentAt }),
         }
