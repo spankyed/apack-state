@@ -251,6 +251,16 @@ export const isDirectEvalCall = (ts: TsModule, node: TS.Node): boolean => {
   return Boolean(callee && ts.isIdentifier(callee) && callee.text === 'eval')
 }
 
+/** Whether `node` is a pure type-level AST node (excluding runtime `class extends <expr>` heritage clauses). */
+export const isPureTypeNode = (ts: TsModule, node: TS.Node): boolean => {
+  if (!ts.isTypeNode(node)) return false
+  if (!ts.isExpressionWithTypeArguments(node)) return true
+  const parent = node.parent as TS.Node | undefined
+  if (!parent || !ts.isHeritageClause(parent) || parent.token !== ts.SyntaxKind.ExtendsKeyword) return true
+  const grandParent = parent.parent as TS.Node | undefined
+  return !grandParent || !ts.isClassLike(grandParent)
+}
+
 /** An expression with what is written around it and changes nothing taken off: brackets, and what it is said to be. */
 export const bare = (ts: TsModule, node: TS.Node | undefined): TS.Node | undefined => {
   let cur = node
@@ -410,6 +420,12 @@ export const propName = (env: GraphEnv, nameNode: TS.PropertyName): string | und
   }
   return undefined
 }
+
+/** Whether `prop` is a non-computed `__proto__: expr` property assignment (which sets `[[Prototype]]` in JS). */
+export const isNonComputedProtoProp = (env: GraphEnv, prop: TS.ObjectLiteralElementLike): boolean =>
+  env.ts.isPropertyAssignment(prop) &&
+  !env.ts.isComputedPropertyName(prop.name) &&
+  propName(env, prop.name) === '__proto__'
 
 export const staticElementKey = (env: GraphEnv, arg: TS.Expression): string | undefined => {
   const { ts, checker } = env

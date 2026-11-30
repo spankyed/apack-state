@@ -1,6 +1,6 @@
 // Sound, cycle-safe, memoized right-wins object-literal spread flattening for `@apackdev/state/graph`.
 import type * as TS from 'typescript'
-import { isExportedDecl, isWriteTarget, madeByHelper } from './escape.ts'
+import { isExportedDecl, isWriteTarget, madeByHelper, type TableKind } from './escape.ts'
 import type { TsModule } from './program.ts'
 import {
   bodyOf,
@@ -8,7 +8,9 @@ import {
   enclosingFunction,
   isDeclName,
   isDirectEvalCall,
+  isNonComputedProtoProp,
   isObjectFreeze,
+  isPureTypeNode,
   isStateDefinitionCall,
   isUndefined,
   members,
@@ -25,6 +27,10 @@ const TABLE_KEYS = new Set(['loads', 'calls', 'follows', 'arms'])
 const ALL_TABLE_KEYS = new Set(['starts', 'follows', 'loads', 'calls', 'arms'])
 const HANDLER_TABLE_KEYS = new Set(['on', 'internal', 'answers'])
 const TABLE_OPTION_RECEIVER_KEYS = new Set(['given', 'args', 'updated', 'done', 'progress', 'expired'])
+
+type OptionTableKind = 'follows' | 'loads' | 'calls' | 'arms'
+const isOptionTableKind = (key: string): key is OptionTableKind => TABLE_KEYS.has(key)
+const isTableKind = (key: string): key is TableKind => ALL_TABLE_KEYS.has(key)
 
 type ContainerKind = 'any-slot' | 'state-def' | 'states-map' | 'table-options'
 
@@ -149,7 +155,7 @@ const isStrictPrimitiveType = (env: GraphEnv, type: TS.Type): boolean => {
 const hasTypeCast = (ts: TsModule, node: TS.Node): boolean => {
   let found = false
   const walk = (cur: TS.Node): void => {
-    if (found || ts.isFunctionLike(cur) || ts.isTypeNode(cur)) return
+    if (found || ts.isFunctionLike(cur) || isPureTypeNode(ts, cur)) return
     if ((ts.isAsExpression(cur) || ts.isTypeAssertionExpression(cur)) && !isConstAssertion(ts, cur)) {
       found = true
       return
@@ -181,6 +187,7 @@ const isDeeplyFrozenObjectProp = (
   cycle: { hit: boolean },
 ): boolean => {
   const { ts } = env
+  if (isNonComputedProtoProp(env, prop)) return false
   if (ts.isMethodDeclaration(prop)) return true
   if (ts.isPropertyAssignment(prop)) return isDeeplyFrozenValue(env, prop.initializer, cache, active, cycle)
   if (ts.isShorthandPropertyAssignment(prop)) return isDeeplyFrozenValue(env, prop.name, cache, active, cycle)
@@ -362,6 +369,7 @@ const hasUnfrozenNestedValue = (
   let result = true
   if (obj && ts.isObjectLiteralExpression(obj)) {
     result = obj.properties.some((prop) => {
+      if (isNonComputedProtoProp(env, prop)) return true
       if (ts.isSpreadAssignment(prop)) {
         const sub = unwrapTransparent(ts, prop.expression)
         const subDecl = sub ? constOf(env, sub) : undefined
@@ -444,7 +452,11 @@ const stateCallReach = (env: GraphEnv, callExpr: TS.CallExpression): StateReach 
     safe = false
   }
   const walk = (node: TS.Node): void => {
-    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
     if (ts.isPropertyAccessExpression(node) && resolveAlias(env, checker.getSymbolAtLocation(node)) === sym) {
       checkHolderRef(node)
       return
@@ -490,13 +502,14 @@ const fnUsesOwnThis = (
     for (const dec of ts.getDecorators(node) ?? []) walk(dec)
   }
   const walk = (node: TS.Node): void => {
-    if (found || ts.isTypeNode(node)) return
+    if (found || isPureTypeNode(ts, node)) return
     if (node.kind === ts.SyntaxKind.ThisKeyword || isDirectEvalCall(ts, node)) {
       found = true
       return
     }
     if (node !== fn && isNewThisScope(ts, node)) {
       walkDecorators(node)
+      if (ts.isFunctionLike(node)) for (const param of node.parameters) walkDecorators(param)
       const name = 'name' in node ? (node.name as TS.Node | undefined) : undefined
       if (name && ts.isComputedPropertyName(name)) walk(name.expression)
       return
@@ -581,6 +594,7 @@ const objHasThisAsHandlers = (
   if (obj === 'unsafe') return true
   const { ts } = env
   for (const prop of obj.properties) {
+    if (isNonComputedProtoProp(env, prop)) return true
     if (ts.isSpreadAssignment(prop)) {
       if (objHasThisAsHandlers(env, prop.expression, scan, depth + 1)) return true
       continue
@@ -610,6 +624,7 @@ const objHasThisAsTableOptions = (
   if (obj === 'unsafe') return true
   const { ts } = env
   for (const prop of obj.properties) {
+    if (isNonComputedProtoProp(env, prop)) return true
     if (ts.isSpreadAssignment(prop)) {
       if (objHasThisAsTableOptions(env, prop.expression, scan, depth + 1)) return true
       continue
@@ -640,9 +655,17 @@ const tableEntryOptionsArg = (tableName: string, call: TS.CallExpression): TS.No
   return call.arguments.length === 1 ? call.arguments[0] : call.arguments[2]
 }
 
+const startsEntryHasThis = (env: GraphEnv, expr: TS.Node, scan: StateThisScan, depth: number): boolean => {
+  const unwrapped = unwrapTransparentOrFreeze(env, unwrapAssertions(env.ts, expr))
+  if (!unwrapped) return true
+  if (env.ts.isObjectLiteralExpression(unwrapped) || env.checker.getTypeAtLocation(unwrapped).getProperty('given'))
+    return objHasThisAsTableOptions(env, unwrapped, scan, depth)
+  return false
+}
+
 const tableBuilderHasThis = (
   env: GraphEnv,
-  tableName: string,
+  tableName: TableKind,
   expr: TS.Node | undefined,
   scan: StateThisScan,
   depth: number,
@@ -654,14 +677,16 @@ const tableBuilderHasThis = (
   const body = unwrapTransparentOrFreeze(env, cur.body)
   if (!body || !ts.isObjectLiteralExpression(body)) return true
   for (const entry of body.properties) {
-    if (!ts.isPropertyAssignment(entry)) return true
+    if (!ts.isPropertyAssignment(entry) || isNonComputedProtoProp(env, entry)) return true
     const init = unwrapTransparent(ts, entry.initializer)
     if (!init) return true
     if (!ts.isCallExpression(init)) {
-      if (tableName === 'starts') continue
-      return true
+      if (tableName !== 'starts') return true
+      if (startsEntryHasThis(env, entry.initializer, scan, depth + 1)) return true
+      continue
     }
-    if (!madeByHelper(env, init.expression, cur) || init.arguments.some((a) => ts.isSpreadElement(a))) return true
+    if (!madeByHelper(env, init.expression, cur, tableName) || init.arguments.some((a) => ts.isSpreadElement(a)))
+      return true
     const optsArg = tableEntryOptionsArg(tableName, init)
     if (optsArg && objHasThisAsTableOptions(env, optsArg, scan, depth + 1)) return true
   }
@@ -679,6 +704,7 @@ const objHasThisAsStatesMap = (
   if (obj === 'unsafe') return true
   const { ts } = env
   for (const prop of obj.properties) {
+    if (isNonComputedProtoProp(env, prop)) return true
     if (ts.isSpreadAssignment(prop)) {
       if (objHasThisAsStatesMap(env, prop.expression, scan, depth + 1)) return true
       continue
@@ -699,13 +725,14 @@ const stateDefPropHasThis = (
   scan: StateThisScan,
   depth: number,
 ): boolean => {
+  if (isNonComputedProtoProp(env, prop)) return true
   const key = propName(env, prop.name)
   if (key === undefined) return true
   const val = env.ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
   if (key === 'listen' || key === 'run') return fnExprMayUseThis(env, val)
   if (HANDLER_TABLE_KEYS.has(key)) return objHasThisAsHandlers(env, val, scan, depth + 1)
   if (key === 'states') return objHasThisAsStatesMap(env, val, scan, depth + 1)
-  if (ALL_TABLE_KEYS.has(key)) return tableBuilderHasThis(env, key, val, scan, depth + 1)
+  if (isTableKind(key)) return tableBuilderHasThis(env, key, val, scan, depth + 1)
   return false
 }
 
@@ -779,21 +806,30 @@ const hasThisInStateDef = (env: GraphEnv, stateCall: TS.CallExpression, cache: S
   return result
 }
 
+const tableBuilderProp = (
+  env: GraphEnv,
+  tableFn: TS.ArrowFunction,
+): { readonly key: OptionTableKind; readonly parentObj: TS.ObjectLiteralExpression } | undefined => {
+  const { ts } = env
+  const tableFnUp = walkUpTransparent(ts, tableFn)
+  const tableProp = tableFnUp.parent as TS.Node | undefined
+  if (!tableProp || !ts.isPropertyAssignment(tableProp) || tableProp.initializer !== tableFnUp) return undefined
+  const key = propName(env, tableProp.name)
+  if (!key || !isOptionTableKind(key) || !ts.isObjectLiteralExpression(tableProp.parent)) return undefined
+  return { key, parentObj: tableProp.parent }
+}
+
 /** Whether `tableFn` is a real `loads`/`calls`/`follows`/`arms` table-builder property on a state-level definition. */
 const tableBuilderDefReach = (
   env: GraphEnv,
   tableFn: TS.ArrowFunction,
   cache: SpreadCache,
   ctx: CheckCtx,
-): { readonly key: string; readonly reach: StateReach } | false => {
-  const { ts } = env
-  const tableFnUp = walkUpTransparent(ts, tableFn)
-  const tableProp = tableFnUp.parent as TS.Node | undefined
-  if (!tableProp || !ts.isPropertyAssignment(tableProp) || tableProp.initializer !== tableFnUp) return false
-  const key = propName(env, tableProp.name)
-  if (!key || !TABLE_KEYS.has(key) || !ts.isObjectLiteralExpression(tableProp.parent)) return false
-  const reach = isSafeContainer(env, tableProp.parent, 'state-def', cache, ctx)
-  return reach ? { key, reach } : false
+): { readonly key: OptionTableKind; readonly reach: StateReach } | false => {
+  const prop = tableBuilderProp(env, tableFn)
+  if (!prop) return false
+  const reach = isSafeContainer(env, prop.parentObj, 'state-def', cache, ctx)
+  return reach ? { key: prop.key, reach } : false
 }
 
 /** Whether `call` is a table-builder helper (`load`/`follow`/`single`/`each`/`many`) inside a safe state definition. */
@@ -814,15 +850,13 @@ const isTableBuilderCall = (
   const tableObjUp = walkUpTransparent(ts, entryProp.parent)
   const tableFn = tableObjUp.parent as TS.Node | undefined
   if (!tableFn || !ts.isArrowFunction(tableFn) || tableFn.body !== tableObjUp) return false
-  if (!madeByHelper(env, call.expression, tableFn)) return false
-  const builder = tableBuilderDefReach(env, tableFn, cache, ctx)
-  if (!builder) return false
-  if (builder.key === 'arms')
-    return call.arguments.length === 1 && call.arguments[0] === argNode ? builder.reach : false
-  if (builder.key === 'follows') return call.arguments[2] === argNode ? builder.reach : false
-  return (call.arguments.length === 1 && call.arguments[0] === argNode) || call.arguments[2] === argNode
-    ? builder.reach
-    : false
+  const prop = tableBuilderProp(env, tableFn)
+  if (!prop || !madeByHelper(env, call.expression, tableFn, prop.key)) return false
+  const reach = isSafeContainer(env, prop.parentObj, 'state-def', cache, ctx)
+  if (!reach) return false
+  if (prop.key === 'arms') return call.arguments.length === 1 && call.arguments[0] === argNode ? reach : false
+  if (prop.key === 'follows') return call.arguments[2] === argNode ? reach : false
+  return (call.arguments.length === 1 && call.arguments[0] === argNode) || call.arguments[2] === argNode ? reach : false
 }
 
 /**
@@ -1020,7 +1054,11 @@ const checkScopeRefs = (
     for (const fn of reach.returnedFrom) returnedFrom.add(fn)
   }
   const walk = (node: TS.Node): void => {
-    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
     if (ts.isPropertyAccessExpression(node) && resolveAlias(env, checker.getSymbolAtLocation(node)) === symbol) {
       checkNode(node)
       return
@@ -1377,14 +1415,10 @@ const classifyNonSpreadProp = (
       : { kind: 'accessor', name, node: prop, fromSpread }
   }
   if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) {
-    // Non-computed `__proto__` in a spread source sets the source's prototype, not an own enumerable property.
-    if (
-      fromSpread &&
-      ts.isPropertyAssignment(prop) &&
-      !ts.isComputedPropertyName(prop.name) &&
-      propName(env, prop.name) === '__proto__'
-    )
-      return undefined
+    // Non-computed `__proto__` sets `[[Prototype]]`, not an own property: ignored when copying from a spread source,
+    // and unread on the target literal itself because inherited properties cannot be read statically.
+    if (isNonComputedProtoProp(env, prop))
+      return fromSpread ? undefined : { kind: 'unread', node: prop, fromSpread: false }
     const name = propName(env, prop.name)
     return name === undefined
       ? { kind: 'unread', node: prop, fromSpread }

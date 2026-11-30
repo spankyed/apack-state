@@ -20,6 +20,8 @@ import {
   isChildCall,
   isDeclName,
   isInlineFn,
+  isNonComputedProtoProp,
+  isPureTypeNode,
   isScopeReceiver,
   isStateBuilderCall,
   isUndefined,
@@ -559,7 +561,7 @@ const analyseState = (
   }
 
   const scan = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext): void => {
-    if (ts.isTypeNode(inner)) return
+    if (isPureTypeNode(ts, inner)) return
     if (scopeCtx && ts.isVariableDeclaration(inner) && ts.isObjectBindingPattern(inner.name) && inner.initializer) {
       const init = unwrapParens(ts, inner.initializer)
       if (init && isScopeNode(init, scopeCtx)) scopeCtx.patterns.add(inner.name)
@@ -805,7 +807,9 @@ const analyseState = (
   const unreadPropNote = (prop: TS.ObjectLiteralElementLike, container: string): string =>
     ts.isSpreadAssignment(prop)
       ? `spread in ${container} could not be statically read`
-      : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
+      : isNonComputedProtoProp(env, prop)
+        ? `__proto__ in ${container} could not be statically read`
+        : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
 
   const markUnreadTable = (name: string): void => {
     if (name === 'on') unreadEvents = true
@@ -992,10 +996,11 @@ const analyseState = (
     const entryName = entry.name ? propName(env, entry.name) : undefined
     if (name === 'arms' && entryName !== undefined) timerNodes.set(timerKey(path, entryName), entry.name!)
     if (
+      isNonComputedProtoProp(env, entry) ||
       !ts.isPropertyAssignment(entry) ||
       !ts.isCallExpression(entry.initializer) ||
       entryName === undefined ||
-      !madeByHelper(env, entry.initializer.expression, made)
+      !madeByHelper(env, entry.initializer.expression, made, name)
     ) {
       noteUncertain(
         `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
@@ -1088,10 +1093,7 @@ const analyseState = (
           hideTable(path)
           scan(item.node.expression, here)
         } else {
-          noteUncertain(
-            `computed property ${item.node.name!.getText()} in ${path || 'definition'} could not be statically read`,
-            item.node.name!,
-          )
+          noteUncertain(unreadPropNote(item.node, path || 'definition'), item.node.name!)
           hideTable(path)
           scan(item.node, here)
         }
