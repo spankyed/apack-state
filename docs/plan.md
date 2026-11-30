@@ -418,9 +418,14 @@ points at.
     package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
     variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
-    destructuring or `for..of`/`for..in`, and a property access on a mutated object (`box.next`, `a.b.next`, or
-    `box['next']`) is read the same way when written in its enclosing function or declaring scope. A call to a helper
-    written in source (function, overload implementation,
+    destructuring or `for..of`/`for..in`. A property access on an object or tuple (`box.next`, `a.b.next`,
+    `box['next']`, `box[0]`, `box[KEY]`, `this.next`, or through a namespace import `ns.box.next`) is read the same
+    way from its object/array literal initializer and direct or ancestor-literal writes in its enclosing function,
+    falling back to its declared property types across unions and index signatures (or anywhere when none can be
+    resolved) on destructuring, `for..of`/`for..in`, ancestor/dynamic element writes, or mutations across its declaring
+    and handler scopes, and unconditionally for ambient objects. Indirect mutations through an alias (`const ref = box`),
+    `Object.assign`, or a mutator helper (`mutate(box)`) are not tracked and remain bounded by the expression's type. A
+    call to a helper written in source (function, overload implementation,
     `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
     called directly through its own signature, its type parameters in `at` are substituted with the call site's type
     arguments when the compiler exposes them, falling back to anywhere otherwise). An outer or imported

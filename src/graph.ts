@@ -159,13 +159,14 @@ export function analyseGraphs(
   const isScopeBinding = (decl: any): boolean =>
     Boolean(decl && ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && isScopeReceiver(decl.parent))
   const verbOf = (expr: any): string | undefined => memberOf(expr, VERBS)
+  const symbolOfExpr = (node: any): any =>
+    node.parent && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      ? checker.getShorthandAssignmentValueSymbol(node.parent)
+      : checker.getSymbolAtLocation(node)
   /** Which of `among` a scope's member is, by the name the scope has it under, whatever it is called by here. */
   const memberOf = (expr: any, among: ReadonlySet<string>): string | undefined => {
     if (ts.isIdentifier(expr)) {
-      const sym =
-        expr.parent && ts.isShorthandPropertyAssignment(expr.parent) && expr.parent.name === expr
-          ? checker.getShorthandAssignmentValueSymbol(expr.parent)
-          : checker.getSymbolAtLocation(expr)
+      const sym = symbolOfExpr(expr)
       const decl = sym?.valueDeclaration
       if (isScopeBinding(decl)) {
         const key = decl.propertyName
@@ -185,7 +186,7 @@ export function analyseGraphs(
   /** Where a name is declared, if it names a `const`: its own name, one it is imported under, or one of a file imported whole. */
   const constOf = (name: any): any => {
     if (!ts.isIdentifier(name) && !ts.isPropertyAccessExpression(name)) return undefined
-    const symbol = checker.getSymbolAtLocation(name)
+    const symbol = ts.isIdentifier(name) ? symbolOfExpr(name) : checker.getSymbolAtLocation(name)
     const decl = (symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)
       ?.valueDeclaration
     return decl && ts.isVariableDeclaration(decl) && ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const
@@ -542,70 +543,171 @@ export function analyseGraphs(
       if (root) walk(root)
       return { values, opaque }
     }
-    const propChain = (node: any): { symbol: any; decl: any; props: string[] } | undefined => {
-      const props: string[] = []
-      let cur = unwrapParens(node)
+    const resolveAlias = (symbol: any): any =>
+      symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+    const propName = (nameNode: any): string | undefined => {
+      if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode) || ts.isNumericLiteral(nameNode))
+        return nameNode.text
+      if (ts.isComputedPropertyName(nameNode)) {
+        const resolvedExpr = unwrapConst(nameNode.expression)
+        if (ts.isStringLiteralLike(resolvedExpr) || ts.isNumericLiteral(resolvedExpr)) return resolvedExpr.text
+        const lits = literalsOf(checker.getTypeAtLocation(nameNode.expression))
+        if (lits.length === 1) return lits[0]
+      }
+      return undefined
+    }
+    const staticElementKey = (arg: any): string | undefined => {
+      const resolved = unwrapConst(unwrapAssertions(arg))
+      if (ts.isStringLiteralLike(resolved) || ts.isNumericLiteral(resolved)) return resolved.text
+      const nonEmpty = real(checker.getTypeAtLocation(arg))
+      if (nonEmpty.length !== 1) return undefined
+      if (nonEmpty[0].isStringLiteral()) return nonEmpty[0].value as string
+      if (nonEmpty[0].isNumberLiteral()) return String(nonEmpty[0].value)
+      return undefined
+    }
+    const thisOwner = (node: any): any => {
+      let cur = node?.parent
+      while (cur) {
+        if (
+          ts.isFunctionDeclaration(cur) ||
+          ts.isFunctionExpression(cur) ||
+          ts.isMethodDeclaration(cur) ||
+          ts.isGetAccessorDeclaration(cur) ||
+          ts.isSetAccessorDeclaration(cur) ||
+          ts.isConstructorDeclaration(cur)
+        )
+          return cur
+        cur = cur.parent
+      }
+      return undefined
+    }
+    const thisAnchor = (ownerFn: any): any =>
+      ts.isMethodDeclaration(ownerFn) &&
+      (ts.isObjectLiteralExpression(ownerFn.parent) || ts.isClassLike(ownerFn.parent))
+        ? ownerFn.parent
+        : ownerFn
+    const extractAccessSegments = (node: any): { root: any; segs: Array<string | undefined> } => {
+      const segs: Array<string | undefined> = []
+      let cur = unwrapAssertions(node)
       while (cur) {
         if (ts.isPropertyAccessExpression(cur)) {
-          props.push(cur.name.text)
-          cur = unwrapParens(cur.expression)
-        } else if (ts.isElementAccessExpression(cur) && ts.isStringLiteralLike(cur.argumentExpression)) {
-          props.push(cur.argumentExpression.text)
-          cur = unwrapParens(cur.expression)
+          segs.push(cur.name.text)
+          cur = unwrapAssertions(cur.expression)
+        } else if (ts.isElementAccessExpression(cur)) {
+          segs.push(staticElementKey(cur.argumentExpression))
+          cur = unwrapAssertions(cur.expression)
         } else break
       }
-      if (!props.length || !cur || !ts.isIdentifier(cur)) return undefined
-      const raw = checker.getSymbolAtLocation(cur)
-      const symbol = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
-      const decl = symbol?.valueDeclaration
+      return { root: cur, segs: segs.reverse() }
+    }
+    const resolveAccessRoot = (
+      root: any,
+      segs: Array<string | undefined>,
+    ): { symbol: any; decl: any; segs: Array<string | undefined>; ownerFn?: any } | undefined => {
+      if (!root) return undefined
+      if (root.kind === ts.SyntaxKind.ThisKeyword) {
+        const ownerFn = thisOwner(root)
+        if (!ownerFn) return undefined
+        const anchor = thisAnchor(ownerFn)
+        return { symbol: anchor, decl: anchor, segs, ownerFn }
+      }
+      if (!ts.isIdentifier(root)) return undefined
+      let symbol = resolveAlias(symbolOfExpr(root))
+      if (!symbol) return undefined
+      let decl = symbol.valueDeclaration ?? symbol.declarations?.[0]
+      let offset = 0
+      while (
+        offset < segs.length &&
+        segs[offset] !== undefined &&
+        (symbol.flags & ts.SymbolFlags.ValueModule || (decl && ts.isSourceFile(decl)))
+      ) {
+        const exported = checker.getExportsOfModule?.(symbol)?.find((e: any) => e.name === segs[offset])
+        if (!exported) break
+        const nextSym = resolveAlias(exported)
+        const nextDecl = nextSym?.valueDeclaration ?? nextSym?.declarations?.[0]
+        if (!nextSym || !nextDecl) break
+        symbol = nextSym
+        decl = nextDecl
+        offset++
+      }
       if (!decl) return undefined
-      return { symbol, decl, props: props.reverse() }
+      return { symbol, decl, segs: segs.slice(offset) }
     }
-    const declaredPropType = (rootType: Type, props: readonly string[]): Type | undefined => {
-      let cur: Type = rootType
+    const memberPropTypes = (member: Type, prop: string, numeric: boolean): Type[] => {
+      if (member.flags & ts.TypeFlags.Any) return [member]
+      const propSym = member.getProperty?.(prop)
+      if (propSym) return [typeOf(propSym)]
+      const out: Type[] = []
+      const strIdx = checker.getIndexTypeOfType?.(member, ts.IndexKind.String)
+      if (strIdx) out.push(strIdx)
+      if (numeric) {
+        const numIdx = checker.getIndexTypeOfType?.(member, ts.IndexKind.Number)
+        if (numIdx) out.push(numIdx)
+      }
+      return out
+    }
+    const declaredPropTypes = (rootType: Type, props: readonly string[]): Type[] => {
+      let current: Type[] = [rootType]
       for (const prop of props) {
-        const nonEmpty = real(cur)
-        const host = nonEmpty.length === 1 ? nonEmpty[0] : cur
-        const propSym = host?.getProperty?.(prop)
-        if (!propSym) return undefined
-        cur = typeOf(propSym)
+        const numeric = /^\d+$/.test(prop)
+        current = current.flatMap((t) => real(t).flatMap((m) => memberPropTypes(m, prop, numeric)))
+        if (!current.length) return []
       }
-      return cur
+      return current
     }
-    const propWriteKind = (lhs: any, symbol: any, props: readonly string[]): 'exact' | 'opaque' | 'none' => {
-      const cur = unwrapParens(lhs)
-      if (!cur) return 'none'
-      if (ts.isIdentifier(cur)) {
-        const raw = checker.getSymbolAtLocation(cur)
-        const resolved = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
-        return resolved === symbol ? 'opaque' : 'none'
-      }
-      if (ts.isElementAccessExpression(cur) && !ts.isStringLiteralLike(cur.argumentExpression)) {
-        const base = unwrapParens(cur.expression)
-        if (ts.isIdentifier(base)) {
-          const raw = checker.getSymbolAtLocation(base)
-          const resolved = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
-          return resolved === symbol ? 'opaque' : 'none'
+    const stepLiteralProp = (expr: any, prop: string): any[] => {
+      const cur = unwrapAssertions(unwrapConst(expr))
+      if (!cur) return []
+      if (ts.isConditionalExpression(cur))
+        return [...stepLiteralProp(cur.whenTrue, prop), ...stepLiteralProp(cur.whenFalse, prop)]
+      if (ts.isObjectLiteralExpression(cur)) {
+        let found: any
+        for (const p of cur.properties) {
+          if ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && propName(p.name) === prop)
+            found = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
         }
-        const baseChain = propChain(base)
-        if (
-          baseChain &&
-          baseChain.symbol === symbol &&
-          baseChain.props.length < props.length &&
-          baseChain.props.every((p, i) => p === props[i])
-        )
-          return 'opaque'
-        return 'none'
+        return found ? [found] : []
       }
-      const chain = propChain(cur)
-      if (!chain || chain.symbol !== symbol || chain.props.length > props.length) return 'none'
-      if (!chain.props.every((p, i) => p === props[i])) return 'none'
-      return chain.props.length === props.length ? 'exact' : 'opaque'
+      if (ts.isArrayLiteralExpression(cur) && /^\d+$/.test(prop)) {
+        const idx = Number(prop)
+        if (cur.elements.slice(0, idx + 1).some((e: any) => ts.isSpreadElement(e))) return []
+        const elem = cur.elements[idx]
+        return elem && !ts.isOmittedExpression(elem) ? [elem] : []
+      }
+      return []
+    }
+    const literalPropsAt = (expr: any, props: readonly string[]): any[] => {
+      let current: any[] = [expr]
+      for (const prop of props) {
+        current = current.flatMap((item) => stepLiteralProp(item, prop))
+        if (!current.length) return []
+      }
+      return current
+    }
+    const propWriteKind = (
+      lhs: any,
+      symbol: any,
+      props: readonly string[],
+    ): { kind: 'exact' | 'none' } | { kind: 'opaque'; rest: readonly string[] } => {
+      const { root, segs } = extractAccessSegments(lhs)
+      const resolved = resolveAccessRoot(root, segs)
+      if (!resolved || resolved.symbol !== symbol) return { kind: 'none' }
+      const lhsSegs = resolved.segs
+      const limit = Math.min(lhsSegs.length, props.length)
+      for (let i = 0; i < limit; i++) {
+        if (lhsSegs[i] === undefined) return { kind: 'opaque', rest: [] }
+        if (lhsSegs[i] !== props[i]) return { kind: 'none' }
+      }
+      if (lhsSegs.length === props.length) return { kind: 'exact' }
+      if (lhsSegs.length < props.length) return { kind: 'opaque', rest: props.slice(lhsSegs.length) }
+      return { kind: 'none' }
     }
     const targetWritesProp = (pat: any, symbol: any, props: readonly string[]): boolean => {
       const cur = unwrapParens(pat)
       if (!cur) return false
-      if (propWriteKind(cur, symbol, props) !== 'none') return true
+      if (ts.isShorthandPropertyAssignment(cur))
+        return resolveAlias(checker.getShorthandAssignmentValueSymbol(cur)) === symbol
+      if (propWriteKind(cur, symbol, props).kind !== 'none') return true
       if (ts.isPropertyAssignment(cur)) return targetWritesProp(cur.initializer, symbol, props)
       if (ts.isBinaryExpression(cur)) return targetWritesProp(cur.left, symbol, props)
       if (ts.isSpreadAssignment(cur) || ts.isSpreadElement(cur)) return targetWritesProp(cur.expression, symbol, props)
@@ -626,14 +728,18 @@ export function analyseGraphs(
       const walk = (node: any): void => {
         if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
           const lhs = unwrapParens(node.left)
-          const kind = propWriteKind(lhs, symbol, props)
-          if (kind === 'exact') values.push(node.right)
-          else if (kind === 'opaque') opaque = true
-          else if (
+          const write = propWriteKind(lhs, symbol, props)
+          if (write.kind === 'exact') {
+            values.push(node.right)
+          } else if (write.kind === 'opaque') {
+            opaque = true
+            if (write.rest.length) values.push(...literalPropsAt(node.right, write.rest))
+          } else if (
             (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
             targetWritesProp(lhs, symbol, props)
-          )
+          ) {
             opaque = true
+          }
         } else if (
           (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
           !ts.isVariableDeclarationList(node.initializer) &&
@@ -670,10 +776,10 @@ export function analyseGraphs(
       /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
-      const declaredTypes = new Map<any, Type>()
+      const declaredTypes = new Map<any, Type[]>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
-      const seenProps: [Set<string>, Set<string>] = [new Set<string>(), new Set<string>()]
+      const seenProps: [Map<any, Set<string>>, Map<any, Set<string>>] = [new Map(), new Map()]
       /** Maps each followed generic helper's own type parameters to the concrete call-site type arguments (TS 5.9+); unmapped params fall back to `anywhere()`. */
       const substitutedParams = new Map<Type, Type[]>()
       const unmappedParams = new Set<Type>()
@@ -774,9 +880,19 @@ export function analyseGraphs(
         bucket.add(helper)
         gatherFrom(helper, change)
       }
+      const followOuterVar = (expression: any, symbol: any, decl: any, owner?: any): void => {
+        // An outer or module-level `let` only needs its declared type when ambient or reassigned in its declaring scope.
+        const outerScope = owner ?? decl.getSourceFile?.()
+        if (isAmbientDecl(decl) || !outerScope) {
+          declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
+          return
+        }
+        const { values, opaque } = localAssignments(symbol, decl, outerScope)
+        if (opaque || values.length > (decl.initializer ? 1 : 0))
+          declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
+      }
       const followMutableVar = (expression: any, change: boolean, scopeFn: any): void => {
-        const raw = checker.getSymbolAtLocation(expression)
-        const symbol = raw && raw.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(raw) : raw
+        const symbol = resolveAlias(symbolOfExpr(expression))
         const decl = symbol?.valueDeclaration
         if (!decl || !isMutableDecl(decl)) return
         const owner = enclosingFunction(decl)
@@ -784,55 +900,101 @@ export function analyseGraphs(
           owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
         )
         if (!local) {
-          // An outer or module-level `let` only needs its declared type when ambient or reassigned in its declaring scope.
-          const outerScope = owner ?? decl.getSourceFile?.()
-          if (isAmbientDecl(decl) || !outerScope) {
-            declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
-            return
-          }
-          const { values, opaque } = localAssignments(symbol, decl, outerScope)
-          if (opaque || values.length > (decl.initializer ? 1 : 0))
-            declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+          followOuterVar(expression, symbol, decl, owner)
           return
         }
         const { values, opaque } = localAssignments(symbol, decl, owner)
-        if (opaque) declaredTypes.set(expression, checker.getTypeOfSymbolAtLocation(symbol, decl))
+        if (opaque) declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
         const bucket = seenVars[change ? 1 : 0]
         if (bucket.has(decl)) return
         bucket.add(decl)
         for (const assigned of values) value(assigned, change, owner)
       }
+      const mayHideMove = (exprType: Type): boolean =>
+        unwrap(exprType).some((made) => {
+          const withChange = made.getProperty?.('next') && made.getProperty?.('answer')
+          if (withChange) return real(typeOf(made.getProperty('next'))).some((n) => !n.getProperty?.('at'))
+          return !made.getProperty?.('at')
+        })
       const followMutableProp = (expression: any, change: boolean, scopeFn: any): void => {
-        const chain = propChain(expression)
-        if (!chain) return
-        const { symbol, decl, props } = chain
-        const owner = enclosingFunction(decl)
+        const { root, segs } = extractAccessSegments(expression)
+        const resolved = resolveAccessRoot(root, segs)
+        if (!resolved) return
+        if (!resolved.segs.length) {
+          if (isMutableDecl(resolved.decl)) followOuterVar(expression, resolved.symbol, resolved.decl)
+          return
+        }
+        if (resolved.segs.some((s) => s === undefined)) return
+        const props = resolved.segs as string[]
+        const { symbol, decl, ownerFn } = resolved
+        const rootType = ownerFn
+          ? checker.getTypeAtLocation(ts.isObjectLiteralExpression(decl) ? decl : root)
+          : checker.getTypeOfSymbolAtLocation(symbol, decl)
+        const fallbackToDeclaredProp = (): void => {
+          const types = declaredPropTypes(rootType, props)
+          if (types.length) declaredTypes.set(expression, types)
+          else anywhere()
+        }
+        const owner = ownerFn ?? enclosingFunction(decl)
         const local = Boolean(
           owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
         )
-        const propType = (): Type | undefined =>
-          declaredPropType(checker.getTypeOfSymbolAtLocation(symbol, decl), props)
+        const initSource = ts.isObjectLiteralExpression(decl) ? decl : decl.initializer
+        const initValues = initSource ? literalPropsAt(initSource, props) : []
+        const markPropSeen = (): boolean => {
+          const bucket = seenProps[change ? 1 : 0]
+          const key = JSON.stringify(props)
+          let seenForDecl = bucket.get(decl)
+          if (seenForDecl?.has(key)) return false
+          if (!seenForDecl) {
+            seenForDecl = new Set()
+            bucket.set(decl, seenForDecl)
+          }
+          seenForDecl.add(key)
+          return true
+        }
         if (!local) {
-          const outerScope = isAmbientDecl(decl) ? source : (owner ?? decl.getSourceFile?.())
-          if (!outerScope) return
-          const { values, opaque } = propAssignments(symbol, props, outerScope)
-          if (opaque || values.length) {
-            const declaredProp = propType()
-            if (declaredProp) declaredTypes.set(expression, declaredProp)
+          if (isAmbientDecl(decl)) {
+            fallbackToDeclaredProp()
+            return
+          }
+          const scopes = new Set<any>()
+          const declScope = owner ?? decl.getSourceFile?.()
+          if (declScope) scopes.add(declScope)
+          if (fn && (!declScope || !isWithin(fn, declScope))) scopes.add(fn.getSourceFile?.() ?? fn)
+          if (scopeFn && ![...scopes].some((s) => isWithin(scopeFn, s)))
+            scopes.add(scopeFn.getSourceFile?.() ?? scopeFn)
+          let mutated = false
+          for (const s of scopes) {
+            const { values, opaque } = propAssignments(symbol, props, s)
+            if (opaque || values.length) mutated = true
+          }
+          if (mutated) {
+            fallbackToDeclaredProp()
+            return
+          }
+          if (
+            !isMutableDecl(decl) &&
+            initValues.length &&
+            mayHideMove(checker.getTypeAtLocation(expression)) &&
+            markPropSeen()
+          ) {
+            for (const initExpr of initValues) value(initExpr, change, owner)
           }
           return
         }
-        const { values, opaque } = propAssignments(symbol, props, owner)
-        if (!opaque && !values.length) return
-        if (opaque) {
-          const declaredProp = propType()
-          if (declaredProp) declaredTypes.set(expression, declaredProp)
+        const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
+        const { values, opaque } = propAssignments(symbol, props, scanScope)
+        const mutated = opaque || values.length > 0
+        if (!mutated) {
+          if (initValues.length && mayHideMove(checker.getTypeAtLocation(expression)) && markPropSeen()) {
+            for (const initExpr of initValues) value(initExpr, change, owner)
+          }
+          return
         }
-        const key = `${decl.pos}:${props.join('.')}`
-        const bucket = seenProps[change ? 1 : 0]
-        if (bucket.has(key)) return
-        bucket.add(key)
-        for (const assigned of values) value(assigned, change, owner)
+        if (opaque) fallbackToDeclaredProp()
+        if (!markPropSeen()) return
+        for (const assigned of [...initValues, ...values]) value(assigned, change, enclosingFunction(assigned) ?? owner)
       }
       gatherFrom(fn, false)
       const recordAtType = (type: Type, seen = new Set<Type>()): void => {
@@ -867,8 +1029,8 @@ export function analyseGraphs(
         // What a type that is no object says is all there is; any other may be said of a value that is more.
         const mayBeMore = (type: Type): boolean =>
           keptElsewhere.has(expression) && !(type.flags & ts.TypeFlags.Primitive)
-        const exprType = declaredTypes.get(expression) ?? checker.getTypeAtLocation(expression)
-        for (const made of unwrap(exprType)) {
+        const exprTypes = declaredTypes.get(expression) ?? [checker.getTypeAtLocation(expression)]
+        for (const made of exprTypes.flatMap(unwrap)) {
           if (made.flags & ts.TypeFlags.Any) {
             anywhere()
             continue
@@ -1028,17 +1190,6 @@ export function analyseGraphs(
     walk(def, '')
 
     const text = (node: any): string => (ts.isStringLiteralLike(node) ? node.text : node.getText())
-    const propName = (nameNode: any): string | undefined => {
-      if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode) || ts.isNumericLiteral(nameNode))
-        return nameNode.text
-      if (ts.isComputedPropertyName(nameNode)) {
-        const resolvedExpr = unwrapConst(nameNode.expression)
-        if (ts.isStringLiteralLike(resolvedExpr) || ts.isNumericLiteral(resolvedExpr)) return resolvedExpr.text
-        const lits = literalsOf(checker.getTypeAtLocation(nameNode.expression))
-        if (lits.length === 1) return lits[0]
-      }
-      return undefined
-    }
     /** Whether what is called is the `answered` of this package, by whatever name it was imported under. */
     const isAnswered = (callee: any): boolean => {
       const symbol = checker.getSymbolAtLocation(unwrapParens(callee))
