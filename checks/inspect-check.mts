@@ -4866,6 +4866,69 @@ await run([
     },
   ],
   [
+    'live enforcement catches undeclared initial when child moves before parent restarts it in same step',
+    () => {
+      const child = state<{ states: { a: {}; b: {}; bad: {} }; reports: { type: 'SWAP' } }, { type: 'GO' }>()({
+        initial: 'a',
+        states: {
+          a: {
+            on: {
+              GO: (_, { report }) => {
+                report({ type: 'SWAP' })
+                return { at: 'b' }
+              },
+            },
+          },
+          b: {},
+          bad: {},
+        },
+      })
+      const badChild = state<{ states: { a: {}; b: {}; bad: {} } }, { type: 'GO' }>()({
+        initial: 'bad',
+        states: { a: {}, b: {}, bad: {} },
+      })
+      const parent = state<
+        {
+          states: {
+            first: { starts: { c: typeof child } }
+            second: { starts: { c: typeof badChild } }
+          }
+        },
+        { type: 'SWAP' }
+      >()({
+        initial: 'first',
+        states: {
+          first: { starts: () => ({ c: child }), on: { SWAP: () => ({ at: 'second' }) } },
+          second: { starts: () => ({ c: badChild }) },
+        },
+      })
+      const childGraph = graphOf({
+        title: 'Child',
+        states: ['a', 'b', 'bad'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const violations: Array<{ ref: string; from: string; on: string; to: string; step: number }> = []
+      const inspector = createInspector({
+        graphs: { 'parent/c': childGraph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to, step: m.step }),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('live') })
+      const ph = sys.start('parent', parent)
+      deepStrictEqual(violations, [])
+
+      sys.send(sys.child(ph, 'c'), { type: 'GO' })
+      sys.stop()
+
+      deepStrictEqual(violations, [{ ref: 'parent/c', from: '', on: '(start)', to: 'bad', step: 2 }])
+      deepStrictEqual(
+        inspector.defects.map((d) => d.message),
+        ['Undeclared initial state on parent/c (Child): -> bad'],
+      )
+      deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'bad' }])
+    },
+  ],
+  [
     'createInspector and coverage reject array graphs at runtime with TypeError',
     () => {
       const expected = { name: 'TypeError', message: /Record<string, StateGraph>|not an array/ }

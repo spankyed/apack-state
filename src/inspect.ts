@@ -161,7 +161,7 @@ export interface InspectorOptions {
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
    * (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback
-   * run before the first throw (if any) is rethrown.
+   * run first; a single throw is rethrown as-is, and multiple throws are rethrown as an `AggregateError`.
    *
    * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
    * `onUndeclared: (m) => { throw new Error(\`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
@@ -917,6 +917,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
         const wasRunning = knownRunning.has(stateKey)
+        const lastHandledAt = lastAt.get(stateKey)
         lastAt.delete(stateKey)
         if (!change.at) {
           knownRunning.delete(stateKey)
@@ -926,7 +927,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if (!movedRefs.has(ref) && (!wasRunning || change.restarted)) checkInitial(ref, change.at)
+        if ((!movedRefs.has(ref) && !wasRunning) || (change.restarted && lastHandledAt !== change.at))
+          checkInitial(ref, change.at)
       }
     }
 
