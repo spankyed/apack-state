@@ -16,16 +16,20 @@ import {
   Worker,
   workerData,
 } from 'node:worker_threads'
-import type { GraphOptions, StateGraph } from '../src/graph.ts'
+import type { GraphFinding, GraphOptions, StateGraph } from '../src/graph.ts'
 
 type Request =
-  | { readonly kind: 'analyse'; readonly files: readonly string[]; readonly options?: GraphOptions }
+  | { readonly kind: 'analyse'; readonly files: readonly string[]; readonly options?: Omit<GraphOptions, 'onSkipped'> }
   | { readonly kind: 'cli'; readonly argv: readonly string[] }
   // A reading that goes round without end, and one that waits on what never comes: what the bounds are held to.
   | { readonly kind: 'spin' }
   | { readonly kind: 'block' }
 type Reply =
-  | { readonly kind: 'analysed'; readonly graphs: ReadonlyArray<readonly [string, readonly StateGraph[]]> }
+  | {
+      readonly kind: 'analysed'
+      readonly graphs: ReadonlyArray<readonly [string, readonly StateGraph[]]>
+      readonly skipped: readonly GraphFinding[]
+    }
   | { readonly kind: 'ran'; readonly out: string; readonly err: string; readonly status: number }
   | { readonly kind: 'threw'; readonly message: string; readonly stack?: string; readonly fatal?: true }
 
@@ -139,9 +143,11 @@ export const analyseGraphs = (
   files: readonly string[],
   options?: GraphOptions,
 ): ReadonlyMap<string, readonly StateGraph[]> => {
-  const reply = read(files.join(', '), { kind: 'analyse', files, ...(options ? { options } : {}) })
+  const { onSkipped, ...rest } = options ?? {}
+  const reply = read(files.join(', '), { kind: 'analyse', files, ...(options ? { options: rest } : {}) })
   if (reply.kind === 'threw') rethrow(reply)
   if (reply.kind !== 'analysed') throw new Error(`analyseGraphs was answered ${reply.kind}`)
+  if (onSkipped) for (const entry of reply.skipped) onSkipped(entry)
   return new Map(reply.graphs)
 }
 
@@ -178,9 +184,17 @@ if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyse
     let reply: Reply
     try {
       switch (request.kind) {
-        case 'analyse':
-          reply = { kind: 'analysed', graphs: [...graph.analyseGraphs(request.files, request.options)] }
+        case 'analyse': {
+          const skipped: GraphFinding[] = []
+          const graphs = [
+            ...graph.analyseGraphs(request.files, {
+              ...request.options,
+              onSkipped: (entry) => skipped.push(entry),
+            }),
+          ]
+          reply = { kind: 'analysed', graphs, skipped }
           break
+        }
         case 'cli': {
           let out = ''
           let err = ''

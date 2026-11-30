@@ -420,14 +420,19 @@ points at.
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
     destructuring or `for..of`/`for..in`. A property or element access on an object or tuple (`box.next`, `a.b.next`,
     `box['next']`, `box[0]`, `box[KEY]`, `box[k]`, `this.next`, or through a namespace import `ns.box.next`) keeps
-    TypeScript's narrowed type only when its root is a freshly allocated local `const` in the enclosing function that
-    is never written, aliased, passed to a call, invoked as a method receiver, captured by a nested function, or
-    escaped through any proper prefix (still inspecting its literal initializer when its type can hide `at`). Every
-    other property access (outer, imported, ambient, `this`, parameters, `let`/`var`, or any written/escaped local
-    `const` — including through closures, aliases, `Object.assign`, mutator helpers, destructuring, `for..of`/`for..in`,
-    method calls, or third-module writers) reads its declared property types across unions and index signatures (falling
-    back to anywhere when none can be resolved), and for local objects also inspects its literal initializer and direct
-    or ancestor-literal writes so excess-property `at` values on narrow-typed properties are still recovered. A
+    TypeScript's narrowed type only when its root is a local `const` in the enclosing function that freshly allocates
+    every container and leaf along the full static property chain (rejecting spreads, accessors, methods, `__proto__`,
+    shared/call leaves, and non-`const` element keys) and whose root, prefixes, and leaf are never written, aliased,
+    passed to a call, invoked as a method receiver, captured by a nested function, or otherwise escaped (still
+    inspecting its literal initializer whenever its declared property type can hide `at`). Every other property access
+    (outer, imported, ambient, `this` resolved from its declared `this` parameter / class type / typed object binding,
+    parameters, `let`/`var`, non-`const` element keys, or any written/escaped local `const` — including leaf mutation,
+    closures, aliases, `Object.assign`, mutator helpers, destructuring, `for..of`/`for..in`, method calls, or
+    third-module writers) reads its declared property types across unions, constrained type parameters, index
+    signatures, and named properties (falling back to anywhere whenever an opaque container/leaf such as `any`,
+    `unknown`, `object`, `{}`, or an unconstrained type parameter is encountered or no type can be resolved), and for
+    local objects also inspects its literal initializer and direct or ancestor-literal writes so excess-property `at`
+    values on narrow-typed properties are still recovered. A
     call to a helper written in source (function, overload implementation,
     `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
     called directly through its own signature, its type parameters in `at` are substituted with the call site's type
