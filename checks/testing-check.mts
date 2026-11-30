@@ -19,6 +19,7 @@ import {
   waitFor,
   type Scenario,
 } from '../src/testing.ts'
+import { defectGuard as coreDefectGuard, waitFor as coreWaitFor } from '../src/testing-core.ts'
 import { system, type Defect } from '../src/kernel.ts'
 
 const state = forNet()
@@ -784,8 +785,23 @@ await run([
     async () => {
       const explored = await explore(twoByTwo([]))
       deepStrictEqual({ orderings: explored.orderings, complete: explored.complete }, { orderings: 6, complete: true })
+      const capped = await explore(twoByTwo([]), { limit: 2 })
+      deepStrictEqual({ orderings: capped.orderings, complete: capped.complete }, { orderings: 2, complete: false })
       const sampled = await sample(twoByTwo([]), { seed: 7, runs: 3 })
       deepStrictEqual({ orderings: sampled.orderings, complete: sampled.complete }, { orderings: 3, complete: false })
+    },
+  ],
+  [
+    'testing/core exports the same waitFor and defectGuard helpers without optional peers',
+    async () => {
+      strictEqual(coreWaitFor, waitFor)
+      strictEqual(coreDefectGuard, defectGuard)
+      using guard = coreDefectGuard()
+      using sys = system({ side: 'window', onDefect: guard.onDefect })
+      const h = sys.start('counter', counter)
+      const reached = coreWaitFor(sys, h, (v) => v.data.count === 1)
+      sys.send(h, { type: 'ADD', by: 1 })
+      strictEqual((await reached).data.count, 1)
     },
   ],
   [

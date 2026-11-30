@@ -28,7 +28,7 @@ if (tsc.status !== 0) process.exit(1)
 
 /** Each entry, by the name its report is given, and the declaration its `types` names, as emitted from the source. */
 const entries = Object.entries(manifest.exports).map(([key, target]) => [
-  key === '.' ? 'index' : key.slice(2),
+  key === '.' ? 'index' : key.slice(2).replaceAll('/', '-'),
   path.join(types, target.types.replace(/^\.\/dist\//, '')),
 ])
 

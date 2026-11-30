@@ -6,71 +6,25 @@
 // What each system puts off, and its frames, are lanes of the schedule, as are what a user does and outside work, so
 // the schedule chooses the order between them; `everyOrder` runs every one, and `sample` a seed's worth.
 import type { Lane } from './port.ts'
-import type { Link } from '@apackdev/link'
-import type { Clock, Explored, ExploreOptions, Scenario, Schedule } from '@apackdev/orderings'
+import { dial, join, listen, memoryPair, type Link } from '@apackdev/link'
+import { explore, sample, type Clock, type Explored, type ExploreOptions, type Schedule } from '@apackdev/orderings'
 import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
-import { system as kernel, type Defect, type System } from './kernel.ts'
+import { system as kernel, type System } from './kernel.ts'
 import { createInspector, type Inspector, type InspectorHooks } from './inspect.ts'
 
 export type { InspectorHooks } from './inspect.ts'
-export type { Clock, Explored, ExploreOptions, Scenario, Schedule } from '@apackdev/orderings'
-export type { Defect } from './kernel.ts'
-
-type LinkModule = typeof import('@apackdev/link')
-type OrderingsModule = typeof import('@apackdev/orderings')
-
-const missingPeer = (caller: string, peer: string, cause: unknown): Error =>
-  new Error(`${caller} requires the optional peer '${peer}'. Install '${peer}' to use it.`, { cause })
-
-let linkPeer: { readonly ok: true; readonly mod: LinkModule } | { readonly ok: false; readonly error: unknown }
-try {
-  linkPeer = { ok: true, mod: await import('@apackdev/link') }
-} catch (error) {
-  linkPeer = { ok: false, error }
-}
-
-const loadOrderings = async (caller: string): Promise<OrderingsModule> => {
-  try {
-    return await import('@apackdev/orderings')
-  } catch (error) {
-    throw missingPeer(caller, '@apackdev/orderings', error)
-  }
-}
-
-/**
- * Runs a scenario under every ordering its lanes allow, stopping at the first that fails.
- * Requires the optional peer `@apackdev/orderings`.
- */
-export async function explore(scenario: Scenario, options?: ExploreOptions): Promise<Explored> {
-  return (await loadOrderings('explore()')).explore(scenario, options)
-}
-
-/**
- * Runs a scenario under orderings chosen at random from a 32-bit unsigned integer `seed`, for one with too many to
- * run them all. Requires the optional peer `@apackdev/orderings`.
- */
-export async function sample(scenario: Scenario, options: { seed: number; runs: number }): Promise<Explored> {
-  return (await loadOrderings('sample()')).sample(scenario, options)
-}
-
-/**
- * Runs a scenario under one ordering: the choices a failure came back with. Returns what it threw, if it did.
- * Requires the optional peer `@apackdev/orderings`.
- */
-export async function replay(
-  scenario: Scenario,
-  choices: readonly number[],
-): Promise<{ taken: readonly string[]; error?: unknown }> {
-  return (await loadOrderings('replay()')).replay(scenario, choices)
-}
-
-/**
- * Runs a scenario under every ordering and throws for the first that fails, naming the order that led to it and the
- * choices to `replay` it with. Returns how many orderings there were. Requires the optional peer `@apackdev/orderings`.
- */
-export async function everyOrder(scenario: Scenario, options?: ExploreOptions): Promise<number> {
-  return (await loadOrderings('everyOrder()')).everyOrder(scenario, options)
-}
+export {
+  everyOrder,
+  explore,
+  replay,
+  sample,
+  type Clock,
+  type Explored,
+  type ExploreOptions,
+  type Scenario,
+  type Schedule,
+} from '@apackdev/orderings'
+export { defectGuard, waitFor, type Defect, type DefectGuard, type WaitForOptions } from './testing-core.ts'
 
 /** A window and a backend joined across `@apackdev/link` over an in-memory transport. */
 export interface Connected {
@@ -91,8 +45,6 @@ export function connect(
   schedule?: Pick<Schedule, 'later'>,
   name = 'the window',
 ): Connected {
-  if (!linkPeer.ok) throw missingPeer('connect()', '@apackdev/link', linkPeer.error)
-  const { dial, join, listen, memoryPair } = linkPeer.mod
   const up: Lane = { label: `${name} to its backend` }
   const down: Lane = { label: `the backend to ${name}` }
   const [windowSide, backendSide] = schedule
@@ -214,7 +166,6 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G ex
 export async function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
   options: FromEvents<S, E, A, G>,
 ): Promise<void> {
-  const { sample: runSample } = await loadOrderings('fromEvents()')
   const types = [...declared(options.state.def)].sort()
   const missing = types.filter((type) => !Object.hasOwn(options.events, type))
   if (missing.length) throw new Error(`No way to make ${missing.join(', ')}, which the state declares it takes`)
@@ -232,7 +183,7 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
     let sys: System | undefined
     const inspector = createInspector()
     try {
-      const explored = await runSample(
+      const explored = await sample(
         (schedule) => {
           const hooks = inspector.hooks('the window')
           sys = kernel({ side: 'window', ...onSchedule(schedule, 'the window'), ...hooks })
@@ -307,10 +258,9 @@ export async function inspectOrder(
   scenario: (schedule: Schedule, hooks: (name: string) => InspectorHooks) => () => void | Promise<void>,
   options: InspectOrderOptions = {},
 ): Promise<Explored> {
-  const { explore: runExplore } = await loadOrderings('inspectOrder()')
   const { last = 30, ...exploreOpts } = options
   let latest!: Inspector
-  const explored = await runExplore((schedule) => {
+  const explored = await explore((schedule) => {
     latest = createInspector({ limit: Math.max(last || 0, KEPT) })
     return scenario(schedule, latest.hooks)
   }, exploreOpts)
@@ -323,146 +273,4 @@ export async function inspectOrder(
     )
   }
   return explored
-}
-
-/** Options for `waitFor`: a timeout (in ms, using `clock.after` when given) and/or an `AbortSignal`. */
-export interface WaitForOptions {
-  /** Reject if the predicate has not matched within this many milliseconds. */
-  readonly timeout?: number
-  /** Clock whose `after` schedules `timeout` (defaults to `setTimeout`). */
-  readonly clock?: Pick<Clock, 'after'>
-  /** Reject early if aborted before the predicate matches. */
-  readonly signal?: AbortSignal
-}
-
-/**
- * Waits until a running state's value matches `predicate`, resolving with that value. Checks the current value first;
- * rejects if `predicate` throws, the state is not running (or stops before matching), `timeout` elapses, or `signal`
- * aborts. Always unsubscribes and clears any timer or abort listener on settlement.
- */
-export function waitFor<V, S extends V>(
-  sys: System,
-  handle: Handle<V, never, Asks, any>,
-  predicate: (value: V) => value is S,
-  options?: WaitForOptions,
-): Promise<S>
-export function waitFor<V>(
-  sys: System,
-  handle: Handle<V, never, Asks, any>,
-  predicate: (value: V) => boolean,
-  options?: WaitForOptions,
-): Promise<V>
-export function waitFor<V>(
-  sys: System,
-  handle: Handle<V, never, Asks, any>,
-  predicate: (value: V) => boolean,
-  options: WaitForOptions = {},
-): Promise<V> {
-  if (options.signal?.aborted) return Promise.reject(options.signal.reason)
-  const current = sys.read(handle) as V | undefined
-  if (current === undefined) return Promise.reject(new Error(`${handle.ref} is not running`))
-  try {
-    if (predicate(current)) return Promise.resolve(current)
-  } catch (error) {
-    return Promise.reject(error)
-  }
-  return new Promise<V>((resolve, reject) => {
-    let cancelTimer: (() => void) | undefined
-    const onAbort = (): void => {
-      cleanup()
-      reject(options.signal!.reason)
-    }
-    const cleanup = (): void => {
-      unsubscribe()
-      cancelTimer?.()
-      options.signal?.removeEventListener('abort', onAbort)
-    }
-    const unsubscribe = sys.subscribe((changed) => {
-      if (!changed.includes(handle.ref)) return
-      const next = sys.read(handle) as V | undefined
-      if (next === undefined) {
-        cleanup()
-        reject(new Error(`${handle.ref} stopped before waitFor matched`))
-        return
-      }
-      try {
-        if (predicate(next)) {
-          cleanup()
-          resolve(next)
-        }
-      } catch (error) {
-        cleanup()
-        reject(error)
-      }
-    })
-    options.signal?.addEventListener('abort', onAbort)
-    if (options.timeout !== undefined) {
-      const onTimeout = (): void => {
-        cleanup()
-        reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`))
-      }
-      if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
-      else {
-        const id = setTimeout(onTimeout, options.timeout)
-        cancelTimer = () => {
-          clearTimeout(id)
-        }
-      }
-    }
-  })
-}
-
-/** Records every structured kernel `Defect` and fails on any that were not explicitly allowed. */
-export interface DefectGuard {
-  /** Pass directly as `system({ onDefect: guard.onDefect })`. */
-  readonly onDefect: (defect: Defect) => void
-  /** Every structured defect recorded so far (in order). */
-  readonly defects: readonly Defect[]
-  /** Allows defects matching `pattern` (substring or regex on `defect.message`, or a predicate on `Defect`). */
-  allow(pattern: string | RegExp | ((defect: Defect) => boolean)): void
-  /** Throws if any unallowed defect was reported. Also called automatically by `[Symbol.dispose]()`. */
-  assertNone(): void
-  [Symbol.dispose](): void
-}
-
-/**
- * Watches a system's `onDefect` hook so tests cannot silently swallow handler throws or refused changes.
- * Pair with `using` in LIFO order:
- *
- *   using guard = defectGuard()
- *   using sys = system({ side: 'backend', onDefect: guard.onDefect })
- *
- * Disposing stops `sys` first (capturing any teardown defects) and then runs `guard.assertNone()`.
- */
-export function defectGuard(forward?: (defect: Defect) => void): DefectGuard {
-  const defects: Defect[] = []
-  const allowed = new Set<string | RegExp | ((defect: Defect) => boolean)>()
-  const matches = (defect: Defect): boolean => {
-    for (const pattern of allowed) {
-      if (typeof pattern === 'function') {
-        if (pattern(defect)) return true
-      } else if (typeof pattern === 'string' ? defect.message.includes(pattern) : defect.message.search(pattern) >= 0)
-        return true
-    }
-    return false
-  }
-  const assertNone = (): void => {
-    const unexpected = defects.filter((defect) => !matches(defect))
-    if (!unexpected.length) return
-    const cause = unexpected.find((d) => d.error !== undefined)?.error
-    const message = `Unexpected kernel defect(s):\n${unexpected.map((d) => `DEFECT: ${d.message}`).join('\n')}`
-    throw cause === undefined ? new Error(message) : new Error(message, { cause })
-  }
-  return {
-    onDefect: (defect) => {
-      defects.push(defect)
-      forward?.(defect)
-    },
-    defects,
-    allow: (pattern) => {
-      allowed.add(pattern)
-    },
-    assertNone,
-    [Symbol.dispose]: assertNone,
-  }
 }

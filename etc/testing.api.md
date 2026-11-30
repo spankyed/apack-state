@@ -7,9 +7,13 @@
 /// <reference lib="esnext.disposable" />
 
 import { Clock } from '@apackdev/orderings';
+import { everyOrder } from '@apackdev/orderings';
+import { explore } from '@apackdev/orderings';
 import { Explored } from '@apackdev/orderings';
 import { ExploreOptions } from '@apackdev/orderings';
-import type { Link } from '@apackdev/link';
+import { Link } from '@apackdev/link';
+import { replay } from '@apackdev/orderings';
+import { sample } from '@apackdev/orderings';
 import { Scenario } from '@apackdev/orderings';
 import { Schedule } from '@apackdev/orderings';
 
@@ -52,11 +56,9 @@ export interface DefectGuard {
 // @public
 export function defectGuard(forward?: (defect: Defect) => void): DefectGuard;
 
-// @public
-export function everyOrder(scenario: Scenario, options?: ExploreOptions): Promise<number>;
+export { everyOrder }
 
-// @public
-export function explore(scenario: Scenario, options?: ExploreOptions): Promise<Explored>;
+export { explore }
 
 export { Explored }
 
@@ -122,17 +124,9 @@ export interface Random {
     pick<T>(from: readonly T[]): T;
 }
 
-// @public
-export function replay(scenario: Scenario, choices: readonly number[]): Promise<{
-    taken: readonly string[];
-    error?: unknown;
-}>;
+export { replay }
 
-// @public
-export function sample(scenario: Scenario, options: {
-    seed: number;
-    runs: number;
-}): Promise<Explored>;
+export { sample }
 
 export { Scenario }
 
@@ -148,17 +142,18 @@ export function waitFor<V>(sys: System, handle: Handle<V, never, Asks, any>, pre
 
 // @public
 export interface WaitForOptions {
-    readonly clock?: Pick<Clock, 'after'>;
+    // Warning: (ae-forgotten-export) The symbol "Clock_2" needs to be exported by the entry point testing.d.ts
+    readonly clock?: Pick<Clock_2, 'after'>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;
 }
 
 // Warnings were encountered during analysis:
 //
-// .temp/api-types/testing.d.ts:56:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:75:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:80:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:88:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:30:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:49:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:54:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:62:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
 
 // (No @packageDocumentation comment for this package)
 

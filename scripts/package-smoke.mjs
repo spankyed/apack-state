@@ -1,8 +1,9 @@
 // The package as a consumer gets it: a tarball installed into two clean projects of its own. The first installs
-// `@apackdev/state` with zero optional peers to verify `.` and the zero-peer helpers of `./testing` (`defectGuard`,
-// `waitFor`, `onSchedule`) work without optional peers while peer helpers report what to install; the second installs
-// the optional peers of `./vue` and `./testing` (pinned from this repository's manifest), imports every entry at run
-// time, and runs `tsc --noEmit` against the packed `.d.ts` declarations. Removes what it made either way.
+// `@apackdev/state` with zero optional peers to verify `.` and `./testing/core` (`defectGuard`, `waitFor`) work at
+// runtime, under synchronous `require(esm)` (no top-level `await`), and under `tsc --noEmit` with `skipLibCheck: false`;
+// the second installs the optional peers of `./vue` and `./testing` (pinned from this repository's manifest), imports
+// every entry at run time, checks synchronous `require(esm)` on `./dist/testing.js` and `./dist/testing-core.js`, and
+// runs `tsc --noEmit` against the packed `.d.ts` declarations. Removes what it made either way.
 //
 //   node scripts/package-smoke.mjs [tarball]   (without one, packs this checkout: `prepack` builds dist/ first)
 import { execFileSync } from 'node:child_process'
@@ -40,34 +41,68 @@ try {
   }
   if (!fs.existsSync(tarball)) throw new Error(`No tarball at ${tarball}`)
 
-  // Phase 1: bare consumer with ZERO optional peer dependencies — proves `.` and `./testing`'s zero-peer helpers work.
+  // Phase 1: bare consumer with ZERO optional peer dependencies — proves `.` and `./testing/core` work at runtime,
+  // under synchronous `require(esm)` (no top-level `await`), and under `tsc --noEmit` with `skipLibCheck: false`.
   fs.writeFileSync(
     path.join(bare, 'package.json'),
     JSON.stringify({ name: 'consumer-bare', private: true, type: 'module' }),
   )
   run(['install', '--omit=peer', '--no-audit', '--no-fund', '--no-package-lock', tarball], bare)
   const bareLoad = [
+    "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
-    "const testing = await import('@apackdev/state/testing')",
-    "for (const name of ['defectGuard', 'waitFor', 'onSchedule', 'connect', 'explore', 'sample', 'replay', 'everyOrder', 'fromEvents', 'inspectOrder']) if (typeof testing[name] !== 'function') throw new Error(`@apackdev/state/testing has no ${name}`)",
-    'const guard = testing.defectGuard()',
+    "const testingCore = await import('@apackdev/state/testing/core')",
+    "for (const name of ['defectGuard', 'waitFor']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
+    "const syncCore = createRequire(import.meta.url)('./node_modules/@apackdev/state/dist/testing-core.js')",
+    "if (typeof syncCore.waitFor !== 'function' || typeof syncCore.defectGuard !== 'function') throw new Error('require(dist/testing-core.js) did not expose waitFor and defectGuard')",
+    'const guard = testingCore.defectGuard()',
     "const sys = index.system({ side: 'window', onDefect: guard.onDefect })",
     'const counter = index.state()({ data: { count: 0 }, on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) } })',
     "const handle = sys.start('counter', counter)",
-    'const reached = testing.waitFor(sys, handle, (value) => value.data.count === 1)',
+    'const reached = testingCore.waitFor(sys, handle, (value) => value.data.count === 1)',
     "sys.send(handle, { type: 'ADD' })",
     'const finalValue = await reached',
     "if (finalValue.data.count !== 1) throw new Error('a state made from the bare installed package did not count')",
     'guard.assertNone()',
-    "const backend = index.system({ side: 'backend' })",
-    'try { testing.connect(sys, backend); throw new Error("expected connect() to throw without @apackdev/link") } catch (err) { if (!(err instanceof Error) || !err.message.includes("@apackdev/link")) throw err }',
-    'try { await testing.everyOrder(() => () => {}); throw new Error("expected everyOrder() to reject without @apackdev/orderings") } catch (err) { if (!(err instanceof Error) || !err.message.includes("@apackdev/orderings")) throw err }',
-    'backend.stop()',
     'sys.stop()',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'load.mjs'), bareLoad)
   execFileSync(process.execPath, ['load.mjs'], { cwd: bare, stdio: 'inherit' })
+
+  fs.writeFileSync(
+    path.join(bare, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        target: 'es2022',
+        lib: ['es2022', 'dom'],
+        skipLibCheck: false,
+      },
+      include: ['check.ts'],
+    }),
+  )
+  const bareTypes = [
+    "import { state, system, type Clock } from '@apackdev/state'",
+    "import { defectGuard, waitFor, type Defect, type DefectGuard, type WaitForOptions } from '@apackdev/state/testing/core'",
+    "const counter = state<{ data: { count: number } }, { type: 'ADD' }>()({",
+    '  data: { count: 0 },',
+    '  on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) },',
+    '})',
+    'const defects: Defect[] = []',
+    'const guard: DefectGuard = defectGuard((d) => defects.push(d))',
+    'const clock: Clock = { now: () => 0, after: (_ms, fn) => { fn(); return () => {} } }',
+    'const opts: WaitForOptions = { timeout: 10, clock }',
+    "const sys = system({ side: 'window', onDefect: guard.onDefect })",
+    "const handle = sys.start('counter', counter)",
+    'const pending: Promise<{ readonly data: { readonly count: number } }> = waitFor(sys, handle, (v) => v.data.count === 1, opts)',
+    'void pending',
+  ].join('\n')
+  fs.writeFileSync(path.join(bare, 'check.ts'), bareTypes)
+  execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: bare, stdio: 'inherit' })
 
   // Phase 2: full consumer with optional peers for `./vue` and `./testing`, plus consumer `.d.ts` typecheck.
   const devDeps = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).devDependencies
@@ -87,12 +122,20 @@ try {
   )
   run(['install', '--no-audit', '--no-fund', '--no-package-lock', tarball], full)
   const fullLoad = [
+    "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
     "const vue = await import('@apackdev/state/vue')",
     "if (typeof vue.vueBinding !== 'function') throw new Error('@apackdev/state/vue has no vueBinding')",
+    "const testingCore = await import('@apackdev/state/testing/core')",
+    "for (const name of ['waitFor', 'defectGuard']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const testing = await import('@apackdev/state/testing')",
     "for (const name of ['explore', 'sample', 'replay', 'everyOrder', 'onSchedule', 'connect', 'fromEvents', 'inspectOrder', 'waitFor', 'defectGuard']) if (typeof testing[name] !== 'function') throw new Error(`@apackdev/state/testing has no ${name}`)",
+    "if (testing.waitFor !== testingCore.waitFor || testing.defectGuard !== testingCore.defectGuard) throw new Error('@apackdev/state/testing did not re-export @apackdev/state/testing/core')",
+    'const req = createRequire(import.meta.url)',
+    "const syncTesting = req('./node_modules/@apackdev/state/dist/testing.js')",
+    "const syncTestingCore = req('./node_modules/@apackdev/state/dist/testing-core.js')",
+    "if (typeof syncTesting.connect !== 'function' || syncTesting.waitFor !== syncTestingCore.waitFor) throw new Error('require(dist/testing.js) failed synchronous ESM load')",
     "const graph = await import('@apackdev/state/graph')",
     "for (const name of ['analyseGraphs', 'formatGraphs', 'runGraphCli']) if (typeof graph[name] !== 'function') throw new Error(`@apackdev/state/graph has no ${name}`)",
     "const inspect = await import('@apackdev/state/inspect')",
@@ -127,6 +170,7 @@ try {
     "import { answered, forNet, given, state, system, type AsksOf, type EventsOf, type ShapeOf } from '@apackdev/state'",
     "import { vueBinding } from '@apackdev/state/vue'",
     "import { connect, defectGuard, everyOrder, onSchedule, type Defect } from '@apackdev/state/testing'",
+    "import { defectGuard as coreDefectGuard, waitFor as coreWaitFor, type WaitForOptions } from '@apackdev/state/testing/core'",
     "import { analyseGraphs, formatGraphs, runGraphCli, type GraphOptions, type StateGraph } from '@apackdev/state/graph'",
     "import { createInspector, formatCausalTrace, type Inspector, type InspectedStep } from '@apackdev/state/inspect'",
     "const counter = state<{ data: { id: string; count: number } }, { type: 'ADD' }, { GET: { args: {}; answer: number } }>()({",
@@ -173,7 +217,8 @@ try {
     "backend.send(handle, { type: 'ADD' })",
     "const binding = vueBinding<{ counter: typeof counter }>((name) => (name.includes('/') ? name : `app/${name}`))",
     'const _g: (files: readonly string[], options?: GraphOptions) => ReadonlyMap<string, readonly StateGraph[]> = analyseGraphs',
-    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca',
+    'const _wo: WaitForOptions = { timeout: 10 }',
+    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreWaitFor; void _wo',
   ].join('\n')
   fs.writeFileSync(path.join(full, 'check.ts'), consumerTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: full, stdio: 'inherit' })
@@ -193,7 +238,7 @@ try {
   if (!graphOut.includes('SettingsShape') || !graphOut.includes('findings: none'))
     throw new Error(`packed apack-state-graph bin returned unexpected output:\n${graphOut}`)
 
-  console.log('bare zero-peer install, all entries, state run, graph bin, and consumer types ok')
+  console.log('bare zero-peer install + types, all entries, require(esm), state run, graph bin, and consumer types ok')
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }
