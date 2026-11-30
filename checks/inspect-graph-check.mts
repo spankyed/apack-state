@@ -127,13 +127,22 @@ await run([
       const soundnessFile = join(here, 'graphs', 'soundness.mts')
       const graph = analyseGraphs([soundnessFile], { tsconfig }).get(soundnessFile)![0]!
 
+      const events = [
+        'LET',
+        'HELPER',
+        'PROP_CLOSURE',
+        'PROP_ALIAS',
+        'PROP_MUTATOR',
+        'PROP_ASSIGN',
+        'PROP_GUARD',
+      ] as const
       const inspector = createInspector()
       const sys = system({ side: 'backend', ...inspector.hooks('one') })
-      const first = sys.start('live', soundnessLive)
-      sys.send(first, { type: 'LET' })
-      sys.stop(first)
-      const second = sys.start('live', soundnessLive)
-      sys.send(second, { type: 'HELPER' })
+      for (const type of events) {
+        const handle = sys.start('live', soundnessLive)
+        sys.send(handle, { type })
+        sys.stop(handle)
+      }
       sys.stop()
 
       const [cov] = inspector.coverage({ live: graph })
@@ -141,17 +150,13 @@ await run([
       deepStrictEqual(cov!.unknownMoves, [])
       deepStrictEqual(cov!.unvisitedStates, [])
       deepStrictEqual(
-        cov!.declaredMoves.filter((m) => m.on === 'LET' || m.on === 'HELPER'),
-        [
-          { from: 'anywhere', on: 'LET', to: 'a', hit: false },
-          { from: 'anywhere', on: 'LET', to: 'b', hit: true },
-          { from: 'anywhere', on: 'HELPER', to: 'b', hit: true },
-        ],
+        cov!.declaredMoves.filter((m) => m.to === 'b'),
+        events.map((on) => ({ from: 'anywhere', on, to: 'b', hit: true })),
       )
-      deepStrictEqual(cov!.observedMoves, [
-        { from: 'a', on: 'LET', to: 'b' },
-        { from: 'a', on: 'HELPER', to: 'b' },
-      ])
+      deepStrictEqual(
+        cov!.observedMoves,
+        events.map((on) => ({ from: 'a', on, to: 'b' })),
+      )
     },
   ],
 ])
