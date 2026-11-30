@@ -520,6 +520,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   let shoutsOverflowed = false
   /** Where each state with states of its own is, by `${system}\0${ref}`, to tell where a move was from. */
   const lastAt = new Map<string, string>()
+  /** Which stateful refs are currently running, by `${system}\0${ref}`; preserved across `clear()`. */
+  const knownRunning = new Set<string>()
   /** What each state was seen to be in and to do, by `${system}\0${ref}`. */
   const seen = new Map<string, Seen>()
   /** How many systems have been hooked under each name. */
@@ -817,6 +819,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       const mine = `${systemName}\0`
       for (const key of [...lastAt.keys()]) if (key.startsWith(mine)) lastAt.delete(key)
       for (const key of [...ops.keys()]) if (key.startsWith(mine)) ops.delete(key)
+      for (const key of [...knownRunning]) if (key.startsWith(mine)) knownRunning.delete(key)
     } else {
       // 3. Where each state that changed is now, and each move that took it there, for coverage and live enforcement.
       const seenOf = (ref: string): Seen =>
@@ -862,14 +865,29 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         undeclaredDefects.push(entry)
         undeclared.push(violation)
       }
-      const handledRefs = new Set<string>()
+      const checkInitial = (ref: string, at: string): void => {
+        const { initials } = seenOf(ref)
+        if (!initials.includes(at)) pushBounded(initials, at)
+        const graph = configuredGraphs?.resolve(ref, systemName)
+        if (graph && !matchesInitial(at, graph.initials)) {
+          recordUndeclared(
+            ref,
+            graph,
+            { from: '', on: '(start)', to: at },
+            `Undeclared initial state on ${ref} (${graph.title}): -> ${at}`,
+          )
+        }
+      }
+      const movedRefs = new Set<string>()
       // A step may handle several things, and each that moved its state says where to: a move is from where the state
       // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
       for (const h of log.handled) {
-        handledRefs.add(h.ref)
         if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
         const stateKey = `${systemName}\0${h.ref}`
+        const isFirstMove = !movedRefs.has(h.ref)
+        movedRefs.add(h.ref)
         const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
+        if (isFirstMove && !knownRunning.has(stateKey) && from) checkInitial(h.ref, from)
         lastAt.set(stateKey, h.at)
         visit(h.ref, h.at)
         if (from === undefined) continue
@@ -889,24 +907,17 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       }
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
-        const hadAt = lastAt.has(stateKey)
+        const wasRunning = knownRunning.has(stateKey)
         lastAt.delete(stateKey)
-        if (!change.at) continue
+        if (!change.at) {
+          knownRunning.delete(stateKey)
+          continue
+        }
+        knownRunning.add(stateKey)
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if (hadAt || handledRefs.has(ref)) continue
-        const { initials } = seenOf(ref)
-        if (!initials.includes(change.at)) pushBounded(initials, change.at)
-        const graph = configuredGraphs?.resolve(ref, systemName)
-        if (graph && !matchesInitial(change.at, graph.initials)) {
-          recordUndeclared(
-            ref,
-            graph,
-            { from: '', on: '(start)', to: change.at },
-            `Undeclared initial state on ${ref} (${graph.title}): -> ${change.at}`,
-          )
-        }
+        if (!movedRefs.has(ref) && (!wasRunning || change.moved)) checkInitial(ref, change.at)
       }
     }
 

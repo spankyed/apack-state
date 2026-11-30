@@ -3480,7 +3480,7 @@ await run([
       const hooks = inspector.hooks('one')
       const graph = graphOf({
         states: ['idle', 'a', 'a.x', 'a.y', 'ax', 'd', 'd.zz', 'dx'],
-        initials: { '': ['idle'], a: ['y'], d: 'any' },
+        initials: { '': ['idle', 'ax'], a: ['y'], d: 'any' },
         moves: [
           { from: 'idle', on: 'GO', to: ['a'] },
           { from: 'idle', on: 'DYN', to: ['d'] },
@@ -3540,8 +3540,9 @@ await run([
       stepOf(hooks, 5, 'MIX', 'c')
       stepOf(hooks, 6, '', 'a')
       stepOf(hooks, 7, 'DYN', 'c')
-      stepOf(hooks, 8, '', 'b')
-      stepOf(hooks, 9, 'OTHER', 'c')
+      stepOf(hooks, 8, '', 'a')
+      stepOf(hooks, 9, 'MIX', 'b')
+      stepOf(hooks, 10, 'OTHER', 'c')
 
       const [cov] = inspector.coverage({ s: graph })
       deepStrictEqual(cov!.unknownMoves, [
@@ -4330,6 +4331,242 @@ await run([
       sys2.stop()
       deepStrictEqual(defectKinds, ['Undeclared move on mover (Mover): busy -> busy on TO'])
       throws(() => guardFromSub.assertNone(), /Undeclared move on mover \(Mover\): busy -> busy on TO/)
+    },
+  ],
+  [
+    'live enforcement catches undeclared initial state when step-1 run calls arm()',
+    () => {
+      const armedWrong = state<{
+        arms: { tick: 'single' }
+        states: { idle: {}; wrong: {} }
+      }>()({
+        initial: 'wrong',
+        arms: ({ single }) => ({ tick: single({ after: 100 }) }),
+        states: {
+          idle: {},
+          wrong: {
+            run: ({ arm }) => {
+              arm('tick')
+            },
+          },
+        },
+      })
+      const graph = graphOf({ title: 'Armed', states: ['idle', 'wrong'], initials: { '': ['idle'] } })
+      const violations: Array<{ ref: string; from: string; on: string; to: string }> = []
+      const defectEvents: string[] = []
+      const inspector = createInspector({
+        graphs: { s: graph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to }),
+      })
+      inspector.subscribe((u) => {
+        if (u.kind === 'defect') defectEvents.push(u.defect.message)
+      })
+      const sys = system({ side: 'backend', clock: { now: () => 0, after: () => () => {} }, ...inspector.hooks('a') })
+      sys.start('s', armedWrong)
+      sys.stop()
+
+      deepStrictEqual(violations, [{ ref: 's', from: '', on: '(start)', to: 'wrong' }])
+      deepStrictEqual(defectEvents, ['Undeclared initial state on s (Armed): -> wrong'])
+      deepStrictEqual(
+        inspector.defects.map((d) => d.message),
+        ['Undeclared initial state on s (Armed): -> wrong'],
+      )
+      deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'wrong' }])
+    },
+  ],
+  [
+    'live enforcement catches undeclared initial state on synchronous step-1 move without false positives',
+    () => {
+      const syncWrong = state<{ states: { idle: {}; wrong: {}; done: {} } }>()({
+        initial: 'wrong',
+        states: {
+          idle: {},
+          wrong: { run: () => ({ at: 'done' }) },
+          done: {},
+        },
+      })
+      const syncChain = state<{ states: { idle: {}; mid: {}; done: {} } }>()({
+        initial: 'idle',
+        states: {
+          idle: { run: () => ({ at: 'mid' }) },
+          mid: { run: () => ({ at: 'done' }) },
+          done: {},
+        },
+      })
+      const syncRaise = state<{ internal: { type: 'GO' }; states: { idle: {}; done: {} } }>()({
+        initial: 'idle',
+        states: {
+          idle: {
+            run: ({ raise }) => {
+              raise({ type: 'GO' })
+            },
+            internal: { GO: () => ({ at: 'done' }) },
+          },
+          done: {},
+        },
+      })
+      const wrongGraph = graphOf({
+        title: 'SyncWrong',
+        states: ['idle', 'wrong', 'done'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'anywhere', on: '(its work ends)', to: ['done'] }],
+      })
+      const chainGraph = graphOf({
+        title: 'SyncChain',
+        states: ['idle', 'mid', 'done'],
+        initials: { '': ['idle'] },
+        moves: [
+          { from: 'idle', on: '(its work ends)', to: ['mid'] },
+          { from: 'mid', on: '(its work ends)', to: ['done'] },
+        ],
+      })
+      const raiseGraph = graphOf({
+        title: 'SyncRaise',
+        states: ['idle', 'done'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'idle', on: 'GO', to: ['done'] }],
+      })
+      const violations: Array<{ ref: string; from: string; on: string; to: string }> = []
+      const defectEvents: string[] = []
+      const inspector = createInspector({
+        graphs: { wrong: wrongGraph, chain: chainGraph, raised: raiseGraph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to }),
+      })
+      inspector.subscribe((u) => {
+        if (u.kind === 'defect') defectEvents.push(u.defect.message)
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('a') })
+      sys.start('wrong', syncWrong)
+      sys.start('chain', syncChain)
+      sys.start('raised', syncRaise)
+      sys.stop()
+
+      deepStrictEqual(violations, [{ ref: 'wrong', from: '', on: '(start)', to: 'wrong' }])
+      deepStrictEqual(defectEvents, ['Undeclared initial state on wrong (SyncWrong): -> wrong'])
+      const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
+      deepStrictEqual(byRef.wrong!.undeclaredMoves, [{ from: '', on: '(start)', to: 'wrong' }])
+      deepStrictEqual(byRef.chain!.undeclaredMoves, [])
+      deepStrictEqual(byRef.raised!.undeclaredMoves, [])
+    },
+  ],
+  [
+    'clear() preserves running-ref tracking while stop and lost steps reset it',
+    () => {
+      const box = state<{ data: { n: number }; states: { idle: {}; active: {} } }, { type: 'GO' } | { type: 'BUMP' }>()(
+        {
+          data: { n: 0 },
+          initial: 'idle',
+          states: {
+            idle: { on: { GO: () => ({ at: 'active' }) } },
+            active: { on: { BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }) } },
+          },
+        },
+      )
+      const graph = graphOf({
+        title: 'Box',
+        states: ['idle', 'active'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'idle', on: 'GO', to: ['active'] }],
+      })
+      const violations: string[] = []
+      const inspector = createInspector({
+        graphs: { s: graph },
+        onUndeclared: (m) => violations.push(`${m.system}:${m.ref}:${m.on}:${m.to}`),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('live') })
+      const handle = sys.start('s', box)
+      sys.send(handle, { type: 'GO' })
+      // clear() while running in non-initial 'active' must not flag subsequent data-only updates as births.
+      inspector.clear()
+      sys.send(handle, { type: 'BUMP' })
+      sys.stop()
+      deepStrictEqual(violations, [])
+
+      // Stop and restart with moved: false (matching real kernel births) re-runs initial placement check;
+      // a lost step resets only the lost system's running refs.
+      const ha = inspector.hooks('a')
+      const hb = inspector.hooks('b')
+      const dataOnly = (hooks: ReturnType<Inspector['hooks']>, number: number, at: string) =>
+        hooks.log({
+          number,
+          status: 'committed',
+          handled: [],
+          changed: { s: { fields: ['n'], moved: false, at, pending: false, armed: false } },
+          sent: [],
+        })
+      dataOnly(ha, 1, 'idle')
+      stepOf(ha, 2, 'GO', 'active')
+      dataOnly(hb, 1, 'idle')
+      stepOf(hb, 2, 'GO', 'active')
+      // Post-clear unhandled data-only change in 'active' produces no false positive.
+      inspector.clear()
+      dataOnly(ha, 3, 'active')
+      deepStrictEqual(violations, [])
+
+      // Stopping 'a/s' and restarting with moved: false catches undeclared initial 'active'.
+      dataOnly(ha, 4, '')
+      dataOnly(ha, 5, 'active')
+      deepStrictEqual(violations, ['a:s:(start):active'])
+
+      // A lost step on 'a' clears 'a\0s' without clearing 'b\0s'.
+      violations.length = 0
+      ha.log({ number: 6, status: 'lost', handled: [], changed: {}, sent: [] })
+      dataOnly(hb, 3, 'active')
+      dataOnly(ha, 7, 'active')
+      deepStrictEqual(violations, ['a:s:(start):active'])
+    },
+  ],
+  [
+    'live enforcement catches undeclared initial state on same-step child restart via starts:',
+    () => {
+      const childIdle = state<{ states: { idle: {}; wrong: {} } }>()({
+        initial: 'idle',
+        states: { idle: {}, wrong: {} },
+      })
+      const childWrong = state<{ states: { idle: {}; wrong: {} } }>()({
+        initial: 'wrong',
+        states: { idle: {}, wrong: {} },
+      })
+      const parent = state<
+        {
+          states: {
+            a: { starts: { c: typeof childIdle } }
+            b: { starts: { c: typeof childWrong } }
+          }
+        },
+        { type: 'SWAP' }
+      >()({
+        initial: 'a',
+        states: {
+          a: {
+            starts: () => ({ c: childIdle }),
+            on: { SWAP: () => ({ at: 'b' }) },
+          },
+          b: {
+            starts: () => ({ c: childWrong }),
+          },
+        },
+      })
+      const childGraph = graphOf({ title: 'Child', states: ['idle', 'wrong'], initials: { '': ['idle'] } })
+      const violations: Array<{ ref: string; from: string; on: string; to: string; step: number }> = []
+      const defectEvents: string[] = []
+      const inspector = createInspector({
+        graphs: { 'p/c': childGraph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to, step: m.step }),
+      })
+      inspector.subscribe((u) => {
+        if (u.kind === 'defect') defectEvents.push(u.defect.message)
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('live') })
+      const h = sys.start('p', parent)
+      deepStrictEqual(violations, [])
+
+      sys.send(h, { type: 'SWAP' })
+      sys.stop()
+
+      deepStrictEqual(violations, [{ ref: 'p/c', from: '', on: '(start)', to: 'wrong', step: 2 }])
+      deepStrictEqual(defectEvents, ['Undeclared initial state on p/c (Child): -> wrong'])
+      deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'wrong' }])
     },
   ],
 ])
