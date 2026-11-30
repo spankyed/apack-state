@@ -153,8 +153,10 @@ export interface InspectorOptions {
   readonly captureSnapshots?: boolean
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
-   * `coverage()`. Accepts an array (matched by unique `graph.title`), a record keyed by ref, or a `(ref, system)`
-   * resolver.
+   * `coverage()`. Passing a `readonly StateGraph[]` matches each runtime `ref` against unique `graph.title` values
+   * (skipping duplicate titles); whenever runtime refs differ from TypeScript type names (for example, lowercase
+   * `'counter'` or child refs like `'parent/child/key'`), pass a `Record<string, StateGraph>` or a
+   * `(ref, system) => StateGraph | undefined` resolver instead.
    */
   readonly graphs?:
     | readonly StateGraph[]
@@ -162,8 +164,9 @@ export interface InspectorOptions {
     | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
-   * (neither in `graph.moves` nor covered by `graph.unknown`). Throws are not swallowed by the inspector (when wired
-   * into `system()`, the kernel's `safely` guard routes a throwing `log` hook to `onDefect`).
+   * (neither in `graph.moves` nor covered by `graph.unknown`). All undeclared moves in the step and any forwarded
+   * `log` callback run before the first throw (if any) is rethrown (when wired into `system()`, the kernel's `safely`
+   * guard routes a throwing `log` hook to `onDefect`).
    */
   readonly onUndeclared?: (move: {
     readonly system: string
@@ -231,7 +234,10 @@ export interface Inspector {
   /**
    * Overlays observed runtime transitions and defects onto static `@apackdev/state/graph` `StateGraph`s: one overlay
    * for each system that ran a state under a ref a graph is given for, since two systems may each run one. Defaults
-   * to the `graphs` passed to `createInspector`, if any.
+   * to the `graphs` passed to `createInspector`, if any. Passing a `readonly StateGraph[]` matches runtime `ref`
+   * against unique `graph.title` values (skipping duplicate titles); when runtime refs differ from TypeScript type
+   * names (for example, lowercase `'counter'` or child refs like `'parent/child/key'`), pass a
+   * `Record<string, StateGraph>` or a `(ref, system) => StateGraph | undefined` resolver.
    */
   coverage(
     graphs?:
@@ -407,9 +413,10 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
     for (const [title, graph] of byTitle) if (graph) entries.push([title, graph])
     return { resolve: (ref) => byTitle.get(ref), entries }
   }
+  const byRef = new Map<string, StateGraph>(Object.entries(graphs))
   return {
-    resolve: (ref) => (Object.hasOwn(graphs, ref) ? graphs[ref] : undefined),
-    entries: Object.entries(graphs),
+    resolve: (ref) => byRef.get(ref),
+    entries: [...byRef],
   }
 }
 
@@ -499,6 +506,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const bound = new Map<string, { snapshot(): Record<string, unknown> }>()
   const steps: InspectedStep[] = []
   const defects: InspectedDefect[] = []
+  const liveDefects = new WeakSet<InspectedDefect>()
   const edges: CausalEdge[] = []
   const ignored: IgnoredEntry[] = []
   const listeners = new Set<(update: InspectorUpdate) => void>()
@@ -643,7 +651,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     return undefined
   }
 
-  const recordStep = (systemName: string, log: StepLog): void => {
+  const recordStep = (systemName: string, log: StepLog, forwardLog?: (step: StepLog) => void): void => {
     const stepSeq = ++seq
     const stepKey = `${systemName}#${log.number}`
     const stepDefects = pendingDefects.get(stepKey) ?? []
@@ -834,6 +842,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const stateKey = `${systemName}\0${h.ref}`
         const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
+        const prefix = `${h.ref}/`
+        for (const ref of Object.keys(log.changed)) if (ref.startsWith(prefix)) lastAt.delete(`${systemName}\0${ref}`)
         visit(h.ref, h.at)
         if (from === undefined) continue
         visit(h.ref, from)
@@ -858,6 +868,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
             ref: h.ref,
             step: log.number,
           }
+          liveDefects.add(entry)
           pushBounded(defects, entry)
           pushBounded(ignored, {
             seq: entry.seq,
@@ -902,7 +913,20 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
     emit({ kind: 'step', step: record })
     for (const defect of undeclaredDefects) emit({ kind: 'defect', defect })
-    for (const violation of undeclared) onUndeclared?.(violation)
+    let firstError: { readonly error: unknown } | undefined
+    for (const violation of undeclared) {
+      try {
+        onUndeclared?.(violation)
+      } catch (error) {
+        firstError ??= { error }
+      }
+    }
+    try {
+      forwardLog?.(log)
+    } catch (error) {
+      firstError ??= { error }
+    }
+    if (firstError) throw firstError.error
   }
 
   const recordDefect = (systemName: string, d: Defect): void => {
@@ -960,8 +984,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       systems.add(systemName)
       return {
         log: (step: StepLog) => {
-          recordStep(systemName, step)
-          forward.log?.(step)
+          recordStep(systemName, step, forward.log)
         },
         onDefect: (d: Defect) => {
           recordDefect(systemName, d)
@@ -1056,6 +1079,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     coverage(graphs?: GraphsInput): readonly StateCoverage[] {
       const resolved = graphs !== undefined ? makeGraphResolver(graphs) : configuredGraphs
       if (!resolved) return []
+      const kernelDefects = defects.filter((d) => !liveDefects.has(d))
       const overlay = (
         graph: StateGraph,
         ref: string,
@@ -1091,14 +1115,14 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           observedMoves: [...moves],
           undeclaredMoves,
           unknownMoves,
-          defects: defects.filter((d) => d.ref === ref && d.system === system).length,
+          defects: kernelDefects.filter((d) => d.ref === ref && d.system === system).length,
           ...(currentAt === undefined ? {} : { currentAt }),
         }
       }
       // Each state a system ran, and each a defect was reported of, under a ref a graph is given for.
       const ran = new Map<string, { system: string; ref: string }>()
       for (const { system, ref } of seen.values()) ran.set(`${system}\0${ref}`, { system, ref })
-      for (const d of defects)
+      for (const d of kernelDefects)
         if (d.ref !== undefined) ran.set(`${d.system}\0${d.ref}`, { system: d.system, ref: d.ref })
       const out: StateCoverage[] = []
       const given = new Set<string>()

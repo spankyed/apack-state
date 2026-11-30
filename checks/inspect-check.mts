@@ -4,7 +4,7 @@
 //   npx vitest run inspect
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { connect, rest, run, system } from './checks.mts'
-import { forNet, given, type Clock, type Defect, type Port, type StepLog, type ViewHost } from '../src/index.ts'
+import { forNet, given, state, type Clock, type Defect, type Port, type StepLog, type ViewHost } from '../src/index.ts'
 import type { StateGraph } from '../src/graph.ts'
 import { createInspector, formatCausalTrace, type Inspector, type InspectorUpdate } from '../src/inspect.ts'
 import { nextTurn } from '../src/turn.ts'
@@ -3745,18 +3745,40 @@ await run([
         ],
       )
       ok(inspector.format().includes('⚠ DEFECT (mover): Undeclared move on mover (Mover): busy -> busy on TO'))
-      // coverage() defaults to configured graphs when called with no arguments.
+      // coverage() defaults to configured graphs and counts only kernel defects (so coverage(other) agrees with coverage()).
       const [cov] = inspector.coverage()
-      strictEqual(cov!.defects, 2)
+      strictEqual(cov!.defects, 0)
       deepStrictEqual(cov!.undeclaredMoves, [{ from: 'busy', on: 'TO', to: 'busy' }])
+      const permissiveMover = graphOf({
+        ...moverGraph,
+        moves: [
+          { from: 'idle', on: 'TO', to: ['idle', 'busy'] },
+          { from: 'busy', on: 'TO', to: ['idle', 'busy'] },
+        ],
+      })
+      const [permissiveCov] = inspector.coverage({ mover: permissiveMover })
+      strictEqual(permissiveCov!.defects, 0)
+      deepStrictEqual(permissiveCov!.undeclaredMoves, [])
+
+      // Kernel defects still count identically in coverage() and coverage(other), while live-enforcement defects do not.
+      const kernelHook = inspector.hooks('one-extra')
+      stepOf(kernelHook, 1, '', 'busy', { ref: 'mover' })
+      stepOf(kernelHook, 2, 'TO', 'busy', { ref: 'mover' })
+      kernelHook.onDefect({ message: 'kernel boom', ref: 'mover' })
+      const extraDefault = inspector.coverage().find((c) => c.system === 'one-extra')!
+      const extraPermissive = inspector.coverage({ mover: permissiveMover }).find((c) => c.system === 'one-extra')!
+      strictEqual(extraDefault.defects, 1)
+      strictEqual(extraPermissive.defects, 1)
+      deepStrictEqual(extraDefault.undeclaredMoves, [{ from: 'busy', on: 'TO', to: 'busy' }])
+      deepStrictEqual(extraPermissive.undeclaredMoves, [])
 
       // clear() resets buffers while keeping live enforcement configured.
       inspector.clear()
       const hooks = inspector.hooks('two')
       stepOf(hooks, 1, '', 'busy', { ref: 'mover' })
       stepOf(hooks, 2, 'TO', 'busy', { ref: 'mover' })
-      strictEqual(seenViolations.length, 3)
-      strictEqual(seenViolations[2]!.system, 'two')
+      strictEqual(seenViolations.length, 4)
+      strictEqual(seenViolations[3]!.system, 'two')
       strictEqual(inspector.defects.length, 1)
     },
   ],
@@ -3889,6 +3911,218 @@ await run([
       stepOf(h2, 1, '', 'a')
       stepOf(h2, 2, 'ONE', 'b')
       deepStrictEqual(sysViolations, ['second:ONE'])
+    },
+  ],
+  [
+    'throwing onUndeclared still reports remaining undeclared moves in the step, runs forward.log, and rethrows the first error',
+    () => {
+      const seenViolations: string[] = []
+      const forwardedSteps: number[] = []
+      const strictGraph = graphOf({
+        title: 'Strict',
+        states: ['a', 'b'],
+        moves: [{ from: 'a', on: 'OK', to: ['b'] }],
+      })
+      const inspector = createInspector({
+        graphs: { first: strictGraph, second: strictGraph },
+        onUndeclared: (move) => {
+          seenViolations.push(`${move.ref}:${move.on}`)
+          throw new Error(`boom:${move.ref}`)
+        },
+      })
+      let forwardThrows = false
+      const hooks = inspector.hooks('one', {
+        log: (step) => {
+          forwardedSteps.push(step.number)
+          if (forwardThrows) throw new Error('forward-boom')
+        },
+      })
+      stepOf(hooks, 1, '', 'a', { ref: 'first' })
+      stepOf(hooks, 2, '', 'a', { ref: 'second' })
+
+      const twoMoveStep: StepLog = {
+        number: 3,
+        status: 'committed',
+        handled: [
+          { kind: 'event', ref: 'first', name: 'BAD1', at: 'b' },
+          { kind: 'event', ref: 'second', name: 'BAD2', at: 'b' },
+        ],
+        changed: {
+          first: { fields: [], moved: true, at: 'b', pending: false, armed: false },
+          second: { fields: [], moved: true, at: 'b', pending: false, armed: false },
+        },
+        sent: [],
+      }
+      // First onUndeclared throws, second still runs, forward.log still runs, and the first error is rethrown.
+      throws(() => hooks.log(twoMoveStep), /boom:first/)
+      deepStrictEqual(seenViolations, ['first:BAD1', 'second:BAD2'])
+      deepStrictEqual(forwardedSteps, [1, 2, 3])
+
+      // When both onUndeclared and forward.log throw, forward.log still runs and the first error wins.
+      forwardThrows = true
+      throws(() => hooks.log({ ...twoMoveStep, number: 4 }), /boom:first/)
+      deepStrictEqual(forwardedSteps, [1, 2, 3, 4])
+
+      // Throwing a falsy error value is preserved and rethrown.
+      const falsyInsp = createInspector({
+        graphs: { s: strictGraph },
+        onUndeclared: () => {
+          throw ''
+        },
+      })
+      const fh = falsyInsp.hooks('one')
+      stepOf(fh, 1, '', 'a')
+      let caught: unknown = Symbol('unthrown')
+      try {
+        stepOf(fh, 2, 'BAD', 'b')
+      } catch (err) {
+        caught = err
+      }
+      strictEqual(caught, '')
+    },
+  ],
+  [
+    'graphs Record is snapshotted into a Map so post-construction mutation and prototype keys like toString are safe',
+    () => {
+      const strictGraph = graphOf({
+        title: 'Snap',
+        states: ['a', 'b'],
+        moves: [{ from: 'a', on: 'OK', to: ['b'] }],
+      })
+      const record: Record<string, StateGraph> = { kept: strictGraph }
+      const violations: string[] = []
+      const inspector = createInspector({
+        graphs: record,
+        onUndeclared: (move) => violations.push(`${move.ref}:${move.on}`),
+      })
+      // Mutate the caller's record after construction: neither resolve nor coverage() entries may drift.
+      delete record.kept
+      record.added = strictGraph
+
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, '', 'a', { ref: 'toString' })
+      stepOf(hooks, 2, 'BAD', 'b', { ref: 'toString' })
+      stepOf(hooks, 3, '', 'a', { ref: 'kept' })
+      stepOf(hooks, 4, 'BAD', 'b', { ref: 'kept' })
+      stepOf(hooks, 5, '', 'a', { ref: 'added' })
+      stepOf(hooks, 6, 'BAD', 'b', { ref: 'added' })
+
+      deepStrictEqual(violations, ['kept:BAD'])
+      deepStrictEqual(
+        inspector.coverage().map((c) => c.ref),
+        ['kept'],
+      )
+    },
+  ],
+  [
+    'same-step child restart clears stale descendant lastAt without disturbing sibling refs or birth-step moves',
+    () => {
+      type ChildShape = { states: { a: {}; b: {} } }
+      type BirthShape = { states: { boot: {}; done: {} } }
+      const child = state<ChildShape, { type: 'GO' }>()({
+        initial: 'a',
+        states: {
+          a: { on: { GO: () => ({ at: 'b' }) } },
+          b: {},
+        },
+      })
+      const birth = state<BirthShape>()({
+        initial: 'boot',
+        states: {
+          boot: { run: () => ({ at: 'done' }) },
+          done: {},
+        },
+      })
+      type ParentShape = {
+        states: {
+          active: { starts: { child: typeof child; birth: typeof birth } }
+        }
+      }
+      const parent = state<ParentShape, { type: 'RESET' }>()({
+        initial: 'active',
+        states: {
+          active: {
+            starts: () => ({ child, birth }),
+            on: {
+              RESET: (_, { child: childOf, tell }) => {
+                tell(childOf('child'), { type: 'GO' })
+                return { at: 'active' }
+              },
+            },
+          },
+        },
+      })
+      const childGraph = graphOf({
+        title: 'Child',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const birthGraph = graphOf({
+        title: 'Birth',
+        states: ['boot', 'done'],
+        initials: { '': ['boot'] },
+        moves: [{ from: 'boot', on: '(its work ends)', to: ['done'] }],
+      })
+      const parentGraph = graphOf({
+        title: 'Parent',
+        states: ['active'],
+        initials: { '': ['active'] },
+        moves: [{ from: 'active', on: 'RESET', to: ['active'] }],
+      })
+
+      const violations: string[] = []
+      const inspector = createInspector({
+        graphs: {
+          parent: parentGraph,
+          'parent/child': childGraph,
+          'parent/birth': birthGraph,
+        },
+        onUndeclared: (m) => violations.push(`${m.ref}:${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const ph = sys.start('parent', parent)
+      // Move parent/child from a -> b so lastAt is 'b', and parent/birth already moved boot -> done.
+      sys.send({ ref: 'parent/child' } as never, { type: 'GO' } as never)
+      // RESET exits & re-enters active (restarting both children) and sends GO to parent/child in the same step.
+      sys.send(ph, { type: 'RESET' })
+      sys.stop()
+
+      deepStrictEqual(violations, [])
+      deepStrictEqual(inspector.defects, [])
+      const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
+      deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
+      deepStrictEqual(byRef['parent/birth']!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
+
+      // Sibling ref sharing prefix without '/' (parent2) and second move on parent itself keep their lastAt intact.
+      const sibViolations: string[] = []
+      const sibGraph = graphOf({
+        title: 'Sib',
+        states: ['a', 'b', 'c'],
+        moves: [{ from: 'a', on: 'OK', to: ['b'] }],
+      })
+      const sibInsp = createInspector({
+        graphs: { parent: sibGraph, parent2: sibGraph },
+        onUndeclared: (m) => sibViolations.push(`${m.ref}:${m.from}->${m.to}`),
+      })
+      const sh = sibInsp.hooks('one')
+      stepOf(sh, 1, '', 'a', { ref: 'parent' })
+      stepOf(sh, 2, '', 'a', { ref: 'parent2' })
+      sh.log({
+        number: 3,
+        status: 'committed',
+        handled: [
+          { kind: 'event', ref: 'parent', name: 'OK', at: 'b' },
+          { kind: 'event', ref: 'parent', name: 'BAD_SELF', at: 'c' },
+          { kind: 'event', ref: 'parent2', name: 'BAD_SIB', at: 'b' },
+        ],
+        changed: {
+          parent: { fields: [], moved: true, at: 'c', pending: false, armed: false },
+          parent2: { fields: [], moved: true, at: 'b', pending: false, armed: false },
+        },
+        sent: [],
+      })
+      deepStrictEqual(sibViolations, ['parent:b->c', 'parent2:a->b'])
     },
   ],
 ])

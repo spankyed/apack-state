@@ -49,9 +49,10 @@ if (writing || checking) {
   }
   if (stale.length) {
     console.error(`Not what the source says: ${stale.join(', ')}. Run npm run graph:update and commit it.`)
-    process.exit(1)
+    process.exitCode = 1
+  } else {
+    console.log(`${EXAMPLES.length} examples' graphs ${writing ? 'written to etc/graphs/' : 'as the source says'}`)
   }
-  console.log(`${EXAMPLES.length} examples' graphs ${writing ? 'written to etc/graphs/' : 'as the source says'}`)
 } else {
-  process.exit(runGraphCli(argv))
+  process.exitCode = runGraphCli(argv)
 }
