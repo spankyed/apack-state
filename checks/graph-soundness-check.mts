@@ -1337,6 +1337,40 @@ export const safeCondAns = <T>() => state<Shape, never, { GET: { args: {}; answe
       deepStrictEqual(strictInter!.unknown, [{ from: 'anywhere', on: 'GET (answering)' }])
     },
   ],
+  [
+    'implicit-return functions do not mistake their AST node flags for SymbolFlags.ValueModule on this receivers',
+    () => {
+      const source = `
+type Data = { data: { n: number } }
+type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
+declare const key: 'x' | 'y'
+declare const flag: boolean
+const items = {
+  x: { pick(): Data { return { data: { n: 1 }, at: 'b' as const } as Data } },
+  y: { pick(): Data { return { data: { n: 2 }, at: 'c' as const } as Data } },
+}
+const runner = {
+  items,
+  run: function (k: 'x' | 'y', go: boolean): Data | undefined {
+    if (go) return this.items[k].pick()
+  },
+}
+export const s = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 },
+  initial: 'a',
+  on: { GO: () => runner.run(key, flag) },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const g = graphsIn(source)[0]!
+      strictEqual(g.complete, false)
+      deepStrictEqual(g.moves, [])
+      const strictG = strictGraphsIn(source)[0]!
+      strictEqual(strictG.complete, false)
+      deepStrictEqual(strictG.unknown, [{ from: 'anywhere', on: 'GO' }])
+      ok(messages(strictG).some((m) => m.includes('unfollowed call this.items[k].pick')))
+      deepStrictEqual(dead(messages(strictG)), [])
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

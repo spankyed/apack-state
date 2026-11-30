@@ -63,8 +63,14 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `checks/rows-check.mts` | A step as one unit of the database: a handler's rows, data and what it sent kept together, on both stores. Runs, for about 12 seconds |
 | `checks/rows-property.mts` | The same rule as a property: runs of handlers made from a seed, held against a model of a few lines, one after another and under way together. Runs, for about 25 seconds, and names the seed of a run that differs |
 | `checks/views-check.mts` | A window hears of a step after its views show it: views over the link, and what a step sends windows held until they have been sent its rows. Under every ordering in memory, and on elmdb. Runs, for about 10 seconds |
-| `src/graph.ts` | `@apackdev/state/graph`: static TypeScript graph analyser (`analyseGraphs`, `formatGraphs`, `runGraphCli`) supporting `--tsconfig` and return-type `State` detection |
+| `src/graph.ts` | `@apackdev/state/graph`: public types (`GraphOptions`, `GraphFinding`, `StateGraph`), facade, and CLI (`analyseGraphs`, `formatGraphs`, `runGraphCli`) |
 | `src/graph/program.ts` | Internal `LruCache`, peer `typescript` loader, cached `tsconfig` option reader, and per-options `SourceFile` cache backing `analyseGraphs` |
+| `src/graph/types.ts` | Internal `GraphEnv` and shared TypeScript AST/type-inspection helpers |
+| `src/graph/directives.ts` | `tsc`-parity `@ts-expect-error` / `@ts-ignore` suppression directive scanner |
+| `src/graph/escape.ts` | Sound locality, mutability, escape, and property-access analysis for returned values and method receivers |
+| `src/graph/returns.ts` | Return-value move reader (`ReturnReader`) and helper-function / generic-type-argument follower |
+| `src/graph/waits.ts` | Static checker for `run()` unowned awaits and swallowed `Cancelled` rejections |
+| `src/graph/analyse.ts` | State discovery, declaration scanning, reachability, causal dead-state reporting, and canonical text formatting |
 | `src/inspect.ts` | `@apackdev/state/inspect`: zero-dependency, browser- and Node-compatible unified causal inspector (`createInspector`, `formatCausalTrace`) over `StepLog`, `Defect`, and `StateGraph`. An edge within a system is exact; one between systems is given only when one message could be the one a step took |
 | `checks/inspect-check.mts` | The causal inspector held to what it says of a run: its trace line for line, `explain()`, what is under way and when it stops being, `whyIgnored()`, `coverage()`, what the limit bounds, snapshots, and an export that carries no payload |
 | `checks/inspect-edges-check.mts` | Which edge between systems the inspector gives and when it gives none, with each message delivered by hand: one window's in order, two windows' not told apart, an ask given up, a broadcast a window has not caught up with |
