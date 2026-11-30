@@ -22,10 +22,23 @@ export interface DefectGuard {
     assertNone(): void;
     readonly defects: readonly Defect[];
     readonly onDefect: (defect: Defect) => void;
+    // Warning: (ae-forgotten-export) The symbol "Inspector" needs to be exported by the entry point testing-core.d.ts
+    watch(inspector: Pick<Inspector, 'subscribe'>): () => void;
 }
 
 // @public
-export function defectGuard(forward?: (defect: Defect) => void): DefectGuard;
+export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspector, 'subscribe'>): DefectGuard;
+
+// Warning: (ae-forgotten-export) The symbol "Clock" needs to be exported by the entry point testing-core.d.ts
+//
+// @public
+export interface ManualClock extends Clock {
+    advance(ms: number): void;
+    readonly pending: number;
+}
+
+// @public
+export function manualClock(start?: number): ManualClock;
 
 // Warning: (ae-forgotten-export) The symbol "System" needs to be exported by the entry point testing-core.d.ts
 // Warning: (ae-forgotten-export) The symbol "Handle" needs to be exported by the entry point testing-core.d.ts
@@ -39,7 +52,6 @@ export function waitFor<V>(sys: System, handle: Handle<V, never, Asks, any>, pre
 
 // @public
 export interface WaitForOptions {
-    // Warning: (ae-forgotten-export) The symbol "Clock" needs to be exported by the entry point testing-core.d.ts
     readonly clock?: Pick<Clock, 'after'>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;

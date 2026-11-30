@@ -1,6 +1,7 @@
 // The package as a consumer gets it: a tarball installed into two clean projects of its own. The first installs
-// `@apackdev/state` with zero optional peers to verify `.` and `./testing/core` (`defectGuard`, `waitFor`) work at
-// runtime, under synchronous `require(esm)` (no top-level `await`), and under `tsc --noEmit` with `skipLibCheck: false`;
+// `@apackdev/state` with zero optional peers to verify `.`, `./inspect`, and `./testing/core` (`defectGuard`,
+// `manualClock`, `waitFor`) work at runtime, under synchronous `require(esm)` (no top-level `await`), and under
+// `tsc --noEmit` with `skipLibCheck: false`;
 // the second installs the optional peers of `./vue` and `./testing` (pinned from this repository's manifest), imports
 // every entry at run time, checks synchronous `require(esm)` on `./dist/testing.js` and `./dist/testing-core.js`, and
 // runs `tsc --noEmit` against the packed `.d.ts` declarations. Removes what it made either way.
@@ -53,18 +54,25 @@ try {
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
     "const testingCore = await import('@apackdev/state/testing/core')",
-    "for (const name of ['defectGuard', 'waitFor']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
+    "for (const name of ['defectGuard', 'manualClock', 'waitFor']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const syncCore = createRequire(import.meta.url)('./node_modules/@apackdev/state/dist/testing-core.js')",
-    "if (typeof syncCore.waitFor !== 'function' || typeof syncCore.defectGuard !== 'function') throw new Error('require(dist/testing-core.js) did not expose waitFor and defectGuard')",
-    'const guard = testingCore.defectGuard()',
-    "const sys = index.system({ side: 'window', onDefect: guard.onDefect })",
+    "if (typeof syncCore.waitFor !== 'function' || typeof syncCore.manualClock !== 'function' || typeof syncCore.defectGuard !== 'function') throw new Error('require(dist/testing-core.js) did not expose waitFor, manualClock, and defectGuard')",
+    "const inspect = await import('@apackdev/state/inspect')",
+    'const inspector = inspect.createInspector()',
+    'const clock = testingCore.manualClock(100)',
+    'let ticked = 0',
+    'clock.after(25, () => { ticked = clock.now() })',
+    'clock.advance(25)',
+    "if (ticked !== 125 || clock.pending !== 0) throw new Error('manualClock did not fire timer at expected timestamp')",
+    'const guard = testingCore.defectGuard(inspector)',
+    "const sys = index.system({ side: 'window', clock, ...inspector.hooks('window') })",
     'const counter = index.state()({ data: { count: 0 }, on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) } })',
     "const handle = sys.start('counter', counter)",
-    'const reached = testingCore.waitFor(sys, handle, (value) => value.data.count === 1)',
+    'const reached = testingCore.waitFor(sys, handle, (value) => value.data.count === 1, { timeout: 50, clock })',
     "sys.send(handle, { type: 'ADD' })",
     'const finalValue = await reached',
     "if (finalValue.data.count !== 1) throw new Error('a state made from the bare installed package did not count')",
-    'guard.assertNone()',
+    'guard[Symbol.dispose]()',
     'sys.stop()',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'load.mjs'), bareLoad)
@@ -87,19 +95,24 @@ try {
   )
   const bareTypes = [
     "import { state, system, type Clock } from '@apackdev/state'",
-    "import { defectGuard, waitFor, type Defect, type DefectGuard, type WaitForOptions } from '@apackdev/state/testing/core'",
+    "import { createInspector } from '@apackdev/state/inspect'",
+    "import { defectGuard, manualClock, waitFor, type Defect, type DefectGuard, type ManualClock, type WaitForOptions } from '@apackdev/state/testing/core'",
     "const counter = state<{ data: { count: number } }, { type: 'ADD' }>()({",
     '  data: { count: 0 },',
     '  on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) },',
     '})',
+    'const inspector = createInspector()',
     'const defects: Defect[] = []',
     'const guard: DefectGuard = defectGuard((d) => defects.push(d))',
-    'const clock: Clock = { now: () => 0, after: (_ms, fn) => { fn(); return () => {} } }',
-    'const opts: WaitForOptions = { timeout: 10, clock }',
-    "const sys = system({ side: 'window', onDefect: guard.onDefect })",
+    'const unwatch: () => void = guard.watch(inspector)',
+    'const inspGuard: DefectGuard = defectGuard(inspector)',
+    'const clock: ManualClock = manualClock(0)',
+    'const asClock: Clock = clock',
+    'const opts: WaitForOptions = { timeout: 10, clock: asClock }',
+    "const sys = system({ side: 'window', clock, onDefect: guard.onDefect })",
     "const handle = sys.start('counter', counter)",
     'const pending: Promise<{ readonly data: { readonly count: number } }> = waitFor(sys, handle, (v) => v.data.count === 1, opts)',
-    'void pending',
+    'void pending; void unwatch; void inspGuard',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'check.ts'), bareTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: bare, stdio: 'inherit' })
@@ -128,10 +141,10 @@ try {
     "const vue = await import('@apackdev/state/vue')",
     "if (typeof vue.vueBinding !== 'function') throw new Error('@apackdev/state/vue has no vueBinding')",
     "const testingCore = await import('@apackdev/state/testing/core')",
-    "for (const name of ['waitFor', 'defectGuard']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
+    "for (const name of ['waitFor', 'manualClock', 'defectGuard']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const testing = await import('@apackdev/state/testing')",
-    "for (const name of ['explore', 'sample', 'replay', 'everyOrder', 'onSchedule', 'connect', 'fromEvents', 'inspectOrder', 'waitFor', 'defectGuard']) if (typeof testing[name] !== 'function') throw new Error(`@apackdev/state/testing has no ${name}`)",
-    "if (testing.waitFor !== testingCore.waitFor || testing.defectGuard !== testingCore.defectGuard) throw new Error('@apackdev/state/testing did not re-export @apackdev/state/testing/core')",
+    "for (const name of ['explore', 'sample', 'replay', 'everyOrder', 'onSchedule', 'connect', 'fromEvents', 'inspectOrder', 'waitFor', 'manualClock', 'defectGuard']) if (typeof testing[name] !== 'function') throw new Error(`@apackdev/state/testing has no ${name}`)",
+    "if (testing.waitFor !== testingCore.waitFor || testing.manualClock !== testingCore.manualClock || testing.defectGuard !== testingCore.defectGuard) throw new Error('@apackdev/state/testing did not re-export @apackdev/state/testing/core')",
     'const req = createRequire(import.meta.url)',
     "const syncTesting = req('./node_modules/@apackdev/state/dist/testing.js')",
     "const syncTestingCore = req('./node_modules/@apackdev/state/dist/testing-core.js')",
@@ -169,8 +182,8 @@ try {
   const consumerTypes = [
     "import { answered, forNet, given, state, system, type AsksOf, type EventsOf, type ShapeOf } from '@apackdev/state'",
     "import { vueBinding } from '@apackdev/state/vue'",
-    "import { connect, defectGuard, everyOrder, onSchedule, type Defect } from '@apackdev/state/testing'",
-    "import { defectGuard as coreDefectGuard, waitFor as coreWaitFor, type WaitForOptions } from '@apackdev/state/testing/core'",
+    "import { connect, defectGuard, everyOrder, manualClock, onSchedule, type Defect, type ManualClock } from '@apackdev/state/testing'",
+    "import { defectGuard as coreDefectGuard, manualClock as coreManualClock, waitFor as coreWaitFor, type WaitForOptions } from '@apackdev/state/testing/core'",
     "import { analyseGraphs, formatGraphs, runGraphCli, type GraphOptions, type StateGraph } from '@apackdev/state/graph'",
     "import { createInspector, formatCausalTrace, type Inspector, type InspectedStep } from '@apackdev/state/inspect'",
     "const counter = state<{ data: { id: string; count: number } }, { type: 'ADD' }, { GET: { args: {}; answer: number } }>()({",
@@ -217,8 +230,9 @@ try {
     "backend.send(handle, { type: 'ADD' })",
     "const binding = vueBinding<{ counter: typeof counter }>((name) => (name.includes('/') ? name : `app/${name}`))",
     'const _g: (files: readonly string[], options?: GraphOptions) => ReadonlyMap<string, readonly StateGraph[]> = analyseGraphs',
-    'const _wo: WaitForOptions = { timeout: 10 }',
-    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreWaitFor; void _wo',
+    'const _mc: ManualClock = manualClock(0)',
+    'const _wo: WaitForOptions = { timeout: 10, clock: _mc }',
+    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreManualClock; void coreWaitFor; void _wo',
   ].join('\n')
   fs.writeFileSync(path.join(full, 'check.ts'), consumerTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: full, stdio: 'inherit' })

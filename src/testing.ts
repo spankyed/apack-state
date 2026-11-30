@@ -24,7 +24,15 @@ export {
   type Scenario,
   type Schedule,
 } from '@apackdev/orderings'
-export { defectGuard, waitFor, type Defect, type DefectGuard, type WaitForOptions } from './testing-core.ts'
+export {
+  defectGuard,
+  manualClock,
+  waitFor,
+  type Defect,
+  type DefectGuard,
+  type ManualClock,
+  type WaitForOptions,
+} from './testing-core.ts'
 
 /** A window and a backend joined across `@apackdev/link` over an in-memory transport. */
 export interface Connected {

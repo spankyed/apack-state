@@ -13,13 +13,18 @@ import {
   explore,
   fromEvents,
   inspectOrder,
+  manualClock,
   onSchedule,
   replay,
   sample,
   waitFor,
   type Scenario,
 } from '../src/testing.ts'
-import { defectGuard as coreDefectGuard, waitFor as coreWaitFor } from '../src/testing-core.ts'
+import {
+  defectGuard as coreDefectGuard,
+  manualClock as coreManualClock,
+  waitFor as coreWaitFor,
+} from '../src/testing-core.ts'
 import { system, type Defect } from '../src/kernel.ts'
 
 const state = forNet()
@@ -792,9 +797,10 @@ await run([
     },
   ],
   [
-    'testing/core exports the same waitFor and defectGuard helpers without optional peers',
+    'testing/core exports the same waitFor, manualClock, and defectGuard helpers without optional peers',
     async () => {
       strictEqual(coreWaitFor, waitFor)
+      strictEqual(coreManualClock, manualClock)
       strictEqual(coreDefectGuard, defectGuard)
       using guard = coreDefectGuard()
       using sys = system({ side: 'window', onDefect: guard.onDefect })

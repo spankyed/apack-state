@@ -6,7 +6,7 @@ package, `@apackdev/state`.
 **A system is states that reach each other by name. Each runs in steps, and a step is kept whole or not at all:
 its data, the rows it wrote, and what it said.**
 
-Status: packaged as `@apackdev/state` (`.`, `./vue`, `./testing`, `./graph`, and `apack-state-graph` CLI), with zero runtime dependencies, Node and Chromium
+Status: packaged as `@apackdev/state` (`.`, `./vue`, `./testing`, `./testing/core`, `./inspect`, `./graph`, and `apack-state-graph` CLI), with zero runtime dependencies, Node and Chromium
 browser specs, TypeScript 5.7+ floor checking, API Extractor reports, and mutation testing. Nothing in apack has
 switched over yet; releases are installed by GitHub tarball URL (`pkg-<commit>`).
 
@@ -38,7 +38,9 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 
 ## Checking a pack's states
 
-`@apackdev/state/testing` is what a pack's checks are written with, over the schedule of
+`@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
+
+`@apackdev/state/testing` re-exports those helpers and adds what a pack's checks are written with, over the schedule of
 [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) and the in-memory link of
 [`@apackdev/link`](https://github.com/spankyed/apack-link), which whoever uses this entry installs beside
 it (`connect(window, backend, schedule?)` joins two systems across a real link). A scenario builds systems on a
