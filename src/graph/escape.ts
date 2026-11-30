@@ -396,6 +396,7 @@ export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
       ts.isTypeAssertionExpression(p) ||
       ts.isSatisfiesExpression(p) ||
       (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === cur) ||
       ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur) ||
       ts.isObjectLiteralExpression(p) ||
       ts.isArrayLiteralExpression(p)
@@ -742,4 +743,70 @@ export const canFollowClassMethod = (
     resolvedClassOf(env, concrete.expression) === impl.parent &&
     !isReceiverPropMutated(env, receiver),
   )
+}
+
+const isHelperParamSafe = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  table: TS.ArrowFunction,
+  isObjectHelper: boolean,
+): boolean => {
+  const { ts } = env
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      if (isWriteTarget(env, node)) {
+        safe = false
+        return
+      }
+      if (isObjectHelper) {
+        let cur: TS.Node = node
+        while (
+          cur.parent &&
+          (ts.isParenthesizedExpression(cur.parent) ||
+            ts.isAsExpression(cur.parent) ||
+            ts.isTypeAssertionExpression(cur.parent) ||
+            ts.isSatisfiesExpression(cur.parent) ||
+            ts.isNonNullExpression(cur.parent))
+        )
+          cur = cur.parent
+        const p = cur.parent as TS.Node | undefined
+        if (!p || !ts.isPropertyAccessExpression(p) || p.expression !== cur || isWriteTarget(env, p)) {
+          safe = false
+          return
+        }
+      }
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(table)
+  return safe
+}
+
+/**
+ * Whether an entry of a table of declarations is made by what the table is handed: `single(...)` or `helpers.single(...)`
+ * of the table's own parameter, without reassigning or mutating that parameter anywhere in `table`.
+ */
+export const madeByHelper = (env: GraphEnv, callee: TS.Node, table: TS.ArrowFunction): boolean => {
+  const { ts, checker } = env
+  const named = unwrapParens(ts, callee)
+  if (!named) return false
+  const isPropAccess = ts.isPropertyAccessExpression(named)
+  const from = isPropAccess ? unwrapParens(ts, named.expression) : named
+  if (!from || !ts.isIdentifier(from)) return false
+  const symbol = checker.getSymbolAtLocation(from)
+  let decl: TS.Node | undefined = symbol?.valueDeclaration
+  if (!symbol || !decl) return false
+  if (
+    ts.isBindingElement(decl) &&
+    !decl.dotDotDotToken &&
+    !decl.initializer &&
+    ts.isObjectBindingPattern(decl.parent) &&
+    !isPropAccess
+  )
+    decl = decl.parent.parent
+  if (!ts.isParameter(decl) || decl.parent !== table || decl.dotDotDotToken || decl.initializer) return false
+  return isHelperParamSafe(env, symbol, table, isPropAccess)
 }

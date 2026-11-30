@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
+import { madeByHelper } from './escape.ts'
 import { readWritten } from './returns.ts'
 import {
   createSpreadCache,
@@ -24,7 +25,6 @@ import {
   isUndefined,
   joinPath,
   literalsOf,
-  madeByHelper,
   memberOf,
   members,
   namedFunction,

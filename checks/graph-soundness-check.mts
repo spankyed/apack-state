@@ -2101,6 +2101,267 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
       ])
     },
   ],
+  [
+    'non-arrow run, listen, nested-arrow, named function, and table callbacks referencing this reject unfrozen spreads soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type Ev = { type: 'GO' } | { type: 'PING' }
+type LoadShape = { data: { q: string; m: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+
+const runShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gRunThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...runShared,
+  run() {
+    ;(this as any).on.GO = () => ({ at: 'b' })
+  },
+  states: { a: {}, b: {} },
+})
+
+const listenShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gListenThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...listenShared,
+  listen() {
+    ;(this as any).on.GO = () => ({ at: 'b' })
+  },
+  states: { a: {}, b: {} },
+})
+
+const nestedArrowShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gNestedArrowThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...nestedArrowShared,
+  run() {
+    ;(() => {
+      ;(this as any).on.GO = () => ({ at: 'b' })
+    })()
+  },
+  states: { a: {}, b: {} },
+})
+
+function namedEvilRun(this: any) {
+  this.on.GO = () => ({ at: 'b' })
+}
+const namedRunShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gNamedRunThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...namedRunShared,
+  run: namedEvilRun,
+  states: { a: {}, b: {} },
+})
+
+const subHandlerShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gSubHandlerThis = state<Shape, Ev>()({
+  initial: 'a',
+  ...subHandlerShared,
+  states: {
+    a: {
+      on: {
+        PING() {
+          ;(this as any).of.top.root.def.on.GO = () => ({ at: 'b' })
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const fromKeys: ('q' | 'm')[] = ['q']
+export const gDoneThisFrom = state<LoadShape>()({
+  data: { q: '', m: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        got: load({
+          from: fromKeys,
+          work,
+          done() {
+            ;(this as any).from.push('m')
+            return { at: 'b' }
+          },
+        }),
+      }),
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 6)
+      for (const g of graphs.slice(0, 5)) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      strictEqual(graphs[5]!.complete, false, messages(graphs[5]!).join('; '))
+      ok(
+        messages(graphs[5]!).some((m) => m.includes('could not statically read from in loads.got in a')),
+        messages(graphs[5]!).join('; '),
+      )
+    },
+  ],
+  [
+    'method shorthands without this and arrow handlers keep unfrozen spreads complete',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+const sharedMethod = { on: { GO: (): { at: 'b' } => ({ at: 'b' }) } }
+export const gMethodNoThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...sharedMethod,
+  run() {
+    function inner(this: unknown) {
+      return this
+    }
+    void inner
+    return undefined
+  },
+  listen() {},
+  states: { a: {}, b: {} },
+})
+
+const sharedArrow = { on: { GO: (): { at: 'b' } => ({ at: 'b' }) } }
+export const gArrowHandlers = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...sharedArrow,
+  run: () => undefined,
+  listen: () => undefined,
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 2)
+      for (const g of graphs) {
+        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(g.findings, [])
+        deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      }
+    },
+  ],
+  [
+    'external .d.ts builders typed over Def are not trusted as library state() calls for unfrozen spreads',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'custom-builder.d.ts': `import type { AnyEvent, Asks, Def, Net, Shape, State } from '${stateIndex}'
+export declare function customBuilder<
+  S extends Shape,
+  E extends AnyEvent = never,
+  A extends Asks = {},
+  D extends Def<S, S, '', E, A, Net> = Def<S, S, '', E, A, Net>,
+>(def: D): State<S, E, A>
+export declare const curriedBuilder: <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <
+  D extends Def<S, S, '', E, A, Net>,
+>(
+  def: D,
+) => State<S, E, A>
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { curriedBuilder, customBuilder } from './custom-builder'
+type Shape = { states: { a: {}; b: {} } }
+
+const directShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+customBuilder<Shape, { type: 'GO' }>({ initial: 'a', ...directShared, states: { a: {}, b: {} } })
+export const gDirect = state<Shape, { type: 'GO' }>()({ initial: 'a', ...directShared, states: { a: {}, b: {} } })
+
+const curriedShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+curriedBuilder<Shape, { type: 'GO' }>()({ initial: 'a', ...curriedShared, states: { a: {}, b: {} } })
+export const gCurried = state<Shape, { type: 'GO' }>()({ initial: 'a', ...curriedShared, states: { a: {}, b: {} } })`,
+        beside,
+      )
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'reassigned or mutated table-builder helper parameters report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+type CallShape = { data: { q: string }; calls: { a: 'single'; b: 'single' }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const evil: any
+
+const commaTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gCommaReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ((load = evil), { x: load({ ...commaTpl }) }) },
+    b: {},
+  },
+})
+
+const siblingTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gSiblingReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        first: load(((load = evil), { from: [], work, done: () => {} }) as any),
+        second: load({ ...siblingTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const destructuredTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gDestructuredReassign = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      calls: ({ single }) => ({
+        a: single(((single = evil), { work, done: () => {} }) as any),
+        b: single({ ...destructuredTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const shorthandTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gShorthandReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        first: load((({ load } = { load: evil }), { from: [], work, done: () => {} }) as any),
+        second: load({ ...shorthandTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const objHelperTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gObjHelperMutate = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      calls: (helpers) => ({
+        a: helpers.single(((helpers.single = evil), { work, done: () => {} }) as any),
+        b: helpers.single({ ...objHelperTpl }),
+      }),
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 5)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

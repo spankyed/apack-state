@@ -533,38 +533,44 @@ export const isStateBuilderCall = (
   return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
 }
 
+const isLibraryStateBuilder = (
+  env: GraphEnv,
+  expr: TS.Node,
+  stateFile: TS.SourceFile,
+  callCount = 0,
+  seen = new Set<TS.Node>(),
+): boolean => {
+  const { ts, checker } = env
+  let cur = expr
+  while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+  if (seen.has(cur) || callCount > 2) return false
+  seen.add(cur)
+  if (ts.isCallExpression(cur)) {
+    if (cur.arguments.some((arg) => ts.isSpreadElement(arg))) return false
+    if (cur.arguments.length > (callCount === 1 ? 1 : 0)) return false
+    return isLibraryStateBuilder(env, cur.expression, stateFile, callCount + 1, seen)
+  }
+  if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return false
+  const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
+  const decl = sym?.valueDeclaration
+  if (!decl) return false
+  if (decl.getSourceFile() === stateFile) {
+    if (callCount === 1 && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'state')
+      return true
+    return callCount === 2 && ts.isFunctionDeclaration(decl) && decl.name?.text === 'forNet'
+  }
+  if (ts.isVariableDeclaration(decl) && Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer)
+    return isLibraryStateBuilder(env, decl.initializer, stateFile, callCount, seen)
+  return false
+}
+
 /** Whether a call expression is a verified library `state()(...)` / `forNet()(...)` state-definition call. */
 export const isStateDefinitionCall = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): boolean => {
   if (node.arguments.length !== 1) return false
   const returned = env.checker.getTypeAtLocation(node)
   const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
-  if (library && stateFile !== library) return false
-  return Boolean(
-    returned.symbol?.name === 'State' &&
-    returned.getProperty('def') &&
-    returned.getProperty('_') &&
-    isStateBuilderCall(env, node, stateFile),
-  )
-}
-
-/**
- * Whether an entry of a table of declarations is made by what the table is handed: `single(...)` or `helpers.single(...)`
- * of the table's own parameter. One made by anything else holds what that made of it, which is not read.
- */
-export const madeByHelper = (env: GraphEnv, callee: TS.Node, table: TS.ArrowFunction): boolean => {
-  const { ts, checker } = env
-  const named = unwrapParens(ts, callee)
-  if (!named) return false
-  const from = ts.isPropertyAccessExpression(named) ? unwrapParens(ts, named.expression) : named
-  if (!from || !ts.isIdentifier(from)) return false
-  let decl: TS.Node | undefined = checker.getSymbolAtLocation(from)?.valueDeclaration
-  if (
-    decl &&
-    ts.isBindingElement(decl) &&
-    !decl.dotDotDotToken &&
-    ts.isObjectBindingPattern(decl.parent) &&
-    !ts.isPropertyAccessExpression(named)
-  )
-    decl = decl.parent.parent
-  return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
+  if (!stateFile || (library && stateFile !== library)) return false
+  if (returned.symbol?.name !== 'State' || !returned.getProperty('def') || !returned.getProperty('_')) return false
+  const sigFile = env.checker.getResolvedSignature(node)?.declaration?.getSourceFile()
+  return sigFile === stateFile && isLibraryStateBuilder(env, node.expression, stateFile)
 }
