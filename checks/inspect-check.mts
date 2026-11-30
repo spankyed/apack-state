@@ -127,11 +127,13 @@ const panel = app<
 const samplePanelGraph: StateGraph = {
   title: 'Panel',
   states: ['idle', 'saving', 'done'],
+  initials: { '': ['idle'] },
   moves: [
     { from: 'anywhere', on: 'SEND', to: ['saving'] },
     { from: 'anywhere', on: 'save (done)', to: ['done', 'idle'] },
   ],
   stays: ['NOTED'],
+  unknown: [],
   answers: [],
   starts: [],
   follows: ['docsCount: docs count, from nothing: once'],
@@ -140,6 +142,7 @@ const samplePanelGraph: StateGraph = {
   arms: [],
   reaches: ["tell 'svc'"],
   findings: [],
+  complete: true,
   text: 'Panel',
 }
 
@@ -224,11 +227,13 @@ const mover = desks<{ states: { idle: {}; busy: {} } }, { type: 'TO'; at: 'idle'
 const moverGraph: StateGraph = {
   title: 'Mover',
   states: ['idle', 'busy'],
+  initials: { '': ['idle'] },
   moves: [
     { from: 'idle', on: 'TO', to: ['idle', 'busy'] },
     { from: 'busy', on: 'TO', to: ['idle'] },
   ],
   stays: [],
+  unknown: [],
   answers: [],
   starts: [],
   follows: [],
@@ -237,6 +242,7 @@ const moverGraph: StateGraph = {
   arms: [],
   reaches: [],
   findings: [],
+  complete: true,
   text: 'Mover',
 }
 /** Follows how many docs there are. */
@@ -770,8 +776,10 @@ await run([
       const compoundGraph: StateGraph = {
         title: 'Compound',
         states: ['idle', 'working', 'working.fetching', 'working.saving'],
+        initials: { '': ['idle'], working: ['fetching'] },
         moves: [{ from: 'idle', on: 'GO', to: ['working'] }],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -780,6 +788,7 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: 'Compound',
       }
       const sys = system({ side: 'backend', ...covInsp.hooks('be') })
@@ -842,11 +851,13 @@ await run([
       const timedGraph: StateGraph = {
         title: 'Timed',
         states: ['idle', 'waiting', 'late'],
+        initials: { '': ['idle'] },
         moves: [
           { from: 'anywhere', on: 'WAIT', to: ['waiting'] },
           { from: 'anywhere', on: 'patience (expired)', to: ['late'] },
         ],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -855,6 +866,7 @@ await run([
         arms: ['patience: 50ms, one at a time'],
         reaches: [],
         findings: [],
+        complete: true,
         text: 'Timed',
       }
       const sys = system({ side: 'backend', clock, ...insp.hooks('be') })
@@ -1322,8 +1334,10 @@ await run([
       const flowGraph: StateGraph = {
         title: 'Flow',
         states: ['one', 'two'],
+        initials: { '': ['one'] },
         moves: [{ from: 'one', on: 'GO', to: ['two'] }],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -1332,13 +1346,16 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: '',
       }
       const tintGraph: StateGraph = {
         title: 'Tint',
         states: ['red', 'blue'],
+        initials: { '': ['red'] },
         moves: [{ from: 'red', on: 'GO', to: ['blue'] }],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -1347,6 +1364,7 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: '',
       }
       const covered = inspector.coverage((_, system) => (system === 'backend' ? flowGraph : tintGraph))
@@ -1438,12 +1456,14 @@ await run([
       const graph: StateGraph = {
         title: 'Hops',
         states: ['one', 'two', 'three'],
+        initials: { '': ['one'] },
         moves: [
           { from: 'anywhere', on: 'A', to: ['two'] },
           { from: 'one', on: 'B', to: ['two'] },
           { from: 'two', on: 'C', to: ['three'] },
         ],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -1452,6 +1472,7 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: '',
       }
       const [covered] = inspector.coverage({ hops: graph })
@@ -2476,6 +2497,7 @@ await run([
       const deepGraph: StateGraph = {
         title: 'Deep',
         states: ['out', 'in', 'in.near', 'in.far', 'i', 'in.f'],
+        initials: { '': ['out'], in: ['near'] },
         moves: [
           { from: 'out', on: 'IN', to: ['in'] },
           { from: 'in', on: 'OUT', to: ['out'] },
@@ -2484,6 +2506,7 @@ await run([
           { from: 'n', on: 'OUT', to: ['out'] },
         ],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -2492,6 +2515,7 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: 'Deep',
       }
       const made = sys.start('deep', deep)
@@ -3192,8 +3216,10 @@ await run([
       const dummyGraph: StateGraph = {
         title: 'a',
         states: ['idle'],
+        initials: { '': ['idle'] },
         moves: [],
         stays: [],
+        unknown: [],
         answers: [],
         starts: [],
         follows: [],
@@ -3202,6 +3228,7 @@ await run([
         arms: [],
         reaches: [],
         findings: [],
+        complete: true,
         text: '',
       }
       const cov = covInsp.coverage({ a: dummyGraph })

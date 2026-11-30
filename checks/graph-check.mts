@@ -7,7 +7,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { formatGraphs, type StateGraph } from '../src/graph.ts'
+import { formatGraphs, type GraphFinding, type StateGraph } from '../src/graph.ts'
 import { system, type StepLog } from '../src/index.ts'
 import { analyseGraphs, readWithoutEnd, runGraphCli } from './analyser.mts'
 import { run } from './checks.mts'
@@ -768,7 +768,8 @@ export const maybe = state<Shape, { type: 'GO' }>()({
           { from: 'anywhere', on: 'flash (expired)', to: ['last'] },
           { from: 'anywhere', on: 'either (expired)', to: ['left', 'right'] },
         ])
-        deepStrictEqual(graphs[0]!.findings, [])
+        deepStrictEqual(dead(messages(graphs[0]!)), [])
+        strictEqual(graphs[0]!.complete, false)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -890,10 +891,20 @@ export const withExternalOnTable = state<HandlerShape, { type: 'GO' }>()({
 
         deepStrictEqual(graphs[0]!.reaches, ["arm 'viaAlias'"])
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
-        deepStrictEqual(graphs[1]!.findings, [])
-        deepStrictEqual(graphs[2]!.findings, [])
-        deepStrictEqual(graphs[3]!.findings, [])
-        deepStrictEqual(graphs[4]!.findings, [])
+        strictEqual(graphs[0]!.complete, true)
+        deepStrictEqual(dead(messages(graphs[1]!)), [])
+        deepStrictEqual(messages(graphs[1]!), ['could not statically read which timers this state arms'])
+        strictEqual(graphs[1]!.complete, false)
+        deepStrictEqual(dead(messages(graphs[2]!)), [])
+        deepStrictEqual(messages(graphs[2]!), ['could not statically read which timers this state arms'])
+        strictEqual(graphs[2]!.complete, false)
+        deepStrictEqual(dead(messages(graphs[3]!)), [])
+        deepStrictEqual(messages(graphs[3]!), ['could not statically read which timers GO arms'])
+        strictEqual(graphs[3]!.complete, false)
+        deepStrictEqual(messages(graphs[4]!), ['could not statically read on'])
+        strictEqual(graphs[4]!.complete, false)
+        deepStrictEqual(graphs[4]!.stays, [])
+        deepStrictEqual(graphs[4]!.unknown, [{ from: 'anywhere', on: 'GO' }])
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -1073,9 +1084,11 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
         deepStrictEqual(graphs[6]!.findings, [])
         deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
         // An unrelated event/data field named `arm` does not suppress unused-timer findings,
-        // while escaping `scope.arm` via `{ arm }` shorthand still suppresses them.
+        // while escaping `scope.arm` via `{ arm }` shorthand still suppresses them with an uncertainty finding.
         deepStrictEqual(messages(graphs[8]!), ['nothing arms dead'])
-        deepStrictEqual(graphs[9]!.findings, [])
+        deepStrictEqual(dead(messages(graphs[9]!)), [])
+        deepStrictEqual(messages(graphs[9]!), ['could not statically read which timers this state arms'])
+        strictEqual(graphs[9]!.complete, false)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -1175,6 +1188,7 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
         'nothing arms side in a',
         'nothing arms below in ab.sub.deep',
         'nothing arms beside in ab.other',
+        'could not statically read which timers GO in ab.sub arms',
       ])
     },
   ],
@@ -1185,12 +1199,14 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
         ['nothing arms side in b', 'dynamic target in arm anyName()'],
       ])
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, { arm }) => { hand(arm) } }`)), [
-        ['nothing arms side in b'],
+        ['nothing arms side in b', 'could not statically read which timers a arms'],
       ])
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, scope) => { hand(scope) } }`)), [
-        ['nothing arms side in b'],
+        ['nothing arms side in b', 'could not statically read which timers a arms'],
       ])
-      deepStrictEqual(findingsIn(twoBranches(`on: { GO: quiet }`)), [['nothing arms side in b']])
+      deepStrictEqual(findingsIn(twoBranches(`on: { GO: quiet }`)), [
+        ['nothing arms side in b', 'could not statically read which timers GO in a arms'],
+      ])
     },
   ],
   [
@@ -1216,13 +1232,13 @@ export const byExpiredUnarmed = state<Two, never>()({ arms: ({ single }) => ({ t
 export const byExpiredOptionUnarmed = state<Two, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: quiet }), u: single({ after: 100 }) }) })
 `),
         [
-          [],
-          [],
+          ['could not statically read which timers listen arms'],
+          ['could not statically read which timers save (done) arms'],
           ['nothing arms t'],
-          [],
-          [],
-          ['nothing arms t', 'nothing arms u'],
-          ['nothing arms t', 'nothing arms u'],
+          ['could not statically read which timers t (expired) arms'],
+          ['could not statically read which timers t (expired) arms'],
+          ['nothing arms t', 'nothing arms u', 'could not statically read which timers t (expired) arms'],
+          ['nothing arms t', 'nothing arms u', 'could not statically read which timers t (expired) arms'],
         ],
       )
     },
@@ -1400,7 +1416,11 @@ export const workUnread = state<Two, never>()({
   states: { live: { run: () => {}, failed: Math.random() > 0.5 ? quiet : quiet }, beyond: {} },
 })
 `),
-        [['beyond is never entered', 'nothing arms t'], ['beyond is never entered', 'nothing arms t'], []],
+        [
+          ['beyond is never entered', 'nothing arms t'],
+          ['beyond is never entered', 'nothing arms t', 'could not statically read (its work fails) in live'],
+          ['could not statically read (its work fails) in live'],
+        ],
       )
     },
   ],
@@ -1537,7 +1557,7 @@ export const begins = state<Shape, { type: 'GO' }>()({
         q,
       ])
       deepStrictEqual(starts('either'), ['p.y.z2 is never entered', 'p.w is never entered', q])
-      deepStrictEqual(starts('some'), ['p.y.z2 is never entered', q])
+      deepStrictEqual(starts('some'), ['p.y.z2 is never entered', q, 'could not statically read initial in p'])
       // Entered only at a state inside it, it is not entered at what it starts at.
       deepStrictEqual(starts('none'), [
         'p.x is never entered',
@@ -1744,7 +1764,13 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'NEXT' }>()({
     'what cannot be read in a state never entered hides nothing, and a timer declared there is said by the state alone',
     () => {
       deepStrictEqual(findingsIn(twoBranches('', `GO: () => {}`, `on: { GO: quiet }`)), [
-        ['nothing takes NEXT', 'b is never entered', 'nothing arms top', 'nothing arms mine in a'],
+        [
+          'nothing takes NEXT',
+          'b is never entered',
+          'nothing arms top',
+          'nothing arms mine in a',
+          'could not statically read which timers GO in b arms',
+        ],
       ])
     },
   ],
@@ -1777,22 +1803,28 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'NEXT' }>()({
         ['box.dead is never entered, so nothing arms keep in box'],
       ])
       // A handler that returns anything, one that is not one function, one that is one of two, a table of handlers
-      // that is not written out, and what a read hears when its options are spread in: each may enter it, unread.
-      const silent = (inOther: string): void => deepStrictEqual(findingsIn(entryFrom(inOther)), [[]], inOther)
-      silent(`on: { GO: (): any => undefined }`)
-      silent(`on: { GO: anyHandler }`)
-      silent(`on: { GO: twice }`)
-      silent(`on: { GO: Math.random() > 0.5 ? () => {} : () => ({ at: 'box.dead' as const }) }`)
-      silent(`on: anyHandler`)
-      silent(`on: { ...({} as Record<string, () => { at: 'box.dead' }>) }`)
-      silent(`on: { ['G' + 'O']: () => ({ at: 'box.dead' as const }) }`)
-      silent(`internal: anyHandler`)
-      silent(`on: { GO: either }`)
-      silent(
+      // that is not written out, and what a read hears when its options are spread in: each may enter it, unread,
+      // leaving the dead state unreported while honestly marking the graph incomplete with an uncertainty finding.
+      const unread = (inOther: string): void => {
+        const g = graphsIn(entryFrom(inOther))[0]!
+        deepStrictEqual(dead(messages(g)), [], inOther)
+        strictEqual(g.complete, false, inOther)
+        ok(g.findings.length > 0, inOther)
+      }
+      unread(`on: { GO: (): any => undefined }`)
+      unread(`on: { GO: anyHandler }`)
+      unread(`on: { GO: twice }`)
+      unread(`on: { GO: Math.random() > 0.5 ? () => {} : () => ({ at: 'box.dead' as const }) }`)
+      unread(`on: anyHandler`)
+      unread(`on: { ...({} as Record<string, () => { at: 'box.dead' }>) }`)
+      unread(`on: { ['G' + 'O']: () => ({ at: 'box.dead' as const }) }`)
+      unread(`internal: anyHandler`)
+      unread(`on: { GO: either }`)
+      unread(
         `loads: (load: any) => ({ far: load('svc', 'X', { from: [], ...({} as { done: () => { at: 'box.dead' } }) }) })`,
       )
-      const startsAt = (initial: string): string[] =>
-        findingsIn(`
+      const startsAt = (initial: string): StateGraph =>
+        graphsIn(`
 declare const either: 'live' | 'dead'
 declare const some: any
 type Shape = { arms: { one: 'single'; two: 'single' }; states: { live: {}; dead: {} } }
@@ -1805,9 +1837,14 @@ export const begins = state<Shape, { type: 'GO' }>()({
   },
 })
 `)[0]!
-      deepStrictEqual(startsAt(`'live'`), ['dead is never entered, so nothing arms two'])
-      deepStrictEqual(startsAt('either'), [])
-      deepStrictEqual(startsAt('some'), [])
+      deepStrictEqual(messages(startsAt(`'live'`)), ['dead is never entered, so nothing arms two'])
+      strictEqual(startsAt(`'live'`).complete, true)
+      deepStrictEqual(messages(startsAt('either')), [])
+      strictEqual(startsAt('either').complete, true)
+      const dynamicInit = startsAt('some')
+      deepStrictEqual(dead(messages(dynamicInit)), [])
+      strictEqual(dynamicInit.complete, false)
+      deepStrictEqual(messages(dynamicInit), ['could not statically read initial'])
     },
   ],
   [
@@ -2149,7 +2186,7 @@ export const half = forNet<Net>()<Shape, { type: 'GO' }, { GET: { args: {}; answ
         findingsIn(
           `export const first = state<{ data: { n: number } }, { type: 'GO' }>()({ data: { n: 0 }, on: { GO(): { data: { n: number } }; } }${said})`,
         )
-      deepStrictEqual(first(''), [[]])
+      deepStrictEqual(first(''), [['could not statically read GO']])
       deepStrictEqual(first(' as never'), [
         [
           'nothing takes GO',
@@ -2234,8 +2271,8 @@ export const nothing = forNet<Net>()<Shape, { type: 'GO' } | { type: 'ARM' }, { 
       ])
         deepStrictEqual(nothing(top), found, top)
       // What only may be `undefined` may be a handler too, and is not read.
-      deepStrictEqual(nothing(`on: { GO: flag ? undefined : quiet },`), [])
-      deepStrictEqual(nothing(`on: flag ? undefined : { GO: quiet },`), [])
+      deepStrictEqual(nothing(`on: { GO: flag ? undefined : quiet },`), ['could not statically read GO'])
+      deepStrictEqual(nothing(`on: flag ? undefined : { GO: quiet },`), ['could not statically read on'])
       // A table of timers and the states inside, written so, hold nothing: no timer is hidden, and no note made.
       const tables = (
         inLive: string,
@@ -2593,29 +2630,38 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         strictEqual(graphs.length, 3, formatGraphs(graphs))
         const [first, second, third] = graphs
         deepStrictEqual(first!.findings, [
-          { message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
-          { message: 'orphan is never entered', file, line: 18, column: 5 },
-          { message: 'nothing arms unused', file, line: 11, column: 5 },
-          { message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
+          { kind: 'defect', message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
+          { kind: 'defect', message: 'orphan is never entered', file, line: 18, column: 5 },
+          { kind: 'defect', message: 'nothing arms unused', file, line: 11, column: 5 },
+          { kind: 'uncertain', message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
         ])
         deepStrictEqual(second!.findings, [
-          { message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
-          { message: 'spread in definition could not be statically read', file, line: 23, column: 3 },
+          { kind: 'uncertain', message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
+          {
+            kind: 'uncertain',
+            message: 'spread in definition could not be statically read',
+            file,
+            line: 23,
+            column: 3,
+          },
         ])
         deepStrictEqual(third!.findings, [
           {
+            kind: 'defect',
             message: `work in a awaits client.all() outside its scope, and goes on to note('after-await'): wait for it with outside((signal) => ...)`,
             file,
             line: 37,
             column: 9,
           },
           {
+            kind: 'defect',
             message: `work in a awaits stream outside its scope, and goes on to note(item): wait for it with outside((signal) => ...)`,
             file,
             line: 39,
             column: 9,
           },
           {
+            kind: 'defect',
             message: `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to note('swallowed'): rethrow a Cancelled`,
             file,
             line: 41,
@@ -3293,6 +3339,364 @@ export const built = makeFactory(1)`,
       for (const { on, to } of observed) {
         ok(g.moves.some((m) => m.on === on && m.to.includes(to)))
         ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)))
+      }
+      strictEqual(g.complete, true)
+    },
+  ],
+  [
+    'unread handlers print as -> ? with complete: false and an uncertainty finding instead of vanishing silently',
+    () => {
+      const anyGraph = graphsIn(`
+declare const anyNext: () => any
+type Shape = { states: { idle: {}; done: {}; never: {} } }
+export const s = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => anyNext() } }, done: {}, never: {} },
+})`)[0]!
+      strictEqual(anyGraph.complete, false)
+      deepStrictEqual(anyGraph.unknown, [{ from: 'idle', on: 'GO' }])
+      ok(anyGraph.text.includes('idle             GO                 → ?'), anyGraph.text)
+      deepStrictEqual(messages(anyGraph), ['could not statically read moves of GO in idle (returns any)'])
+      deepStrictEqual(
+        anyGraph.findings.map((f) => f.kind),
+        ['uncertain'],
+      )
+
+      const mixed = graphsIn(`
+declare const flag: boolean
+declare const ext: { data: { n: number } }
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; never: {} } }
+export const s = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => (flag ? { at: 'done' } : ext) } }, done: {}, never: {} },
+})`)[0]!
+      strictEqual(mixed.complete, false)
+      deepStrictEqual(mixed.unknown, [{ from: 'idle', on: 'GO' }])
+      ok(mixed.text.includes('idle             GO                 → done | ?'), mixed.text)
+      deepStrictEqual(messages(mixed), ['could not statically read moves of GO in idle (value is declared elsewhere)'])
+      deepStrictEqual(
+        mixed.findings.map((f) => f.kind),
+        ['uncertain'],
+      )
+    },
+  ],
+  [
+    'skipped definitions are reported via onSkipped as GraphFinding and CLI stderr, and empty files warn on stderr',
+    () => {
+      const skipped: GraphFinding[] = []
+      const gs = written(
+        `type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate negative test
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
+        {},
+        (file) =>
+          analyseGraphs([file], {
+            tsconfig: join(root, 'tsconfig.json'),
+            onSkipped: (entry) => skipped.push(entry),
+          }).get(file) ?? [],
+      )
+      deepStrictEqual(gs, [])
+      strictEqual(skipped.length, 1)
+      strictEqual(skipped[0]!.kind, 'uncertain')
+      ok(skipped[0]!.message.includes('@ts-expect-error'), skipped[0]!.message)
+
+      const skippedCli = written(
+        `type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate negative test
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
+        {},
+        (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file),
+      )
+      strictEqual(skippedCli.status, 0)
+      ok(skippedCli.err.includes('Skipped ') && skippedCli.err.includes('@ts-expect-error'), skippedCli.err)
+
+      const emptyCli = written(`export const n = 1`, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), file),
+      )
+      strictEqual(emptyCli.status, 0)
+      ok(emptyCli.err.includes('No state definitions found in '), emptyCli.err)
+    },
+  ],
+  [
+    'timer-less graphs stay complete with named handlers and scope passing, while timed graphs report scope escape',
+    () => {
+      const [timerless, timed] = graphsIn(`
+const go = () => ({ at: 'done' as const })
+const doWork = (_: unknown) => {}
+type PlainShape = { states: { idle: {}; done: {} } }
+export const plain = state<PlainShape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: go }, run: (s) => doWork(s) }, done: {} },
+})
+type TimedShape = { arms: { t: 'single' }; states: { idle: {}; done: {} } }
+export const withTimer = state<TimedShape, { type: 'GO' }>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 50 }) }),
+  states: { idle: { on: { GO: () => ({ at: 'done' }) }, run: (s) => doWork(s) }, done: {} },
+})`)
+      strictEqual(timerless!.complete, true)
+      deepStrictEqual(timerless!.findings, [])
+      strictEqual(timed!.complete, false)
+      deepStrictEqual(messages(timed!), ['could not statically read which timers idle arms'])
+    },
+  ],
+  [
+    'answers returning any and non-literal arm options report uncertainty without silent incompleteness',
+    () => {
+      const [ansAny, armOpts, armOptsExpired] = graphsIn(`
+type AnsShape = { states: { idle: {}; done: {} } }
+export const ansAny = state<AnsShape, never, { GET: { args: {}; answer: number } }>()({
+  initial: 'idle',
+  states: { idle: { answers: { GET: (): any => 1 } }, done: {} },
+})
+const opts = { after: 100 }
+export const armOpts = state<{ arms: { t: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ t: single(opts) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+})
+const optsWithExpired = { after: 100, expired: () => {} }
+export const armOptsExpired = state<{ arms: { t: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ t: single(optsWithExpired) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+})`)
+      strictEqual(ansAny!.complete, false)
+      deepStrictEqual(ansAny!.unknown, [{ from: 'idle', on: 'GET (answering)' }])
+      deepStrictEqual(messages(ansAny!), ['could not statically read moves of GET (answering) in idle (returns any)'])
+      strictEqual(armOpts!.complete, false)
+      deepStrictEqual(messages(armOpts!), ['could not statically read arms.t'])
+      strictEqual(armOptsExpired!.complete, false)
+      deepStrictEqual(armOptsExpired!.stays, ['GO'])
+      deepStrictEqual(armOptsExpired!.unknown, [{ from: 'anywhere', on: 't (expired)' }])
+      deepStrictEqual(messages(armOptsExpired!), ['could not statically read arms.t'])
+    },
+  ],
+  [
+    'arms and loads deduplicate dynamic move targets and distinguish computed properties from spreads',
+    () => {
+      const [armDyn, loadDyn, computed] = graphsIn(`
+declare const k: string
+type Net = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void } } } }; surfaces: {}; views: {} }
+type Shape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+export const armDyn = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 50, expired: (): { at?: string } => ({}) as never }) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+  states: { a: {}, b: {} },
+})
+export const loadDyn = forNet<Net>()<{ states: { a: {}; b: {} } }, never>()({
+  initial: 'a',
+  loads: (load) => ({ got: load('svc', 'X', { from: [], done: (): { at?: string } => ({}) as never }) }),
+  states: { a: {}, b: {} },
+})
+export const computed = forNet<Net>()<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 50, [k]: 1 }) }),
+  loads: (load) => ({ got: load('svc', 'X', { from: [], done: () => {}, [k]: 1 }) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+  states: { a: {}, b: {} },
+})`)
+      const armDynMsgs = messages(armDyn!).filter((m) => m.startsWith('dynamic move target in '))
+      strictEqual(armDynMsgs.length, 1, armDynMsgs.join('; '))
+      const loadDynMsgs = messages(loadDyn!).filter((m) => m.startsWith('dynamic move target in '))
+      strictEqual(loadDynMsgs.length, 1, loadDynMsgs.join('; '))
+      deepStrictEqual(messages(computed!), [
+        'computed property [k] in arms.t could not be statically read',
+        'computed property [k] in loads.got could not be statically read',
+      ])
+    },
+  ],
+  [
+    'unread handler tables mark entries unknown instead of stays, accessors report uncertainty, and unknown deduplicates',
+    () => {
+      const [extTable, spreadTable, accessors, dupUnknown] = graphsIn(`
+const extOn = { GO: () => {} }
+const anyFn: any = () => {}
+type Shape = { states: { idle: {}; done: {} } }
+export const extTable = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: extOn }, done: {} },
+})
+export const spreadTable = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { ...extOn } }, done: {} },
+})
+export const accessors = state<Shape, never>()({
+  initial: 'idle',
+  get on(): any { return {} },
+  states: { get idle(): any { return {} }, done: {} },
+})
+export const dupUnknown = state<Shape & { internal: { type: 'GO' } }, { type: 'GO' }>()({
+  initial: 'idle',
+  on: { GO: anyFn },
+  internal: { GO: anyFn },
+  states: { idle: {}, done: {} },
+})`)
+      strictEqual(extTable!.complete, false)
+      deepStrictEqual(extTable!.stays, [])
+      deepStrictEqual(extTable!.unknown, [{ from: 'idle', on: 'GO' }])
+      strictEqual(spreadTable!.complete, false)
+      deepStrictEqual(spreadTable!.stays, [])
+      deepStrictEqual(spreadTable!.unknown, [{ from: 'idle', on: 'GO' }])
+      strictEqual(accessors!.complete, false)
+      deepStrictEqual(messages(accessors!), ['could not statically read on', 'could not statically read state idle'])
+      deepStrictEqual(dupUnknown!.unknown, [{ from: 'anywhere', on: 'GO' }])
+    },
+  ],
+  [
+    'skipped parent does not analyse or double-skip inline child, reports exact directive, and deduplicates duplicate files',
+    () => {
+      const skipped: GraphFinding[] = []
+      const src = `
+type Child = { states: { x: {}; y: {} } }
+type Parent = { starts: { child: Child }; states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skipped parent
+export const parent = state<Parent>()({
+  initial: 'z',
+  starts: ({ one }) => ({ child: one(state<Child>()({ initial: 'x', states: { x: {}, y: {} } })) }),
+  states: { a: {}, b: {} },
+})
+// @ts-ignore deliberate ts-ignore skip
+export const ignored = state<Child>()({ initial: 'z', states: { x: {}, y: {} } })`
+      const gs = written(
+        src,
+        {},
+        (file) =>
+          analyseGraphs([file, file], {
+            tsconfig: join(root, 'tsconfig.json'),
+            onSkipped: (entry) => skipped.push(entry),
+          }).get(file) ?? [],
+      )
+      deepStrictEqual(gs, [])
+      deepStrictEqual(
+        skipped.map((entry) => [entry.kind, entry.message]),
+        [
+          ['uncertain', 'suppressed by @ts-expect-error directive'],
+          ['uncertain', 'suppressed by @ts-ignore directive'],
+        ],
+      )
+      const cli = written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file, file))
+      strictEqual(cli.status, 0)
+      strictEqual(cli.err.trim().split('\n').length, 2, cli.err)
+    },
+  ],
+  [
+    'exposes initials for root, compound, union, and dynamic initial states',
+    () => {
+      const [compound, dynamic] = graphsIn(`
+declare const flag: boolean
+declare const dynInit: any
+type Compound = {
+  states: {
+    idle: {}
+    working: { states: { fetch: {}; retry: {} } }
+  }
+}
+export const compound = state<Compound, { type: 'GO' }>()({
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: () => ({ at: 'working' }) } },
+    working: { initial: flag ? 'fetch' : 'retry', states: { fetch: {}, retry: {} } },
+  },
+})
+export const dynamic = state<Compound, { type: 'GO' }>()({
+  initial: dynInit,
+  states: {
+    idle: { on: { GO: () => ({ at: 'working' }) } },
+    working: { initial: 'fetch', states: { fetch: {}, retry: {} } },
+  },
+})`)
+      deepStrictEqual(compound!.initials, { '': ['idle'], working: ['fetch', 'retry'] })
+      strictEqual(compound!.complete, true)
+      deepStrictEqual(dynamic!.initials, { '': 'any', working: ['fetch'] })
+      strictEqual(dynamic!.complete, false)
+      deepStrictEqual(
+        dynamic!.findings.map((f) => [f.kind, f.message]),
+        [
+          ['defect', 'working.retry is never entered'],
+          ['uncertain', 'could not statically read initial'],
+        ],
+      )
+    },
+  ],
+  [
+    'unfollowed calls and constructors mark complete: false in default mode without suppressing dead-state defects',
+    () => {
+      const [syncCall, asyncCall, ctorCall, ansUnknown, ansEmpty, ansObj, ansRec, voidAndFreeze, ansConcrete] =
+        graphsIn(`
+type Data = { data: { n: number } }
+type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
+declare const port: {
+  bump(): Data
+  bumpAsync(): Promise<Data>
+  log(): void
+  getUnknown(): unknown
+  getEmpty(): {}
+  getObject(): object
+  getRecord(): Record<string, unknown>
+  getItem(): { id: string }
+}
+declare class ExternalChange { data: { n: number } }
+export const syncCall = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => port.bump() } }, dead: {} },
+})
+export const asyncCall = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { run: async () => await port.bumpAsync(), on: { GO: () => {} } }, dead: {} },
+})
+export const ctorCall = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => new ExternalChange() } }, dead: {} },
+})
+export const ansUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getUnknown() } }, dead: {} },
+})
+export const ansEmpty = state<Shape, never, { GET: { args: {}; answer: {} } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getEmpty() } }, dead: {} },
+})
+export const ansObj = state<Shape, never, { GET: { args: {}; answer: object } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getObject() } }, dead: {} },
+})
+export const ansRec = state<Shape, never, { GET: { args: {}; answer: Record<string, unknown> } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getRecord() } }, dead: {} },
+})
+export const voidAndFreeze = state<Shape, { type: 'A' } | { type: 'B' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: {
+    idle: {
+      on: {
+        A: () => port.log(),
+        B: () => Object.freeze({ data: { n: 1 } }),
+      },
+    },
+    dead: {},
+  },
+})
+export const ansConcrete = state<Shape, never, { GET: { args: {}; answer: { id: string } } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getItem() } }, dead: {} },
+})`)
+      for (const g of [syncCall!, asyncCall!, ctorCall!, ansUnknown!, ansEmpty!, ansObj!, ansRec!]) {
+        strictEqual(g.complete, false, g.title)
+        deepStrictEqual(g.unknown, [], g.title)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+          g.title,
+        )
+      }
+      for (const g of [voidAndFreeze!, ansConcrete!]) {
+        strictEqual(g.complete, true, g.title)
+        deepStrictEqual(g.unknown, [], g.title)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+          g.title,
+        )
       }
     },
   ],
