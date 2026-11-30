@@ -1401,7 +1401,7 @@ await run([
     },
   ],
   [
-    'moveWitness records kernel transitions, forwards logs, seeds initial states, and throws on moves missing from a graph',
+    'moveWitness records transitions, forwards logs, filters by ref, and matches multi-target graphs',
     () => {
       const forwarded: number[] = []
       const witness = moveWitness((step) => forwarded.push(step.number))
@@ -1432,7 +1432,7 @@ await run([
       const graph = {
         title: 'Machine',
         moves: [
-          { from: 'a', on: 'GO', to: ['b'] },
+          { from: 'a', on: 'GO', to: ['other', 'b'] },
           { from: 'b', on: 'NEXT', to: ['a'] },
         ],
       }
@@ -1444,29 +1444,81 @@ await run([
         /Observed kernel move\(s\) missing from Incomplete graph:\n {2}m1: b\.x NEXT -> a/,
       )
       throws(
-        () => witness.assertCoveredBy({ title: 'WrongOn', moves: [{ from: 'a', on: 'OTHER', to: ['b'] }] }, 'm2'),
-        /m2: a GO -> b\.x/,
-      )
-      throws(
         () => witness.assertCoveredBy({ title: 'None', moves: [] }, 'm1'),
         /m1: a GO -> b\.x\n {2}m1: b\.x NEXT -> a/,
       )
-      // Lost-step clears prior state (`from: ''`), and trigger mapping.
+    },
+  ],
+  [
+    'moveWitness tracks multi-move single steps and skips non-moving handlers on a moving ref',
+    () => {
+      type E = { type: 'CHAIN' | 'LOOP' | 'STAY_THEN_GO' | 'NEXT' | 'BACK' | 'GO' }
+      const chained = state<{ states: { a: {}; b: {}; c: {} } }, E>()({
+        initial: 'a',
+        states: {
+          a: {
+            on: {
+              CHAIN: (_, { raise }) => (raise({ type: 'NEXT' }), { at: 'b' }),
+              LOOP: (_, { raise }) => (raise({ type: 'BACK' }), { at: 'b' }),
+              STAY_THEN_GO: (_, { raise }) => {
+                raise({ type: 'GO' })
+              },
+              GO: () => ({ at: 'b' }),
+            },
+          },
+          b: { on: { NEXT: () => ({ at: 'c' }), BACK: () => ({ at: 'a' }) } },
+          c: {},
+        },
+      })
+      const witness = moveWitness()
+      const sys = system({ side: 'backend', log: witness.log })
+      sys.send(sys.start('c1', chained), { type: 'CHAIN' })
+      sys.send(sys.start('c2', chained), { type: 'LOOP' })
+      sys.send(sys.start('c3', chained), { type: 'STAY_THEN_GO' })
+      sys.stop()
+
+      deepStrictEqual(witness.moves, [
+        { ref: 'c1', from: 'a', on: 'CHAIN', to: 'b' },
+        { ref: 'c1', from: 'b', on: 'NEXT', to: 'c' },
+        { ref: 'c2', from: 'a', on: 'LOOP', to: 'b' },
+        { ref: 'c2', from: 'b', on: 'BACK', to: 'a' },
+        { ref: 'c3', from: 'a', on: 'GO', to: 'b' },
+      ])
+    },
+  ],
+  [
+    'moveWitness drops lost-step moves, clears tracked state, seeds origins, and forwards lost steps',
+    () => {
+      const forwarded: number[] = []
+      const witness = moveWitness((step) => forwarded.push(step.number))
+      const bare = moveWitness()
       witness.seed('m3', 'prior')
+      const lostStep = {
+        number: 1,
+        status: 'lost' as const,
+        handled: [{ kind: 'event' as const, ref: 'm3', name: 'GO', at: 'a' }],
+        changed: {},
+        sent: [],
+      }
+      witness.log(lostStep)
+      bare.log(lostStep)
+      deepStrictEqual(witness.moves, [])
+      deepStrictEqual(forwarded, [1])
+
       witness.log({
-        number: 7,
-        status: 'lost',
-        handled: [{ kind: 'done', ref: 'm3', name: 'save', at: 'a' }],
-        changed: { m3: { fields: [], moved: true, at: '', pending: false, armed: false } },
+        number: 2,
+        status: 'committed',
+        handled: [{ kind: 'done', ref: 'm3', name: 'save', at: 'b' }],
+        changed: { m3: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
         sent: [],
       })
-      strictEqual(witness.moves.at(-1)?.from, '')
-      strictEqual(witness.moves.at(-1)?.on, 'save (done)')
-      witness.assertCoveredBy({ title: 'DoneOnly', moves: [{ from: 'b', on: 'save (done)', to: ['a'] }] }, 'm3')
-      throws(() => witness.assertCoveredBy({ title: 'Empty', moves: [] }, 'm3'), /m3: \* save \(done\) -> a/)
+      deepStrictEqual(witness.moves, [{ ref: 'm3', from: '', on: 'save (done)', to: 'b' }])
+      witness.assertCoveredBy({ title: 'DoneOnly', moves: [{ from: 'a', on: 'save (done)', to: ['b'] }] }, 'm3')
+      throws(() => witness.assertCoveredBy({ title: 'Empty', moves: [] }, 'm3'), /m3: \* save \(done\) -> b/)
+
       witness.seed('seeded', 'x')
       witness.log({
-        number: 8,
+        number: 3,
         status: 'committed',
         handled: [{ kind: 'event', ref: 'seeded', name: 'JUMP', at: 'y' }],
         changed: { seeded: { fields: [], moved: true, at: 'y', pending: false, armed: false } },
@@ -1476,7 +1528,65 @@ await run([
     },
   ],
   [
-    'moveWitness maps every kernel trigger kind and matches anywhere/exact states',
+    'moveWitness infers birth-step run/failed origins and clears stopped refs',
+    () => {
+      const nestedRun = state<{ states: { a: {}; b: {} } }, never>()({
+        initial: 'a',
+        states: { a: { run: () => ({ at: 'b' }) }, b: {} },
+      })
+      const nestedFail = state<{ states: { a: {}; b: {} } }, never>()({
+        initial: 'a',
+        states: {
+          a: {
+            run: () => {
+              throw new Error('boom')
+            },
+            failed: () => ({ at: 'b' }),
+          },
+          b: {},
+        },
+      })
+      const rootRun = state<{ states: { a: {}; b: {} } }, never>()({
+        initial: 'a',
+        run: () => ({ at: 'b' }),
+        states: { a: {}, b: {} },
+      })
+      const witness = moveWitness()
+      const sys1 = system({ side: 'backend', log: witness.log })
+      sys1.start('nestedRun', nestedRun)
+      sys1.start('nestedFail', nestedFail)
+      sys1.start('rootRun', rootRun)
+      sys1.stop()
+      const sys2 = system({ side: 'backend', log: witness.log })
+      sys2.start('nestedRun', nestedRun)
+      sys2.stop()
+
+      deepStrictEqual(witness.moves, [
+        { ref: 'nestedRun', from: 'a', on: '(its work ends)', to: 'b' },
+        { ref: 'nestedFail', from: 'a', on: '(its work fails)', to: 'b' },
+        { ref: 'rootRun', from: '', on: '(its work ends)', to: 'b' },
+        { ref: 'nestedRun', from: 'a', on: '(its work ends)', to: 'b' },
+      ])
+      witness.assertCoveredBy(
+        { title: 'Nested', moves: [{ from: 'a', on: '(its work ends)', to: ['b'] }] },
+        'nestedRun',
+      )
+      throws(
+        () =>
+          witness.assertCoveredBy(
+            { title: 'Wrong', moves: [{ from: 'wrong', on: '(its work ends)', to: ['b'] }] },
+            'nestedRun',
+          ),
+        /nestedRun: a \(its work ends\) -> b/,
+      )
+      witness.assertCoveredBy(
+        { title: 'Root', moves: [{ from: 'anywhere', on: '(its work ends)', to: ['b'] }] },
+        'rootRun',
+      )
+    },
+  ],
+  [
+    'moveWitness maps every kernel trigger kind and matches anywhere',
     () => {
       const witness = moveWitness()
       const triggers: Array<{
@@ -1510,9 +1620,22 @@ await run([
         title: 'AllTriggers',
         moves: triggers.map((t) => ({ from: 'anywhere', on: t.expected, to: ['done'] })),
       })
-      // Non-moving entries, missing changed refs, and non-matching from/to paths are rejected accurately.
+    },
+  ],
+  [
+    'moveWitness ignores non-moving entries and rejects mismatched on/from/to paths',
+    () => {
+      const witness = moveWitness()
+      witness.seed('r', 'idle')
       witness.log({
-        number: 99,
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'r', name: 'GO', at: 'done' }],
+        changed: { r: { fields: [], moved: true, at: 'done', pending: false, armed: false } },
+        sent: [],
+      })
+      witness.log({
+        number: 2,
         status: 'committed',
         handled: [
           { kind: 'event', ref: 'r', name: 'STAY' },
@@ -1522,22 +1645,18 @@ await run([
         changed: { r: { fields: ['x'], moved: false, at: 'done', pending: false, armed: false } },
         sent: [],
       })
-      strictEqual(witness.moves.length, triggers.length)
+      strictEqual(witness.moves.length, 1)
       throws(
-        () =>
-          witness.assertCoveredBy({
-            title: 'WrongFrom',
-            moves: triggers.map((t) => ({ from: 'other', on: t.expected, to: ['done'] })),
-          }),
-        /r: idle up \(progress\) -> done/,
+        () => witness.assertCoveredBy({ title: 'WrongOn', moves: [{ from: 'idle', on: 'OTHER', to: ['done'] }] }),
+        /r: idle GO -> done/,
       )
       throws(
-        () =>
-          witness.assertCoveredBy({
-            title: 'WrongTo',
-            moves: triggers.map((t) => ({ from: 'anywhere', on: t.expected, to: ['other'] })),
-          }),
-        /r: idle up \(progress\) -> done/,
+        () => witness.assertCoveredBy({ title: 'WrongFrom', moves: [{ from: 'other', on: 'GO', to: ['done'] }] }),
+        /r: idle GO -> done/,
+      )
+      throws(
+        () => witness.assertCoveredBy({ title: 'WrongTo', moves: [{ from: 'anywhere', on: 'GO', to: ['other'] }] }),
+        /r: idle GO -> done/,
       )
     },
   ],

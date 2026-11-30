@@ -14,6 +14,7 @@
 // its name off, which holds the first two. A tell or a broadcast that a link dropped as it closed is not known of.
 import type { StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
+import { graphTriggerOf } from './trigger.ts'
 
 export type { GraphFinding, StateGraph } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
@@ -297,29 +298,6 @@ const stepTouchesRef = (step: InspectedStep, ref: string): boolean =>
   Object.hasOwn(step.log.changed, ref) ||
   step.log.handled.some((h) => h.ref === ref) ||
   step.log.sent.some((s) => s.to === ref)
-
-/** What began a move, as `@apackdev/state/graph` names it in a `StateGraph`'s moves. */
-const graphTriggerOf = (h: Handled): string => {
-  switch (h.kind) {
-    case 'done':
-      return `${h.name} (done)`
-    case 'progress':
-      return `${h.name} (progress)`
-    case 'view':
-      return `${h.name} (updated)`
-    case 'expired':
-      return `${h.name} (expired)`
-    case 'result':
-      return '(its work ends)'
-    case 'failure':
-      return '(its work fails)'
-    case 'ask':
-    case 'answer':
-      return `${h.name} (answering)`
-    default:
-      return `${h.name}`
-  }
-}
 
 const formatHandled = (h: Handled): string => {
   const parts = [h.kind, h.ref, h.name]

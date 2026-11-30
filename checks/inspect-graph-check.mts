@@ -95,8 +95,6 @@ await run([
       const sys = system({ side: 'backend', log: witness.log })
       const h1 = sys.start('s1', soundnessLive)
       const h2 = sys.start('s2', soundnessLive)
-      witness.seed(h1.ref, sys.read(h1).at)
-      witness.seed(h2.ref, sys.read(h2).at)
       sys.send(h1, { type: 'LET' })
       sys.send(h2, { type: 'HELPER' })
       sys.stop()

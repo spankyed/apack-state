@@ -9,8 +9,9 @@ import type { Lane } from './port.ts'
 import { dial, join, listen, memoryPair, type Link } from '@apackdev/link'
 import { explore, sample, type Clock, type Explored, type ExploreOptions, type Schedule } from '@apackdev/orderings'
 import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
-import { system as kernel, type Defect, type Handled, type StepLog, type System } from './kernel.ts'
+import { system as kernel, type Defect, type StepLog, type System } from './kernel.ts'
 import { createInspector, type Inspector, type InspectorHooks } from './inspect.ts'
+import { graphTriggerOf } from './trigger.ts'
 
 export type { InspectorHooks } from './inspect.ts'
 
@@ -432,45 +433,40 @@ export interface ObservedMove {
 
 /** Minimal graph shape needed by `MoveWitness.assertCoveredBy` (structurally compatible with `StateGraph`). */
 export interface WitnessGraph {
+  /** Human-readable graph name included in mismatch error messages. */
   readonly title: string
+  /** Declared transitions (`from` state path or `'anywhere'`, trigger label `on`, and allowed target paths `to`). */
   readonly moves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: readonly string[] }>
 }
 
-/** Records runtime transitions from kernel `StepLog`s and verifies each observed move appears in a static graph. */
+/**
+ * Records runtime transitions from kernel `StepLog`s and verifies each observed move appears in a static graph.
+ *
+ * Known limitations (inherited from `StepLog`, which does not carry per-entry `from` paths or child lifecycle markers):
+ * - If a parent stops and restarts the same child `ref` within a single step, intermediate moves on that `ref` may use
+ *   the prior instance's state path as `from`.
+ * - Compound-state targets match by prefix (`target` matches `target` and `target.*`), so moving into any substate of
+ *   a declared compound target is accepted.
+ * - Handlers omitted from `graph.moves` (such as handlers whose targets were statically `unknown` to the graph analyser)
+ *   are rejected by `assertCoveredBy`.
+ */
 export interface MoveWitness {
   /** Pass as `system({ log: witness.log })` (or forward from an existing `log` callback). */
   readonly log: (step: StepLog) => void
-  /** Records a running instance's initial state path so even its first transition checks `from` strictly. */
+  /**
+   * Records a running instance's initial state path so even its first transition checks `from` strictly.
+   * Must be called *before* `sys.start()` if an initial state moves synchronously on start via `listen` + `raise`
+   * (synchronous `run`/`failed` transitions on start infer `from` automatically from the handled state path).
+   */
   seed(ref: string, at: string): void
   /** Every transition recorded so far (in order). */
   readonly moves: readonly ObservedMove[]
   /**
    * Asserts that every recorded move for `ref` (or for all refs when `ref` is omitted) appears in `graph.moves`.
-   * Throws an `Error` listing any missing moves.
+   * Matches compound targets by prefix (`target` or `target.*`) and rejects moves whose handler is omitted from
+   * `graph.moves` (for example, statically `unknown` handlers). Throws an `Error` listing any missing moves.
    */
   assertCoveredBy(graph: WitnessGraph, ref?: string): void
-}
-
-const witnessTrigger = (h: Handled): string => {
-  switch (h.kind) {
-    case 'done':
-      return `${h.name} (done)`
-    case 'progress':
-      return `${h.name} (progress)`
-    case 'view':
-      return `${h.name} (updated)`
-    case 'expired':
-      return `${h.name} (expired)`
-    case 'result':
-      return '(its work ends)'
-    case 'failure':
-      return '(its work fails)'
-    case 'ask':
-    case 'answer':
-      return `${h.name} (answering)`
-    default:
-      return `${h.name}`
-  }
 }
 
 const coveredMove = (graph: WitnessGraph, move: ObservedMove): boolean =>
@@ -493,15 +489,20 @@ export function moveWitness(forward?: (step: StepLog) => void): MoveWitness {
   const lastAt = new Map<string, string>()
   return {
     log: (step) => {
-      if (step.status === 'lost') lastAt.clear()
+      if (step.status === 'lost') {
+        lastAt.clear()
+        forward?.(step)
+        return
+      }
       for (const h of step.handled) {
         if (h.at === undefined || !Object.hasOwn(step.changed, h.ref) || !step.changed[h.ref]!.moved) continue
-        const from = lastAt.get(h.ref) ?? ''
+        const from = lastAt.get(h.ref) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined) ?? ''
         lastAt.set(h.ref, h.at)
-        moves.push({ ref: h.ref, from, on: witnessTrigger(h), to: h.at })
+        moves.push({ ref: h.ref, from, on: graphTriggerOf(h), to: h.at })
       }
       for (const [ref, change] of Object.entries(step.changed)) {
-        lastAt.set(ref, change.at)
+        if (change.at) lastAt.set(ref, change.at)
+        else lastAt.delete(ref)
       }
       forward?.(step)
     },

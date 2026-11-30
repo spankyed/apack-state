@@ -168,13 +168,11 @@ export interface WaitForOptions {
 
 // @public
 export interface WitnessGraph {
-    // (undocumented)
     readonly moves: ReadonlyArray<{
         readonly from: string;
         readonly on: string;
         readonly to: readonly string[];
     }>;
-    // (undocumented)
     readonly title: string;
 }
 
