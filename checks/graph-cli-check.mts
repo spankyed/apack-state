@@ -1,0 +1,361 @@
+// Graph CLI (--check, --strict, --, tools/graph.mts), @ts-expect-error directive scoping, and skipped/empty files.
+//
+//   npx vitest run checks/graph-cli-check.mts
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { join } from 'node:path'
+import type { GraphFinding } from '../src/graph.ts'
+import { analyseGraphs } from './analyser.mts'
+import { run } from './checks.mts'
+import { findingsIn, graph, graphOf, graphsIn, root, runCli, written } from './graph-helpers.mts'
+
+await run([
+  [
+    'a state entered at one inside it, and then itself, is entered at what it starts at too',
+    () => {
+      const { out, status } = graph('checks/graphs/entered.mts')
+      strictEqual(status, 0)
+      ok(out.includes('findings: none'), out)
+    },
+  ],
+  [
+    'who a state reaches through a call with nothing passed, and fields an await is from written short, are read',
+    () => {
+      const { out, err, status } = graph('checks/graphs/written-short.mts')
+      strictEqual(status, 0, err)
+      ok(out.includes('reaches: tell where()'), out)
+      ok(out.includes('loads   lookup: library LOOKUP, from what from names'), out)
+    },
+  ],
+  [
+    'one for each key that is also from fields says both, and one that names no fields says its keys alone',
+    () => {
+      const { out, err, status } = graph('checks/graphs/keyed-from.mts')
+      strictEqual(status, 0, err)
+      ok(out.includes('loads   diff: repo DIFF, one for each key of open, each from rev, depth'), out)
+      ok(out.includes('once: repo DIFF, one for each key of open\n'), out)
+      ok(out.includes('follows blame: repo blame, one for each key of open, each from rev'), out)
+      ok(out.includes('findings: none'), out)
+    },
+  ],
+  [
+    'given nothing to read, bad flags, or missing files/tsconfig, it says so and fails',
+    () => {
+      const none = graph()
+      ok(none.status !== 0 && none.err.includes('Name a file'), none.err)
+      const missing = graph('checks/graphs/no-such.mts')
+      ok(missing.status !== 0 && missing.err.includes('No such file'), missing.err)
+      const noTsconfigArg = runCli('--tsconfig')
+      ok(noTsconfigArg.status !== 0 && noTsconfigArg.err.includes('Missing path'), noTsconfigArg.err)
+      const emptyTsconfigEq = runCli('--tsconfig=')
+      ok(emptyTsconfigEq.status !== 0 && emptyTsconfigEq.err.includes('Missing path'), emptyTsconfigEq.err)
+      const unknownFlag = runCli('--bogus', 'checks/graphs/entered.mts')
+      ok(unknownFlag.status !== 0 && unknownFlag.err.includes('Unknown option'), unknownFlag.err)
+      const missingTsconfig = runCli('--tsconfig', 'no-such-tsconfig.json', 'checks/graphs/entered.mts')
+      ok(missingTsconfig.status !== 0 && missingTsconfig.err.includes('No such tsconfig'), missingTsconfig.err)
+    },
+  ],
+  [
+    'a state that starts at itself is read to an end, and one live around another is still entered at what it starts at',
+    () => {
+      // A state named by nothing, which the state everything is in starts at.
+      const empty = graphOf(`
+const net = forNet()
+export const named = net<{ states: { '': {}; a: {} } }>()({ initial: '', states: { '': {}, a: {} } })
+`)
+      strictEqual(empty.status, 0, empty.err)
+      ok(empty.out.includes('findings: a is never entered\n'), empty.out)
+      // Half written, with nothing yet where it starts.
+      const halfWritten = graphOf(`
+const net = forNet()
+export const half = net<{ states: { a: {}; b: {} } }>()({ initial: '', states: { a: {}, b: {} } })
+`)
+      strictEqual(halfWritten.status, 0, halfWritten.err)
+      ok(halfWritten.out.includes('states: a, b\n'), halfWritten.out)
+      // `box` is first live as the state around `box.second`, and is entered itself after: `box.first` and what that starts at are entered then.
+      const entered = (moves: string): string[] =>
+        findingsIn(`
+type Shape = { states: { idle: {}; box: { states: { first: { states: { deep: {}; never: {} } }; second: {} } } } }
+export const nested = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: () => (${moves}) } },
+    box: { initial: 'first', states: { first: { initial: 'deep', states: { deep: {}, never: {} } }, second: {} } },
+  },
+})
+`)[0]!
+      deepStrictEqual(entered(`Math.random() > 0.5 ? { at: 'box.second' as const } : { at: 'box' as const }`), [
+        'box.first.never is never entered',
+      ])
+      deepStrictEqual(entered(`Math.random() > 0.5 ? { at: 'box' as const } : { at: 'box.second' as const }`), [
+        'box.first.never is never entered',
+      ])
+      deepStrictEqual(entered(`{ at: 'box.second' as const }`), [
+        'box.first is never entered, so nothing enters box.first.deep, box.first.never',
+      ])
+    },
+  ],
+  [
+    '@ts-expect-error inside a handler, in prose, blocked by a standalone block comment, or in multiline JSDoc does not skip the definition',
+    () => {
+      const gs = graphsIn(`
+type InnerShape = { states: { a: {}; b: {} } }
+type ProseShape = { states: { a: {}; b: {} } }
+type BlockedByCommentShape = { states: { a: {}; b: {} } }
+type JsdocShape = { states: { a: {}; b: {} } }
+export const innerDirective = state<InnerShape, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => { // @ts-expect-error deliberate inner suppression
+    const x: number = 'bad'; void x; return { at: 'b' } } },
+  states: { a: {}, b: {} },
+})
+// Note: @ts-expect-error is only for type-tests
+export const proseMention = state<ProseShape, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+// @ts-expect-error standalone block comment below stops tsc from applying this directive
+/* note */
+export const blockedByComment = state<BlockedByCommentShape, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+/**
+ * @ts-expect-error inside multiline JSDoc is not a TS directive
+ */
+export const multilineJsdoc = state<JsdocShape, { type: 'GO' }>()({
+  initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        ['InnerShape', 'ProseShape', 'BlockedByCommentShape', 'JsdocShape'],
+      )
+      for (const g of gs) deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+    },
+  ],
+  [
+    '@ts-expect-error above a const, blank line, stacked // comment, same-line block note, trailing line, or export default skips the definition',
+    () => {
+      const gs = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+const def = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+// @ts-expect-error directly targeting this definition
+export const skipped = state<S, { type: 'GO' }>()(def)
+// @ts-expect-error blank line below still targets the definition in tsc
+
+export const skippedBlankLine = state<S, { type: 'GO' }>()(def)
+// @ts-expect-error stacked above a regular comment
+// still targets the definition below
+export const skippedStacked = state<S, { type: 'GO' }>()(def)
+// @ts-expect-error above a line with a same-line block comment
+/* note */ export const skippedInlineNote = state<S, { type: 'GO' }>()(def)
+const prev = 1 // @ts-expect-error trailing directive on previous code line
+export const skippedTrailing = state<S, { type: 'GO' }>()(def)
+void prev
+// @ts-expect-error same-line second declarator
+export const other = 1, skippedSecond = state<S, { type: 'GO' }>()(def)
+void other
+// @ts-expect-error parenthesized call
+;(state<S, { type: 'GO' }>()(def))
+// @ts-ignore targeting definition
+export const skippedIgnore = state<S, { type: 'GO' }>()(def)
+// @ts-expect-error targeting default export
+export default state<S, { type: 'GO' }>()(def)`)
+      deepStrictEqual(gs, [])
+    },
+  ],
+  [
+    '@ts-expect-error on a definition field or table-builder entry outside handler bodies skips the definition',
+    () => {
+      const gs = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+export const badInitial = state<S, { type: 'GO' }>()({
+  // @ts-expect-error deliberate bad initial field
+  initial: 'z', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} },
+})
+export const badHandler = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  on: {
+    // @ts-expect-error deliberate bad handler key
+    NOPE: () => ({ at: 'b' }),
+  },
+  states: { a: {}, b: {} },
+})
+export const badTable = state<{ arms: { t: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    // @ts-expect-error deliberate bad arm option
+    t: single(),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(gs, [])
+    },
+  ],
+  [
+    'skipped definitions are reported via onSkipped as GraphFinding and CLI stderr, and empty files warn on stderr',
+    () => {
+      const skipped: GraphFinding[] = []
+      const gs = written(
+        `type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate negative test
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
+        {},
+        (file) =>
+          analyseGraphs([file], {
+            tsconfig: join(root, 'tsconfig.json'),
+            onSkipped: (entry) => skipped.push(entry),
+          }).get(file) ?? [],
+      )
+      deepStrictEqual(gs, [])
+      strictEqual(skipped.length, 1)
+      strictEqual(skipped[0]!.kind, 'uncertain')
+      ok(skipped[0]!.message.includes('@ts-expect-error'), skipped[0]!.message)
+
+      const skippedCli = written(
+        `type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate negative test
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
+        {},
+        (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file),
+      )
+      strictEqual(skippedCli.status, 0)
+      ok(skippedCli.err.includes('Skipped ') && skippedCli.err.includes('@ts-expect-error'), skippedCli.err)
+
+      const emptyCli = written(`export const n = 1`, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), file),
+      )
+      strictEqual(emptyCli.status, 0)
+      ok(emptyCli.err.includes('No state definitions found in '), emptyCli.err)
+    },
+  ],
+  [
+    'CLI --check exits 1 only on defect findings while --strict exits 1 on uncertain, incomplete, or empty files',
+    () => {
+      const deadSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const uncertainSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: (): any => ({ at: 'b' }) }, states: { a: {}, b: {} } })`
+      const cleanSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })`
+      const portSource = `
+declare function ext(): { data: { n: number } }
+type S = { data: { n: number }; states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => ext() }, states: { a: {} } })`
+      const unreadOnSource = `
+declare const handlers: Record<string, () => void>
+type S = { states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...handlers } } } })`
+      const emptySource = `export const empty = 1`
+      const cli = (src: string, ...flags: string[]): { out: string; status: number; err: string } =>
+        written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), ...flags, file))
+      strictEqual(cli(deadSource).status, 0)
+      strictEqual(cli(deadSource, '--check').status, 1)
+      strictEqual(cli(deadSource, '--strict').status, 1)
+      strictEqual(cli(uncertainSource).status, 0)
+      strictEqual(cli(uncertainSource, '--check').status, 0)
+      strictEqual(cli(uncertainSource, '--strict').status, 1)
+      const unreadCheck = cli(unreadOnSource, '--check')
+      strictEqual(unreadCheck.status, 0)
+      ok(!unreadCheck.out.includes('nothing takes GO'), unreadCheck.out)
+      strictEqual(cli(unreadOnSource, '--strict').status, 1)
+      strictEqual(cli(cleanSource, '--check').status, 0)
+      strictEqual(cli(cleanSource, '--strict').status, 0)
+      strictEqual(cli(portSource, '--check').status, 0)
+      strictEqual(cli(portSource, '--strict').status, 1)
+      strictEqual(cli(emptySource).status, 0)
+      strictEqual(cli(emptySource, '--check').status, 0)
+      const strictEmpty = cli(emptySource, '--strict')
+      strictEqual(strictEmpty.status, 1)
+      ok(strictEmpty.err.includes('No state definitions found in '), strictEmpty.err)
+      const multiStrict = written(cleanSource, { 'empty.ts': emptySource }, (cleanFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', cleanFile, join(cleanFile, '..', 'empty.ts')),
+      )
+      strictEqual(multiStrict.status, 1)
+      ok(multiStrict.err.includes('No state definitions found in '), multiStrict.err)
+    },
+  ],
+  [
+    'skipped parent does not analyse or double-skip inline child, reports exact directive, and deduplicates duplicate files',
+    () => {
+      const skipped: GraphFinding[] = []
+      const src = `
+type Child = { states: { x: {}; y: {} } }
+type Parent = { starts: { child: Child }; states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skipped parent
+export const parent = state<Parent>()({
+  initial: 'z',
+  starts: ({ one }) => ({ child: one(state<Child>()({ initial: 'x', states: { x: {}, y: {} } })) }),
+  states: { a: {}, b: {} },
+})
+// @ts-ignore deliberate ts-ignore skip
+export const ignored = state<Child>()({ initial: 'z', states: { x: {}, y: {} } })`
+      const gs = written(
+        src,
+        {},
+        (file) =>
+          analyseGraphs([file, file], {
+            tsconfig: join(root, 'tsconfig.json'),
+            onSkipped: (entry) => skipped.push(entry),
+          }).get(file) ?? [],
+      )
+      deepStrictEqual(gs, [])
+      deepStrictEqual(
+        skipped.map((entry) => [entry.kind, entry.message]),
+        [
+          ['uncertain', 'suppressed by @ts-expect-error directive'],
+          ['uncertain', 'suppressed by @ts-ignore directive'],
+        ],
+      )
+      const cli = written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file, file))
+      strictEqual(cli.status, 0)
+      strictEqual(cli.err.trim().split('\n').length, 2, cli.err)
+    },
+  ],
+  [
+    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and tools/graph.mts --check/--strict delegates',
+    () => {
+      const skippedSrc = `
+type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skip
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`
+      const defaultSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file))
+      strictEqual(defaultSkipped.status, 0)
+      ok(defaultSkipped.err.includes('Skipped '), defaultSkipped.err)
+      const checkSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
+      )
+      strictEqual(checkSkipped.status, 0)
+      ok(checkSkipped.err.includes('Skipped '), checkSkipped.err)
+      const strictSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', file),
+      )
+      strictEqual(strictSkipped.status, 1)
+      ok(strictSkipped.err.includes('Skipped '), strictSkipped.err)
+
+      const deadSrc = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const endOpts = written(deadSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--', file),
+      )
+      strictEqual(endOpts.status, 1)
+      ok(endOpts.out.includes('b is never entered'), endOpts.out)
+
+      const literalDashFile = runCli('--', '--check')
+      strictEqual(literalDashFile.status, 1)
+      ok(literalDashFile.err.includes('No such file:'), literalDashFile.err)
+      ok(literalDashFile.err.includes('--check'), literalDashFile.err)
+
+      const toolCheck = written(deadSrc, {}, (file) =>
+        graph('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
+      )
+      strictEqual(toolCheck.status, 1, toolCheck.err)
+      ok(toolCheck.out.includes('b is never entered'), toolCheck.out)
+
+      const toolStrictUsage = graph('--strict')
+      strictEqual(toolStrictUsage.status, 1)
+      ok(toolStrictUsage.err.includes('[--strict] <file...>'), toolStrictUsage.err)
+    },
+  ],
+])

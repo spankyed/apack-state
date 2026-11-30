@@ -1,8 +1,9 @@
 name: CI
 
-# Every push to master and every pull request typechecks, builds and runs every check on Linux, macOS and Windows:
-# a state runs in a window and in Node on all three. A newer push to the same branch or pull request cancels the
-# run before it. A run on master that fails opens an issue (the last job).
+# Every push to master and every pull request runs OS-independent static checks once on Linux and runs the test suite
+# and consumer smoke test in parallel on Linux, macOS and Windows (plus Chromium browser checks): a state runs in a
+# window and in Node on all three. A newer push to the same branch or pull request cancels the run before it. A run on
+# master that fails opens an issue (the last job).
 on:
   push:
     branches: [master]
@@ -14,13 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  suite:
-    name: suite (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+  checks:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,11 +41,26 @@ jobs:
       # What a compile error means, as docs/errors.md says it, is what the compiler says of each type test
       - run: npm run errors:check
       - run: npm run build
+      # The packed package as published code: its manifest and files (publint), and each entry's types (attw)
+      - run: npm run package:lint
+
+  suite:
+    name: suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
       - run: npm test
       # The package as a consumer gets it: packed, installed into a project of its own, each entry imported
       - run: npm run package:smoke
-      # The packed package as published code: its manifest and files (publint), and each entry's types (attw)
-      - run: npm run package:lint
 
   # The kernel's checks in a window: Chromium, through vitest's browser mode and Playwright. Every check that does not
   # need Node itself (elmdb's binding, or a process) runs here as it does in Node.
@@ -77,13 +88,13 @@ jobs:
         run: npx playwright install-deps chromium
       - run: npm run test:browser
 
-  # The one check a merge, and the packages workflow, wait on: every suite passed
+  # The one check a merge, and the packages workflow, wait on: every check and suite passed
   ci-pass:
     if: always()
-    needs: [suite, browser]
+    needs: [checks, suite, browser]
     runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.suite.result }}" = "success" && test "${{ needs.browser.result }}" = "success"
+      - run: test "${{ needs.checks.result }}" = "success" && test "${{ needs.suite.result }}" = "success" && test "${{ needs.browser.result }}" = "success"
 
   # Master's result, said where it is seen (.github/scripts/master-status.sh)
   master:

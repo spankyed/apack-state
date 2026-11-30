@@ -4,12 +4,23 @@
 import { defineConfig } from 'vitest/config'
 import { node, shared } from './vitest.config.mts'
 
-// Checks that test scripts/ and .github/scripts/ rather than src/ (and inspect uninstrumented source on disk).
-const scriptOnly = ['checks/mutants-check.mts', 'checks/master-status-check.mts']
+// Checks excluded from mutation testing:
+// - `mutants-check.mts` and `master-status-check.mts` test scripts/ and .github/scripts/ rather than src/
+//   (and inspect uninstrumented source on disk).
+// - `graph*-check.mts` test `src/graph.ts`, which Stryker excludes from mutation (`!src/graph.ts`);
+//   `checks/inspect-graph-check.mts` stays included and covers `checks/graphs/soundness.mts` against `src/kernel.ts`.
+const excluded = [
+  'checks/mutants-check.mts',
+  'checks/master-status-check.mts',
+  'checks/graph-check.mts',
+  'checks/graph-soundness-check.mts',
+  'checks/graph-completeness-check.mts',
+  'checks/graph-cli-check.mts',
+]
 
 export default defineConfig({
   test: {
     ...shared,
-    projects: [{ ...node, test: { ...node.test, exclude: scriptOnly } }],
+    projects: [{ ...node, test: { ...node.test, exclude: excluded } }],
   },
 })
