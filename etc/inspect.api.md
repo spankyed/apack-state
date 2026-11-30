@@ -79,6 +79,7 @@ export interface FormatOptions {
 export interface GraphFinding {
     readonly column: number;
     readonly file: string;
+    readonly kind: 'defect' | 'uncertain';
     readonly line: number;
     readonly message: string;
 }
@@ -271,6 +272,7 @@ export interface StateGraph {
     readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
+    readonly initials: Readonly<Record<string, readonly string[] | 'any'>>;
     // (undocumented)
     readonly loads: readonly string[];
     // (undocumented)
@@ -291,7 +293,10 @@ export interface StateGraph {
     readonly text: string;
     // (undocumented)
     readonly title: string;
-    readonly unknown: readonly string[];
+    readonly unknown: ReadonlyArray<{
+        readonly from: string;
+        readonly on: string;
+    }>;
 }
 
 // @public

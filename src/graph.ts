@@ -5,46 +5,38 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import type { AnyEvent, Net, Scope } from './types.ts'
 
-/** A state definition skipped during graph analysis, with its 1-based location and reason. */
-export interface SkippedDefinition {
-  /** Absolute resolved path of the source file containing the skipped definition. */
-  readonly file: string
-  /** 1-based line number in `file`. */
-  readonly line: number
-  /** 1-based column number in `file`. */
-  readonly column: number
-  /** Human-readable reason the definition was skipped. */
-  readonly reason: string
-}
-
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
   /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. */
   readonly tsconfig?: string
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
-  readonly onSkipped?: (skipped: SkippedDefinition) => void
+  readonly onSkipped?: (skipped: GraphFinding) => void
 }
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
-  /** Human-readable description of the finding. */
-  readonly message: string
+  /** `'defect'` for proven dead states/timers, unhandled events/asks, or `run` defects; `'uncertain'` for constructs the analyser could not read statically. */
+  readonly kind: 'defect' | 'uncertain'
   /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
   /** 1-based line number in `file`. */
   readonly line: number
   /** 1-based column number in `file`. */
   readonly column: number
+  /** Human-readable description of the finding. */
+  readonly message: string
 }
 
 /** Static graph of one state definition, derived from its TypeScript types and AST. */
 export interface StateGraph {
   readonly title: string
   readonly states: readonly string[]
+  /** Declared initial child state(s) for each compound state (`''` for the root), or `'any'` when dynamic. */
+  readonly initials: Readonly<Record<string, readonly string[] | 'any'>>
   readonly moves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: readonly string[] }>
   readonly stays: readonly string[]
   /** Handlers whose move targets could not be statically determined (printed as `→ ?` in `text`). */
-  readonly unknown: readonly string[]
+  readonly unknown: ReadonlyArray<{ readonly from: string; readonly on: string }>
   readonly answers: readonly string[]
   readonly starts: readonly string[]
   readonly follows: readonly string[]
@@ -304,6 +296,7 @@ export function analyseGraphs(
     const arms: string[] = []
     const reachesSet = new Set<string>()
     const uncertain = new Map<string, any>()
+    let reliedOnCallType = false
     const noteUncertain = (message: string, node: any): void => {
       if (!uncertain.has(message)) uncertain.set(message, node)
     }
@@ -581,6 +574,31 @@ export function analyseGraphs(
       if (root) walk(root)
       return { values, opaque }
     }
+    const isObjectFreeze = (expr: any): boolean => {
+      if (!ts.isCallExpression(expr) || !expr.arguments[0]) return false
+      const callee = unwrapParens(expr.expression)
+      if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'freeze') return false
+      const receiver = checker.getSymbolAtLocation(unwrapParens(callee.expression))
+      const receiverDecl = receiver?.valueDeclaration
+      if (!receiverDecl || !program.isSourceFileDefaultLibrary(receiverDecl.getSourceFile())) return false
+      const decl = checker.getResolvedSignature(expr)?.declaration
+      return Boolean(decl && program.isSourceFileDefaultLibrary(decl.getSourceFile()))
+    }
+    const mayCarryAnswered = (made: Type, seen = new Set<Type>()): boolean => {
+      if (made.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)) return true
+      if (made.flags & ts.TypeFlags.TypeParameter) {
+        if (seen.has(made)) return true
+        seen.add(made)
+        const base = checker.getBaseConstraintOfType(made)
+        return !base || mayCarryAnswered(base, seen)
+      }
+      const strIdx = checker.getIndexTypeOfType(made, ts.IndexKind.String)
+      if (strIdx && Boolean(strIdx.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return true
+      if (!(made.flags & ts.TypeFlags.Object)) return false
+      if (made.getProperties().length > 0) return false
+      if (made.getCallSignatures().length > 0 || made.getConstructSignatures().length > 0) return false
+      return !strIdx && !checker.getIndexTypeOfType(made, ts.IndexKind.Number)
+    }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
      * do, whether it is given or worked out from them (of two values, one with a move and one that is the same
@@ -603,9 +621,10 @@ export function analyseGraphs(
         noteUncertain(reason, node)
       }
       const returned = new Set<any>()
-      /** Of what is returned, each that is the change an answer comes with, and each `const` kept where it is not read. */
+      /** Of what is returned, each that is the change an answer comes with, each `const` kept where it is not read, and each unfollowed call/constructor. */
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
+      const unfollowedCalls = new Set<any>()
       const declaredTypes = new Map<any, Type>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
@@ -655,7 +674,9 @@ export function analyseGraphs(
       }
       const value = (expression: any, change: boolean, scopeFn: any): void => {
         if (returned.has(expression) && (!change || changes.has(expression))) return
-        if (ts.isParenthesizedExpression(expression)) value(expression.expression, change, scopeFn)
+        if (ts.isParenthesizedExpression(expression) || ts.isAwaitExpression(expression))
+          value(expression.expression, change, scopeFn)
+        else if (isObjectFreeze(expression)) value(expression.arguments[0], change, scopeFn)
         else if (ts.isConditionalExpression(expression)) {
           value(expression.whenTrue, change, scopeFn)
           value(expression.whenFalse, change, scopeFn)
@@ -683,6 +704,7 @@ export function analyseGraphs(
           )
             value(expression.expression, change, scopeFn)
           else if (ts.isCallExpression(expression)) followCall(expression, change, scopeFn)
+          else if (ts.isNewExpression(expression)) unfollowedCalls.add(expression)
           else {
             // A `const` is what it was given, whatever type it was given beside.
             const given = unwrapConst(expression)
@@ -695,12 +717,15 @@ export function analyseGraphs(
         }
       }
       const followCall = (expression: any, change: boolean, scopeFn: any): void => {
-        if (expression.arguments[1] && isAnswered(expression.expression)) {
-          value(expression.arguments[1], true, scopeFn)
+        if (isAnswered(expression.expression)) {
+          if (expression.arguments[1]) value(expression.arguments[1], true, scopeFn)
           return
         }
         const helper = calledFunction(expression.expression)
-        if (!helper) return
+        if (!helper) {
+          unfollowedCalls.add(expression)
+          return
+        }
         recordTypeArgs(expression, helper, change)
         const bucket = seenFns[change ? 1 : 0]
         if (bucket.has(helper)) return
@@ -762,6 +787,7 @@ export function analyseGraphs(
         const next = each.getProperty?.('at')
         if (!next && mayBeMore(each))
           anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
+        else if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive)) reliedOnCallType = true
         if (!next) return
         recordAtType(typeOf(next), expr)
       }
@@ -786,6 +812,8 @@ export function analyseGraphs(
                 : [made]
           if (!change.length && !withChange && mayBeMore(made))
             anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expression)
+          else if (!change.length && !withChange && unfollowedCalls.has(expression) && mayCarryAnswered(made))
+            reliedOnCallType = true
           for (const each of change) recordChangeMoves(each, mayBeMore, expression)
         }
       }
@@ -2122,22 +2150,34 @@ export function analyseGraphs(
       .filter((each) => each.to.size)
       .map((each) => ({ from: each.path || 'anywhere', on: each.on, to: [...each.to] }))
     const stays = handled.filter((each) => !each.to.size && !each.unknown).map((each) => where(each.path, each.on))
-    const unknown = [...new Set(handled.filter((each) => each.unknown).map((each) => where(each.path, each.on)))]
+    const unknownSeen = new Set<string>()
+    const unknown: Array<{ readonly from: string; readonly on: string }> = []
+    for (const each of handled) {
+      if (!each.unknown) continue
+      const from = each.path || 'anywhere'
+      const key = `${from}\0${each.on}`
+      if (unknownSeen.has(key)) continue
+      unknownSeen.add(key)
+      unknown.push({ from, on: each.on })
+    }
+    const initials: Record<string, readonly string[] | 'any'> = Object.fromEntries(initialOf)
     const reaches = [...reachesSet]
     const findings: GraphFinding[] = []
-    const addFinding = (message: string, node?: any): void => {
-      findings.push({ message, ...atNode(node) })
+    const addFinding = (kind: 'defect' | 'uncertain', message: string, node?: any): void => {
+      findings.push({ kind, ...atNode(node), message })
     }
-    for (const taken of [...events, ...asks]) if (!takes.has(taken)) addFinding(`nothing takes ${taken}`, callNode)
-    for (const entry of caused) addFinding(entry.message, entry.node)
-    for (const entry of unowned) addFinding(entry.message, entry.node)
-    for (const [note, node] of uncertain) addFinding(note, node)
+    for (const taken of [...events, ...asks])
+      if (!takes.has(taken)) addFinding('defect', `nothing takes ${taken}`, callNode)
+    for (const entry of caused) addFinding('defect', entry.message, entry.node)
+    for (const entry of unowned) addFinding('defect', entry.message, entry.node)
+    for (const [note, node] of uncertain) addFinding('uncertain', note, node)
 
     const hasUnreadSite = [...sites.values()].some(
       (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
     )
     const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
-    const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
+    const complete =
+      uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial && !reliedOnCallType
 
     const lines: string[] = [title]
     if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
@@ -2160,6 +2200,7 @@ export function analyseGraphs(
     return {
       title,
       states: declared,
+      initials,
       moves,
       stays,
       unknown,
@@ -2352,10 +2393,11 @@ export function analyseGraphs(
       if (directive) {
         const pos = source.getLineAndCharacterOfPosition(node.getStart(source))
         options?.onSkipped?.({
+          kind: 'uncertain',
           file,
           line: pos.line + 1,
           column: pos.character + 1,
-          reason: `suppressed by ${directive} directive`,
+          message: `suppressed by ${directive} directive`,
         })
         return true
       }
@@ -2434,7 +2476,7 @@ export function runGraphCli(
     return 1
   }
   try {
-    const skippedByFile = new Map<string, SkippedDefinition[]>()
+    const skippedByFile = new Map<string, GraphFinding[]>()
     const all = analyseGraphs(files, {
       ...(tsconfig ? { tsconfig } : {}),
       onSkipped: (entry) => {
@@ -2445,7 +2487,7 @@ export function runGraphCli(
     })
     for (const [file, graphs] of all) {
       for (const skipped of skippedByFile.get(file) ?? [])
-        err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.reason}\n`)
+        err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.message}\n`)
       if (!graphs.length && !(skippedByFile.get(file)?.length ?? 0)) err(`No state definitions found in ${file}\n`)
       out(formatGraphs(graphs))
     }

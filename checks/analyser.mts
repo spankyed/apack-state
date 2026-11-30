@@ -16,7 +16,7 @@ import {
   Worker,
   workerData,
 } from 'node:worker_threads'
-import type { GraphOptions, SkippedDefinition, StateGraph } from '../src/graph.ts'
+import type { GraphFinding, GraphOptions, StateGraph } from '../src/graph.ts'
 
 type Request =
   | { readonly kind: 'analyse'; readonly files: readonly string[]; readonly options?: Omit<GraphOptions, 'onSkipped'> }
@@ -28,7 +28,7 @@ type Reply =
   | {
       readonly kind: 'analysed'
       readonly graphs: ReadonlyArray<readonly [string, readonly StateGraph[]]>
-      readonly skipped: readonly SkippedDefinition[]
+      readonly skipped: readonly GraphFinding[]
     }
   | { readonly kind: 'ran'; readonly out: string; readonly err: string; readonly status: number }
   | { readonly kind: 'threw'; readonly message: string; readonly stack?: string; readonly fatal?: true }
@@ -185,7 +185,7 @@ if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyse
     try {
       switch (request.kind) {
         case 'analyse': {
-          const skipped: SkippedDefinition[] = []
+          const skipped: GraphFinding[] = []
           const graphs = [
             ...graph.analyseGraphs(request.files, {
               ...request.options,
