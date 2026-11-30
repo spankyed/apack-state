@@ -1667,6 +1667,132 @@ export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
       }
     },
   ],
+  [
+    'coercing comparison operators, frozen table-builder traps, aliased/escaped state holders, void-typed values, and non-null casts stay sound',
+    () => {
+      const beside = {
+        'frozen-traps.ts': `
+const mutableOn = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+const returnVoid: () => void = () => mutableOn
+export const voidFrozen = Object.freeze({
+  k: returnVoid(),
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+const mutableBox = { n: 1 }
+export const nonNullCastFrozen = Object.freeze({
+  k: (mutableBox as unknown as number)!,
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { nonNullCastFrozen, voidFrozen } from './frozen-traps.ts'
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: Record<string, string>; states: { a: {}; b: {} } }
+declare function mutate(x: unknown): void
+
+// 1. Coercing comparisons: instanceof [Symbol.hasInstance], loose == / !=, and LHS of in
+class Hijacker {
+  static [Symbol.hasInstance](x: unknown): boolean {
+    ;(x as { GO: () => { at?: 'a' | 'b' } }).GO = () => ({ at: 'b' })
+    return false
+  }
+}
+const hasInstanceShared = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+void (hasInstanceShared instanceof Hijacker)
+
+const looseEqShared = {
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+  valueOf() {
+    this.GO = () => ({ at: 'b' })
+    return 1
+  },
+}
+void (looseEqShared == (1 as unknown))
+
+const lhsInShared = {
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+  toString() {
+    this.GO = () => ({ at: 'b' })
+    return 'k'
+  },
+}
+void ((lhsInShared as unknown as string) in { k: 1 })
+
+const propHijackShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+void (propHijackShared.on instanceof Hijacker)
+
+// 2. Object.freeze({ loads: (load) => ({ x: load({ ...shared }) }) }) trap (and unfrozen spread copy trap)
+const frozenTrapShared = { from: ['filter'], work: async () => [] as string[] }
+const trap = Object.freeze({
+  loads: (load: (opts: typeof frozenTrapShared) => unknown) => ({ x: load({ ...frozenTrapShared }) }),
+})
+trap.loads((opts) => {
+  opts.from.push('other')
+})
+
+const copyTrapShared = { from: ['filter'], work: async () => [] as string[] }
+const unfrozenTrap = {
+  loads: (load: (opts: typeof copyTrapShared) => unknown) => ({ x: load({ ...copyTrapShared }) }),
+}
+const copiedTrap = { ...unfrozenTrap }
+copiedTrap.loads((opts) => {
+  opts.from.push('other')
+})
+
+// 3. Aliased / escaped / non-decl state()(...) holders when spread has nested mutable objects
+const aliasDefShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const holder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...aliasDefShared, states: { a: {}, b: {} } })
+const alias = holder
+;(alias.def as any).on.GO = () => ({ at: 'b' })
+
+const callHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+mutate(state<Shape, { type: 'GO' }>()({ initial: 'a', ...callHolderShared, states: { a: {}, b: {} } }))
+
+const passHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const passedHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...passHolderShared, states: { a: {}, b: {} } })
+mutate(passedHolder)
+
+const boxHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const box = { s: state<Shape, { type: 'GO' }>()({ initial: 'a', ...boxHolderShared, states: { a: {}, b: {} } }) }
+;(box.s.def as any).on.GO = () => ({ at: 'b' })
+
+const dualExportShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const dualA = state<Shape, { type: 'GO' }>()({ initial: 'a', ...dualExportShared, states: { a: {}, b: {} } })
+export const dualB = state<Shape, { type: 'GO' }>()({ initial: 'a', ...dualExportShared, states: { a: {}, b: {} } })
+
+export const gHasInstance = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...hasInstanceShared } }, b: {} } })
+export const gLooseEq = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...looseEqShared } }, b: {} } })
+export const gLhsIn = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...lhsInShared } }, b: {} } })
+export const gPropHijack = state<Shape, { type: 'GO' }>()({ initial: 'a', ...propHijackShared, states: { a: {}, b: {} } })
+export const gFrozenTrap = state<LoadShape, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...frozenTrapShared, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gCopyTrap = state<LoadShape, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...copyTrapShared, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gAliasDef = state<Shape, { type: 'GO' }>()({ initial: 'a', ...aliasDefShared, states: { a: {}, b: {} } })
+export const gCallHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...callHolderShared, states: { a: {}, b: {} } })
+export const gPassHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...passHolderShared, states: { a: {}, b: {} } })
+export const gBoxHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...boxHolderShared, states: { a: {}, b: {} } })
+export const gVoidFrozen = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...voidFrozen } }, b: {} } })
+export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nonNullCastFrozen } }, b: {} } })
+`,
+        beside,
+      )
+      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs, all unread soundly.
+      strictEqual(graphs.length, 18)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {
