@@ -1507,8 +1507,9 @@ projects. Each would loosen the fit to this app.
   `{ onExit }`, or `{ onCancel }`) so acquired resources do not leak if the state is left before the work resumes.
   `scope.defer(release)` registers work-scoped cleanup that runs last first alongside `onExit` (returning a function
   that takes `release` back without running it); releases start synchronously before the next `enter`, returned
-  promises are not awaited, and throwing or rejecting cleanups become `Defect`s. Nested scopes with
-  `all`, `race` and `timeout`, and work written as a generator, are [deferred](deferred/nested-scopes-and-generators.md).
+  promises are not awaited, and throwing or rejecting cleanups become `Defect`s. Nested scopes with `all`, `race` and
+  `timeout` are [deferred](deferred/nested-scopes.md); work written as a generator, `take(event)`, and `update()` in
+  `run` are [will not do](wont-do/generators-take-and-update.md).
 - **A read or a write of the state's own.** `load`, `single`, `each` and `many` take an options object with `work` in
   place of a system and an ask, for work that is no system's to answer. It is given what `args` made (with its
   parameter inferred from `args` or the call's `input`, preserving `readonly`) and a `signal`, starts as the step that

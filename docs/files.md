@@ -7,6 +7,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | File | What it is |
 |---|---|
 | `docs/guarantees.md` | The four lifetimes, atomicity, cancellation, handle semantics, and the trusted-host boundary |
+| `docs/planned/` | Planned architectural follow-ups (`run` combinators waiting on call sites, state invariants, wire correlation IDs, local work streaming/policies, whole-app graph verification, pack fault containment/drain, and deterministic flight recorder) |
 | `docs/deferred/` | What is left out of the plan on purpose, each with what it is, what it would take, and what would make it worth starting |
 | `docs/wont-do/` | What was reviewed or tried and declined on purpose, with why it is not built and what would bring it back |
 | `src/index.ts` | The door: every export of the package, by name |

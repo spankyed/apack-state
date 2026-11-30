@@ -1,23 +1,25 @@
-# Nested work scopes and generator-based work
+# Nested work scopes
 
-Status: deferred, 2026-11-27. Surveyed, not designed. This records what they are, what apack's work looks like today,
-why neither is built, the one smaller thing the survey supported and that is built, and what would make either worth starting. It is
-left out of [the plan](../plan.md) on purpose.
+Status: deferred, 2026-11-27; updated 2026-11-29. Surveyed, with a planned design waiting on call sites. This records
+what nested scopes are, what apack's work looks like today, why they are not built yet, the smaller scope primitives
+the survey supported and that are built, and what would make nested scopes worth starting. It is left out of
+[the plan](../plan.md) on purpose.
 
-## What they are
+Since the survey, nested scopes have a design waiting on the call sites below:
+[run-combinators.md](../planned/run-combinators.md). The signal handed to outside work (`outside((signal) => …, options?)`)
+and cleanup tied to the work (`defer(release)`) are built ([design.md](../design.md), [guarantees.md](../guarantees.md)).
+Generator-based work (`function*` / `yield*`), `take(event)`, and `update()` in `run` were reviewed alongside this and
+declined outright: see [generators-take-and-update.md](../wont-do/generators-take-and-update.md).
 
-Two ways to give the kernel more say over a state's `run` and an ask's handler:
+## What it is
 
-- **A nested scope**: a part of some work that can be ended while the work goes on, with `all`, `race` and `timeout`
-  built on it. The loser of a race, or what ran past a deadline, has its asks and sleeps cancelled at once and not
-  when the whole work ends.
-- **Generator-based work**: `run` written as a generator, `yield*` where it now says `await`. The kernel resumes the
-  body, so a body whose state was left is never resumed, and is ended with `return()`, which runs `finally` and no
-  `catch`.
+A part of some work in a state's `run` or an ask's handler that can be ended while the work goes on, with `all`, `race`
+and `timeout` built on it. The loser of a race, or what ran past a deadline, has its asks and sleeps cancelled at once
+and not when the whole work ends.
 
 ## What work does today when its owner goes
 
-Work has two signals ([`enter`](../src/kernel.ts), [`workScopeOf`](../src/kernel.ts)): the state's, which aborts when
+Work has two signals ([`enter`](../../src/kernel.ts), [`workScopeOf`](../../src/kernel.ts)): the state's, which aborts when
 the state is left, and the work's own, which also aborts when `run` returns or throws.
 
 | What the body does after its state was left | What happens |
@@ -77,30 +79,12 @@ opening, an error page in `unreachable`) or keep the body from starting more out
 ## Why not a nested scope
 
 No call site. `all`, `race` and `timeout` would be three exports and a tree of signals inside the kernel, checked
-under every ordering, for code apack does not contain. [CLAUDE.md](../CLAUDE.md) asks for the call sites first, and
+under every ordering, for code apack does not contain. [CLAUDE.md](../../CLAUDE.md) asks for the call sites first, and
 there are none to name.
 
 Where two asks must both be made, `loads` and `calls` make them, each cancelled alone, and they take work of the
 state's own as they take an ask ([the design](../design.md), A write is called once). Where one is given up on after
 a while, `arms` declares the timer and its `expired` handler says what happens, in a step and in the log.
-
-## Why not generators
-
-What a generator gives that `async` cannot is the last two rows of the first table: the body is not resumed, even
-where it awaits a promise bare. That is real, and it is the only thing. Against it:
-
-- **It does not remove the wrapping.** A generator has one type for what every `yield` evaluates to, so a typed result
-  needs `yield*` over a helper at each wait: `const packs = yield* outside(client.loadedPacks())`. Each outside
-  promise is wrapped either way.
-- **It is a second way to write work.** `run`, every ask's handler, their types, the graph analyser's reading of
-  returns, and every check of work would hold for both, or apack's 16 `run` bodies and its roughly 40 `async`
-  handlers would all be rewritten.
-- **It changes nothing for work that is one outside call**, which is 3 of the 7 that are really work.
-
-The one place a generator is strictly better is `catch`. `Cancelled` thrown at an `await` is caught by a `try` around
-it, as pack frontends' loop has; `return()` runs no `catch`. A body that catches it and goes on meets the same
-`Cancelled` at its next wait, and every scope call it makes in between does nothing, so the cost is wasted work and
-not a wrong effect.
 
 ## What the survey supported, and is built
 
@@ -139,13 +123,11 @@ What it does not do: it does not undo what outside work already did, and outside
 handed to it. A state left after the work ended and before the body resumed is covered: what the work ends with is
 given on a later turn, with nothing queued ahead of the body going on ([guarantees](../guarantees.md)).
 
-## What would make them worth starting
+## What would make it worth starting
 
-- **A nested scope**: three places in apack's work that race managed asks, or put a deadline on a part of some work
-  that then goes on, and that `arms` with an `expired` handler states worse.
-- **Generators**: a defect in apack traced to a body that caught `Cancelled` and went on to an outside effect, or
-  work that must be replayed step by step, which needs the kernel to own every resumption
-  ([durable outbox](durable-outbox.md)).
+Three places in apack's work that race managed asks, fan out with a concurrency bound, or put a deadline on a part of
+some work that then goes on, and that `loads`, `calls`, and `arms` with an `expired` handler state worse
+([run-combinators.md](../planned/run-combinators.md)).
 
 ## What says where a wait is not the scope's
 
