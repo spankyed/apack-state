@@ -176,7 +176,7 @@ export interface Inspector {
         snapshot(): Record<string, unknown>;
     }): () => void;
     clear(): void;
-    coverage(graphs?: readonly StateGraph[] | Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
+    coverage(graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
     readonly defects: readonly InspectedDefect[];
     readonly edges: readonly CausalEdge[];
     explain(ref: string, options?: {
@@ -204,7 +204,7 @@ export interface InspectorHooks {
 // @public
 export interface InspectorOptions {
     readonly captureSnapshots?: boolean;
-    readonly graphs?: readonly StateGraph[] | Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined);
+    readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined);
     readonly limit?: number;
     readonly onUndeclared?: (move: {
         readonly system: string;

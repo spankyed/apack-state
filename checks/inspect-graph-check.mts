@@ -178,7 +178,11 @@ await run([
       })
       strictEqual(status, 0, errOut)
       strictEqual(errOut, '')
-      const graphs = JSON.parse(jsonOut) as StateGraph[]
+      const parsed = JSON.parse(jsonOut) as { version: 1; files: Array<{ file: string; graphs: StateGraph[] }> }
+      strictEqual(parsed.version, 1)
+      strictEqual(parsed.files.length, 1)
+      strictEqual(parsed.files[0]!.file, soundnessFile)
+      const graphs = Object.fromEntries(parsed.files[0]!.graphs.map((g) => [g.title, g]))
 
       const undeclared: unknown[] = []
       const inspector = createInspector({

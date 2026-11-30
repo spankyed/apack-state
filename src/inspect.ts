@@ -123,7 +123,7 @@ export interface StateCoverage {
     readonly hit: boolean
   }>
   readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
-  /** Observed runtime moves not covered by `graph.moves` or `graph.unknown` (indicates a static-analysis soundness hole). */
+  /** Observed runtime moves (and initial placements, with `from: ''` and `on: '(start)'`) not covered by `graph.moves`, `graph.unknown`, or `graph.initials` (indicates a static-analysis soundness hole). */
   readonly undeclaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
   /** Observed runtime moves taken through a handler listed in `graph.unknown` (reported separately from holes). */
   readonly unknownMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
@@ -153,20 +153,21 @@ export interface InspectorOptions {
   readonly captureSnapshots?: boolean
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
-   * `coverage()`. Passing a `readonly StateGraph[]` matches each runtime `ref` against unique `graph.title` values
-   * (skipping duplicate titles); whenever runtime refs differ from TypeScript type names (for example, lowercase
-   * `'counter'` or child refs like `'parent/child/key'`), pass a `Record<string, StateGraph>` or a
-   * `(ref, system) => StateGraph | undefined` resolver instead.
+   * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
+   * resolver; running refs with no matching graph are left unchecked.
    */
-  readonly graphs?:
-    | readonly StateGraph[]
-    | Readonly<Record<string, StateGraph>>
-    | ((ref: string, system: string) => StateGraph | undefined)
+  readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
-   * (neither in `graph.moves` nor covered by `graph.unknown`). All undeclared moves in the step and any forwarded
-   * `log` callback run before the first throw (if any) is rethrown (when wired into `system()`, the kernel's `safely`
-   * guard routes a throwing `log` hook to `onDefect`).
+   * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
+   * (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback
+   * run before the first throw (if any) is rethrown.
+   *
+   * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
+   * `onUndeclared: (m) => { throw new Error(\`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
+   * (when wired into `system()`, the kernel's `safely` guard routes a throwing `log` hook to `onDefect`, so forward
+   * `onDefect: guard.onDefect` to `defectGuard()` — or subscribe `defectGuard().onDefect` to `{ kind: 'defect' }`
+   * updates via `inspector.subscribe`).
    */
   readonly onUndeclared?: (move: {
     readonly system: string
@@ -234,16 +235,10 @@ export interface Inspector {
   /**
    * Overlays observed runtime transitions and defects onto static `@apackdev/state/graph` `StateGraph`s: one overlay
    * for each system that ran a state under a ref a graph is given for, since two systems may each run one. Defaults
-   * to the `graphs` passed to `createInspector`, if any. Passing a `readonly StateGraph[]` matches runtime `ref`
-   * against unique `graph.title` values (skipping duplicate titles); when runtime refs differ from TypeScript type
-   * names (for example, lowercase `'counter'` or child refs like `'parent/child/key'`), pass a
-   * `Record<string, StateGraph>` or a `(ref, system) => StateGraph | undefined` resolver.
+   * to the `graphs` passed to `createInspector`, if any.
    */
   coverage(
-    graphs?:
-      | readonly StateGraph[]
-      | Readonly<Record<string, StateGraph>>
-      | ((ref: string, system: string) => StateGraph | undefined),
+    graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined),
   ): readonly StateCoverage[]
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
   snapshots(): Readonly<Record<string, Record<string, unknown>>>
@@ -287,6 +282,7 @@ interface Seen {
   readonly system: string
   readonly ref: string
   readonly states: Set<string>
+  readonly initials: string[]
   readonly moves: Array<{ readonly from: string; readonly on: string; readonly to: string }>
 }
 
@@ -376,6 +372,18 @@ const matchesTarget = (obsTo: string, target: string, initials: StateGraph['init
   return init.some((child) => matchesTarget(obsTo, `${target}.${child}`, initials))
 }
 
+/** Whether an observed initial placement `obsAt` matches declared root and nested `initials`. */
+const matchesInitial = (obsAt: string, initials: StateGraph['initials']): boolean => {
+  if (!Object.hasOwn(initials, '')) return true
+  const root = initials['']!
+  if (root === 'any') {
+    const child = obsAt.split('.')[0]!
+    if (!child) return false
+    return matchesTarget(obsAt, child, initials)
+  }
+  return !root.length || root.some((child) => matchesTarget(obsAt, child, initials))
+}
+
 interface ObservedMove {
   readonly from: string
   readonly on: string
@@ -392,27 +400,15 @@ interface UndeclaredMove {
   readonly to: string
 }
 
-type GraphsInput =
-  | readonly StateGraph[]
-  | Readonly<Record<string, StateGraph>>
-  | ((ref: string, system: string) => StateGraph | undefined)
+type GraphsInput = Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
 
 interface ResolvedGraphs {
   readonly resolve: (ref: string, system: string) => StateGraph | undefined
   readonly entries: readonly (readonly [string, StateGraph])[]
 }
 
-const isGraphArray = (graphs: GraphsInput): graphs is readonly StateGraph[] => Array.isArray(graphs)
-
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   if (typeof graphs === 'function') return { resolve: graphs, entries: [] }
-  if (isGraphArray(graphs)) {
-    const byTitle = new Map<string, StateGraph | undefined>()
-    for (const graph of graphs) byTitle.set(graph.title, byTitle.has(graph.title) ? undefined : graph)
-    const entries: Array<readonly [string, StateGraph]> = []
-    for (const [title, graph] of byTitle) if (graph) entries.push([title, graph])
-    return { resolve: (ref) => byTitle.get(ref), entries }
-  }
   const byRef = new Map<string, StateGraph>(Object.entries(graphs))
   return {
     resolve: (ref) => byRef.get(ref),
@@ -827,7 +823,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         touch(
           seen,
           `${systemName}\0${ref}`,
-          () => ({ system: systemName, ref, states: new Set<string>(), moves: [] }),
+          () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [] }),
           limit,
         )
       // In a state, it is in each state that one is inside.
@@ -835,9 +831,42 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (!at) return
         at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.')))
       }
+      const recordUndeclared = (ref: string, graph: StateGraph, move: ObservedMove, message: string): void => {
+        const violation: UndeclaredMove = {
+          system: systemName,
+          step: log.number,
+          ref,
+          title: graph.title,
+          from: move.from,
+          on: move.on,
+          to: move.to,
+        }
+        const entry: InspectedDefect = {
+          seq: ++seq,
+          system: systemName,
+          message,
+          ref,
+          step: log.number,
+        }
+        liveDefects.add(entry)
+        pushBounded(defects, entry)
+        pushBounded(ignored, {
+          seq: entry.seq,
+          system: systemName,
+          step: log.number,
+          kind: 'defect',
+          ref,
+          detail: entry.message,
+        })
+        pushBounded(stepDefects, entry)
+        undeclaredDefects.push(entry)
+        undeclared.push(violation)
+      }
+      const handledRefs = new Set<string>()
       // A step may handle several things, and each that moved its state says where to: a move is from where the state
       // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
       for (const h of log.handled) {
+        handledRefs.add(h.ref)
         if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
         const stateKey = `${systemName}\0${h.ref}`
         const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
@@ -850,44 +879,34 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
         const graph = configuredGraphs?.resolve(h.ref, systemName)
         if (graph && classifyMove(move, graph) === 'undeclared') {
-          const violation: UndeclaredMove = {
-            system: systemName,
-            step: log.number,
-            ref: h.ref,
-            title: graph.title,
-            from: move.from,
-            on: move.on,
-            to: move.to,
-          }
-          const entry: InspectedDefect = {
-            seq: ++seq,
-            system: systemName,
-            message: `Undeclared move on ${h.ref} (${graph.title}): ${move.from || '(root)'} -> ${move.to} on ${move.on}`,
-            ref: h.ref,
-            step: log.number,
-          }
-          liveDefects.add(entry)
-          pushBounded(defects, entry)
-          pushBounded(ignored, {
-            seq: entry.seq,
-            system: systemName,
-            step: log.number,
-            kind: 'defect',
-            ref: h.ref,
-            detail: entry.message,
-          })
-          pushBounded(stepDefects, entry)
-          undeclaredDefects.push(entry)
-          undeclared.push(violation)
+          recordUndeclared(
+            h.ref,
+            graph,
+            move,
+            `Undeclared move on ${h.ref} (${graph.title}): ${move.from || '(root)'} -> ${move.to} on ${move.on}`,
+          )
         }
       }
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
+        const hadAt = lastAt.has(stateKey)
         lastAt.delete(stateKey)
         if (!change.at) continue
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
+        if (hadAt || handledRefs.has(ref)) continue
+        const { initials } = seenOf(ref)
+        if (!initials.includes(change.at)) pushBounded(initials, change.at)
+        const graph = configuredGraphs?.resolve(ref, systemName)
+        if (graph && !matchesInitial(change.at, graph.initials)) {
+          recordUndeclared(
+            ref,
+            graph,
+            { from: '', on: '(start)', to: change.at },
+            `Undeclared initial state on ${ref} (${graph.title}): -> ${change.at}`,
+          )
+        }
       }
     }
 
@@ -1088,6 +1107,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const moves = was?.moves ?? []
         const undeclaredMoves: ObservedMove[] = []
         const unknownMoves: ObservedMove[] = []
+        if (was) {
+          for (const initAt of was.initials) {
+            if (!matchesInitial(initAt, graph.initials)) undeclaredMoves.push({ from: '', on: '(start)', to: initAt })
+          }
+        }
         for (const obs of moves) {
           const kind = classifyMove(obs, graph)
           if (kind === 'unknown') unknownMoves.push(obs)

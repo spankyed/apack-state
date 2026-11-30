@@ -7,6 +7,7 @@ import { connect, rest, run, system } from './checks.mts'
 import { forNet, given, state, type Clock, type Defect, type Port, type StepLog, type ViewHost } from '../src/index.ts'
 import type { StateGraph } from '../src/graph.ts'
 import { createInspector, formatCausalTrace, type Inspector, type InspectorUpdate } from '../src/inspect.ts'
+import { defectGuard } from '../src/testing.ts'
 import { nextTurn } from '../src/turn.ts'
 
 const MARK = 'SECRET-PAYLOAD-91a2'
@@ -3762,8 +3763,9 @@ await run([
 
       // Kernel defects still count identically in coverage() and coverage(other), while live-enforcement defects do not.
       const kernelHook = inspector.hooks('one-extra')
-      stepOf(kernelHook, 1, '', 'busy', { ref: 'mover' })
+      stepOf(kernelHook, 1, '', 'idle', { ref: 'mover' })
       stepOf(kernelHook, 2, 'TO', 'busy', { ref: 'mover' })
+      stepOf(kernelHook, 3, 'TO', 'busy', { ref: 'mover' })
       kernelHook.onDefect({ message: 'kernel boom', ref: 'mover' })
       const extraDefault = inspector.coverage().find((c) => c.system === 'one-extra')!
       const extraPermissive = inspector.coverage({ mover: permissiveMover }).find((c) => c.system === 'one-extra')!
@@ -3775,8 +3777,9 @@ await run([
       // clear() resets buffers while keeping live enforcement configured.
       inspector.clear()
       const hooks = inspector.hooks('two')
-      stepOf(hooks, 1, '', 'busy', { ref: 'mover' })
+      stepOf(hooks, 1, '', 'idle', { ref: 'mover' })
       stepOf(hooks, 2, 'TO', 'busy', { ref: 'mover' })
+      stepOf(hooks, 3, 'TO', 'busy', { ref: 'mover' })
       strictEqual(seenViolations.length, 4)
       strictEqual(seenViolations[3]!.system, 'two')
       strictEqual(inspector.defects.length, 1)
@@ -3786,10 +3789,11 @@ await run([
     'live enforcement records defects without onUndeclared, propagates throws on direct log, and formats root moves',
     () => {
       // Without onUndeclared, undeclared moves still record defects without throwing.
-      const quiet = createInspector({ graphs: [moverGraph] })
+      const quiet = createInspector({ graphs: { Mover: moverGraph } })
       const qh = quiet.hooks('one')
-      stepOf(qh, 1, '', 'busy', { ref: 'Mover' })
+      stepOf(qh, 1, '', 'idle', { ref: 'Mover' })
       stepOf(qh, 2, 'TO', 'busy', { ref: 'Mover' })
+      stepOf(qh, 3, 'TO', 'busy', { ref: 'Mover' })
       strictEqual(quiet.defects.length, 1)
       strictEqual(quiet.defects[0]!.message, 'Undeclared move on Mover (Mover): busy -> busy on TO')
 
@@ -3800,7 +3804,7 @@ await run([
         moves: [{ from: 'a', on: '(its work ends)', to: ['b'] }],
       })
       const failFast = createInspector({
-        graphs: [rootGraph],
+        graphs: { Rooted: rootGraph },
         onUndeclared: (move) => {
           throw new Error(`boom:${move.from || 'root'}->${move.to}`)
         },
@@ -3862,25 +3866,24 @@ await run([
     },
   ],
   [
-    'graphs arrays match unique titles, skip ambiguous duplicate titles, support resolvers, and allow coverage overrides',
+    'graphs Record and resolver function support live enforcement, unrun coverage entries, and coverage overrides',
     () => {
       const uniqueA = graphOf({ title: 'Alpha', states: ['a', 'b'], moves: [{ from: 'a', on: 'GO', to: ['b'] }] })
       const unrunB = graphOf({ title: 'Beta', states: ['x', 'y'], moves: [] })
-      const dup1 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'ONE', to: ['b'] }] })
-      const dup2 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'TWO', to: ['b'] }] })
-      const dup3 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'THREE', to: ['b'] }] })
+      const oneGraph = graphOf({ title: 'One', states: ['a', 'b'], moves: [{ from: 'a', on: 'ONE', to: ['b'] }] })
+      const twoGraph = graphOf({ title: 'Two', states: ['a', 'b'], moves: [{ from: 'a', on: 'TWO', to: ['b'] }] })
 
       const seenViolations: string[] = []
       const inspector = createInspector({
-        graphs: [uniqueA, unrunB, dup1, dup2, dup3],
+        graphs: { Alpha: uniqueA, Beta: unrunB },
         onUndeclared: (m) => seenViolations.push(`${m.ref}:${m.on}`),
       })
       const hooks = inspector.hooks('one')
       stepOf(hooks, 1, '', 'a', { ref: 'Alpha' })
       stepOf(hooks, 2, 'BAD', 'b', { ref: 'Alpha' })
-      // Duplicate titles are ambiguous and skipped to guarantee zero false positives.
-      stepOf(hooks, 3, '', 'a', { ref: 'Dup' })
-      stepOf(hooks, 4, 'FOUR', 'b', { ref: 'Dup' })
+      // Unmatched refs are left unchecked with zero false positives.
+      stepOf(hooks, 3, '', 'a', { ref: 'Other' })
+      stepOf(hooks, 4, 'FOUR', 'b', { ref: 'Other' })
 
       deepStrictEqual(seenViolations, ['Alpha:BAD'])
       const defaultCov = inspector.coverage()
@@ -3892,16 +3895,16 @@ await run([
         ],
       )
       // Explicit argument to coverage() overrides options.graphs.
-      const overrideCov = inspector.coverage({ Dup: dup1 })
+      const overrideCov = inspector.coverage({ Other: oneGraph })
       deepStrictEqual(
         overrideCov.map((c) => [c.ref, c.undeclaredMoves.length]),
-        [['Dup', 1]],
+        [['Other', 1]],
       )
 
       // Resolver function in options.graphs disambiguates same ref across two systems.
       const sysViolations: string[] = []
       const multi = createInspector({
-        graphs: (ref, sysName) => (ref === 's' ? (sysName === 'first' ? dup1 : dup2) : undefined),
+        graphs: (ref, sysName) => (ref === 's' ? (sysName === 'first' ? oneGraph : twoGraph) : undefined),
         onUndeclared: (m) => sysViolations.push(`${m.system}:${m.on}`),
       })
       const h1 = multi.hooks('first')
@@ -4096,6 +4099,237 @@ await run([
         { from: 'b', on: 'BAD', to: 'c' },
       ])
       deepStrictEqual(byRef['parent/keeper']!.undeclaredMoves, [{ from: 'b', on: 'BAD', to: 'c' }])
+    },
+  ],
+  [
+    'live enforcement validates valid root, nested, union, dynamic, and empty graph.initials without false positives',
+    () => {
+      const rootGraph = graphOf({ title: 'Root', states: ['idle', 'active'], initials: { '': ['idle'] } })
+      const nestedGraph = graphOf({
+        title: 'Nested',
+        states: ['outer', 'outer.a', 'outer.b'],
+        initials: { '': ['outer'], outer: ['a'] },
+      })
+      const unionGraph = graphOf({
+        title: 'Union',
+        states: ['outer', 'outer.a', 'outer.b'],
+        initials: { '': ['outer'], outer: ['a', 'b'] },
+      })
+      const rootUnionGraph = graphOf({
+        title: 'RootUnion',
+        states: ['a', 'b'],
+        initials: { '': ['a', 'b'] },
+      })
+      const dynGraph = graphOf({
+        title: 'Dyn',
+        states: ['idle', 'work', 'work.a', 'work.b'],
+        initials: { '': 'any', work: ['a'] },
+      })
+      const emptyInitGraph = graphOf({ title: 'Empty', states: ['a', 'b'], initials: { '': [] } })
+      const flatGraph = graphOf({ title: 'Flat', states: [], initials: {} })
+
+      const violations: unknown[] = []
+      const inspector = createInspector({
+        graphs: {
+          root: rootGraph,
+          nested: nestedGraph,
+          u1: unionGraph,
+          u2: unionGraph,
+          ru1: rootUnionGraph,
+          ru2: rootUnionGraph,
+          d1: dynGraph,
+          d2: dynGraph,
+          empty: emptyInitGraph,
+          flat: flatGraph,
+          unrun: rootGraph,
+        },
+        onUndeclared: (m) => violations.push(m),
+      })
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, '', 'idle', { ref: 'root' })
+      stepOf(hooks, 2, '', 'outer.a', { ref: 'nested' })
+      stepOf(hooks, 3, '', 'outer.a', { ref: 'u1' })
+      stepOf(hooks, 4, '', 'outer.b', { ref: 'u2' })
+      stepOf(hooks, 5, '', 'a', { ref: 'ru1' })
+      stepOf(hooks, 6, '', 'b', { ref: 'ru2' })
+      stepOf(hooks, 7, '', 'idle', { ref: 'd1' })
+      stepOf(hooks, 8, '', 'work.a', { ref: 'd2' })
+      stepOf(hooks, 9, '', 'a', { ref: 'empty' })
+      stepOf(hooks, 10, '', '', { ref: 'flat' })
+
+      deepStrictEqual(violations, [])
+      deepStrictEqual(inspector.defects, [])
+      for (const cov of inspector.coverage()) {
+        deepStrictEqual(cov.undeclaredMoves, [])
+        deepStrictEqual(cov.observedMoves, [])
+      }
+    },
+  ],
+  [
+    'live enforcement flags undeclared root, nested, and dynamic-child initial states via defects, subscribe, onUndeclared, and coverage',
+    () => {
+      const rootGraph = graphOf({ title: 'Root', states: ['idle', 'active'], initials: { '': ['idle'] } })
+      const nestedGraph = graphOf({
+        title: 'Nested',
+        states: ['outer', 'outer.a', 'outer.b'],
+        initials: { '': ['outer'], outer: ['a'] },
+      })
+      const dynGraph = graphOf({
+        title: 'Dyn',
+        states: ['work', 'work.a', 'work.b'],
+        initials: { '': 'any', work: ['a'] },
+      })
+      const violations: Array<{ ref: string; from: string; on: string; to: string; title: string; step: number }> = []
+      const defectEvents: string[] = []
+      const inspector = createInspector({
+        graphs: { root: rootGraph, nested: nestedGraph, dyn: dynGraph, dynDot: dynGraph },
+        onUndeclared: (m) =>
+          violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to, title: m.title, step: m.step }),
+      })
+      inspector.subscribe((u) => {
+        if (u.kind === 'defect') defectEvents.push(u.defect.message)
+      })
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, '', 'active', { ref: 'root' })
+      stepOf(hooks, 2, '', 'outer.b', { ref: 'nested' })
+      stepOf(hooks, 3, '', 'work.b', { ref: 'dyn' })
+      stepOf(hooks, 4, '', '.bad', { ref: 'dynDot' })
+
+      deepStrictEqual(violations, [
+        { ref: 'root', from: '', on: '(start)', to: 'active', title: 'Root', step: 1 },
+        { ref: 'nested', from: '', on: '(start)', to: 'outer.b', title: 'Nested', step: 2 },
+        { ref: 'dyn', from: '', on: '(start)', to: 'work.b', title: 'Dyn', step: 3 },
+        { ref: 'dynDot', from: '', on: '(start)', to: '.bad', title: 'Dyn', step: 4 },
+      ])
+      deepStrictEqual(defectEvents, [
+        'Undeclared initial state on root (Root): -> active',
+        'Undeclared initial state on nested (Nested): -> outer.b',
+        'Undeclared initial state on dyn (Dyn): -> work.b',
+        'Undeclared initial state on dynDot (Dyn): -> .bad',
+      ])
+      deepStrictEqual(
+        inspector.defects.map((d) => [d.ref, d.step, d.message]),
+        [
+          ['root', 1, 'Undeclared initial state on root (Root): -> active'],
+          ['nested', 2, 'Undeclared initial state on nested (Nested): -> outer.b'],
+          ['dyn', 3, 'Undeclared initial state on dyn (Dyn): -> work.b'],
+          ['dynDot', 4, 'Undeclared initial state on dynDot (Dyn): -> .bad'],
+        ],
+      )
+      const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
+      deepStrictEqual(byRef.root!.undeclaredMoves, [{ from: '', on: '(start)', to: 'active' }])
+      deepStrictEqual(byRef.root!.observedMoves, [])
+      strictEqual(byRef.root!.defects, 0)
+      deepStrictEqual(byRef.nested!.undeclaredMoves, [{ from: '', on: '(start)', to: 'outer.b' }])
+      deepStrictEqual(byRef.dyn!.undeclaredMoves, [{ from: '', on: '(start)', to: 'work.b' }])
+    },
+  ],
+  [
+    'initial placement check runs once per lifetime, skips post-clear handled updates, and checks started children',
+    () => {
+      const strictGraph = graphOf({
+        title: 'Life',
+        states: ['idle', 'active'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'idle', on: 'GO', to: ['active'] }],
+      })
+      const violations: string[] = []
+      const inspector = createInspector({
+        graphs: { s: strictGraph, 'p/child': strictGraph },
+        onUndeclared: (m) => violations.push(`${m.ref}:${m.on}:${m.to}`),
+      })
+      const hooks = inspector.hooks('one')
+      // Start validly in 'idle', move to 'active', then emit a data-only change in 'active': must not re-check initial.
+      stepOf(hooks, 1, '', 'idle')
+      stepOf(hooks, 2, 'GO', 'active')
+      hooks.log({
+        number: 3,
+        status: 'committed',
+        handled: [],
+        changed: { s: { fields: ['x'], moved: false, at: 'active', pending: false, armed: false } },
+        sent: [],
+      })
+      deepStrictEqual(violations, [])
+
+      // Stop and restart twice at an undeclared initial: live fires twice, coverage deduplicates to once.
+      stepOf(hooks, 4, '', '')
+      stepOf(hooks, 5, '', 'active')
+      stepOf(hooks, 6, '', '')
+      stepOf(hooks, 7, '', 'active')
+      deepStrictEqual(violations, ['s:(start):active', 's:(start):active'])
+      deepStrictEqual(inspector.coverage().find((c) => c.ref === 's')!.undeclaredMoves, [
+        { from: '', on: '(start)', to: 'active' },
+      ])
+
+      // After clear(), a data-only event handled while already in 'active' is not misclassified as an initial placement.
+      inspector.clear()
+      violations.length = 0
+      hooks.log({
+        number: 8,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 's', name: 'BUMP' }],
+        changed: { s: { fields: ['x'], moved: false, at: 'active', pending: false, armed: false } },
+        sent: [],
+      })
+      deepStrictEqual(violations, [])
+
+      // Real kernel child started via `starts:` is checked on its birth step when its initial disagrees with its graph.
+      const child = state<{ states: { idle: {}; active: {} } }>()({
+        initial: 'active',
+        states: { idle: {}, active: {} },
+      })
+      const parent = state<{ starts: { child: typeof child } }>()({
+        starts: () => ({ child }),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('two') })
+      sys.start('p', parent)
+      sys.stop()
+      deepStrictEqual(violations, ['p/child:(start):active'])
+    },
+  ],
+  [
+    'recommended test wiring fails on undeclared moves via throwing onUndeclared and defectGuard subscription',
+    () => {
+      // 1. Throwing onUndeclared throws synchronously on direct hooks.log and fails defectGuard when wired into system().
+      const throwInsp = createInspector({
+        graphs: { mover: moverGraph },
+        onUndeclared: (m) => {
+          throw new Error(`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}`)
+        },
+      })
+      const dh = throwInsp.hooks('direct')
+      stepOf(dh, 1, '', 'idle', { ref: 'mover' })
+      stepOf(dh, 2, 'TO', 'busy', { ref: 'mover' })
+      throws(() => stepOf(dh, 3, 'TO', 'busy', { ref: 'mover' }), /Undeclared move on mover: busy -> busy on TO/)
+
+      const guardFromThrow = defectGuard()
+      const sys1 = system({
+        side: 'backend',
+        ...throwInsp.hooks('live', { onDefect: guardFromThrow.onDefect }),
+      })
+      const h1 = sys1.start('mover', mover)
+      sys1.send(h1, { type: 'TO', at: 'busy' })
+      sys1.send(h1, { type: 'TO', at: 'busy' })
+      sys1.stop()
+      throws(() => guardFromThrow.assertNone(), /Undeclared move on mover: busy -> busy on TO/)
+
+      // 2. Pairing createInspector({ graphs }) with defectGuard() via inspector.subscribe fails on undeclared moves.
+      const guardFromSub = defectGuard()
+      const subInsp = createInspector({ graphs: { mover: moverGraph } })
+      const defectKinds: string[] = []
+      subInsp.subscribe((u) => {
+        if (u.kind === 'defect') {
+          defectKinds.push(u.defect.message)
+          guardFromSub.onDefect(u.defect)
+        }
+      })
+      const sys2 = system({ side: 'backend', ...subInsp.hooks('live') })
+      const h2 = sys2.start('mover', mover)
+      sys2.send(h2, { type: 'TO', at: 'busy' })
+      sys2.send(h2, { type: 'TO', at: 'busy' })
+      sys2.stop()
+      deepStrictEqual(defectKinds, ['Undeclared move on mover (Mover): busy -> busy on TO'])
+      throws(() => guardFromSub.assertNone(), /Undeclared move on mover \(Mover\): busy -> busy on TO/)
     },
   ],
 ])
