@@ -48,7 +48,7 @@ export const isMutableDecl = (env: GraphEnv, decl: TS.Node): boolean => {
 }
 
 /** Whether a destructuring assignment target writes to `symbol` (ignoring default-value RHS and computed property keys). */
-export const targetWritesSymbol = (env: GraphEnv, pat: TS.Node | undefined, symbol: TS.Symbol): boolean => {
+const targetWritesSymbol = (env: GraphEnv, pat: TS.Node | undefined, symbol: TS.Symbol): boolean => {
   const { ts, checker } = env
   const cur = unwrapParens(ts, pat)
   if (!cur) return false
@@ -64,7 +64,7 @@ export const targetWritesSymbol = (env: GraphEnv, pat: TS.Node | undefined, symb
 
 export const isAmbientDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   const { ts } = env
-  if (decl.getSourceFile().isDeclarationFile) return true
+  if (decl.getSourceFile()?.isDeclarationFile) return true
   for (let cur: TS.Node | undefined = decl; cur; cur = cur.parent as TS.Node | undefined) {
     if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
       return true
@@ -140,12 +140,12 @@ export const localAssignments = (
   return { values, opaque }
 }
 
-export const isStaticMember = (env: GraphEnv, node: TS.Node): boolean =>
+const isStaticMember = (env: GraphEnv, node: TS.Node): boolean =>
   Boolean(
     env.ts.canHaveModifiers(node) && env.ts.getModifiers(node)?.some((m) => m.kind === env.ts.SyntaxKind.StaticKeyword),
   )
 
-export const thisOwner = (env: GraphEnv, node: TS.Node): ThisOwnerNode | undefined => {
+const thisOwner = (env: GraphEnv, node: TS.Node): ThisOwnerNode | undefined => {
   const { ts } = env
   let cur = node.parent as TS.Node | undefined
   while (cur) {
@@ -164,7 +164,7 @@ export const thisOwner = (env: GraphEnv, node: TS.Node): ThisOwnerNode | undefin
   return undefined
 }
 
-export const thisAnchor = (env: GraphEnv, ownerFn: ThisOwnerNode): TS.Node => {
+const thisAnchor = (env: GraphEnv, ownerFn: ThisOwnerNode): TS.Node => {
   const { ts } = env
   return (ts.isMethodDeclaration(ownerFn) ||
     ts.isGetAccessorDeclaration(ownerFn) ||
@@ -262,7 +262,7 @@ export const resolveAccessRoot = (
   return { symbol, decl, segs: segs.slice(offset) }
 }
 
-export const stepLiteralProp = (env: GraphEnv, expr: TS.Node, prop: string): TS.Node[] => {
+const stepLiteralProp = (env: GraphEnv, expr: TS.Node, prop: string): TS.Node[] => {
   const { ts } = env
   const cur = unwrapAssertions(ts, unwrapConst(env, expr))
   if (!cur) return []
@@ -369,7 +369,7 @@ export const isFreshContainer = (
 }
 
 /** Whether `node` is directly written to (assignment, unary update, `delete`, `for..of`/`for..in`, or destructuring LHS). */
-export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
+const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
   const { ts } = env
   let cur: TS.Node = node
   while (cur.parent) {
@@ -632,7 +632,7 @@ export const directPropWrites = (
   return values
 }
 
-export const resolvedClassOf = (env: GraphEnv, expr: TS.Node): TS.ClassLikeDeclaration | undefined => {
+const resolvedClassOf = (env: GraphEnv, expr: TS.Node): TS.ClassLikeDeclaration | undefined => {
   const { ts, checker } = env
   const cur = unwrapAssertions(ts, expr)
   if (!cur) return undefined

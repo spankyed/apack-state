@@ -729,13 +729,7 @@ const analyseState = (
   }
 
   const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
-    !prop
-      ? undefined
-      : ts.isPropertyAssignment(prop)
-        ? prop.initializer
-        : ts.isShorthandPropertyAssignment(prop)
-          ? prop.name
-          : prop
+    !prop || ts.isSpreadAssignment(prop) ? undefined : ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
 
   const readArmEntry = (
     entry: TS.PropertyAssignment & { initializer: TS.CallExpression },

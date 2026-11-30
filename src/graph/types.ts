@@ -110,7 +110,7 @@ export const isUndefined = (env: GraphEnv, node: TS.Node): boolean =>
 export const isPrimitiveOnlyType = (env: GraphEnv, type: TS.Type): boolean =>
   members(type).every((m) => Boolean(m.flags & env.flags.primitive))
 
-export const isEmptyObjectType = (env: GraphEnv, member: TS.Type): boolean =>
+const isEmptyObjectType = (env: GraphEnv, member: TS.Type): boolean =>
   Boolean(member.flags & env.ts.TypeFlags.Object) &&
   member.getProperties().length === 0 &&
   !env.checker.getIndexTypeOfType(member, env.ts.IndexKind.String) &&
@@ -118,7 +118,7 @@ export const isEmptyObjectType = (env: GraphEnv, member: TS.Type): boolean =>
   member.getCallSignatures().length === 0 &&
   member.getConstructSignatures().length === 0
 
-export const isOpaquePropContainer = (env: GraphEnv, member: TS.Type): boolean =>
+const isOpaquePropContainer = (env: GraphEnv, member: TS.Type): boolean =>
   Boolean(member.flags & env.flags.opaque) || isEmptyObjectType(env, member)
 
 export const isOpaqueLeaf = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): boolean => {
@@ -132,7 +132,7 @@ export const isOpaqueLeaf = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Typ
   return false
 }
 
-export const memberPropTypes = (
+const memberPropTypes = (
   env: GraphEnv,
   member: TS.Type,
   prop: string | undefined,

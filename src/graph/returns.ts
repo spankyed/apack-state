@@ -66,7 +66,7 @@ const initializerOf = (ts: GraphEnv['ts'], node: TS.Node): TS.Expression | undef
     : undefined
 
 /** Resolves a symbol to its concrete function body when written in source (functions, overloads, const arrows, unmutated object methods, concrete class methods, default exports). */
-export const calledSymbol = (
+const calledSymbol = (
   env: GraphEnv,
   symbol: TS.Symbol | undefined,
   seen = new Set<TS.Node>(),
@@ -114,7 +114,7 @@ export const calledSymbol = (
 }
 
 /** Resolves a called expression to its concrete function body when written in source (including IIFEs and asserted const arrows). */
-export const calledFunction = (
+const calledFunction = (
   env: GraphEnv,
   expr: TS.Node,
   seen = new Set<TS.Node>(),
