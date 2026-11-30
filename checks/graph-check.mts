@@ -1611,6 +1611,51 @@ export const built = makeFactory(1)`,
       }
     },
   ],
+  [
+    'getter-written arms, loads, and follows options print their property name on one line',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: { n: number }; answer: number } } } }
+  surfaces: {}
+  views: { docs: { item: { args: { id: string }; result: string } } }
+}
+const net = forNet<Net>()
+type Shape = { data: { n: number; ids: Record<string, true> }; arms: { pulse: 'single' } }
+export const s = net<Shape, never>()({
+  data: { n: 0, ids: {} },
+  arms: ({ single }) => ({
+    pulse: single({
+      get after() {
+        return 300
+      },
+    }),
+  }),
+  loads: (load) => ({
+    got: load('svc', 'GET', {
+      get from() {
+        return ['n'] as const
+      },
+      args: (d) => ({ n: d.n }),
+      done: () => {},
+    }),
+  }),
+  follows: (follow) => ({
+    items: follow('docs', 'item', {
+      get each() {
+        return 'ids' as const
+      },
+      args: (id) => ({ id }),
+      updated: () => {},
+    }),
+  }),
+})`)
+      deepStrictEqual(g!.arms, ['pulse: after, one at a time'])
+      deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
+      deepStrictEqual(g!.follows, ['items: docs item, one for each key of each'])
+      for (const line of [...g!.arms, ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {
