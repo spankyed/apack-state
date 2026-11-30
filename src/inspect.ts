@@ -325,25 +325,20 @@ const graphTriggerOf = (h: Handled): string => {
   }
 }
 
-/** Whether an observed origin `obsFrom` matches a declared handler location `declaredFrom` under `initials`. */
-const matchesFrom = (obsFrom: string, declaredFrom: string, initials: StateGraph['initials']): boolean => {
-  if (declaredFrom === 'anywhere') return true
-  if (obsFrom === '') {
-    const root = initials['']
-    return (
-      root === 'any' ||
-      (Array.isArray(root) && root.some((init) => init === declaredFrom || init.startsWith(`${declaredFrom}.`)))
-    )
-  }
-  return obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)
-}
+/** Whether an observed origin `obsFrom` matches a declared handler location `declaredFrom`. */
+const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
+  declaredFrom === 'anywhere' ||
+  (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
 
 /** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
 const matchesTarget = (obsTo: string, target: string, initials: StateGraph['initials']): boolean => {
   if (obsTo === target) return true
   if (!Object.hasOwn(initials, target)) return false
   const init = initials[target]!
-  if (init === 'any') return obsTo.startsWith(`${target}.`)
+  if (init === 'any') {
+    const child = obsTo.slice(target.length + 1).split('.')[0]!
+    return matchesTarget(obsTo, `${target}.${child}`, initials)
+  }
   return init.some((child) => matchesTarget(obsTo, `${target}.${child}`, initials))
 }
 
@@ -748,7 +743,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, h.at)
         visit(h.ref, h.at)
         if (from === undefined) continue
-        visit(h.ref, from)
+        if (from) visit(h.ref, from)
         const move = { from, on: graphTriggerOf(h), to: h.at }
         const { moves } = seenOf(h.ref)
         if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
@@ -952,14 +947,12 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           from: string,
           on: string,
           to: string,
-        ): boolean =>
-          obs.on === on && matchesFrom(obs.from, from, graph.initials) && matchesTarget(obs.to, to, graph.initials)
+        ): boolean => obs.on === on && matchesFrom(obs.from, from) && matchesTarget(obs.to, to, graph.initials)
         const undeclaredMoves: Array<{ readonly from: string; readonly on: string; readonly to: string }> = []
         const unknownMoves: Array<{ readonly from: string; readonly on: string; readonly to: string }> = []
         for (const obs of moves) {
           if (graph.moves.some((m) => m.to.some((to) => matchesMove(obs, m.from, m.on, to)))) continue
-          if (graph.unknown.some((u) => obs.on === u.on && matchesFrom(obs.from, u.from, graph.initials)))
-            unknownMoves.push(obs)
+          if (graph.unknown.some((u) => obs.on === u.on && matchesFrom(obs.from, u.from))) unknownMoves.push(obs)
           else undeclaredMoves.push(obs)
         }
         // A graph no system ran is nowhere: nothing is kept under no system.

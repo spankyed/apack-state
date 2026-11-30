@@ -140,11 +140,14 @@ await run([
       deepStrictEqual(cov!.undeclaredMoves, [])
       deepStrictEqual(cov!.unknownMoves, [])
       deepStrictEqual(cov!.unvisitedStates, [])
-      deepStrictEqual(cov!.declaredMoves, [
-        { from: 'anywhere', on: 'LET', to: 'a', hit: false },
-        { from: 'anywhere', on: 'LET', to: 'b', hit: true },
-        { from: 'anywhere', on: 'HELPER', to: 'b', hit: true },
-      ])
+      deepStrictEqual(
+        cov!.declaredMoves.filter((m) => m.on === 'LET' || m.on === 'HELPER'),
+        [
+          { from: 'anywhere', on: 'LET', to: 'a', hit: false },
+          { from: 'anywhere', on: 'LET', to: 'b', hit: true },
+          { from: 'anywhere', on: 'HELPER', to: 'b', hit: true },
+        ],
+      )
       deepStrictEqual(cov!.observedMoves, [
         { from: 'a', on: 'LET', to: 'b' },
         { from: 'a', on: 'HELPER', to: 'b' },

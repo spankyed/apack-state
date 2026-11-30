@@ -279,6 +279,44 @@ const joined = (inspector: Inspector, gate: () => Promise<void> = () => Promise.
   const link = connect(win, backend)
   return { backend, made, win, link, handle: win.start('pane', pane) }
 }
+/** A synthetic `StateGraph` with defaults for coverage cases. */
+const graphOf = (overrides: Partial<StateGraph> = {}): StateGraph => ({
+  title: 'Graph',
+  states: [],
+  initials: {},
+  moves: [],
+  stays: [],
+  unknown: [],
+  answers: [],
+  starts: [],
+  follows: [],
+  loads: [],
+  calls: [],
+  arms: [],
+  reaches: [],
+  findings: [],
+  complete: true,
+  text: 'Graph',
+  ...overrides,
+})
+/** Feeds one synthetic committed (or lost) move step into an inspector hook. */
+const stepOf = (
+  hooks: ReturnType<Inspector['hooks']>,
+  number: number,
+  on: string,
+  at: string,
+  options?: { ref?: string; status?: StepLog['status']; kind?: 'event' | 'result' | 'failure' },
+): void => {
+  const ref = options?.ref ?? 's'
+  const kind = options?.kind ?? 'event'
+  hooks.log({
+    number,
+    status: options?.status ?? 'committed',
+    handled: on || kind !== 'event' ? [{ kind, ref, name: on, at }] : [],
+    changed: { [ref]: { fields: [], moved: true, at, pending: false, armed: false } },
+    sent: [],
+  })
+}
 
 await run([
   [
@@ -3439,59 +3477,43 @@ await run([
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      const graph: StateGraph = {
-        title: 'Strict',
-        states: ['idle', 'a', 'a.x', 'a.y', 'd', 'd.z', 'dx'],
+      const graph = graphOf({
+        states: ['idle', 'a', 'a.x', 'a.y', 'ax', 'd', 'd.zz', 'dx'],
         initials: { '': ['idle'], a: ['y'], d: 'any' },
         moves: [
           { from: 'idle', on: 'GO', to: ['a'] },
           { from: 'idle', on: 'DYN', to: ['d'] },
           { from: 'a.y', on: 'BACK', to: ['idle'] },
+          { from: 'a', on: 'EXIT', to: ['idle'] },
         ],
-        stays: [],
-        unknown: [],
-        answers: [],
-        starts: [],
-        follows: [],
-        loads: [],
-        calls: [],
-        arms: [],
-        reaches: [],
-        findings: [],
         complete: false,
-        text: 'Strict',
-      }
-      const step = (number: number, on: string, at: string): void => {
-        hooks.log({
-          number,
-          status: 'committed',
-          handled: on ? [{ kind: 'event', ref: 's', name: on, at }] : [],
-          changed: { s: { fields: [], moved: true, at, pending: false, armed: false } },
-          sent: [],
-        })
-      }
-      step(1, '', 'idle')
-      step(2, 'GO', 'a.y')
-      step(3, 'BACK', 'idle')
-      step(4, 'GO', 'a.x')
-      step(5, 'BACK', 'idle')
-      step(6, 'DYN', 'd.z')
-      step(7, '', 'idle')
-      step(8, 'DYN', 'dx')
-      step(9, '', 'idle')
-      step(10, 'MISSING', 'a.y')
+      })
+      stepOf(hooks, 1, '', 'idle')
+      stepOf(hooks, 2, 'GO', 'a.y')
+      stepOf(hooks, 3, 'BACK', 'idle')
+      stepOf(hooks, 4, 'GO', 'a.x')
+      stepOf(hooks, 5, 'BACK', 'idle')
+      stepOf(hooks, 6, 'DYN', 'd.zz')
+      stepOf(hooks, 7, '', 'idle')
+      stepOf(hooks, 8, 'DYN', 'dx')
+      stepOf(hooks, 9, '', 'idle')
+      stepOf(hooks, 10, 'MISSING', 'a.y')
+      stepOf(hooks, 11, 'EXIT', 'idle')
+      stepOf(hooks, 12, '', 'ax')
+      stepOf(hooks, 13, 'EXIT', 'idle')
 
       const [cov] = inspector.coverage({ s: graph })
       deepStrictEqual(cov!.unknownMoves, [])
       deepStrictEqual(
         cov!.declaredMoves.map((m) => m.hit),
-        [true, true, true],
+        [true, true, true, true],
       )
       deepStrictEqual(cov!.undeclaredMoves, [
         { from: 'idle', on: 'GO', to: 'a.x' },
         { from: 'a.x', on: 'BACK', to: 'idle' },
         { from: 'idle', on: 'DYN', to: 'dx' },
         { from: 'idle', on: 'MISSING', to: 'a.y' },
+        { from: 'ax', on: 'EXIT', to: 'idle' },
       ])
     },
   ],
@@ -3500,45 +3522,25 @@ await run([
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      const graph: StateGraph = {
-        title: 'Unknowns',
+      const graph = graphOf({
         states: ['a', 'b', 'c'],
         initials: { '': ['a'] },
         moves: [{ from: 'a', on: 'MIX', to: ['b'] }],
-        stays: [],
         unknown: [
           { from: 'a', on: 'MIX' },
           { from: 'b', on: 'DYN' },
         ],
-        answers: [],
-        starts: [],
-        follows: [],
-        loads: [],
-        calls: [],
-        arms: [],
-        reaches: [],
-        findings: [],
         complete: false,
-        text: 'Unknowns',
-      }
-      const step = (number: number, on: string, at: string): void => {
-        hooks.log({
-          number,
-          status: 'committed',
-          handled: on ? [{ kind: 'event', ref: 's', name: on, at }] : [],
-          changed: { s: { fields: [], moved: true, at, pending: false, armed: false } },
-          sent: [],
-        })
-      }
-      step(1, '', 'a')
-      step(2, 'MIX', 'b')
-      step(3, 'DYN', 'c')
-      step(4, '', 'a')
-      step(5, 'MIX', 'c')
-      step(6, '', 'a')
-      step(7, 'DYN', 'c')
-      step(8, '', 'b')
-      step(9, 'OTHER', 'c')
+      })
+      stepOf(hooks, 1, '', 'a')
+      stepOf(hooks, 2, 'MIX', 'b')
+      stepOf(hooks, 3, 'DYN', 'c')
+      stepOf(hooks, 4, '', 'a')
+      stepOf(hooks, 5, 'MIX', 'c')
+      stepOf(hooks, 6, '', 'a')
+      stepOf(hooks, 7, 'DYN', 'c')
+      stepOf(hooks, 8, '', 'b')
+      stepOf(hooks, 9, 'OTHER', 'c')
 
       const [cov] = inspector.coverage({ s: graph })
       deepStrictEqual(cov!.unknownMoves, [
@@ -3556,38 +3558,13 @@ await run([
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      const graph: StateGraph = {
-        title: 'Lost',
+      const graph = graphOf({
         states: ['a', 'b'],
         initials: { '': ['a'] },
         moves: [{ from: 'a', on: 'GO', to: ['b'] }],
-        stays: [],
-        unknown: [],
-        answers: [],
-        starts: [],
-        follows: [],
-        loads: [],
-        calls: [],
-        arms: [],
-        reaches: [],
-        findings: [],
-        complete: true,
-        text: 'Lost',
-      }
-      hooks.log({
-        number: 1,
-        status: 'committed',
-        handled: [],
-        changed: { s: { fields: [], moved: true, at: 'a', pending: false, armed: false } },
-        sent: [],
       })
-      hooks.log({
-        number: 2,
-        status: 'lost',
-        handled: [{ kind: 'event', ref: 's', name: 'GO', at: 'b' }],
-        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
-        sent: [],
-      })
+      stepOf(hooks, 1, '', 'a')
+      stepOf(hooks, 2, 'GO', 'b', { status: 'lost' })
       const [afterLost] = inspector.coverage({ s: graph })
       strictEqual('currentAt' in afterLost!, false)
       deepStrictEqual(afterLost!.visitedStates, ['a'])
@@ -3595,57 +3572,32 @@ await run([
       deepStrictEqual(afterLost!.undeclaredMoves, [])
 
       // Because the lost step cleared `lastAt`, a later committed move without prior state records no bogus `from`.
-      hooks.log({
-        number: 3,
-        status: 'committed',
-        handled: [{ kind: 'event', ref: 's', name: 'GO', at: 'b' }],
-        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
-        sent: [],
-      })
+      stepOf(hooks, 3, 'GO', 'b')
       deepStrictEqual(inspector.coverage({ s: graph })[0]!.observedMoves, [])
     },
   ],
   [
-    'coverage matches birth-step root work against anywhere and root initials',
+    'coverage matches birth-step root work only against anywhere and never records empty state',
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      hooks.log({
-        number: 1,
-        status: 'committed',
-        handled: [{ kind: 'result', ref: 's', name: '', at: 'b' }],
-        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
-        sent: [],
-      })
-      const base = {
-        title: 'RootWork',
-        states: ['a', 'b'],
-        stays: [],
-        unknown: [],
-        answers: [],
-        starts: [],
-        follows: [],
-        loads: [],
-        calls: [],
-        arms: [],
-        reaches: [],
-        findings: [],
-        complete: true,
-        text: 'RootWork',
-      } as const
+      stepOf(hooks, 1, '', 'b', { kind: 'result' })
       const check = (from: string, initials: StateGraph['initials']): number =>
         inspector.coverage({
-          s: { ...base, initials, moves: [{ from, on: '(its work ends)', to: ['b'] }] },
+          s: graphOf({ states: ['a', 'b'], initials, moves: [{ from, on: '(its work ends)', to: ['b'] }] }),
         })[0]!.undeclaredMoves.length
 
       strictEqual(check('anywhere', {}), 0)
-      strictEqual(check('a', { '': ['a'] }), 0)
-      strictEqual(check('a', { '': ['other', 'a'] }), 0)
-      strictEqual(check('a', { '': ['a.x'] }), 0)
-      strictEqual(check('a', { '': ['ax'] }), 1)
-      strictEqual(check('x', { '': ['a'] }), 1)
+      strictEqual(check('a', { '': ['a'] }), 1)
+      strictEqual(check('a', { '': ['a.x'] }), 1)
+      strictEqual(check('x', { '': 'any' }), 1)
       strictEqual(check('x', {}), 1)
-      strictEqual(check('x', { '': 'any' }), 0)
+      strictEqual(check('', {}), 1)
+
+      const [visited] = inspector.coverage({
+        s: graphOf({ states: ['', 'a', 'b'], moves: [{ from: 'anywhere', on: '(its work ends)', to: ['b'] }] }),
+      })
+      deepStrictEqual(visited!.visitedStates, ['b'])
     },
   ],
   [
@@ -3653,64 +3605,62 @@ await run([
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      const base = {
-        title: 'Initials',
-        states: ['s', 'a', 'a.x', 'a.y', 'a.b', 'a.b.c', 'a.b.d', 'b'],
-        stays: [],
-        unknown: [],
-        answers: [],
-        starts: [],
-        follows: [],
-        loads: [],
-        calls: [],
-        arms: [],
-        reaches: [],
-        findings: [],
-        complete: true,
-        text: 'Initials',
-      } as const
-      hooks.log({
-        number: 1,
-        status: 'committed',
-        handled: [{ kind: 'failure', ref: 'm', name: 's', at: 'a.b.c' }],
-        changed: { m: { fields: [], moved: true, at: 'a.b.c', pending: false, armed: false } },
-        sent: [],
-      })
-      hooks.log({
-        number: 2,
-        status: 'committed',
-        handled: [{ kind: 'result', ref: 'u', name: 's', at: 'a.y' }],
-        changed: { u: { fields: [], moved: true, at: 'a.y', pending: false, armed: false } },
-        sent: [],
-      })
-      const deepMatch = inspector.coverage({
-        m: {
-          ...base,
+      const states = ['s', 'a', 'a.x', 'a.y', 'a.b', 'a.b.c', 'b']
+      stepOf(hooks, 1, 's', 'a.b.c', { ref: 'm', kind: 'failure' })
+      stepOf(hooks, 2, 's', 'a.y', { ref: 'u', kind: 'result' })
+
+      const deep = inspector.coverage({
+        m: graphOf({
+          states,
           initials: { '': ['s'], a: ['b'], 'a.b': ['c'] },
           moves: [{ from: 's', on: '(its work fails)', to: ['a'] }],
-        },
+        }),
       })[0]!
-      deepStrictEqual(deepMatch.undeclaredMoves, [])
-      deepStrictEqual(deepMatch.visitedStates, ['s', 'a', 'a.b', 'a.b.c'])
+      deepStrictEqual(deep.undeclaredMoves, [])
+      deepStrictEqual(deep.visitedStates, ['s', 'a', 'a.b', 'a.b.c'])
 
-      const unionMatch = inspector.coverage({
-        u: {
-          ...base,
+      const union = inspector.coverage({
+        u: graphOf({
+          states,
           initials: { '': ['s'], a: ['x', 'y'] },
           moves: [{ from: 's', on: '(its work ends)', to: ['a'] }],
-        },
+        }),
       })[0]!
-      deepStrictEqual(unionMatch.undeclaredMoves, [])
+      deepStrictEqual(union.undeclaredMoves, [])
 
       // Self-initial and mutually cyclic `initials` terminate cleanly without matching unrelated states.
       const cyclic = inspector.coverage({
-        m: {
-          ...base,
+        m: graphOf({
+          states,
           initials: { '': ['s'], a: ['a'], b: ['c'], c: ['b'] },
           moves: [{ from: 's', on: '(its work fails)', to: ['a'] }],
-        },
+        }),
       })[0]!
       deepStrictEqual(cyclic.undeclaredMoves, [{ from: 's', on: '(its work fails)', to: 'a.b.c' }])
+    },
+  ],
+  [
+    'coverage enforces static child initials beneath a dynamic parent initial',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, 's', 'a.b.y', { ref: 'dy', kind: 'result' })
+      stepOf(hooks, 2, 's', 'a.c', { ref: 'dc', kind: 'result' })
+      stepOf(hooks, 3, 's', 'a.ok', { ref: 'dok', kind: 'result' })
+      stepOf(hooks, 4, 's', 'a.b.x', { ref: 'dx', kind: 'result' })
+
+      const dynGraph = graphOf({
+        states: ['s', 'a', 'a.c', 'a.ok', 'a.b', 'a.b.x', 'a.b.y'],
+        initials: { '': ['s'], a: 'any', 'a.b': ['y'] },
+        moves: [{ from: 's', on: '(its work ends)', to: ['a'] }],
+      })
+      const dynCov = Object.fromEntries(
+        inspector.coverage({ dy: dynGraph, dc: dynGraph, dok: dynGraph, dx: dynGraph }).map((c) => [c.ref, c]),
+      )
+      deepStrictEqual(dynCov.dy!.undeclaredMoves, [])
+      deepStrictEqual(dynCov.dc!.undeclaredMoves, [])
+      deepStrictEqual(dynCov.dok!.undeclaredMoves, [])
+      deepStrictEqual(dynCov.dx!.undeclaredMoves, [{ from: 's', on: '(its work ends)', to: 'a.b.x' }])
     },
   ],
 ])
