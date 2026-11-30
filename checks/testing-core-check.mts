@@ -267,6 +267,28 @@ await run([
     },
   ],
   [
+    'manualClock.run rejects concurrent runs while letting the active run finish and subsequent runs succeed',
+    async () => {
+      const clock = manualClock(0)
+      const fired: number[] = []
+      clock.after(10, () => fired.push(clock.now()))
+      clock.after(20, () => fired.push(clock.now()))
+
+      const first = clock.run(10)
+      const second = clock.run(10)
+      await rejects(Promise.all([first, second]), /already running/)
+      await rejects(second, /already running/)
+      await first
+      deepStrictEqual(fired, [10])
+      strictEqual(clock.now(), 10)
+
+      await clock.run(10)
+      deepStrictEqual(fired, [10, 20])
+      strictEqual(clock.now(), 20)
+      strictEqual(clock.pending, 0)
+    },
+  ],
+  [
     'manualClock drives waitFor timeouts and cleans up timers when matching early',
     async () => {
       const clock = manualClock(0)
@@ -636,6 +658,65 @@ await run([
       guard.assertNone()
       guard.onDefect({ message: 'a', ref: 'x', step: 1, error: new Error('e1') })
       strictEqual(guard.defects.length, 13)
+
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'defectGuard deduplicates unprintable error values without throwing when combining inspector and onDefect',
+    () => {
+      const inspector = createInspector()
+      const guard = defectGuard(inspector)
+      guard.allow(() => true)
+      const hooks = inspector.hooks('backend', { onDefect: guard.onDefect })
+
+      const nullProto = Object.create(null) as unknown
+      hooks.onDefect({ message: 'null proto', ref: 'r', step: 1, error: nullProto })
+      strictEqual(guard.defects.length, 1)
+      strictEqual(guard.defects[0]!.error, nullProto)
+
+      const badToString = {
+        toString(): string {
+          throw new Error('toString failed')
+        },
+      }
+      hooks.onDefect({ message: 'bad toString', ref: 'r', step: 2, error: badToString })
+      strictEqual(guard.defects.length, 2)
+      strictEqual(guard.defects[1]!.error, badToString)
+
+      const badMessage = new Error('ignored')
+      Object.defineProperty(badMessage, 'message', {
+        get(): string {
+          throw new Error('message getter failed')
+        },
+      })
+      hooks.onDefect({ message: 'bad message', ref: 'r', step: 3, error: badMessage })
+      strictEqual(guard.defects.length, 3)
+      strictEqual(guard.defects[2]!.error, badMessage)
+
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'defectGuard microtask expiry only clears its own pending watch entry',
+    async () => {
+      const insp = fakeInspector()
+      const guard = defectGuard(insp)
+      guard.allow(() => true)
+
+      const d1 = { seq: 1, system: 'b', message: 'first', ref: 'x', step: 1, error: 'e1' }
+      const d2 = { seq: 2, system: 'b', message: 'second', ref: 'x', step: 2, error: 'e2' }
+      insp.emit({ kind: 'defect', defect: d1 })
+      const betweenMicrotasks = new Promise<void>((resolve) => {
+        queueMicrotask(() => {
+          guard.onDefect({ message: 'second', ref: 'x', step: 2, error: new Error('e2') })
+          resolve()
+        })
+      })
+      insp.emit({ kind: 'defect', defect: d2 })
+      await betweenMicrotasks
+      strictEqual(guard.defects.length, 2)
+      ok(guard.defects[1]!.error instanceof Error)
 
       guard[Symbol.dispose]()
     },

@@ -46,6 +46,7 @@ const checkStep = (method: string, ms: number): void => {
 export function manualClock(start = 0): ManualClock {
   if (!Number.isFinite(start)) throw new RangeError(`manualClock start must be finite, got ${String(start)}`)
   let time = start
+  let running = false
   const timers: ScheduledTimer[] = []
   return {
     now: () => time,
@@ -73,15 +74,21 @@ export function manualClock(start = 0): ManualClock {
     },
     run: async (ms) => {
       checkStep('run', ms)
-      const target = time + ms
-      await flush()
-      while (timers.length > 0 && timers[0]!.at <= target) {
-        const next = timers.shift()!
-        time = next.at
-        next.run()
+      if (running) throw new Error('manualClock.run() is already running')
+      running = true
+      try {
+        const target = time + ms
         await flush()
+        while (timers.length > 0 && timers[0]!.at <= target) {
+          const next = timers.shift()!
+          time = next.at
+          next.run()
+          await flush()
+        }
+        time = Math.max(time, target)
+      } finally {
+        running = false
       }
-      time = Math.max(time, target)
     },
     get pending() {
       return timers.length
@@ -208,8 +215,19 @@ interface PendingWatch {
   readonly errorText: string | undefined
 }
 
-const describeError = (error: unknown): string | undefined =>
-  error === undefined ? undefined : error instanceof Error ? error.message || error.name : String(error)
+const describeError = (error: unknown): string | undefined => {
+  if (error === undefined) return undefined
+  try {
+    if (error instanceof Error) return error.message || error.name
+    try {
+      return String(error)
+    } catch {
+      return Object.prototype.toString.call(error)
+    }
+  } catch {
+    return '[unprintable error]'
+  }
+}
 
 /**
  * Watches a system's `onDefect` hook or an `Inspector`'s defect stream so tests cannot silently swallow handler
@@ -264,9 +282,10 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
         ...(step === undefined ? {} : { step }),
         ...(error === undefined ? {} : { error }),
       }
-      pendingWatch = { entry, errorText: error }
+      const current: PendingWatch = { entry, errorText: error }
+      pendingWatch = current
       queueMicrotask(() => {
-        pendingWatch = undefined
+        if (pendingWatch === current) pendingWatch = undefined
       })
       record(entry)
     })
