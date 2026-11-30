@@ -2,7 +2,7 @@
 // whyIgnored(), static-vs-runtime graph coverage(), live subscribe(), snapshot capture, formatting, and JSON export.
 //
 //   npx vitest run inspect
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { connect, rest, run, system } from './checks.mts'
 import { forNet, given, type Clock, type Defect, type Port, type StepLog, type ViewHost } from '../src/index.ts'
 import type { StateGraph } from '../src/graph.ts'
@@ -3670,6 +3670,225 @@ await run([
       deepStrictEqual(dynCov.dok!.undeclaredMoves, [])
       deepStrictEqual(dynCov.dx!.undeclaredMoves, [{ from: 's', on: '(its work ends)', to: 'a.b.x' }])
       deepStrictEqual(dynCov.dempty!.undeclaredMoves, [{ from: 's', on: '(its work ends)', to: 'a.' }])
+    },
+  ],
+  [
+    'live graph enforcement records defects, emits updates, and invokes onUndeclared on each undeclared move',
+    () => {
+      const seenViolations: Array<{
+        system: string
+        step: number
+        ref: string
+        title: string
+        from: string
+        on: string
+        to: string
+        stepsAtCallback: number
+      }> = []
+      const defectUpdates: string[] = []
+      const inspector = createInspector({
+        graphs: { mover: moverGraph },
+        onUndeclared: (move) => {
+          seenViolations.push({ ...move, stepsAtCallback: inspector.steps.length })
+        },
+      })
+      inspector.subscribe((u) => {
+        if (u.kind === 'defect') defectUpdates.push(u.defect.message)
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('mover', mover)
+      sys.send(handle, { type: 'TO', at: 'busy' })
+      // `moverGraph` declares busy -> idle, not busy -> busy: both repeated moves must be caught.
+      sys.send(handle, { type: 'TO', at: 'busy' })
+      sys.send(handle, { type: 'TO', at: 'busy' })
+      sys.stop()
+
+      deepStrictEqual(seenViolations, [
+        {
+          system: 'one',
+          step: 3,
+          ref: 'mover',
+          title: 'Mover',
+          from: 'busy',
+          on: 'TO',
+          to: 'busy',
+          stepsAtCallback: 3,
+        },
+        {
+          system: 'one',
+          step: 4,
+          ref: 'mover',
+          title: 'Mover',
+          from: 'busy',
+          on: 'TO',
+          to: 'busy',
+          stepsAtCallback: 4,
+        },
+      ])
+      strictEqual(inspector.defects.length, 2)
+      strictEqual(inspector.defects[0]!.ref, 'mover')
+      strictEqual(inspector.defects[0]!.step, 3)
+      strictEqual(inspector.defects[0]!.message, 'Undeclared move on mover (Mover): busy -> busy on TO')
+      ok(inspector.defects[0]!.seq > inspector.steps[2]!.seq)
+      ok(inspector.defects[1]!.seq > inspector.steps[3]!.seq)
+      strictEqual(inspector.steps[2]!.defects.length, 1)
+      strictEqual(inspector.steps[3]!.defects.length, 1)
+      deepStrictEqual(defectUpdates, [
+        'Undeclared move on mover (Mover): busy -> busy on TO',
+        'Undeclared move on mover (Mover): busy -> busy on TO',
+      ])
+      deepStrictEqual(
+        inspector.whyIgnored('mover').map((e) => [e.kind, e.step, e.seq, e.detail]),
+        [
+          ['defect', 3, inspector.defects[0]!.seq, 'Undeclared move on mover (Mover): busy -> busy on TO'],
+          ['defect', 4, inspector.defects[1]!.seq, 'Undeclared move on mover (Mover): busy -> busy on TO'],
+        ],
+      )
+      ok(inspector.format().includes('⚠ DEFECT (mover): Undeclared move on mover (Mover): busy -> busy on TO'))
+      // coverage() defaults to configured graphs when called with no arguments.
+      const [cov] = inspector.coverage()
+      strictEqual(cov!.defects, 2)
+      deepStrictEqual(cov!.undeclaredMoves, [{ from: 'busy', on: 'TO', to: 'busy' }])
+
+      // clear() resets buffers while keeping live enforcement configured.
+      inspector.clear()
+      const hooks = inspector.hooks('two')
+      stepOf(hooks, 1, '', 'busy', { ref: 'mover' })
+      stepOf(hooks, 2, 'TO', 'busy', { ref: 'mover' })
+      strictEqual(seenViolations.length, 3)
+      strictEqual(seenViolations[2]!.system, 'two')
+      strictEqual(inspector.defects.length, 1)
+    },
+  ],
+  [
+    'live enforcement records defects without onUndeclared, propagates throws on direct log, and formats root moves',
+    () => {
+      // Without onUndeclared, undeclared moves still record defects without throwing.
+      const quiet = createInspector({ graphs: [moverGraph] })
+      const qh = quiet.hooks('one')
+      stepOf(qh, 1, '', 'busy', { ref: 'Mover' })
+      stepOf(qh, 2, 'TO', 'busy', { ref: 'Mover' })
+      strictEqual(quiet.defects.length, 1)
+      strictEqual(quiet.defects[0]!.message, 'Undeclared move on Mover (Mover): busy -> busy on TO')
+
+      // Throwing onUndeclared propagates synchronously from hooks.log after the step & defect are recorded.
+      const rootGraph = graphOf({
+        title: 'Rooted',
+        states: ['a', 'b'],
+        moves: [{ from: 'a', on: '(its work ends)', to: ['b'] }],
+      })
+      const failFast = createInspector({
+        graphs: [rootGraph],
+        onUndeclared: (move) => {
+          throw new Error(`boom:${move.from || 'root'}->${move.to}`)
+        },
+      })
+      const fh = failFast.hooks('one')
+      throws(() => stepOf(fh, 1, '', 'b', { ref: 'Rooted', kind: 'result' }), /boom:root->b/)
+      strictEqual(failFast.steps.length, 1)
+      strictEqual(failFast.defects[0]!.message, 'Undeclared move on Rooted (Rooted): (root) -> b on (its work ends)')
+
+      // Wired into a real system, the kernel's safely guard isolates a throwing onUndeclared and reports it to onDefect.
+      const forwarded: Defect[] = []
+      const guarded = createInspector({
+        graphs: { mover: moverGraph },
+        onUndeclared: () => {
+          throw new Error('guard-boom')
+        },
+      })
+      const sys = system({
+        side: 'backend',
+        ...guarded.hooks('one', { onDefect: (d) => forwarded.push(d) }),
+      })
+      const h = sys.start('mover', mover)
+      sys.send(h, { type: 'TO', at: 'busy' })
+      sys.send(h, { type: 'TO', at: 'busy' })
+      sys.stop()
+      ok(forwarded.some((d) => d.message.includes('guard-boom')))
+    },
+  ],
+  [
+    'live graph enforcement skips unknown handlers, compound initials, lost steps, unmatched refs, and unconfigured inspectors',
+    () => {
+      const violations: unknown[] = []
+      const graph = graphOf({
+        title: 'Safe',
+        states: ['idle', 'work', 'work.a', 'done'],
+        initials: { '': ['idle'], work: ['a'] },
+        moves: [{ from: 'idle', on: 'START', to: ['work'] }],
+        unknown: [{ from: 'work.a', on: 'DYN' }],
+      })
+      const inspector = createInspector({ graphs: { s: graph }, onUndeclared: (m) => violations.push(m) })
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, '', 'idle')
+      stepOf(hooks, 2, 'START', 'work.a')
+      stepOf(hooks, 3, 'DYN', 'done')
+      stepOf(hooks, 4, 'ILLEGAL', 'idle', { status: 'lost' })
+      stepOf(hooks, 5, '', 'idle', { ref: 'other' })
+      stepOf(hooks, 6, 'ANY', 'done', { ref: 'other' })
+      deepStrictEqual(violations, [])
+      deepStrictEqual(inspector.defects, [])
+
+      // Unconfigured inspector: onUndeclared without graphs is a no-op and coverage() with no args returns [].
+      const plainViolations: unknown[] = []
+      const plain = createInspector({ onUndeclared: (m) => plainViolations.push(m) })
+      const ph = plain.hooks('one')
+      stepOf(ph, 1, '', 'idle')
+      stepOf(ph, 2, 'GO', 'done')
+      deepStrictEqual(plainViolations, [])
+      deepStrictEqual(plain.coverage(), [])
+    },
+  ],
+  [
+    'graphs arrays match unique titles, skip ambiguous duplicate titles, support resolvers, and allow coverage overrides',
+    () => {
+      const uniqueA = graphOf({ title: 'Alpha', states: ['a', 'b'], moves: [{ from: 'a', on: 'GO', to: ['b'] }] })
+      const unrunB = graphOf({ title: 'Beta', states: ['x', 'y'], moves: [] })
+      const dup1 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'ONE', to: ['b'] }] })
+      const dup2 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'TWO', to: ['b'] }] })
+      const dup3 = graphOf({ title: 'Dup', states: ['a', 'b'], moves: [{ from: 'a', on: 'THREE', to: ['b'] }] })
+
+      const seenViolations: string[] = []
+      const inspector = createInspector({
+        graphs: [uniqueA, unrunB, dup1, dup2, dup3],
+        onUndeclared: (m) => seenViolations.push(`${m.ref}:${m.on}`),
+      })
+      const hooks = inspector.hooks('one')
+      stepOf(hooks, 1, '', 'a', { ref: 'Alpha' })
+      stepOf(hooks, 2, 'BAD', 'b', { ref: 'Alpha' })
+      // Duplicate titles are ambiguous and skipped to guarantee zero false positives.
+      stepOf(hooks, 3, '', 'a', { ref: 'Dup' })
+      stepOf(hooks, 4, 'FOUR', 'b', { ref: 'Dup' })
+
+      deepStrictEqual(seenViolations, ['Alpha:BAD'])
+      const defaultCov = inspector.coverage()
+      deepStrictEqual(
+        defaultCov.map((c) => [c.ref, c.system ?? null, c.unvisitedStates]),
+        [
+          ['Alpha', 'one', []],
+          ['Beta', null, ['x', 'y']],
+        ],
+      )
+      // Explicit argument to coverage() overrides options.graphs.
+      const overrideCov = inspector.coverage({ Dup: dup1 })
+      deepStrictEqual(
+        overrideCov.map((c) => [c.ref, c.undeclaredMoves.length]),
+        [['Dup', 1]],
+      )
+
+      // Resolver function in options.graphs disambiguates same ref across two systems.
+      const sysViolations: string[] = []
+      const multi = createInspector({
+        graphs: (ref, sysName) => (ref === 's' ? (sysName === 'first' ? dup1 : dup2) : undefined),
+        onUndeclared: (m) => sysViolations.push(`${m.system}:${m.on}`),
+      })
+      const h1 = multi.hooks('first')
+      const h2 = multi.hooks('second')
+      stepOf(h1, 1, '', 'a')
+      stepOf(h1, 2, 'ONE', 'b')
+      stepOf(h2, 1, '', 'a')
+      stepOf(h2, 2, 'ONE', 'b')
+      deepStrictEqual(sysViolations, ['second:ONE'])
     },
   ],
 ])

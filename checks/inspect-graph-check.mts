@@ -4,11 +4,11 @@
 // has to be the move coverage saw. Needs Node: the graph tool reads files.
 //
 //   npx vitest run inspect-graph
-import { deepStrictEqual } from 'node:assert'
+import { deepStrictEqual, strictEqual } from 'node:assert'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rest, run, system } from './checks.mts'
-import { analyseGraphs } from '../src/graph.ts'
+import { analyseGraphs, runGraphCli, type StateGraph } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
 import type { Clock, ViewHost } from '../src/index.ts'
 import { instant, instantFailed, rootInstant } from './graphs/birth-step.mts'
@@ -160,6 +160,43 @@ await run([
           events.map((on) => ({ from: 'a', on, to: 'b' })),
         )
       }
+    },
+  ],
+  [
+    'runGraphCli --json output plugs directly into createInspector({ graphs, onUndeclared }) and coverage()',
+    () => {
+      const soundnessFile = join(here, 'graphs', 'soundness.mts')
+      let jsonOut = ''
+      let errOut = ''
+      const status = runGraphCli(['--tsconfig', tsconfig, '--json', soundnessFile], {
+        out: (text) => {
+          jsonOut += text
+        },
+        err: (text) => {
+          errOut += text
+        },
+      })
+      strictEqual(status, 0, errOut)
+      strictEqual(errOut, '')
+      const graphs = JSON.parse(jsonOut) as StateGraph[]
+
+      const undeclared: unknown[] = []
+      const inspector = createInspector({
+        graphs,
+        onUndeclared: (move) => undeclared.push(move),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('Shape', soundnessLive)
+      sys.send(handle, { type: 'LET' })
+      sys.stop()
+
+      deepStrictEqual(undeclared, [])
+      deepStrictEqual(inspector.defects, [])
+      const [cov] = inspector.coverage()
+      strictEqual(cov!.title, 'Shape')
+      strictEqual(cov!.ref, 'Shape')
+      deepStrictEqual(cov!.observedMoves, [{ from: 'a', on: 'LET', to: 'b' }])
+      deepStrictEqual(cov!.undeclaredMoves, [])
     },
   ],
 ])

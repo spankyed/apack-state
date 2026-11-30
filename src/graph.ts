@@ -105,7 +105,7 @@ export function analyseGraphs(
   return results
 }
 
-/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] <file...>`), returning the exit code. */
+/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] [--json] <file...>`), returning the exit code. */
 export function runGraphCli(
   argv: readonly string[],
   io: { readonly out?: (text: string) => void; readonly err?: (text: string) => void } = {},
@@ -123,6 +123,7 @@ export function runGraphCli(
   let tsconfig: string | undefined
   let check = false
   let strict = false
+  let json = false
   const files: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
@@ -147,6 +148,8 @@ export function runGraphCli(
       check = true
     } else if (arg === '--strict') {
       strict = true
+    } else if (arg === '--json') {
+      json = true
     } else if (arg.startsWith('--')) {
       err(`Unknown option: ${arg}\n`)
       return 1
@@ -155,7 +158,7 @@ export function runGraphCli(
     }
   }
   if (!files.length) {
-    err('Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] <file...>.\n')
+    err('Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] [--json] <file...>.\n')
     return 1
   }
   try {
@@ -170,6 +173,7 @@ export function runGraphCli(
       },
     })
     let failed = false
+    const collected: StateGraph[] = []
     for (const [file, graphs] of all) {
       const skipped = skippedByFile.get(file) ?? []
       for (const entry of skipped) err(`Skipped ${entry.file}:${entry.line}:${entry.column}: ${entry.message}\n`)
@@ -180,8 +184,10 @@ export function runGraphCli(
         if (strict && (graph.findings.length || !graph.complete)) failed = true
         if (strict && !graph.complete && !graph.findings.length) err(`Incomplete graph: ${graph.title} in ${file}\n`)
       }
-      out(formatGraphs(graphs))
+      if (json) collected.push(...graphs)
+      else out(formatGraphs(graphs))
     }
+    if (json) out(`${JSON.stringify(collected, null, 2)}\n`)
     return failed ? 1 : 0
   } catch (error) {
     err(`${error instanceof Error ? error.message : String(error)}\n`)

@@ -355,7 +355,82 @@ export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
 
       const toolStrictUsage = graph('--strict')
       strictEqual(toolStrictUsage.status, 1)
-      ok(toolStrictUsage.err.includes('[--strict] <file...>'), toolStrictUsage.err)
+      ok(toolStrictUsage.err.includes('[--strict] [--json] <file...>'), toolStrictUsage.err)
+    },
+  ],
+  [
+    'CLI --json emits a StateGraph array on stdout across files and preserves --check/--strict exit codes and stderr warnings',
+    () => {
+      const cleanSrc = `
+type Alpha = { states: { idle: {}; done: {} } }
+export const alpha = state<Alpha, { type: 'GO' }>()({
+  initial: 'idle',
+  on: { GO: () => ({ at: 'done' }) },
+  states: { idle: {}, done: {} },
+})`
+      const deadSrc = `
+import { state } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+type Beta = { states: { a: {}; b: {} } }
+export const beta = state<Beta>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const skippedSrc = `
+type Skipped = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skip
+export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} } })`
+
+      // Multi-file --json produces a single flat StateGraph[] matching analyseGraphs output.
+      const multi = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', '--', alphaFile, join(alphaFile, '..', 'beta.ts')),
+      )
+      strictEqual(multi.status, 0, multi.err)
+      strictEqual(multi.err, '')
+      const parsed = JSON.parse(multi.out) as Array<{
+        title: string
+        states: string[]
+        moves: Array<{ from: string; on: string; to: string[] }>
+        findings: Array<{ kind: string; message: string }>
+      }>
+      deepStrictEqual(
+        parsed.map((g) => g.title),
+        ['Alpha', 'Beta'],
+      )
+      deepStrictEqual(parsed[0]!.moves, [{ from: 'anywhere', on: 'GO', to: ['done'] }])
+      strictEqual(parsed[1]!.findings[0]!.kind, 'defect')
+
+      // --json + --check exits 1 on defect while stdout remains valid JSON.
+      const jsonCheck = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--json', join(alphaFile, '..', 'beta.ts')),
+      )
+      strictEqual(jsonCheck.status, 1)
+      strictEqual((JSON.parse(jsonCheck.out) as unknown[]).length, 1)
+
+      // Skipped and empty files write warnings only to stderr and emit `[]` on stdout.
+      const jsonSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+      )
+      strictEqual(jsonSkipped.status, 0)
+      deepStrictEqual(JSON.parse(jsonSkipped.out), [])
+      ok(jsonSkipped.err.includes('Skipped '), jsonSkipped.err)
+
+      const jsonStrictSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+      )
+      strictEqual(jsonStrictSkipped.status, 1)
+      deepStrictEqual(JSON.parse(jsonStrictSkipped.out), [])
+      ok(jsonStrictSkipped.err.includes('Skipped '), jsonStrictSkipped.err)
+
+      const jsonEmpty = written('export const x = 1', {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+      )
+      strictEqual(jsonEmpty.status, 0)
+      deepStrictEqual(JSON.parse(jsonEmpty.out), [])
+      ok(jsonEmpty.err.includes('No state definitions found in '), jsonEmpty.err)
+
+      // tools/graph.mts delegates --json cleanly.
+      const toolJson = graph('--json', 'checks/graphs/entered.mts')
+      strictEqual(toolJson.status, 0, toolJson.err)
+      const toolParsed = JSON.parse(toolJson.out) as Array<{ title: string }>
+      strictEqual(toolParsed.length, 1)
+      ok(toolParsed[0]!.title.length > 0)
     },
   ],
 ])

@@ -4,6 +4,7 @@
 //   npx tsx tools/graph.mts --tsconfig <path> <file...>   prints graphs under a custom tsconfig
 //   npx tsx tools/graph.mts --check <file...>             exits 1 on any proven defect finding
 //   npx tsx tools/graph.mts --strict <file...>            strict mode; exits 1 on any finding, incomplete graph, skipped definition, or empty file
+//   npx tsx tools/graph.mts --json <file...>              emits all analysed StateGraphs as a JSON array on stdout
 //   npm run graph:update                                  writes each example's to etc/graphs/<example>.txt
 //   npm run graph:check                                   fails when one of those is not what the source says
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
