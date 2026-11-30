@@ -391,6 +391,9 @@ export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
     if (
       ts.isParenthesizedExpression(p) ||
       ts.isNonNullExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
       (ts.isPropertyAssignment(p) && p.initializer === cur) ||
       ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur) ||
       ts.isObjectLiteralExpression(p) ||
@@ -404,7 +407,7 @@ export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
   return false
 }
 
-export const isNonEscapingLeafUse = (env: GraphEnv, start: TS.Node): boolean => {
+const isNonEscapingLeafUse = (env: GraphEnv, start: TS.Node): boolean => {
   const { ts, flags } = env
   let cur: TS.Node = start
   while (cur.parent) {

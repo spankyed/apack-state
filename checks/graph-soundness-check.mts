@@ -1445,6 +1445,228 @@ export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(beforeUnread.unknown, [{ from: 'a', on: 'GO' }])
     },
   ],
+  [
+    'property-read leaks, non-builder State wrappers, .def writes, shallow-frozen nested mutations, and unfrozen exports remain unread soundly',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'exports.ts': `
+export const unfrozenExport = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const shallowFrozenObj = Object.freeze({ on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } })
+export const shallowFrozenArr = Object.freeze({ from: ['filter'] as const, work: async () => [] as string[] })
+const reexportedLocal = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export { reexportedLocal }
+const defaultExportedLocal = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export default defaultExportedLocal
+`,
+      }
+      const graphs = graphsIn(
+        `
+import type { State as LibState } from '${stateIndex}'
+import defaultExportedLocal, { reexportedLocal, shallowFrozenArr, shallowFrozenObj, unfrozenExport } from './exports.ts'
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { filter: string }; states: { a: {}; b: {} } }
+
+// 1. Property-read leaks via concise arrow body, ReturnStatement, and cast write
+const arrowLeakShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const leak = () => arrowLeakShared.on
+leak().GO = () => ({ at: 'b' })
+
+const returnLeakShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function leakFn() {
+  return returnLeakShared.on
+}
+leakFn().GO = () => ({ at: 'b' })
+
+const castWriteShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+;(castWriteShared.on as any).GO = () => ({ at: 'b' })
+
+// 2. Arbitrary call returning a type named State (fake interface or real library State)
+interface State {
+  readonly def: unknown
+  readonly _: unknown
+}
+const fakeStateShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function decorateFake(x: typeof fakeStateShared): State {
+  x.on.GO = () => ({ at: 'b' })
+  return { def: x, _: {} }
+}
+decorateFake({ ...fakeStateShared })
+
+const realStateShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function decorateReal(x: typeof realStateShared): LibState<Shape, { type: 'GO' }, {}> {
+  x.on.GO = () => ({ at: 'b' })
+  return state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: {}, b: {} } })
+}
+decorateReal({ ...realStateShared })
+
+// 3. Mutating s.def on a real State object holding a spread with nested mutable object
+const defMutShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const mutatedHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...defMutShared, states: { a: {}, b: {} } })
+;(mutatedHolder.def as any).on.GO = () => ({ at: 'b' })
+
+// 4. Shallow Object.freeze on local const with nested array/object mutation
+const shallowArrBase = Object.freeze({ from: ['filter'], work: async () => [] as string[] })
+shallowArrBase.from.push('other')
+
+const shallowObjBase = Object.freeze({ on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } })
+shallowObjBase.on.GO = () => ({ at: 'b' })
+
+// 5. Same-file re-exports without deep Object.freeze
+const sameFileReexport = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export { sameFileReexport }
+const sameFileDefault = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export default sameFileDefault
+
+export const gArrowLeak = state<Shape, { type: 'GO' }>()({ initial: 'a', ...arrowLeakShared, states: { a: {}, b: {} } })
+export const gReturnLeak = state<Shape, { type: 'GO' }>()({ initial: 'a', ...returnLeakShared, states: { a: {}, b: {} } })
+export const gCastWrite = state<Shape, { type: 'GO' }>()({ initial: 'a', ...castWriteShared, states: { a: {}, b: {} } })
+export const gFakeState = state<Shape, { type: 'GO' }>()({ initial: 'a', ...fakeStateShared, states: { a: {}, b: {} } })
+export const gRealState = state<Shape, { type: 'GO' }>()({ initial: 'a', ...realStateShared, states: { a: {}, b: {} } })
+export const gDefMut = state<Shape, { type: 'GO' }>()({ initial: 'a', ...defMutShared, states: { a: {}, b: {} } })
+export const gShallowArr = state<{ data: Record<string, string>; states: { a: {}; b: {} } }, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...shallowArrBase, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gShallowObj = state<Shape, { type: 'GO' }>()({ initial: 'a', ...shallowObjBase, states: { a: {}, b: {} } })
+export const gUnfrozenExport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...unfrozenExport } }, b: {} } })
+export const gShallowExportObj = state<Shape, { type: 'GO' }>()({ initial: 'a', ...shallowFrozenObj, states: { a: {}, b: {} } })
+export const gShallowExportArr = state<LoadShape, never>()({
+  data: { filter: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...shallowFrozenArr, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gReexport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...reexportedLocal } }, b: {} } })
+export const gDefaultExport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...defaultExportedLocal } }, b: {} } })
+export const gSameFileReexport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...sameFileReexport } }, b: {} } })
+export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...sameFileDefault } }, b: {} } })`,
+        beside,
+      )
+      // Note: decorateReal and mutatedHolder also produce StateGraph entries before the 15 exported states.
+      const exportedGraphs = graphs.slice(2)
+      strictEqual(exportedGraphs.length, 15)
+      for (const g of exportedGraphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+    },
+  ],
+  [
+    'getters/setters in spread sources, inline computed getters, and escaping partial-typed scope params stay sound',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type TimedShape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+declare const dynKey: string
+declare function hand(x: unknown): void
+
+const getterMut = {
+  get x() {
+    ;(this as any).GO = () => ({ at: 'b' })
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const frozenGetter = Object.freeze({
+  get x() {
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+const setterSrc = {
+  set x(_v: number) {},
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const compGetterSrc = {
+  get [dynKey]() {
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const escScope = {
+  GO: (_ev: { type: 'GO' }, scope: { arm: (name: 't') => void }) => {
+    hand(scope)
+  },
+}
+const escArm = {
+  GO: (_ev: { type: 'GO' }, { arm }: { arm: (name: 't') => void }) => {
+    hand(arm)
+  },
+}
+const restParam = {
+  GO: (...args: any[]) => {
+    args[1].arm('t')
+  },
+}
+const restDestr = {
+  GO: (_ev: { type: 'GO' }, { ...rest }: any) => {
+    rest.arm('t')
+  },
+}
+
+export const gGetterMut = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...getterMut } }, b: {} } })
+export const gFrozenGetter = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...frozenGetter } }, b: {} } })
+export const gSetterSrc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...setterSrc } }, b: {} } })
+export const gCompGetterSrc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...compGetterSrc } }, b: {} } })
+export const gInlineCompGetter = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: {
+      on: {
+        GO: () => ({ at: 'a' }),
+        get [dynKey]() {
+          return () => ({ at: 'b' })
+        },
+      },
+    },
+    b: {},
+  },
+})
+export const gEscScope = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...escScope },
+  states: { a: {}, b: {} },
+})
+export const gEscArm = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...escArm },
+  states: { a: {}, b: {} },
+})
+export const gRestParam = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...restParam },
+  states: { a: {}, b: {} },
+})
+export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...restDestr },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 9)
+      for (const g of graphs.slice(0, 5)) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+      // Inline computed getter marks earlier explicit GO handler as unknown rather than staying in a.
+      deepStrictEqual(graphs[4]!.unknown, [{ from: 'a', on: 'GO' }])
+      for (const g of graphs.slice(5)) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        ok(
+          !dead(messages(g)).some((m) => m.includes('nothing arms t')),
+          `should not falsely report nothing arms t: ${messages(g).join('; ')}`,
+        )
+        ok(
+          messages(g).some((m) => m.includes('could not statically read which timers')),
+          messages(g).join('; '),
+        )
+      }
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

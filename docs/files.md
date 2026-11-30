@@ -71,6 +71,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `src/graph/escape.ts` | Sound locality, mutability, escape, and property-access analysis for returned values and method receivers |
 | `src/graph/returns.ts` | Return-value move reader (`ReturnReader`) and helper-function / generic-type-argument follower |
 | `src/graph/waits.ts` | Static checker for `run()` unowned awaits and swallowed `Cancelled` rejections |
+| `src/graph/spread.ts` | Sound, cycle-safe, memoized right-wins object-literal spread flattening for unmutated local `const`s and deeply frozen `Object.freeze(...)` exports |
 | `src/graph/analyse.ts` | State discovery, declaration scanning, reachability, causal dead-state reporting, and canonical text formatting |
 | `src/inspect.ts` | `@apackdev/state/inspect`: zero-dependency, browser- and Node-compatible unified causal inspector (`createInspector`, `formatCausalTrace`) over `StepLog`, `Defect`, and `StateGraph`. An edge within a system is exact; one between systems is given only when one message could be the one a step took |
 | `checks/inspect-check.mts` | The causal inspector held to what it says of a run: its trace line for line, `explain()`, what is under way and when it stops being, `whyIgnored()`, `coverage()`, what the limit bounds, snapshots, and an export that carries no payload |

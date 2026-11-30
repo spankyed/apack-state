@@ -505,3 +505,66 @@ export const namedFunction = (
   if (isInlineFn(ts, made)) return made
   return ts.isIdentifier(made) ? namedFunction(env, checker.getSymbolAtLocation(made), seen) : undefined
 }
+
+/** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
+export const isStateBuilderCall = (
+  env: GraphEnv,
+  node: TS.CallExpression,
+  stateFile: TS.SourceFile | undefined,
+): boolean => {
+  const { ts, checker } = env
+  if (!stateFile) return ts.isCallExpression(node.expression)
+  const sig = checker.getResolvedSignature(node)
+  const sigDecl = sig?.declaration
+  const sigFile = sigDecl?.getSourceFile()
+  if (!sig || !sigDecl || !sigFile) return false
+  if (sigFile === stateFile) return true
+  if (!sigFile.isDeclarationFile) return false
+  const refsDef = (t: TS.Type | undefined): boolean => {
+    if (!t) return false
+    if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
+    if (t.isIntersection()) return t.types.some((part) => refsDef(part))
+    const base = checker.getBaseConstraintOfType(t)
+    return Boolean(base && base !== t && refsDef(base))
+  }
+  const tpConstraint = 'typeParameters' in sigDecl ? sigDecl.typeParameters?.[0]?.constraint : undefined
+  if (tpConstraint && refsDef(checker.getTypeFromTypeNode(tpConstraint))) return true
+  const param = sig.parameters[0]
+  return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
+}
+
+/** Whether a call expression is a verified library `state()(...)` / `forNet()(...)` state-definition call. */
+export const isStateDefinitionCall = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): boolean => {
+  if (node.arguments.length !== 1) return false
+  const returned = env.checker.getTypeAtLocation(node)
+  const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
+  if (library && stateFile !== library) return false
+  return Boolean(
+    returned.symbol?.name === 'State' &&
+    returned.getProperty('def') &&
+    returned.getProperty('_') &&
+    isStateBuilderCall(env, node, stateFile),
+  )
+}
+
+/**
+ * Whether an entry of a table of declarations is made by what the table is handed: `single(...)` or `helpers.single(...)`
+ * of the table's own parameter. One made by anything else holds what that made of it, which is not read.
+ */
+export const madeByHelper = (env: GraphEnv, callee: TS.Node, table: TS.ArrowFunction): boolean => {
+  const { ts, checker } = env
+  const named = unwrapParens(ts, callee)
+  if (!named) return false
+  const from = ts.isPropertyAccessExpression(named) ? unwrapParens(ts, named.expression) : named
+  if (!from || !ts.isIdentifier(from)) return false
+  let decl: TS.Node | undefined = checker.getSymbolAtLocation(from)?.valueDeclaration
+  if (
+    decl &&
+    ts.isBindingElement(decl) &&
+    !decl.dotDotDotToken &&
+    ts.isObjectBindingPattern(decl.parent) &&
+    !ts.isPropertyAccessExpression(named)
+  )
+    decl = decl.parent.parent
+  return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
+}

@@ -1,6 +1,6 @@
-// Sound, cycle-safe, right-wins object-literal spread flattening for `@apackdev/state/graph`.
+// Sound, cycle-safe, memoized right-wins object-literal spread flattening for `@apackdev/state/graph`.
 import type * as TS from 'typescript'
-import { isExportedDecl, isNonEscapingLeafUse, isWriteTarget } from './escape.ts'
+import { isExportedDecl, isWriteTarget } from './escape.ts'
 import type { TsModule } from './program.ts'
 import {
   bodyOf,
@@ -9,15 +9,34 @@ import {
   isDeclName,
   isObjectFreeze,
   isPrimitiveOnlyType,
+  isStateDefinitionCall,
+  madeByHelper,
   propName,
   resolveAlias,
+  staticElementKey,
   symbolOfExpr,
   type GraphEnv,
 } from './types.ts'
 
-const MAX_SPREAD_DEPTH = 32
+const MAX_SPREAD_DEPTH = 64
+const MAX_SPREAD_STEPS = 1024
+const TABLE_KEYS = new Set(['loads', 'calls', 'follows', 'arms'])
 
-export type SpreadCache = Map<TS.VariableDeclaration, boolean>
+export interface SpreadCache {
+  readonly library: TS.SourceFile | undefined
+  readonly immutable: Map<TS.VariableDeclaration, boolean>
+  readonly deeplyFrozen: Map<TS.Node, boolean>
+  readonly unfrozenNested: Map<TS.VariableDeclaration, boolean>
+  readonly flattened: Map<TS.ObjectLiteralExpression, readonly FlattenedEntry[]>
+}
+
+export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCache => ({
+  library,
+  immutable: new Map(),
+  deeplyFrozen: new Map(),
+  unfrozenNested: new Map(),
+  flattened: new Map(),
+})
 
 export type FlattenedEntry =
   | {
@@ -28,7 +47,7 @@ export type FlattenedEntry =
     }
   | {
       readonly kind: 'accessor'
-      readonly name: string | undefined
+      readonly name: string
       readonly node: TS.AccessorDeclaration
       readonly fromSpread: boolean
     }
@@ -38,7 +57,7 @@ export type FlattenedEntry =
       readonly fromSpread: boolean
     }
 
-export const isConstAssertion = (ts: TsModule, node: TS.Node): node is TS.AsExpression | TS.TypeAssertion =>
+const isConstAssertion = (ts: TsModule, node: TS.Node): node is TS.AsExpression | TS.TypeAssertion =>
   (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
   ts.isTypeReferenceNode(node.type) &&
   ts.isIdentifier(node.type.typeName) &&
@@ -55,59 +74,178 @@ export const unwrapTransparent = (ts: TsModule, node: TS.Node | undefined): TS.N
   return cur
 }
 
+/** Strips transparent wrappers and `Object.freeze(...)` (which returns its argument unchanged at runtime). */
+export const unwrapTransparentOrFreeze = (env: GraphEnv, node: TS.Node | undefined): TS.Node | undefined => {
+  const { ts } = env
+  let cur = node
+  while (cur) {
+    cur = unwrapTransparent(ts, cur)
+    if (cur && isObjectFreeze(env, cur)) cur = cur.arguments[0]
+    else break
+  }
+  return cur
+}
+
+const walkUpTransparent = (ts: TsModule, node: TS.Node): TS.Node => {
+  let cur = node
+  while (cur.parent) {
+    const p = cur.parent
+    if (ts.isParenthesizedExpression(p) || ts.isSatisfiesExpression(p) || isConstAssertion(ts, p)) cur = p
+    else break
+  }
+  return cur
+}
+
 const hasOpaqueTypeAnnotation = (env: GraphEnv, decl: TS.VariableDeclaration): boolean => {
   if (!decl.type) return false
   return Boolean(env.checker.getTypeFromTypeNode(decl.type).flags & env.flags.opaque)
 }
 
-/**
- * Whether `init` is `Object.freeze({ ... })` whose direct property values contain no unfrozen nested object literals
- * (so shallow freezing suffices to guarantee no handler/substate inside it can be mutated even if it escapes).
- */
-const isSafeFrozenLiteral = (env: GraphEnv, init: TS.Node): boolean => {
+const hasAccessor = (ts: TsModule, obj: TS.ObjectLiteralExpression): boolean =>
+  obj.properties.some((prop) => ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop))
+
+const isDeeplyFrozenObjectProp = (
+  env: GraphEnv,
+  prop: TS.ObjectLiteralElementLike,
+  cache: SpreadCache,
+  active: Set<TS.Node>,
+  cycle: { hit: boolean },
+): boolean => {
   const { ts } = env
-  const unwrapped = unwrapTransparent(ts, init)
-  if (!unwrapped || !isObjectFreeze(env, unwrapped)) return false
-  const arg = unwrapTransparent(ts, unwrapped.arguments[0])
-  if (!arg || !ts.isObjectLiteralExpression(arg)) return false
-  return arg.properties.every((prop) => {
-    if (!ts.isPropertyAssignment(prop)) return !ts.isSpreadAssignment(prop)
-    const val = unwrapTransparent(ts, prop.initializer)
-    return !val || !ts.isObjectLiteralExpression(val)
-  })
+  if (ts.isMethodDeclaration(prop)) return true
+  if (ts.isPropertyAssignment(prop)) return isDeeplyFrozenValue(env, prop.initializer, cache, active, cycle)
+  if (ts.isShorthandPropertyAssignment(prop)) return isDeeplyFrozenValue(env, prop.name, cache, active, cycle)
+  if (ts.isSpreadAssignment(prop)) return isDeeplyFrozenValue(env, prop.expression, cache, active, cycle)
+  return false
 }
 
-const isNamespaceSafeInFile = (env: GraphEnv, sf: TS.SourceFile, declFile: TS.SourceFile): boolean => {
+const isDeeplyFrozenRef = (
+  env: GraphEnv,
+  cur: TS.Identifier | TS.PropertyAccessExpression,
+  cache: SpreadCache,
+  active: Set<TS.Node>,
+  cycle: { hit: boolean },
+): boolean => {
   const { ts, checker } = env
-  const nsSymbols = new Set<TS.Symbol>()
-  for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !stmt.importClause?.namedBindings) continue
-    if (!ts.isNamespaceImport(stmt.importClause.namedBindings)) continue
-    const modSym = checker.getSymbolAtLocation(stmt.moduleSpecifier)
-    if (modSym?.valueDeclaration !== declFile && !modSym?.declarations?.includes(declFile)) continue
-    const nsSym = checker.getSymbolAtLocation(stmt.importClause.namedBindings.name)
-    if (nsSym) nsSymbols.add(nsSym)
+  const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
+  const decl = sym?.valueDeclaration
+  if (!decl) return false
+  if (ts.isFunctionDeclaration(decl)) return true
+  if (
+    !ts.isVariableDeclaration(decl) ||
+    !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) ||
+    !decl.initializer ||
+    hasOpaqueTypeAnnotation(env, decl)
+  )
+    return false
+  const init = unwrapTransparent(ts, decl.initializer)
+  if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return true
+  return isDeeplyFrozenValue(env, decl.initializer, cache, active, cycle)
+}
+
+/**
+ * Whether `expr` evaluates to a deeply immutable value: a primitive, function, or `Object.freeze(...)` whose nested
+ * objects/arrays (at every depth) are likewise deeply frozen. Deeply frozen `const`s are sound to flatten even when
+ * exported or escaped across separate-compilation boundaries.
+ */
+const isDeeplyFrozenValue = (
+  env: GraphEnv,
+  expr: TS.Node,
+  cache: SpreadCache,
+  active = new Set<TS.Node>(),
+  cycle = { hit: false },
+): boolean => {
+  const { ts, checker } = env
+  const cur = unwrapTransparent(ts, expr)
+  if (!cur) return false
+  const cached = cache.deeplyFrozen.get(cur)
+  if (cached !== undefined) return cached
+  if (active.has(cur)) {
+    cycle.hit = true
+    return false
   }
-  if (!nsSymbols.size) return true
-  let safe = true
-  const walk = (node: TS.Node): void => {
-    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
-    if (ts.isIdentifier(node) && !isDeclName(ts, node)) {
-      const sym = symbolOfExpr(env, node)
-      if (sym && nsSymbols.has(sym)) {
-        const p = node.parent as TS.Node | undefined
-        if (p && ts.isNamespaceImport(p)) return
-        let cur: TS.Node = node
-        while (cur.parent && ts.isParenthesizedExpression(cur.parent)) cur = cur.parent
-        const up = cur.parent as TS.Node | undefined
-        if (!up || !ts.isPropertyAccessExpression(up) || up.expression !== cur) safe = false
-        return
-      }
+  active.add(cur)
+  const localCycle = { hit: false }
+  let result = false
+  if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) {
+    result = true
+  } else if (isObjectFreeze(env, cur)) {
+    const arg = unwrapTransparent(ts, cur.arguments[0])
+    if (arg && ts.isObjectLiteralExpression(arg)) {
+      result =
+        !hasAccessor(ts, arg) &&
+        arg.properties.every((prop) => isDeeplyFrozenObjectProp(env, prop, cache, active, localCycle))
+    } else if (arg && ts.isArrayLiteralExpression(arg)) {
+      result = arg.elements.every(
+        (el) =>
+          ts.isOmittedExpression(el) ||
+          isDeeplyFrozenValue(env, ts.isSpreadElement(el) ? el.expression : el, cache, active, localCycle),
+      )
+    } else if (arg && (ts.isIdentifier(arg) || ts.isPropertyAccessExpression(arg))) {
+      result = isDeeplyFrozenRef(env, arg, cache, active, localCycle)
     }
-    ts.forEachChild(node, walk)
+  } else if (
+    !ts.isAsExpression(cur) &&
+    !ts.isTypeAssertionExpression(cur) &&
+    isPrimitiveOnlyType(env, checker.getTypeAtLocation(cur))
+  ) {
+    result = true
+  } else if (ts.isIdentifier(cur) || ts.isPropertyAccessExpression(cur)) {
+    result = isDeeplyFrozenRef(env, cur, cache, active, localCycle)
   }
-  walk(sf)
-  return safe
+  active.delete(cur)
+  if (localCycle.hit) cycle.hit = true
+  else cache.deeplyFrozen.set(cur, result)
+  return result
+}
+
+const isStrictlyNonEscapingTest = (env: GraphEnv, start: TS.Node): boolean => {
+  const { ts, flags } = env
+  let cur: TS.Node = start
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isNonNullExpression(p)
+    ) {
+      cur = p
+      continue
+    }
+    if (ts.isConditionalExpression(p)) {
+      if (p.condition === cur) return true
+      cur = p
+      continue
+    }
+    if (ts.isBinaryExpression(p)) {
+      const op = p.operatorToken.kind
+      if (flags.safeCompareOps.has(op)) return true
+      if (op === ts.SyntaxKind.CommaToken) {
+        if (p.left === cur) return true
+        cur = p
+        continue
+      }
+      if (flags.logicalOps.has(op)) {
+        cur = p
+        continue
+      }
+      return false
+    }
+    return Boolean(
+      (ts.isIfStatement(p) && p.expression === cur) ||
+      (ts.isWhileStatement(p) && p.expression === cur) ||
+      (ts.isDoStatement(p) && p.expression === cur) ||
+      (ts.isForStatement(p) && p.condition === cur) ||
+      (ts.isSwitchStatement(p) && p.expression === cur) ||
+      (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) ||
+      ts.isTypeOfExpression(p) ||
+      ts.isVoidExpression(p) ||
+      ts.isExpressionStatement(p),
+    )
+  }
+  return false
 }
 
 const isSafePropertyRead = (
@@ -116,43 +254,157 @@ const isSafePropertyRead = (
 ): boolean => {
   const { ts, checker } = env
   if (isWriteTarget(env, propAccess)) return false
-  const gp = propAccess.parent as TS.Node | undefined
+  let outer: TS.Node = propAccess
+  while (
+    outer.parent &&
+    (ts.isParenthesizedExpression(outer.parent) ||
+      ts.isAsExpression(outer.parent) ||
+      ts.isTypeAssertionExpression(outer.parent) ||
+      ts.isSatisfiesExpression(outer.parent) ||
+      ts.isNonNullExpression(outer.parent))
+  )
+    outer = outer.parent
+  const gp = outer.parent as TS.Node | undefined
   if (
     gp &&
-    ((ts.isCallExpression(gp) && gp.expression === propAccess) ||
-      (ts.isNewExpression(gp) && gp.expression === propAccess) ||
-      (ts.isTaggedTemplateExpression(gp) && gp.tag === propAccess))
+    ((ts.isCallExpression(gp) && gp.expression === outer) ||
+      (ts.isNewExpression(gp) && gp.expression === outer) ||
+      (ts.isTaggedTemplateExpression(gp) && gp.tag === outer))
   )
     return false
-  return isPrimitiveOnlyType(env, checker.getTypeAtLocation(propAccess)) || isNonEscapingLeafUse(env, propAccess)
+  return isPrimitiveOnlyType(env, checker.getTypeAtLocation(propAccess)) || isStrictlyNonEscapingTest(env, propAccess)
 }
 
-const hasNestedObjectLiteral = (env: GraphEnv, decl: TS.VariableDeclaration, seen = new Set<TS.Node>()): boolean => {
-  if (seen.has(decl)) return true
-  seen.add(decl)
+const hasUnfrozenNestedValue = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  cache: SpreadCache,
+  active = new Set<TS.VariableDeclaration>(),
+  cycle = { hit: false },
+): boolean => {
+  const cached = cache.unfrozenNested.get(decl)
+  if (cached !== undefined) return cached
+  if (active.has(decl)) {
+    cycle.hit = true
+    return true
+  }
+  active.add(decl)
   const { ts } = env
+  const localCycle = { hit: false }
   const init = decl.initializer ? unwrapTransparent(ts, decl.initializer) : undefined
   const obj = init && isObjectFreeze(env, init) ? unwrapTransparent(ts, init.arguments[0]) : init
-  if (!obj) return false
-  if (ts.isObjectLiteralExpression(obj)) {
-    return obj.properties.some((prop) => {
+  let result = true
+  if (obj && ts.isObjectLiteralExpression(obj)) {
+    result = obj.properties.some((prop) => {
       if (ts.isSpreadAssignment(prop)) {
         const sub = unwrapTransparent(ts, prop.expression)
         const subDecl = sub ? constOf(env, sub) : undefined
-        return subDecl ? hasNestedObjectLiteral(env, subDecl, seen) : true
+        return subDecl
+          ? hasUnfrozenNestedValue(env, subDecl, cache, active, localCycle)
+          : !isDeeplyFrozenValue(env, prop.expression, cache)
       }
-      if (!ts.isPropertyAssignment(prop)) return false
-      const val = unwrapTransparent(ts, prop.initializer)
-      return Boolean(val && ts.isObjectLiteralExpression(val))
+      if (ts.isMethodDeclaration(prop)) return false
+      if (ts.isPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.initializer, cache)
+      if (ts.isShorthandPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.name, cache)
+      return true
     })
+  } else if (obj) {
+    const nextDecl = constOf(env, obj)
+    if (nextDecl) result = hasUnfrozenNestedValue(env, nextDecl, cache, active, localCycle)
   }
-  const nextDecl = constOf(env, obj)
-  return nextDecl ? hasNestedObjectLiteral(env, nextDecl, seen) : false
+  active.delete(decl)
+  if (localCycle.hit) cycle.hit = true
+  else cache.unfrozenNested.set(decl, result)
+  return result
+}
+
+const isDefAccessOnNode = (env: GraphEnv, node: TS.Node): boolean => {
+  const { ts } = env
+  let cur: TS.Node = node
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isTypeAssertionExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  )
+    cur = cur.parent
+  const p = cur.parent as TS.Node | undefined
+  if (!p) return false
+  if (ts.isPropertyAccessExpression(p) && p.expression === cur) return p.name.text === 'def'
+  if (ts.isElementAccessExpression(p) && p.expression === cur) {
+    const key = staticElementKey(env, p.argumentExpression)
+    return key === undefined || key === 'def'
+  }
+  if (ts.isVariableDeclaration(p) && p.initializer === cur && ts.isObjectBindingPattern(p.name)) return true
+  return false
+}
+
+/** Whether a `state()(...)` call's `.def` property is accessed (directly or via its binding) in its scope. */
+const hasDefAccess = (env: GraphEnv, callExpr: TS.CallExpression): boolean => {
+  const { ts, checker } = env
+  if (isDefAccessOnNode(env, callExpr)) return true
+  let cur: TS.Node = callExpr
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isTypeAssertionExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  )
+    cur = cur.parent
+  const p = cur.parent as TS.Node | undefined
+  if (!p || !ts.isVariableDeclaration(p) || p.initializer !== cur) return false
+  if (!ts.isIdentifier(p.name)) return true
+  const sym = checker.getSymbolAtLocation(p.name)
+  if (!sym) return true
+  const owner = enclosingFunction(ts, p)
+  const root = (owner ? bodyOf(owner) : undefined) ?? p.getSourceFile()
+  let accessed = false
+  const walk = (node: TS.Node): void => {
+    if (accessed || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === sym) {
+      if (isDefAccessOnNode(env, node)) accessed = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return accessed
+}
+
+/** Whether `call` is a table-builder helper (`load`/`follow`/`single`/`each`/`many`) inside a safe state definition. */
+const isTableBuilderCall = (
+  env: GraphEnv,
+  call: TS.CallExpression,
+  argNode: TS.Node,
+  cache: SpreadCache,
+  checking: Set<TS.VariableDeclaration>,
+): boolean => {
+  const { ts } = env
+  if (call.arguments[0] !== argNode && call.arguments[2] !== argNode) return false
+  const callUp = walkUpTransparent(ts, call)
+  const entryProp = callUp.parent as TS.Node | undefined
+  if (!entryProp || !ts.isPropertyAssignment(entryProp) || entryProp.initializer !== callUp) return false
+  if (!ts.isObjectLiteralExpression(entryProp.parent)) return false
+  const tableObjUp = walkUpTransparent(ts, entryProp.parent)
+  const tableFn = tableObjUp.parent as TS.Node | undefined
+  if (!tableFn || !ts.isArrowFunction(tableFn) || tableFn.body !== tableObjUp) return false
+  if (!madeByHelper(env, call.expression, tableFn)) return false
+  const tableFnUp = walkUpTransparent(ts, tableFn)
+  const tableProp = tableFnUp.parent as TS.Node | undefined
+  if (!tableProp || !ts.isPropertyAssignment(tableProp) || tableProp.initializer !== tableFnUp) return false
+  const key = propName(env, tableProp.name)
+  if (!key || !TABLE_KEYS.has(key) || !ts.isObjectLiteralExpression(tableProp.parent)) return false
+  return isSafeSpreadContainer(env, tableProp.parent, cache, checking)
 }
 
 /**
- * When a spread source contains nested object literals (e.g. `on: { ... }`), shallow spreading into another
- * object shares those nested references. Ensure the target object literal itself does not escape or mutate them.
+ * When a spread source contains unfrozen nested objects/arrays (e.g. `on: { ... }`, `from: ['filter']`), shallow
+ * spreading into another object shares those nested references. Ensure the target object literal stays inside a safe
+ * `state()(...)` / table-builder container or another unmutated `const` spread without escaping.
  */
 const isSafeSpreadContainer = (
   env: GraphEnv,
@@ -160,16 +412,8 @@ const isSafeSpreadContainer = (
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): boolean => {
-  const { ts, checker } = env
-  let cur: TS.Node = obj
-  while (cur.parent) {
-    const p = cur.parent
-    if (ts.isParenthesizedExpression(p) || ts.isSatisfiesExpression(p) || isConstAssertion(ts, p)) {
-      cur = p
-      continue
-    }
-    break
-  }
+  const { ts } = env
+  const cur = walkUpTransparent(ts, obj)
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
   if (ts.isPropertyAssignment(p) && p.initializer === cur && ts.isObjectLiteralExpression(p.parent))
@@ -186,7 +430,8 @@ const isSafeSpreadContainer = (
     return isImmutableConstSpread(env, p, cache, checking)
   if (ts.isCallExpression(p)) {
     if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadContainer(env, p, cache, checking)
-    return checker.getTypeAtLocation(p).symbol?.name === 'State'
+    if (isStateDefinitionCall(env, p, cache.library) && p.arguments[0] === cur && !hasDefAccess(env, p)) return true
+    return isTableBuilderCall(env, p, cur, cache, checking)
   }
   return false
 }
@@ -194,27 +439,18 @@ const isSafeSpreadContainer = (
 const isSafeSpreadRef = (
   env: GraphEnv,
   ref: TS.Node,
-  nestedObjects: boolean,
+  unfrozenNested: boolean,
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): boolean => {
   const { ts, flags } = env
-  let cur: TS.Node = ref
-  while (cur.parent) {
-    const p = cur.parent
-    if (ts.isParenthesizedExpression(p) || ts.isSatisfiesExpression(p) || isConstAssertion(ts, p)) {
-      cur = p
-      continue
-    }
-    break
-  }
+  const cur = walkUpTransparent(ts, ref)
   if (isWriteTarget(env, cur)) return false
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
   if (ts.isSpreadAssignment(p) && p.expression === cur)
-    return !nestedObjects || isSafeSpreadContainer(env, p.parent, cache, checking)
-  if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadRef(env, p, nestedObjects, cache, checking)
-  if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p)) return true
+    return !unfrozenNested || isSafeSpreadContainer(env, p.parent, cache, checking)
+  if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadRef(env, p, unfrozenNested, cache, checking)
   if (
     ts.isVariableDeclaration(p) &&
     p.initializer === cur &&
@@ -236,44 +472,26 @@ const checkScopeRefs = (
   env: GraphEnv,
   root: TS.Node,
   symbol: TS.Symbol,
-  nestedObjects: boolean,
+  unfrozenNested: boolean,
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
-): { safe: boolean; reexported: boolean } => {
+): boolean => {
   const { ts, checker } = env
   let safe = true
-  let reexported = false
   const walk = (node: TS.Node): void => {
     if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
     if (ts.isPropertyAccessExpression(node) && resolveAlias(env, checker.getSymbolAtLocation(node)) === symbol) {
-      if (!isSafeSpreadRef(env, node, nestedObjects, cache, checking)) safe = false
+      if (!isSafeSpreadRef(env, node, unfrozenNested, cache, checking)) safe = false
       return
     }
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
-      if (node.parent && ts.isExportSpecifier(node.parent)) reexported = true
-      if (!isSafeSpreadRef(env, node, nestedObjects, cache, checking)) safe = false
+      if (!isSafeSpreadRef(env, node, unfrozenNested, cache, checking)) safe = false
       return
     }
     ts.forEachChild(node, walk)
   }
   walk(root)
-  return { safe, reexported }
-}
-
-const isImmutableConstSpread = (
-  env: GraphEnv,
-  decl: TS.VariableDeclaration,
-  cache: SpreadCache,
-  checking = new Set<TS.VariableDeclaration>(),
-): boolean => {
-  const cached = cache.get(decl)
-  if (cached !== undefined) return cached
-  if (checking.has(decl)) return false
-  checking.add(decl)
-  const result = computeImmutableConstSpread(env, decl, cache, checking)
-  checking.delete(decl)
-  cache.set(decl, result)
-  return result
+  return safe
 }
 
 const computeImmutableConstSpread = (
@@ -282,60 +500,117 @@ const computeImmutableConstSpread = (
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): boolean => {
-  const { ts, checker, program } = env
+  const { ts, checker } = env
   if (!decl.initializer || !ts.isIdentifier(decl.name)) return false
-  if (isSafeFrozenLiteral(env, decl.initializer)) return true
+  if (isDeeplyFrozenValue(env, decl.initializer, cache)) return true
+  if (isExportedDecl(env, decl)) return false
   const symbol = checker.getSymbolAtLocation(decl.name)
   if (!symbol) return false
-  const nestedObjects = hasNestedObjectLiteral(env, decl)
+  const unfrozenNested = hasUnfrozenNestedValue(env, decl, cache)
   const owner = enclosingFunction(ts, decl)
-  if (owner) {
-    const root = bodyOf(owner) ?? owner
-    return checkScopeRefs(env, root, symbol, nestedObjects, cache, checking).safe
-  }
-  const declFile = decl.getSourceFile()
-  const ownCheck = checkScopeRefs(env, declFile, symbol, nestedObjects, cache, checking)
-  if (!ownCheck.safe) return false
-  if (!isExportedDecl(env, decl) && !ownCheck.reexported) return true
-  for (const sf of program.getSourceFiles()) {
-    if (sf === declFile || sf.isDeclarationFile) continue
-    if (!isNamespaceSafeInFile(env, sf, declFile)) return false
-    if (!checkScopeRefs(env, sf, symbol, nestedObjects, cache, checking).safe) return false
-  }
-  return true
+  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
+  return checkScopeRefs(env, root, symbol, unfrozenNested, cache, checking)
+}
+
+const isImmutableConstSpread = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  cache: SpreadCache,
+  checking = new Set<TS.VariableDeclaration>(),
+): boolean => {
+  const cached = cache.immutable.get(decl)
+  if (cached !== undefined) return cached
+  if (checking.has(decl)) return false
+  checking.add(decl)
+  const result = computeImmutableConstSpread(env, decl, cache, checking)
+  checking.delete(decl)
+  cache.immutable.set(decl, result)
+  return result
 }
 
 const resolveSpreadObject = (
   env: GraphEnv,
   expr: TS.Node,
-  seenObjects: ReadonlySet<TS.ObjectLiteralExpression>,
+  activeObjects: ReadonlySet<TS.ObjectLiteralExpression>,
   cache: SpreadCache,
   depth: number,
   seenDecls = new Set<TS.VariableDeclaration>(),
-): TS.ObjectLiteralExpression | undefined => {
-  if (depth > MAX_SPREAD_DEPTH) return undefined
+): { readonly target: TS.ObjectLiteralExpression | undefined; readonly hitCycleOrLimit: boolean } => {
+  if (depth > MAX_SPREAD_DEPTH) return { target: undefined, hitCycleOrLimit: true }
   const { ts } = env
   let cur: TS.Node | undefined = expr
   while (cur) {
     cur = unwrapTransparent(ts, cur)
-    if (!cur) return undefined
+    if (!cur) return { target: undefined, hitCycleOrLimit: false }
     if (isObjectFreeze(env, cur)) {
       cur = cur.arguments[0]
       continue
     }
-    if (ts.isObjectLiteralExpression(cur)) return seenObjects.has(cur) ? undefined : cur
+    if (ts.isObjectLiteralExpression(cur)) {
+      if (activeObjects.has(cur)) return { target: undefined, hitCycleOrLimit: true }
+      if (hasAccessor(ts, cur)) return { target: undefined, hitCycleOrLimit: false }
+      return { target: cur, hitCycleOrLimit: false }
+    }
     const decl = constOf(env, cur)
-    if (!decl?.initializer || seenDecls.has(decl) || hasOpaqueTypeAnnotation(env, decl)) return undefined
-    if (!isImmutableConstSpread(env, decl, cache)) return undefined
+    if (!decl?.initializer || hasOpaqueTypeAnnotation(env, decl)) return { target: undefined, hitCycleOrLimit: false }
+    if (seenDecls.has(decl)) return { target: undefined, hitCycleOrLimit: true }
+    if (!isImmutableConstSpread(env, decl, cache)) return { target: undefined, hitCycleOrLimit: false }
     seenDecls.add(decl)
     cur = decl.initializer
   }
-  return undefined
+  return { target: undefined, hitCycleOrLimit: false }
+}
+
+const dedupeEntries = (raw: readonly FlattenedEntry[]): readonly FlattenedEntry[] => {
+  const lastIndexByName = new Map<string, number>()
+  const lastUnreadByNode = new Map<TS.ObjectLiteralElementLike, number>()
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i]!
+    if (item.kind === 'unread') lastUnreadByNode.set(item.node, i)
+    else lastIndexByName.set(item.name, i)
+  }
+  return raw.filter((item, i) => {
+    if (item.kind === 'prop') return lastIndexByName.get(item.name) === i
+    if (item.kind === 'accessor') {
+      const last = lastIndexByName.get(item.name)!
+      return last === i || raw[last]!.kind === 'accessor'
+    }
+    return lastUnreadByNode.get(item.node) === i
+  })
+}
+
+const classifyNonSpreadProp = (
+  env: GraphEnv,
+  prop: TS.ObjectLiteralElementLike,
+  fromSpread: boolean,
+): FlattenedEntry | undefined => {
+  const { ts } = env
+  if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
+    const name = propName(env, prop.name)
+    return name === undefined
+      ? { kind: 'unread', node: prop, fromSpread }
+      : { kind: 'accessor', name, node: prop, fromSpread }
+  }
+  if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) {
+    // Non-computed `__proto__` in a spread source sets the source's prototype, not an own enumerable property.
+    if (
+      fromSpread &&
+      ts.isPropertyAssignment(prop) &&
+      !ts.isComputedPropertyName(prop.name) &&
+      propName(env, prop.name) === '__proto__'
+    )
+      return undefined
+    const name = propName(env, prop.name)
+    return name === undefined
+      ? { kind: 'unread', node: prop, fromSpread }
+      : { kind: 'prop', name, node: prop, fromSpread }
+  }
+  return { kind: 'unread', node: prop, fromSpread }
 }
 
 /**
  * Flattens an object literal's properties with right-wins precedence, recursively expanding sound, unmutated
- * `const` object-literal spreads (including parens, `satisfies`, `as const`, `Object.freeze(...)`, and `const` chains).
+ * `const` object-literal spreads (local/module unmutated `const`s and deeply frozen `Object.freeze(...)` exports).
  */
 export const flattenObjectLiteral = (
   env: GraphEnv,
@@ -343,56 +618,59 @@ export const flattenObjectLiteral = (
   cache: SpreadCache,
 ): readonly FlattenedEntry[] => {
   const { ts } = env
-  const raw: FlattenedEntry[] = []
-  const seen = new Set<TS.ObjectLiteralExpression>([obj])
+  const active = new Set<TS.ObjectLiteralExpression>([obj])
+  const budget = { steps: MAX_SPREAD_STEPS }
 
-  const collect = (current: TS.ObjectLiteralExpression, fromSpread: boolean, depth: number): void => {
-    for (const prop of current.properties) {
-      if (ts.isSpreadAssignment(prop)) {
-        const target = resolveSpreadObject(env, prop.expression, seen, cache, depth + 1)
-        if (!target) {
-          raw.push({ kind: 'unread', node: prop, fromSpread })
+  const flattenSpreadTarget = (
+    target: TS.ObjectLiteralExpression,
+    depth: number,
+  ): { readonly entries: readonly FlattenedEntry[]; readonly cacheable: boolean } | undefined => {
+    const cached = cache.flattened.get(target)
+    if (cached) return { entries: cached, cacheable: true }
+    if (depth > MAX_SPREAD_DEPTH || budget.steps <= 0) return undefined
+    budget.steps--
+    active.add(target)
+    const raw: FlattenedEntry[] = []
+    let cacheable = true
+    try {
+      for (const prop of target.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          const resolved = resolveSpreadObject(env, prop.expression, active, cache, depth + 1)
+          if (resolved.hitCycleOrLimit) cacheable = false
+          const expanded = resolved.target ? flattenSpreadTarget(resolved.target, depth + 1) : undefined
+          if (expanded) {
+            cacheable &&= expanded.cacheable
+            raw.push(...expanded.entries)
+          } else {
+            cacheable &&= !resolved.target
+            raw.push({ kind: 'unread', node: prop, fromSpread: true })
+          }
           continue
         }
-        seen.add(target)
-        try {
-          collect(target, true, depth + 1)
-        } finally {
-          seen.delete(target)
-        }
-        continue
+        const entry = classifyNonSpreadProp(env, prop, true)
+        if (entry) raw.push(entry)
       }
-      if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
-        raw.push({ kind: 'accessor', name: propName(env, prop.name), node: prop, fromSpread })
-        continue
-      }
-      if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) {
-        // Non-computed `__proto__` in a spread source sets the source's prototype, not an own enumerable property.
-        if (
-          fromSpread &&
-          ts.isPropertyAssignment(prop) &&
-          !ts.isComputedPropertyName(prop.name) &&
-          propName(env, prop.name) === '__proto__'
-        )
-          continue
-        const name = propName(env, prop.name)
-        if (name === undefined) raw.push({ kind: 'unread', node: prop, fromSpread })
-        else raw.push({ kind: 'prop', name, node: prop, fromSpread })
-        continue
-      }
-      raw.push({ kind: 'unread', node: prop, fromSpread })
+    } finally {
+      active.delete(target)
     }
+    const entries = dedupeEntries(raw)
+    if (cacheable) cache.flattened.set(target, entries)
+    return { entries, cacheable }
   }
 
-  collect(obj, false, 0)
-
-  const lastIndexByName = new Map<string, number>()
-  for (let i = 0; i < raw.length; i++) {
-    const item = raw[i]!
-    if (item.kind === 'prop') lastIndexByName.set(item.name, i)
-    else if (item.kind === 'accessor' && item.name !== undefined) lastIndexByName.set(item.name, i)
+  const raw: FlattenedEntry[] = []
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      const resolved = resolveSpreadObject(env, prop.expression, active, cache, 1)
+      const expanded = resolved.target ? flattenSpreadTarget(resolved.target, 1) : undefined
+      if (!expanded) raw.push({ kind: 'unread', node: prop, fromSpread: false })
+      else raw.push(...expanded.entries)
+      continue
+    }
+    const entry = classifyNonSpreadProp(env, prop, false)
+    if (entry) raw.push(entry)
   }
-  return raw.filter((item, i) => item.kind !== 'prop' || lastIndexByName.get(item.name) === i)
+  return dedupeEntries(raw)
 }
 
 /** Finds the last (winning) entry for `key` in a flattened object literal, plus whether an unread entry follows it. */
