@@ -3470,8 +3470,12 @@ export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ a
 declare function ext(): { data: { n: number } }
 type S = { data: { n: number }; states: { a: {} } }
 export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => ext() }, states: { a: {} } })`
+      const unreadOnSource = `
+declare const handlers: Record<string, () => void>
+type S = { states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...handlers } } } })`
       const emptySource = `export const empty = 1`
-      const cli = (src: string, ...flags: string[]): { status: number; err: string } =>
+      const cli = (src: string, ...flags: string[]): { out: string; status: number; err: string } =>
         written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), ...flags, file))
       strictEqual(cli(deadSource).status, 0)
       strictEqual(cli(deadSource, '--check').status, 1)
@@ -3479,6 +3483,10 @@ export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: 
       strictEqual(cli(uncertainSource).status, 0)
       strictEqual(cli(uncertainSource, '--check').status, 0)
       strictEqual(cli(uncertainSource, '--strict').status, 1)
+      const unreadCheck = cli(unreadOnSource, '--check')
+      strictEqual(unreadCheck.status, 0)
+      ok(!unreadCheck.out.includes('nothing takes GO'), unreadCheck.out)
+      strictEqual(cli(unreadOnSource, '--strict').status, 1)
       strictEqual(cli(cleanSource, '--check').status, 0)
       strictEqual(cli(cleanSource, '--strict').status, 0)
       strictEqual(cli(portSource, '--check').status, 0)
@@ -3488,6 +3496,11 @@ export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: 
       const strictEmpty = cli(emptySource, '--strict')
       strictEqual(strictEmpty.status, 1)
       ok(strictEmpty.err.includes('No state definitions found in '), strictEmpty.err)
+      const multiStrict = written(cleanSource, { 'empty.ts': emptySource }, (cleanFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', cleanFile, join(cleanFile, '..', 'empty.ts')),
+      )
+      strictEqual(multiStrict.status, 1)
+      ok(multiStrict.err.includes('No state definitions found in '), multiStrict.err)
     },
   ],
   [
@@ -3915,7 +3928,7 @@ export const s = state<Shape, { type: 'NEW' } | { type: 'MULTI' } | { type: 'FRE
     },
   ],
   [
-    'strict mode flags answers returning unknown, object, {}, or Record<string, unknown> while allowing concrete shapes',
+    'strict mode flags answers returning unknown, object, {}, Record<string, unknown>, union type params, or PromiseLike while allowing concrete shapes',
     () => {
       const source = `
 interface Port {
@@ -3924,15 +3937,18 @@ interface Port {
   getEmpty(): {}
   getRecord(): Record<string, unknown>
   getAnyRecord(): Record<string, any>
+  getThenable(): PromiseLike<unknown>
   getConcrete(): { x: number }
   getNumRecord(): Record<string, number>
   getDate(): Date
   getMap(): Map<string, number>
 }
 declare const port: Port
+declare function getUnion<T extends string | object>(): T
 type Asks = {
   U: { args: {}; answer: unknown }; O: { args: {}; answer: object }; E: { args: {}; answer: {} }
   R: { args: {}; answer: Record<string, unknown> }; A: { args: {}; answer: Record<string, any> }
+  TH: { args: {}; answer: unknown }
   C: { args: {}; answer: { x: number } }; N: { args: {}; answer: Record<string, number> }
   D: { args: {}; answer: Date }; M: { args: {}; answer: Map<string, number> }
 }
@@ -3941,24 +3957,35 @@ export const s = state<{ states: { a: {} } }, never, Asks>()({
   answers: {
     U: () => port.getUnknown(), O: () => port.getObject(), E: () => port.getEmpty(),
     R: () => port.getRecord(), A: () => port.getAnyRecord(),
+    TH: async () => await port.getThenable(),
     C: () => port.getConcrete(), N: () => port.getNumRecord(), D: () => port.getDate(), M: () => port.getMap(),
   },
   states: { a: {} },
-})`
-      const strictGraph = strictGraphsIn(source)[0]!
-      strictEqual(strictGraph.complete, false)
-      deepStrictEqual(strictGraph.unknown, [
+})
+export const genericS = <T extends string | object>() =>
+  state<{ states: { a: {} } }, never, { UP: { args: {}; answer: T } }>()({
+    initial: 'a',
+    answers: { UP: () => getUnion<T>() },
+    states: { a: {} },
+  })`
+      const [strictGraph, strictGeneric] = strictGraphsIn(source)
+      strictEqual(strictGraph!.complete, false)
+      deepStrictEqual(strictGraph!.unknown, [
         { from: 'anywhere', on: 'U (answering)' },
         { from: 'anywhere', on: 'O (answering)' },
         { from: 'anywhere', on: 'E (answering)' },
         { from: 'anywhere', on: 'R (answering)' },
         { from: 'anywhere', on: 'A (answering)' },
+        { from: 'anywhere', on: 'TH (answering)' },
       ])
-      ok(strictGraph.findings.every((f) => f.kind === 'uncertain'))
+      ok(strictGraph!.findings.every((f) => f.kind === 'uncertain'))
+      strictEqual(strictGeneric!.complete, false)
+      deepStrictEqual(strictGeneric!.unknown, [{ from: 'anywhere', on: 'UP (answering)' }])
+      ok(strictGeneric!.findings.every((f) => f.kind === 'uncertain'))
     },
   ],
   [
-    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and tools/graph.mts --check <file> delegates',
+    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and tools/graph.mts --check/--strict delegates',
     () => {
       const skippedSrc = `
 type S = { states: { a: {}; b: {} } }
@@ -3987,11 +4014,20 @@ export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
       strictEqual(endOpts.status, 1)
       ok(endOpts.out.includes('b is never entered'), endOpts.out)
 
+      const literalDashFile = runCli('--', '--check')
+      strictEqual(literalDashFile.status, 1)
+      ok(literalDashFile.err.includes('No such file:'), literalDashFile.err)
+      ok(literalDashFile.err.includes('--check'), literalDashFile.err)
+
       const toolCheck = written(deadSrc, {}, (file) =>
         graph('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
       )
       strictEqual(toolCheck.status, 1, toolCheck.err)
       ok(toolCheck.out.includes('b is never entered'), toolCheck.out)
+
+      const toolStrictUsage = graph('--strict')
+      strictEqual(toolStrictUsage.status, 1)
+      ok(toolStrictUsage.err.includes('[--strict] <file...>'), toolStrictUsage.err)
     },
   ],
 ])

@@ -426,11 +426,11 @@ points at.
     symbol type for outer `let`s that are ambient or reassigned in their declaring scope): where that type says less
     than the value, the move is not read, and an unfollowed call (including `await`ed calls) or `new` expression
     returning a non-primitive type without `at` — or in `answers` returning `unknown`, `object`, `{}`,
-    `Record<string, unknown>` / `Record<string, any>`, or an unconstrained type parameter (excluding global
-    `Object.freeze(...)`, whose argument is followed) — still marks the graph `complete: false` in default mode without
-    adding an `'uncertain'` finding or suppressing dead-state defects. Under `strict: true` (or `--strict` on the CLI),
-    those same unfollowed calls and `new` expressions are also treated as unread (`unknown` plus an `'uncertain'`
-    finding) instead of being read by their declared type alone.
+    `Record<string, unknown>` / `Record<string, any>`, or an unconstrained or openly constrained type parameter
+    (excluding global `Object.freeze(...)`, whose argument is followed) — still marks the graph `complete: false` in
+    default mode without adding an `'uncertain'` finding or suppressing dead-state defects. Under `strict: true` (or
+    `--strict` on the CLI), those same unfollowed calls and `new` expressions are also treated as unread (`unknown` plus
+    an `'uncertain'` finding) instead of being read by their declared type alone.
     **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain'`,
     separating proven defects (dead state or timer, unhandled event or ask, unowned `await` or swallowed `Cancelled` in
     `run`) from static-analysis uncertainty; `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and

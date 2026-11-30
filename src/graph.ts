@@ -15,8 +15,8 @@ export interface GraphOptions {
    * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning an object type
    * without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
    * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
-   * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained type parameter, as unreadable
-   * rather than reading them by their declared type alone.
+   * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly constrained type
+   * parameter, as unreadable rather than reading them by their declared type alone.
    */
   readonly strict?: boolean
 }
