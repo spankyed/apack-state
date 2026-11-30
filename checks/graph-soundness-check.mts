@@ -1371,6 +1371,80 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(dead(messages(strictG)), [])
     },
   ],
+  [
+    'mutated, escaped, aliased, shallow-copy-mutated, and cross-file-mutated const spreads remain unread soundly',
+    () => {
+      const beside = {
+        'mod.ts': `
+export const crossMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const nsMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const nsEscaped = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+`,
+        'writer.ts': `
+import { crossMut } from './mod.ts'
+import * as ns from './mod.ts'
+declare function touch(x: unknown): void
+Object.assign(crossMut, { GO: () => ({ at: 'b' }) })
+ns.nsMut.GO = () => ({ at: 'b' })
+touch(ns)
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { crossMut, nsMut, nsEscaped } from './mod.ts'
+import './writer.ts'
+type Shape = { states: { a: {}; b: {} } }
+declare function mutate(x: unknown): void
+declare const dyn: { GO?: () => { at?: 'a' | 'b' } }
+
+const directMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+directMut.GO = () => ({ at: 'b' })
+
+const assignMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+Object.assign(assignMut, { GO: () => ({ at: 'b' }) })
+
+const callEscape = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+mutate(callEscape)
+
+const aliasBase = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+const aliasRef = aliasBase
+aliasRef.GO = () => ({ at: 'b' })
+
+const nestedBase = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const nestedCopy = { ...nestedBase }
+nestedCopy.on.GO = () => ({ at: 'b' })
+
+let mutableLet = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+mutableLet = { GO: () => ({ at: 'b' }) }
+
+const widened = {} as { GO: () => { at?: 'a' | 'b' } }
+
+export const gDirect = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...directMut } }, b: {} } })
+export const gAssign = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...assignMut } }, b: {} } })
+export const gEscape = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...callEscape } }, b: {} } })
+export const gAlias = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...aliasBase } }, b: {} } })
+export const gNested = state<Shape, { type: 'GO' }>()({ initial: 'a', ...nestedBase, states: { a: {}, b: {} } })
+export const gLet = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...mutableLet } }, b: {} } })
+export const gWidened = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...widened } }, b: {} } })
+export const gCross = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...crossMut } }, b: {} } })
+export const gNsMut = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nsMut } }, b: {} } })
+export const gNsEsc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nsEscaped } }, b: {} } })
+export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { GO: () => {}, ...dyn } }, b: {} },
+})`,
+        beside,
+      )
+      strictEqual(graphs.length, 11)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+      const beforeUnread = graphs[10]!
+      deepStrictEqual(beforeUnread.stays, [])
+      deepStrictEqual(beforeUnread.unknown, [{ from: 'a', on: 'GO' }])
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

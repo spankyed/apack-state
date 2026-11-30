@@ -369,7 +369,7 @@ export const isFreshContainer = (
 }
 
 /** Whether `node` is directly written to (assignment, unary update, `delete`, `for..of`/`for..in`, or destructuring LHS). */
-const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
+export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
   const { ts } = env
   let cur: TS.Node = node
   while (cur.parent) {
@@ -404,7 +404,7 @@ const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
   return false
 }
 
-const isNonEscapingLeafUse = (env: GraphEnv, start: TS.Node): boolean => {
+export const isNonEscapingLeafUse = (env: GraphEnv, start: TS.Node): boolean => {
   const { ts, flags } = env
   let cur: TS.Node = start
   while (cur.parent) {

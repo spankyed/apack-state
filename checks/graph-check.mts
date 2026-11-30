@@ -1123,7 +1123,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
             `import { state } from '${stateIndex}'`,
             `declare const dynTarget: string`,
             `declare const anyAt: any`,
-            `const extra = {}`,
+            `declare const extra: Record<string, never>`,
             `export const located = state<`,
             `  { arms: { unused: 'single' }; states: { live: {}; orphan: {} } },`,
             `  { type: 'GO' } | { type: 'UNHANDLED' }`,
