@@ -4015,114 +4015,87 @@ await run([
     },
   ],
   [
-    'same-step child restart clears stale descendant lastAt without disturbing sibling refs or birth-step moves',
+    'surviving child of an outer compound state retains lastAt and is still checked on same-step moves',
     () => {
-      type ChildShape = { states: { a: {}; b: {} } }
-      type BirthShape = { states: { boot: {}; done: {} } }
-      const child = state<ChildShape, { type: 'GO' }>()({
+      type KeeperShape = { states: { a: {}; b: {}; c: {} } }
+      const keeper = state<KeeperShape, { type: 'OK' } | { type: 'BAD' }>()({
         initial: 'a',
         states: {
-          a: { on: { GO: () => ({ at: 'b' }) } },
-          b: {},
-        },
-      })
-      const birth = state<BirthShape>()({
-        initial: 'boot',
-        states: {
-          boot: { run: () => ({ at: 'done' }) },
-          done: {},
+          a: { on: { OK: () => ({ at: 'b' }) } },
+          b: { on: { BAD: () => ({ at: 'c' }) } },
+          c: {},
         },
       })
       type ParentShape = {
         states: {
-          active: { starts: { child: typeof child; birth: typeof birth } }
+          outer: {
+            starts: { keeper: typeof keeper }
+            states: { s1: {}; s2: {} }
+          }
         }
       }
-      const parent = state<ParentShape, { type: 'RESET' }>()({
-        initial: 'active',
+      const parent = state<ParentShape, { type: 'STEP' }>()({
+        initial: 'outer',
         states: {
-          active: {
-            starts: () => ({ child, birth }),
-            on: {
-              RESET: (_, { child: childOf, tell }) => {
-                tell(childOf('child'), { type: 'GO' })
-                return { at: 'active' }
+          outer: {
+            starts: () => ({ keeper }),
+            initial: 's1',
+            states: {
+              s1: {
+                on: {
+                  STEP: (_, { child, tell }) => {
+                    tell(child('keeper'), { type: 'BAD' })
+                    return { at: 'outer.s2' }
+                  },
+                },
               },
+              s2: {},
             },
           },
         },
       })
-      const childGraph = graphOf({
-        title: 'Child',
-        states: ['a', 'b'],
+      const keeperGraph = graphOf({
+        title: 'Keeper',
+        states: ['a', 'b', 'c'],
         initials: { '': ['a'] },
-        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
-      })
-      const birthGraph = graphOf({
-        title: 'Birth',
-        states: ['boot', 'done'],
-        initials: { '': ['boot'] },
-        moves: [{ from: 'boot', on: '(its work ends)', to: ['done'] }],
+        moves: [{ from: 'a', on: 'OK', to: ['b'] }],
       })
       const parentGraph = graphOf({
         title: 'Parent',
-        states: ['active'],
-        initials: { '': ['active'] },
-        moves: [{ from: 'active', on: 'RESET', to: ['active'] }],
+        states: ['outer', 'outer.s1', 'outer.s2'],
+        initials: { '': ['outer'], outer: ['s1'] },
+        moves: [{ from: 'outer.s1', on: 'STEP', to: ['outer.s2'] }],
       })
 
       const violations: string[] = []
       const inspector = createInspector({
         graphs: {
           parent: parentGraph,
-          'parent/child': childGraph,
-          'parent/birth': birthGraph,
+          'parent/keeper': keeperGraph,
         },
         onUndeclared: (m) => violations.push(`${m.ref}:${m.from}->${m.to} on ${m.on}`),
       })
       const sys = system({ side: 'backend', ...inspector.hooks('one') })
       const ph = sys.start('parent', parent)
-      // Move parent/child from a -> b so lastAt is 'b', and parent/birth already moved boot -> done.
-      sys.send({ ref: 'parent/child' } as never, { type: 'GO' } as never)
-      // RESET exits & re-enters active (restarting both children) and sends GO to parent/child in the same step.
-      sys.send(ph, { type: 'RESET' })
+      // Move parent/keeper from a -> b so its lastAt is 'b'.
+      sys.send(sys.child(ph, 'keeper'), { type: 'OK' })
+      // Moving parent between substates of `outer` (outer.s1 -> outer.s2) keeps parent/keeper alive in the same step.
+      sys.send(ph, { type: 'STEP' })
+      strictEqual(sys.read(ph).at, 'outer.s2')
+      strictEqual(sys.read(sys.child(ph, 'keeper'))?.at, 'c')
       sys.stop()
 
-      deepStrictEqual(violations, [])
-      deepStrictEqual(inspector.defects, [])
+      deepStrictEqual(violations, ['parent/keeper:b->c on BAD'])
+      strictEqual(inspector.defects.length, 1)
+      strictEqual(inspector.defects[0]!.ref, 'parent/keeper')
       const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
-      deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
-      deepStrictEqual(byRef['parent/birth']!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
-
-      // Sibling ref sharing prefix without '/' (parent2) and second move on parent itself keep their lastAt intact.
-      const sibViolations: string[] = []
-      const sibGraph = graphOf({
-        title: 'Sib',
-        states: ['a', 'b', 'c'],
-        moves: [{ from: 'a', on: 'OK', to: ['b'] }],
-      })
-      const sibInsp = createInspector({
-        graphs: { parent: sibGraph, parent2: sibGraph },
-        onUndeclared: (m) => sibViolations.push(`${m.ref}:${m.from}->${m.to}`),
-      })
-      const sh = sibInsp.hooks('one')
-      stepOf(sh, 1, '', 'a', { ref: 'parent' })
-      stepOf(sh, 2, '', 'a', { ref: 'parent2' })
-      sh.log({
-        number: 3,
-        status: 'committed',
-        handled: [
-          { kind: 'event', ref: 'parent', name: 'OK', at: 'b' },
-          { kind: 'event', ref: 'parent', name: 'BAD_SELF', at: 'c' },
-          { kind: 'event', ref: 'parent2', name: 'BAD_SIB', at: 'b' },
-        ],
-        changed: {
-          parent: { fields: [], moved: true, at: 'c', pending: false, armed: false },
-          parent2: { fields: [], moved: true, at: 'b', pending: false, armed: false },
-        },
-        sent: [],
-      })
-      deepStrictEqual(sibViolations, ['parent:b->c', 'parent2:a->b'])
+      deepStrictEqual(byRef['parent']!.observedMoves, [{ from: 'outer.s1', on: 'STEP', to: 'outer.s2' }])
+      deepStrictEqual(byRef['parent']!.undeclaredMoves, [])
+      deepStrictEqual(byRef['parent/keeper']!.observedMoves, [
+        { from: 'a', on: 'OK', to: 'b' },
+        { from: 'b', on: 'BAD', to: 'c' },
+      ])
+      deepStrictEqual(byRef['parent/keeper']!.undeclaredMoves, [{ from: 'b', on: 'BAD', to: 'c' }])
     },
   ],
 ])

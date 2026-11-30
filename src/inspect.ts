@@ -842,8 +842,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const stateKey = `${systemName}\0${h.ref}`
         const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
-        const prefix = `${h.ref}/`
-        for (const ref of Object.keys(log.changed)) if (ref.startsWith(prefix)) lastAt.delete(`${systemName}\0${ref}`)
         visit(h.ref, h.at)
         if (from === undefined) continue
         visit(h.ref, from)
