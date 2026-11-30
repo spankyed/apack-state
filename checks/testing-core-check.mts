@@ -175,6 +175,98 @@ await run([
     },
   ],
   [
+    'manualClock.run flushes async polling chains across multiple due timers up to target',
+    async () => {
+      const clock = manualClock(0)
+      const requests: number[] = []
+      const scheduleNext = (): void => {
+        clock.after(1_000, () => {
+          requests.push(clock.now())
+          void (async () => {
+            await Promise.resolve()
+            await Promise.resolve()
+            await Promise.resolve()
+            scheduleNext()
+          })()
+        })
+      }
+      scheduleNext()
+
+      await clock.run(5_000)
+      deepStrictEqual(requests, [1_000, 2_000, 3_000, 4_000, 5_000])
+      strictEqual(clock.now(), 5_000)
+      strictEqual(clock.pending, 1)
+
+      await clock.run(0)
+      strictEqual(clock.now(), 5_000)
+      strictEqual(clock.pending, 1)
+
+      await clock.run(500)
+      strictEqual(clock.now(), 5_500)
+      strictEqual(clock.pending, 1)
+    },
+  ],
+  [
+    'manualClock.run flushes already-started async work before checking due timers and stays monotonic on re-entrant advance',
+    async () => {
+      const clock = manualClock(0)
+      const requests: number[] = []
+      const poll = (): void => {
+        clock.after(1_000, () => {
+          requests.push(clock.now())
+          void Promise.resolve()
+            .then(() => undefined)
+            .then(() => poll())
+        })
+      }
+      // Work started just before run(5000) asynchronously schedules the first timer at t = 1000.
+      void Promise.resolve()
+        .then(() => undefined)
+        .then(() => poll())
+
+      await clock.run(5_000)
+      deepStrictEqual(requests, [1_000, 2_000, 3_000, 4_000, 5_000])
+      strictEqual(clock.now(), 5_000)
+      strictEqual(clock.pending, 1)
+
+      const reentrant = manualClock(0)
+      reentrant.after(10, () => reentrant.advance(50))
+      await reentrant.run(20)
+      strictEqual(reentrant.now(), 60)
+    },
+  ],
+  [
+    'manualClock.run rejects invalid ms and rejects at throwing timer timestamp leaving later timers queued',
+    async () => {
+      const clock = manualClock(100)
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+        await rejects(clock.run(bad), RangeError)
+        await rejects(clock.run(bad), /run.*finite.*non-negative/)
+      }
+      strictEqual(clock.now(), 100)
+
+      const fired: Array<[string, number]> = []
+      clock.after(10, () => fired.push(['first', clock.now()]))
+      clock.after(20, () => {
+        throw new Error('timer boom')
+      })
+      clock.after(30, () => fired.push(['third', clock.now()]))
+
+      await rejects(clock.run(50), /timer boom/)
+      deepStrictEqual(fired, [['first', 110]])
+      strictEqual(clock.now(), 120)
+      strictEqual(clock.pending, 1)
+
+      await clock.run(10)
+      deepStrictEqual(fired, [
+        ['first', 110],
+        ['third', 130],
+      ])
+      strictEqual(clock.now(), 130)
+      strictEqual(clock.pending, 0)
+    },
+  ],
+  [
     'manualClock drives waitFor timeouts and cleans up timers when matching early',
     async () => {
       const clock = manualClock(0)
@@ -397,6 +489,155 @@ await run([
       strictEqual(insp2.unsubscribeCalls(), 1)
       insp2.emit({ kind: 'defect', defect: { seq: 3, system: 'b', message: 'after dispose' } })
       strictEqual(guard.defects.length, 1)
+    },
+  ],
+  [
+    'defectGuard deduplicates when combining defectGuard(inspector) with inspector.hooks({ onDefect }) and preserves Error cause',
+    () => {
+      const boom = new Error('handler exploded')
+      const empty = new Error()
+      const faulty = state<{ data: { n: number } }, { type: 'BOOM' } | { type: 'EMPTY' } | { type: 'RAW' }>()({
+        data: { n: 0 },
+        on: {
+          BOOM: () => {
+            throw boom
+          },
+          EMPTY: () => {
+            throw empty
+          },
+          RAW: () => {
+            throw 42
+          },
+        },
+      })
+
+      const inspector = createInspector()
+      let captured: readonly Defect[] = []
+      throws(
+        () => {
+          using guard = defectGuard(inspector)
+          captured = guard.defects
+          using sys = system({
+            side: 'backend',
+            ...inspector.hooks('backend', { onDefect: guard.onDefect }),
+          })
+          const h = sys.start('f', faulty)
+          sys.send(h, { type: 'BOOM' })
+          sys.send(h, { type: 'EMPTY' })
+          sys.send(h, { type: 'RAW' })
+        },
+        (err: unknown) => {
+          ok(err instanceof Error && /handler exploded/.test(err.message))
+          strictEqual(err.cause, boom)
+          return true
+        },
+      )
+      strictEqual(captured.length, 3)
+      strictEqual(captured[0]!.error, boom)
+      strictEqual(captured[1]!.error, empty)
+      strictEqual(captured[2]!.error, 42)
+    },
+  ],
+  [
+    'defectGuard records two defects for two identical throws in one step and forwards once per defect when both wirings are active',
+    () => {
+      const counter = state<{ data: { n: number } }, { type: 'INC' }>()({
+        data: { n: 0 },
+        on: { INC: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+      })
+      const runWithTwoThrows = (
+        mode: 'both' | 'watch' | 'onDefect',
+      ): { defects: readonly Defect[]; forwarded: Defect[] } => {
+        const err1 = new Error('same subscriber boom')
+        const err2 = new Error('same subscriber boom')
+        const inspector = createInspector()
+        const forwarded: Defect[] = []
+        const guard = defectGuard((d) => forwarded.push(d))
+        if (mode !== 'onDefect') guard.watch(inspector)
+        guard.allow('same subscriber boom')
+        {
+          using sys = system({
+            side: 'backend',
+            ...(mode === 'onDefect'
+              ? { onDefect: guard.onDefect }
+              : inspector.hooks('backend', mode === 'both' ? { onDefect: guard.onDefect } : undefined)),
+          })
+          const h = sys.start('c', counter)
+          const off1 = sys.subscribe(() => {
+            throw err1
+          })
+          const off2 = sys.subscribe(() => {
+            throw err2
+          })
+          sys.send(h, { type: 'INC' })
+          off1()
+          off2()
+        }
+        guard[Symbol.dispose]()
+        if (mode !== 'watch') {
+          strictEqual(guard.defects[0]!.error, err1)
+          strictEqual(guard.defects[1]!.error, err2)
+        }
+        return { defects: guard.defects, forwarded }
+      }
+
+      const both = runWithTwoThrows('both')
+      strictEqual(both.defects.length, 2)
+      strictEqual(both.forwarded.length, 2)
+
+      const watchOnly = runWithTwoThrows('watch')
+      strictEqual(watchOnly.defects.length, 2)
+      strictEqual(watchOnly.forwarded.length, 2)
+
+      const onDefectOnly = runWithTwoThrows('onDefect')
+      strictEqual(onDefectOnly.defects.length, 2)
+      strictEqual(onDefectOnly.forwarded.length, 2)
+    },
+  ],
+  [
+    'defectGuard deduplication checks every defect field, omits absent error key, and clears pending state across microtasks and assertNone',
+    async () => {
+      const insp = fakeInspector()
+      const guard = defectGuard(insp)
+      guard.allow(() => true)
+
+      // Matching defect without an error deduplicates without attaching an explicit `error: undefined` property.
+      insp.emit({ kind: 'defect', defect: { seq: 1, system: 'b', message: 'no err', ref: 'r', step: 1 } })
+      guard.onDefect({ message: 'no err', ref: 'r', step: 1 })
+      strictEqual(guard.defects.length, 1)
+      strictEqual('error' in guard.defects[0]!, false)
+
+      // Mismatch in any of message, ref, step, or error stringification records both defects.
+      const base = { seq: 2, system: 'b', message: 'a', ref: 'x', step: 1, error: 'e1' }
+      insp.emit({ kind: 'defect', defect: base })
+      guard.onDefect({ message: 'b', ref: 'x', step: 1, error: new Error('e1') })
+      strictEqual(guard.defects.length, 3)
+
+      insp.emit({ kind: 'defect', defect: base })
+      guard.onDefect({ message: 'a', ref: 'y', step: 1, error: new Error('e1') })
+      strictEqual(guard.defects.length, 5)
+
+      insp.emit({ kind: 'defect', defect: base })
+      guard.onDefect({ message: 'a', ref: 'x', step: 2, error: new Error('e1') })
+      strictEqual(guard.defects.length, 7)
+
+      insp.emit({ kind: 'defect', defect: base })
+      guard.onDefect({ message: 'a', ref: 'x', step: 1, error: new Error('e2') })
+      strictEqual(guard.defects.length, 9)
+
+      // Pending watch expires after a microtask turn so a later independent onDefect is not swallowed.
+      insp.emit({ kind: 'defect', defect: base })
+      await Promise.resolve()
+      guard.onDefect({ message: 'a', ref: 'x', step: 1, error: new Error('e1') })
+      strictEqual(guard.defects.length, 11)
+
+      // assertNone clears pending watch state as well.
+      insp.emit({ kind: 'defect', defect: base })
+      guard.assertNone()
+      guard.onDefect({ message: 'a', ref: 'x', step: 1, error: new Error('e1') })
+      strictEqual(guard.defects.length, 13)
+
+      guard[Symbol.dispose]()
     },
   ],
 ])

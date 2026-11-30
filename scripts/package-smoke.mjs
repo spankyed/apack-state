@@ -64,6 +64,11 @@ try {
     'clock.after(25, () => { ticked = clock.now() })',
     'clock.advance(25)',
     "if (ticked !== 125 || clock.pending !== 0) throw new Error('manualClock did not fire timer at expected timestamp')",
+    'let asyncTicks = 0',
+    'const poll = () => { clock.after(10, () => { asyncTicks++; void Promise.resolve().then(() => { if (asyncTicks < 3) poll() }) }) }',
+    'poll()',
+    'await clock.run(30)',
+    "if (asyncTicks !== 3 || clock.now() !== 155 || clock.pending !== 0) throw new Error('manualClock.run did not flush async timers')",
     'const guard = testingCore.defectGuard(inspector)',
     "const sys = index.system({ side: 'window', clock, ...inspector.hooks('window') })",
     'const counter = index.state()({ data: { count: 0 }, on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) } })',
@@ -107,12 +112,13 @@ try {
     'const unwatch: () => void = guard.watch(inspector)',
     'const inspGuard: DefectGuard = defectGuard(inspector)',
     'const clock: ManualClock = manualClock(0)',
+    'const ran: Promise<void> = clock.run(10)',
     'const asClock: Clock = clock',
     'const opts: WaitForOptions = { timeout: 10, clock: asClock }',
     "const sys = system({ side: 'window', clock, onDefect: guard.onDefect })",
     "const handle = sys.start('counter', counter)",
     'const pending: Promise<{ readonly data: { readonly count: number } }> = waitFor(sys, handle, (v) => v.data.count === 1, opts)',
-    'void pending; void unwatch; void inspGuard',
+    'void pending; void unwatch; void inspGuard; void ran',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'check.ts'), bareTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: bare, stdio: 'inherit' })

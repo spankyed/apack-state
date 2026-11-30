@@ -38,7 +38,7 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 
 ## Checking a pack's states
 
-`@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
+`@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
 
 `@apackdev/state/testing` re-exports those helpers and adds what a pack's checks are written with, over the schedule of
 [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) and the in-memory link of

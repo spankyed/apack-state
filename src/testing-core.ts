@@ -6,16 +6,23 @@ import type { Clock } from './port.ts'
 import type { Asks, Handle } from './types.ts'
 import type { Defect, System } from './kernel.ts'
 import type { Inspector } from './inspect.ts'
+import { nextTurn } from './turn.ts'
 
 export type { Defect } from './kernel.ts'
 
-/** A deterministic `Clock` whose time advances only when `advance(ms)` is called. */
+/** A deterministic `Clock` whose time advances only when `advance(ms)` or `run(ms)` is called. */
 export interface ManualClock extends Clock {
   /**
    * Advances time by `ms` milliseconds, firing all due timers in due-time (then insertion) order, including timers
    * scheduled from inside callbacks whose due time is at or before the target time.
    */
   advance(ms: number): void
+  /**
+   * Asynchronously advances time by `ms` milliseconds, yielding a macrotask turn before the first check and after each
+   * due timer so pending microtasks and async work settle and can schedule subsequent timers due at or before the
+   * target time.
+   */
+  run(ms: number): Promise<void>
   /** Number of currently scheduled timers that have neither fired nor been cancelled. */
   readonly pending: number
 }
@@ -25,8 +32,15 @@ interface ScheduledTimer {
   readonly run: () => void
 }
 
+const flush = (): Promise<void> => new Promise(nextTurn)
+
+const checkStep = (method: string, ms: number): void => {
+  if (!Number.isFinite(ms) || ms < 0)
+    throw new RangeError(`manualClock ${method} must be a finite non-negative number, got ${String(ms)}`)
+}
+
 /**
- * Creates a deterministic zero-dependency `Clock` whose time only advances when `advance(ms)` is called.
+ * Creates a deterministic zero-dependency `Clock` whose time only advances when `advance(ms)` or `run(ms)` is called.
  * Works directly with `system({ clock })` (`arms`, `sleep`, `scope.now`) and `waitFor(..., { clock })`.
  */
 export function manualClock(start = 0): ManualClock {
@@ -48,13 +62,24 @@ export function manualClock(start = 0): ManualClock {
       }
     },
     advance: (ms) => {
-      if (!Number.isFinite(ms) || ms < 0)
-        throw new RangeError(`manualClock advance must be a finite non-negative number, got ${String(ms)}`)
+      checkStep('advance', ms)
       const target = time + ms
       while (timers.length > 0 && timers[0]!.at <= target) {
         const next = timers.shift()!
         time = next.at
         next.run()
+      }
+      time = Math.max(time, target)
+    },
+    run: async (ms) => {
+      checkStep('run', ms)
+      const target = time + ms
+      await flush()
+      while (timers.length > 0 && timers[0]!.at <= target) {
+        const next = timers.shift()!
+        time = next.at
+        next.run()
+        await flush()
       }
       time = Math.max(time, target)
     },
@@ -171,6 +196,21 @@ export interface DefectGuard {
   [Symbol.dispose](): void
 }
 
+interface MutableDefect {
+  readonly message: string
+  readonly ref?: string
+  readonly step?: number
+  error?: unknown
+}
+
+interface PendingWatch {
+  readonly entry: MutableDefect
+  readonly errorText: string | undefined
+}
+
+const describeError = (error: unknown): string | undefined =>
+  error === undefined ? undefined : error instanceof Error ? error.message || error.name : String(error)
+
 /**
  * Watches a system's `onDefect` hook or an `Inspector`'s defect stream so tests cannot silently swallow handler
  * throws, refused changes, or inspector-reported defects. Pair with `using` in LIFO order:
@@ -178,7 +218,9 @@ export interface DefectGuard {
  *   using guard = defectGuard()
  *   using sys = system({ side: 'backend', onDefect: guard.onDefect })
  *
- * Or watch an `Inspector` directly (or attach one later with `guard.watch(inspector)`):
+ * When using an `Inspector`, pass it directly to `defectGuard(inspector)` (or attach it later via
+ * `guard.watch(inspector)`) and spread `inspector.hooks(...)` into `system(...)` — you do not need to also forward
+ * `{ onDefect: guard.onDefect }`, though combining both safely deduplicates and preserves the original `Error` cause:
  *
  *   const inspector = createInspector()
  *   using guard = defectGuard(inspector)
@@ -192,20 +234,41 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
   const allowed = new Set<string | RegExp | ((defect: Defect) => boolean)>()
   const unwatchers = new Set<() => void>()
   const sink = typeof forward === 'function' ? forward : undefined
+  let pendingWatch: PendingWatch | undefined
   const record = (defect: Defect): void => {
     defects.push(defect)
     sink?.(defect)
+  }
+  const onDefect = (defect: Defect): void => {
+    const pending = pendingWatch
+    pendingWatch = undefined
+    if (
+      pending &&
+      pending.entry.message === defect.message &&
+      pending.entry.ref === defect.ref &&
+      pending.entry.step === defect.step &&
+      pending.errorText === describeError(defect.error)
+    ) {
+      if (defect.error !== undefined) pending.entry.error = defect.error
+      return
+    }
+    record(defect)
   }
   const watch = (inspector: Pick<Inspector, 'subscribe'>): (() => void) => {
     const unsubscribe = inspector.subscribe((update) => {
       if (update.kind !== 'defect') return
       const { message, ref, step, error } = update.defect
-      record({
+      const entry: MutableDefect = {
         message,
         ...(ref === undefined ? {} : { ref }),
         ...(step === undefined ? {} : { step }),
         ...(error === undefined ? {} : { error }),
+      }
+      pendingWatch = { entry, errorText: error }
+      queueMicrotask(() => {
+        pendingWatch = undefined
       })
+      record(entry)
     })
     const stop = (): void => {
       if (!unwatchers.delete(stop)) return
@@ -225,6 +288,7 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
     return false
   }
   const assertNone = (): void => {
+    pendingWatch = undefined
     const unexpected = defects.filter((defect) => !matches(defect))
     if (!unexpected.length) return
     const cause = unexpected.find((d) => d.error !== undefined)?.error
@@ -232,7 +296,7 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
     throw cause === undefined ? new Error(message) : new Error(message, { cause })
   }
   return {
-    onDefect: record,
+    onDefect,
     defects,
     watch,
     allow: (pattern) => {

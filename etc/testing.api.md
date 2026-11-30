@@ -119,6 +119,7 @@ export type Makers<E extends AnyEvent> = {
 export interface ManualClock extends Clock_2 {
     advance(ms: number): void;
     readonly pending: number;
+    run(ms: number): Promise<void>;
 }
 
 // @public

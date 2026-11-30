@@ -35,6 +35,7 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
 export interface ManualClock extends Clock {
     advance(ms: number): void;
     readonly pending: number;
+    run(ms: number): Promise<void>;
 }
 
 // @public
