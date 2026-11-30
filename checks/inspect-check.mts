@@ -127,6 +127,7 @@ const panel = app<
 const samplePanelGraph: StateGraph = {
   title: 'Panel',
   states: ['idle', 'saving', 'done'],
+  initials: { '': ['idle'] },
   moves: [
     { from: 'anywhere', on: 'SEND', to: ['saving'] },
     { from: 'anywhere', on: 'save (done)', to: ['done', 'idle'] },
@@ -226,6 +227,7 @@ const mover = desks<{ states: { idle: {}; busy: {} } }, { type: 'TO'; at: 'idle'
 const moverGraph: StateGraph = {
   title: 'Mover',
   states: ['idle', 'busy'],
+  initials: { '': ['idle'] },
   moves: [
     { from: 'idle', on: 'TO', to: ['idle', 'busy'] },
     { from: 'busy', on: 'TO', to: ['idle'] },
@@ -774,6 +776,7 @@ await run([
       const compoundGraph: StateGraph = {
         title: 'Compound',
         states: ['idle', 'working', 'working.fetching', 'working.saving'],
+        initials: { '': ['idle'], working: ['fetching'] },
         moves: [{ from: 'idle', on: 'GO', to: ['working'] }],
         stays: [],
         unknown: [],
@@ -848,6 +851,7 @@ await run([
       const timedGraph: StateGraph = {
         title: 'Timed',
         states: ['idle', 'waiting', 'late'],
+        initials: { '': ['idle'] },
         moves: [
           { from: 'anywhere', on: 'WAIT', to: ['waiting'] },
           { from: 'anywhere', on: 'patience (expired)', to: ['late'] },
@@ -1330,6 +1334,7 @@ await run([
       const flowGraph: StateGraph = {
         title: 'Flow',
         states: ['one', 'two'],
+        initials: { '': ['one'] },
         moves: [{ from: 'one', on: 'GO', to: ['two'] }],
         stays: [],
         unknown: [],
@@ -1347,6 +1352,7 @@ await run([
       const tintGraph: StateGraph = {
         title: 'Tint',
         states: ['red', 'blue'],
+        initials: { '': ['red'] },
         moves: [{ from: 'red', on: 'GO', to: ['blue'] }],
         stays: [],
         unknown: [],
@@ -1450,6 +1456,7 @@ await run([
       const graph: StateGraph = {
         title: 'Hops',
         states: ['one', 'two', 'three'],
+        initials: { '': ['one'] },
         moves: [
           { from: 'anywhere', on: 'A', to: ['two'] },
           { from: 'one', on: 'B', to: ['two'] },
@@ -2490,6 +2497,7 @@ await run([
       const deepGraph: StateGraph = {
         title: 'Deep',
         states: ['out', 'in', 'in.near', 'in.far', 'i', 'in.f'],
+        initials: { '': ['out'], in: ['near'] },
         moves: [
           { from: 'out', on: 'IN', to: ['in'] },
           { from: 'in', on: 'OUT', to: ['out'] },
@@ -3208,6 +3216,7 @@ await run([
       const dummyGraph: StateGraph = {
         title: 'a',
         states: ['idle'],
+        initials: { '': ['idle'] },
         moves: [],
         stays: [],
         unknown: [],
