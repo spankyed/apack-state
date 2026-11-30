@@ -4745,4 +4745,133 @@ await run([
       deepStrictEqual(agg2.errors, [errA, errB])
     },
   ],
+  [
+    'same-step child restart clears stale descendant lastAt',
+    () => {
+      type ChildShape = { states: { a: {}; b: {} } }
+      type BirthShape = { states: { boot: {}; done: {} } }
+      const child = state<ChildShape, { type: 'GO' }>()({
+        initial: 'a',
+        states: { a: { on: { GO: () => ({ at: 'b' }) } }, b: {} },
+      })
+      const birth = state<BirthShape>()({
+        initial: 'boot',
+        states: { boot: { run: () => ({ at: 'done' }) }, done: {} },
+      })
+      type ParentShape = {
+        states: { active: { starts: { child: typeof child; birth: typeof birth } } }
+      }
+      const parent = state<ParentShape, { type: 'RESET' }>()({
+        initial: 'active',
+        states: {
+          active: {
+            starts: () => ({ child, birth }),
+            on: {
+              RESET: (_, { child: childOf, tell }) => {
+                tell(childOf('child'), { type: 'GO' })
+                return { at: 'active' }
+              },
+            },
+          },
+        },
+      })
+      const childGraph = graphOf({
+        title: 'Child',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const birthGraph = graphOf({
+        title: 'Birth',
+        states: ['boot', 'done'],
+        initials: { '': ['boot'] },
+        moves: [{ from: 'boot', on: '(its work ends)', to: ['done'] }],
+      })
+      const parentGraph = graphOf({
+        title: 'Parent',
+        states: ['active'],
+        initials: { '': ['active'] },
+        moves: [{ from: 'active', on: 'RESET', to: ['active'] }],
+      })
+
+      const violations: string[] = []
+      const inspector = createInspector({
+        graphs: { parent: parentGraph, 'parent/child': childGraph, 'parent/birth': birthGraph },
+        onUndeclared: (m) => violations.push(`${m.ref}:${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const ph = sys.start('parent', parent)
+      // Move parent/child from a -> b so its lastAt is 'b', while parent/birth is already in 'done'.
+      sys.send(sys.child(ph, 'child'), { type: 'GO' })
+      // RESET re-enters active (restarting both children) and tells parent/child GO in the same step.
+      sys.send(ph, { type: 'RESET' })
+      sys.stop()
+
+      deepStrictEqual(violations, [])
+      deepStrictEqual(inspector.defects, [])
+      strictEqual(inspector.steps[0]!.log.changed['parent/child']!.restarted, undefined)
+      strictEqual(inspector.steps[2]!.log.changed['parent/child']!.restarted, true)
+      strictEqual(inspector.steps[2]!.log.changed['parent/birth']!.restarted, true)
+      strictEqual(inspector.steps[2]!.log.changed.parent!.restarted, undefined)
+      const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
+      deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
+      deepStrictEqual(byRef['parent/birth']!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
+    },
+  ],
+  [
+    'live enforcement catches undeclared initial on same-step child restart with synchronous move',
+    () => {
+      const okChild = state<{ states: { boot: {}; wrong: {}; done: {} } }>()({
+        initial: 'boot',
+        states: { boot: { run: () => ({ at: 'done' }) }, wrong: {}, done: {} },
+      })
+      const badChild = state<{ states: { boot: {}; wrong: {}; done: {} } }>()({
+        initial: 'wrong',
+        states: { boot: {}, wrong: { run: () => ({ at: 'done' }) }, done: {} },
+      })
+      const parent = state<
+        {
+          states: {
+            a: { starts: { c: typeof okChild } }
+            b: { starts: { c: typeof badChild } }
+          }
+        },
+        { type: 'SWAP' }
+      >()({
+        initial: 'a',
+        states: {
+          a: { starts: () => ({ c: okChild }), on: { SWAP: () => ({ at: 'b' }) } },
+          b: { starts: () => ({ c: badChild }) },
+        },
+      })
+      const childGraph = graphOf({
+        title: 'Child',
+        states: ['boot', 'wrong', 'done'],
+        initials: { '': ['boot'] },
+        moves: [{ from: 'anywhere', on: '(its work ends)', to: ['done'] }],
+      })
+      const violations: Array<{ ref: string; from: string; on: string; to: string; step: number }> = []
+      const inspector = createInspector({
+        graphs: { 'p/c': childGraph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to, step: m.step }),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('live') })
+      const h = sys.start('p', parent)
+      deepStrictEqual(violations, [])
+      sys.send(h, { type: 'SWAP' })
+      sys.stop()
+
+      deepStrictEqual(violations, [{ ref: 'p/c', from: '', on: '(start)', to: 'wrong', step: 2 }])
+      deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'wrong' }])
+    },
+  ],
+  [
+    'createInspector and coverage reject array graphs at runtime with TypeError',
+    () => {
+      const expected = { name: 'TypeError', message: /Record<string, StateGraph>|not an array/ }
+      throws(() => createInspector({ graphs: [moverGraph] as never }), expected)
+      const inspector = createInspector()
+      throws(() => inspector.coverage([moverGraph] as never), expected)
+    },
+  ],
 ])

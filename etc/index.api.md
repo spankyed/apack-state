@@ -670,6 +670,7 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
+        readonly restarted?: true;
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

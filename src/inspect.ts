@@ -408,6 +408,11 @@ interface ResolvedGraphs {
 }
 
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
+  if (Array.isArray(graphs)) {
+    throw new TypeError(
+      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array',
+    )
+  }
   if (typeof graphs === 'function') return { resolve: graphs, entries: [] }
   const byRef = new Map<string, StateGraph>(Object.entries(graphs))
   return {
@@ -878,6 +883,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
+      for (const [ref, change] of Object.entries(log.changed)) {
+        if (change.restarted) lastAt.delete(`${systemName}\0${ref}`)
+      }
       const movedRefs = new Set<string>()
       // A step may handle several things, and each that moved its state says where to: a move is from where the state
       // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
@@ -887,7 +895,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const isFirstMove = !movedRefs.has(h.ref)
         movedRefs.add(h.ref)
         const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
-        if (isFirstMove && !knownRunning.has(stateKey) && from) checkInitial(h.ref, from)
+        if (isFirstMove && (!knownRunning.has(stateKey) || log.changed[h.ref]!.restarted) && from)
+          checkInitial(h.ref, from)
         lastAt.set(stateKey, h.at)
         visit(h.ref, h.at)
         if (from === undefined) continue
@@ -917,7 +926,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if (!movedRefs.has(ref) && (!wasRunning || change.moved)) checkInitial(ref, change.at)
+        if (!movedRefs.has(ref) && (!wasRunning || change.restarted)) checkInitial(ref, change.at)
       }
     }
 

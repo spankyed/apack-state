@@ -476,7 +476,7 @@ export interface StepLog {
   readonly status: 'committed' | 'lost' | 'halted'
   /** Everything it handled, in order: the first is what began it. */
   readonly handled: readonly Handled[]
-  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, and whether its pending calls or armed timers changed. */
+  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, whether its pending calls or armed timers changed, and whether it restarted in this step. */
   readonly changed: Readonly<
     Record<
       string,
@@ -486,6 +486,8 @@ export interface StepLog {
         readonly at: string
         readonly pending: boolean
         readonly armed: boolean
+        /** Set when an already-running state was restarted in this step. */
+        readonly restarted?: true
       }
     >
   >
@@ -2923,13 +2925,17 @@ export function system<N extends Net = Net>(host: {
     if (changed.size) {
       const refs = [...changed]
       changed.clear()
+      const restartedRefs = new Set<string>()
       for (const ref of refs) {
         const before = restarted.has(ref) ? (committed.get(ref) as { at?: string; data: Plain } | undefined) : undefined
         const top = running.get(ref)
         if (top) {
           const after = valueOf(top) as { at?: string; data: Plain }
           committed.set(ref, after)
-          if (before) diffRestarted(ref, before, after)
+          if (before) {
+            restartedRefs.add(ref)
+            diffRestarted(ref, before, after)
+          }
         } else {
           committed.delete(ref)
         }
@@ -2951,6 +2957,7 @@ export function system<N extends Net = Net>(host: {
                   pending: where[ref]?.pending ?? false,
                   armed: where[ref]?.armed ?? false,
                   at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
+                  ...(restartedRefs.has(ref) ? { restarted: true as const } : {}),
                 },
               ] as const,
           ),
