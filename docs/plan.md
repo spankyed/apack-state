@@ -425,14 +425,20 @@ points at.
     `let`, a `const` loop variable, or a call whose body cannot be read is read by its type alone (using the declared
     symbol type for outer `let`s that are ambient or reassigned in their declaring scope): where that type says less
     than the value, the move is not read. Under `strict: true` (or `--strict` on the CLI), unfollowable calls
-    returning an object type without `at` (such as injected port functions, interface methods, or ambient `.d.ts`
-    helpers) are treated as unread instead of being read by their declared type alone.
-    **What static graph analysis assumes and proves:** `findings: none` means no state or timer was proven dead — not
-    that every path is dynamically reachable. The analysis over-approximates by assuming any declared event can arrive
-    while a state is active, every `load`, `call`, `run`, and timer can succeed, fail, or expire, and data guards can
-    branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target, and
-    `initial` was read without uncertainty. On the CLI, default mode prints graphs and exits 0; `--check` exits 1 on
-    any finding; `--strict` enables strict call checking and exits 1 on any finding or incomplete graph.
+    (including `await`ed calls) and `new` expressions returning an object type without `at` (such as injected port
+    functions, interface methods, or ambient `.d.ts` helpers — excluding global `Object.freeze(...)`, whose argument is
+    followed), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`, `object`, `{}`, or
+    `Record<string, unknown>` / `Record<string, any>`, are treated as unread instead of being read by their declared
+    type alone.
+    **What static graph analysis assumes and proves:** `findings: none` means no dead state or timer, unhandled event or
+    ask, unowned `await` or swallowed `Cancelled` in `run`, or static-analysis uncertainty was found — not that every
+    path is dynamically reachable. The analysis over-approximates by assuming any declared event can arrive while a
+    state is active, every `load`, `call`, and `run` can succeed or fail (`failed` runs in states with `run` or
+    `listen`), any **armed** timer can expire, and data guards can branch either way. `complete: true` on a `StateGraph`
+    says every handler, move target, table, arm target, and `initial` was read without uncertainty. On the CLI, default
+    mode prints graphs and exits 0; `--check` exits 1 on any finding; `--strict` enables `strict: true` and exits 1 on
+    any finding, incomplete graph, or skipped definition (`@ts-ignore` / `@ts-expect-error`); files with no state
+    definitions warn on `stderr` and exit 0.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.

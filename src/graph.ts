@@ -24,8 +24,10 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: SkippedDefinition) => void
   /**
-   * When `true`, treats unfollowable calls returning an object type without `at` (for example, injected ports,
-   * interface methods, or ambient `.d.ts` helpers) as unreadable rather than reading them by their declared type alone.
+   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning an object type
+   * without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
+   * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
+   * `object`, `{}`, or `Record<string, unknown>`, as unreadable rather than reading them by their declared type alone.
    */
   readonly strict?: boolean
 }
@@ -586,6 +588,24 @@ export function analyseGraphs(
       if (root) walk(root)
       return { values, opaque }
     }
+    const shown = (node: any): string => {
+      const text = node.getText().replace(/\s+/g, ' ')
+      return text.length > 60 ? `${text.slice(0, 59)}…` : text
+    }
+    /** Whether what is called is the global `Object.freeze` from TypeScript's standard `lib.*.d.ts`. */
+    const isObjectFreeze = (expr: any): boolean => {
+      const callee = unwrapAssertions(expr)
+      if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== 'freeze') return false
+      const recv = unwrapAssertions(callee.expression)
+      if (!recv || !ts.isIdentifier(recv) || recv.text !== 'Object') return false
+      const sym = checker.getSymbolAtLocation(recv)
+      const target = sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym
+      const decl = target?.valueDeclaration
+      const fileName = decl?.getSourceFile?.().fileName
+      return Boolean(
+        fileName && decl.getSourceFile().isDeclarationFile && /(?:^|[/\\])lib(?:\.[^/\\]+)?\.d\.ts$/.test(fileName),
+      )
+    }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
      * do, whether it is given or worked out from them (of two values, one with a move and one that is the same
@@ -685,11 +705,14 @@ export function analyseGraphs(
             ts.isAsExpression(expression) ||
             ts.isTypeAssertionExpression(expression) ||
             ts.isSatisfiesExpression(expression) ||
-            ts.isNonNullExpression(expression)
+            ts.isNonNullExpression(expression) ||
+            ts.isAwaitExpression(expression)
           )
             value(expression.expression, change, scopeFn)
           else if (ts.isCallExpression(expression)) followCall(expression, change, scopeFn)
-          else {
+          else if (ts.isNewExpression(expression)) {
+            if (options?.strict) unfollowedCalls.add(expression)
+          } else {
             // A `const` is what it was given, whatever type it was given beside.
             const given = unwrapConst(expression)
             const kept = constOf(expression)
@@ -703,6 +726,10 @@ export function analyseGraphs(
       const followCall = (expression: any, change: boolean, scopeFn: any): void => {
         if (expression.arguments[1] && isAnswered(expression.expression)) {
           value(expression.arguments[1], true, scopeFn)
+          return
+        }
+        if (expression.arguments.length >= 1 && isObjectFreeze(expression.expression)) {
+          value(expression.arguments[0], change, scopeFn)
           return
         }
         const helper = calledFunction(expression.expression)
@@ -763,6 +790,24 @@ export function analyseGraphs(
           }
         }
       }
+      const unfollowedReason = (expr: any): string =>
+        `could not statically read moves of ${where(path, on)} (unfollowed call ${
+          ts.isNewExpression(expr) ? `new ${shown(expr.expression)}` : shown(expr.expression)
+        })`
+      /** Whether a non-`Answered` type in `answers` could still structurally hide an `Answered` wrapper (`unknown`, `object`, `{}`, `Record<string, unknown>`). */
+      const mayCarryAnswered = (type: Type): boolean => {
+        if (type.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)) return true
+        if (!(type.flags & ts.TypeFlags.Object)) return false
+        if (
+          type.getProperties?.().length ||
+          type.getCallSignatures?.().length ||
+          type.getConstructSignatures?.().length
+        )
+          return false
+        const strIndex = type.getStringIndexType?.()
+        if (strIndex) return Boolean(strIndex.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any))
+        return !type.getNumberIndexType?.()
+      }
       const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean, expr: any): void => {
         if (each.flags & ts.TypeFlags.Any) {
           anywhere(`could not statically read moves of ${where(path, on)} (returns any)`, expr)
@@ -772,10 +817,7 @@ export function analyseGraphs(
         if (!next && mayBeMore(each))
           anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
         if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive))
-          anywhere(
-            `could not statically read moves of ${where(path, on)} (unfollowed call ${expr.expression.getText()})`,
-            expr,
-          )
+          anywhere(unfollowedReason(expr), expr)
         if (!next) return
         recordAtType(typeOf(next), expr)
       }
@@ -800,6 +842,8 @@ export function analyseGraphs(
                 : [made]
           if (!change.length && !withChange && mayBeMore(made))
             anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expression)
+          if (!change.length && !withChange && unfollowedCalls.has(expression) && mayCarryAnswered(made))
+            anywhere(unfollowedReason(expression), expression)
           for (const each of change) recordChangeMoves(each, mayBeMore, expression)
         }
       }
@@ -1114,10 +1158,6 @@ export function analyseGraphs(
       if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true
       if (ts.isBlock(statement)) return leaves(statement.statements.at(-1))
       return ts.isIfStatement(statement) && leaves(statement.thenStatement) && leaves(statement.elseStatement)
-    }
-    const shown = (node: any): string => {
-      const text = node.getText().replace(/\s+/g, ' ')
-      return text.length > 60 ? `${text.slice(0, 59)}…` : text
     }
     /**
      * Whether what is handed this says what it says through the scope: the scope itself, or one of its kernel-guarded
@@ -2424,7 +2464,10 @@ export function runGraphCli(
   const files: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
-    if (arg === '--tsconfig') {
+    if (arg === '--') {
+      files.push(...argv.slice(i + 1))
+      break
+    } else if (arg === '--tsconfig') {
       const next = argv[++i]
       if (!next) {
         err('Missing path after --tsconfig\n')
@@ -2450,7 +2493,7 @@ export function runGraphCli(
     }
   }
   if (!files.length) {
-    err('Name a file to print its graphs, or give --tsconfig <path> <file...>.\n')
+    err('Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] <file...>.\n')
     return 1
   }
   try {
@@ -2466,12 +2509,14 @@ export function runGraphCli(
     })
     let failed = false
     for (const [file, graphs] of all) {
-      for (const skipped of skippedByFile.get(file) ?? [])
-        err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.reason}\n`)
-      if (!graphs.length && !(skippedByFile.get(file)?.length ?? 0)) err(`No state definitions found in ${file}\n`)
+      const skipped = skippedByFile.get(file) ?? []
+      for (const entry of skipped) err(`Skipped ${entry.file}:${entry.line}:${entry.column}: ${entry.reason}\n`)
+      if (strict && skipped.length) failed = true
+      if (!graphs.length && !skipped.length) err(`No state definitions found in ${file}\n`)
       for (const graph of graphs) {
         if ((check || strict) && graph.findings.length) failed = true
         if (strict && !graph.complete) failed = true
+        if (strict && !graph.complete && !graph.findings.length) err(`Incomplete graph: ${graph.title} in ${file}\n`)
       }
       out(formatGraphs(graphs))
     }

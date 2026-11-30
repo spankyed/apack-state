@@ -14,8 +14,8 @@ const EXAMPLES = readdirSync(joinPath(root, 'examples'))
   .sort()
   .map((name) => joinPath(root, 'examples', name))
 const argv = process.argv.slice(2)
-const writing = argv.includes('--write')
-const checking = argv.includes('--check')
+const writing = argv.length === 1 && argv[0] === '--write'
+const checking = argv.length === 1 && argv[0] === '--check'
 
 const readFileOr = (at: string): string | undefined => {
   try {
