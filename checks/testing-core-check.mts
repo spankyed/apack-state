@@ -721,4 +721,26 @@ await run([
       guard[Symbol.dispose]()
     },
   ],
+  [
+    'defectGuard clears pending watch on step updates so identical synchronous defects across two systems both record',
+    () => {
+      const bad = state<{ data: { n: number } }, never>()({
+        data: { n: 0 },
+        run: () => {
+          throw new Error('startup boom')
+        },
+      })
+      const inspector = createInspector()
+      const guard = defectGuard(inspector)
+      guard.allow('nowhere to go when its work fails')
+      {
+        using sysA = system({ side: 'backend', ...inspector.hooks('a') })
+        using sysB = system({ side: 'backend', onDefect: guard.onDefect })
+        sysA.start('counter', bad)
+        sysB.start('counter', bad)
+      }
+      strictEqual(guard.defects.length, 2)
+      guard[Symbol.dispose]()
+    },
+  ],
 ])

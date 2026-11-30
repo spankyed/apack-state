@@ -274,7 +274,10 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
   }
   const watch = (inspector: Pick<Inspector, 'subscribe'>): (() => void) => {
     const unsubscribe = inspector.subscribe((update) => {
-      if (update.kind !== 'defect') return
+      if (update.kind !== 'defect') {
+        pendingWatch = undefined
+        return
+      }
       const { message, ref, step, error } = update.defect
       const entry: MutableDefect = {
         message,
