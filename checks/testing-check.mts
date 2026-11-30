@@ -15,6 +15,7 @@ import {
   inspectOrder,
   onSchedule,
   replay,
+  sample,
   waitFor,
   type Scenario,
 } from '../src/testing.ts'
@@ -779,10 +780,12 @@ await run([
     },
   ],
   [
-    'explore is there for a pack to read how many orderings it ran',
+    'explore and sample are there for a pack to read how many orderings ran',
     async () => {
       const explored = await explore(twoByTwo([]))
       deepStrictEqual({ orderings: explored.orderings, complete: explored.complete }, { orderings: 6, complete: true })
+      const sampled = await sample(twoByTwo([]), { seed: 7, runs: 3 })
+      deepStrictEqual({ orderings: sampled.orderings, complete: sampled.complete }, { orderings: 3, complete: false })
     },
   ],
   [

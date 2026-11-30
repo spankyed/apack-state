@@ -6,26 +6,71 @@
 // What each system puts off, and its frames, are lanes of the schedule, as are what a user does and outside work, so
 // the schedule chooses the order between them; `everyOrder` runs every one, and `sample` a seed's worth.
 import type { Lane } from './port.ts'
-import { dial, join, listen, memoryPair, type Link } from '@apackdev/link'
-import { explore, sample, type Clock, type Explored, type ExploreOptions, type Schedule } from '@apackdev/orderings'
+import type { Link } from '@apackdev/link'
+import type { Clock, Explored, ExploreOptions, Scenario, Schedule } from '@apackdev/orderings'
 import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
 import { system as kernel, type Defect, type System } from './kernel.ts'
 import { createInspector, type Inspector, type InspectorHooks } from './inspect.ts'
 
 export type { InspectorHooks } from './inspect.ts'
-
-export {
-  everyOrder,
-  explore,
-  replay,
-  sample,
-  type Clock,
-  type Explored,
-  type ExploreOptions,
-  type Scenario,
-  type Schedule,
-} from '@apackdev/orderings'
+export type { Clock, Explored, ExploreOptions, Scenario, Schedule } from '@apackdev/orderings'
 export type { Defect } from './kernel.ts'
+
+type LinkModule = typeof import('@apackdev/link')
+type OrderingsModule = typeof import('@apackdev/orderings')
+
+const missingPeer = (caller: string, peer: string, cause: unknown): Error =>
+  new Error(`${caller} requires the optional peer '${peer}'. Install '${peer}' to use it.`, { cause })
+
+let linkPeer: { readonly ok: true; readonly mod: LinkModule } | { readonly ok: false; readonly error: unknown }
+try {
+  linkPeer = { ok: true, mod: await import('@apackdev/link') }
+} catch (error) {
+  linkPeer = { ok: false, error }
+}
+
+const loadOrderings = async (caller: string): Promise<OrderingsModule> => {
+  try {
+    return await import('@apackdev/orderings')
+  } catch (error) {
+    throw missingPeer(caller, '@apackdev/orderings', error)
+  }
+}
+
+/**
+ * Runs a scenario under every ordering its lanes allow, stopping at the first that fails.
+ * Requires the optional peer `@apackdev/orderings`.
+ */
+export async function explore(scenario: Scenario, options?: ExploreOptions): Promise<Explored> {
+  return (await loadOrderings('explore()')).explore(scenario, options)
+}
+
+/**
+ * Runs a scenario under orderings chosen at random from a 32-bit unsigned integer `seed`, for one with too many to
+ * run them all. Requires the optional peer `@apackdev/orderings`.
+ */
+export async function sample(scenario: Scenario, options: { seed: number; runs: number }): Promise<Explored> {
+  return (await loadOrderings('sample()')).sample(scenario, options)
+}
+
+/**
+ * Runs a scenario under one ordering: the choices a failure came back with. Returns what it threw, if it did.
+ * Requires the optional peer `@apackdev/orderings`.
+ */
+export async function replay(
+  scenario: Scenario,
+  choices: readonly number[],
+): Promise<{ taken: readonly string[]; error?: unknown }> {
+  return (await loadOrderings('replay()')).replay(scenario, choices)
+}
+
+/**
+ * Runs a scenario under every ordering and throws for the first that fails, naming the order that led to it and the
+ * choices to `replay` it with. Returns how many orderings there were. Requires the optional peer `@apackdev/orderings`.
+ */
+export async function everyOrder(scenario: Scenario, options?: ExploreOptions): Promise<number> {
+  return (await loadOrderings('everyOrder()')).everyOrder(scenario, options)
+}
 
 /** A window and a backend joined across `@apackdev/link` over an in-memory transport. */
 export interface Connected {
@@ -46,6 +91,8 @@ export function connect(
   schedule?: Pick<Schedule, 'later'>,
   name = 'the window',
 ): Connected {
+  if (!linkPeer.ok) throw missingPeer('connect()', '@apackdev/link', linkPeer.error)
+  const { dial, join, listen, memoryPair } = linkPeer.mod
   const up: Lane = { label: `${name} to its backend` }
   const down: Lane = { label: `the backend to ${name}` }
   const [windowSide, backendSide] = schedule
@@ -167,6 +214,7 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G ex
 export async function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
   options: FromEvents<S, E, A, G>,
 ): Promise<void> {
+  const { sample: runSample } = await loadOrderings('fromEvents()')
   const types = [...declared(options.state.def)].sort()
   const missing = types.filter((type) => !Object.hasOwn(options.events, type))
   if (missing.length) throw new Error(`No way to make ${missing.join(', ')}, which the state declares it takes`)
@@ -184,7 +232,7 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
     let sys: System | undefined
     const inspector = createInspector()
     try {
-      const explored = await sample(
+      const explored = await runSample(
         (schedule) => {
           const hooks = inspector.hooks('the window')
           sys = kernel({ side: 'window', ...onSchedule(schedule, 'the window'), ...hooks })
@@ -259,9 +307,10 @@ export async function inspectOrder(
   scenario: (schedule: Schedule, hooks: (name: string) => InspectorHooks) => () => void | Promise<void>,
   options: InspectOrderOptions = {},
 ): Promise<Explored> {
+  const { explore: runExplore } = await loadOrderings('inspectOrder()')
   const { last = 30, ...exploreOpts } = options
   let latest!: Inspector
-  const explored = await explore((schedule) => {
+  const explored = await runExplore((schedule) => {
     latest = createInspector({ limit: Math.max(last || 0, KEPT) })
     return scenario(schedule, latest.hooks)
   }, exploreOpts)

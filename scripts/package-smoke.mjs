@@ -1,6 +1,7 @@
 // The package as a consumer gets it: a tarball installed into two clean projects of its own. The first installs
-// `@apackdev/state` with zero optional peers to verify `.` has no runtime dependencies; the second installs the
-// optional peers of `./vue` and `./testing` (pinned from this repository's manifest), imports every entry at run
+// `@apackdev/state` with zero optional peers to verify `.` and the zero-peer helpers of `./testing` (`defectGuard`,
+// `waitFor`, `onSchedule`) work without optional peers while peer helpers report what to install; the second installs
+// the optional peers of `./vue` and `./testing` (pinned from this repository's manifest), imports every entry at run
 // time, and runs `tsc --noEmit` against the packed `.d.ts` declarations. Removes what it made either way.
 //
 //   node scripts/package-smoke.mjs [tarball]   (without one, packs this checkout: `prepack` builds dist/ first)
@@ -39,7 +40,7 @@ try {
   }
   if (!fs.existsSync(tarball)) throw new Error(`No tarball at ${tarball}`)
 
-  // Phase 1: bare consumer with ZERO optional peer dependencies — proves `.` has no runtime dependencies.
+  // Phase 1: bare consumer with ZERO optional peer dependencies — proves `.` and `./testing`'s zero-peer helpers work.
   fs.writeFileSync(
     path.join(bare, 'package.json'),
     JSON.stringify({ name: 'consumer-bare', private: true, type: 'module' }),
@@ -48,12 +49,21 @@ try {
   const bareLoad = [
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
-    "const sys = index.system({ side: 'window' })",
+    "const testing = await import('@apackdev/state/testing')",
+    "for (const name of ['defectGuard', 'waitFor', 'onSchedule', 'connect', 'explore', 'sample', 'replay', 'everyOrder', 'fromEvents', 'inspectOrder']) if (typeof testing[name] !== 'function') throw new Error(`@apackdev/state/testing has no ${name}`)",
+    'const guard = testing.defectGuard()',
+    "const sys = index.system({ side: 'window', onDefect: guard.onDefect })",
     'const counter = index.state()({ data: { count: 0 }, on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) } })',
     "const handle = sys.start('counter', counter)",
+    'const reached = testing.waitFor(sys, handle, (value) => value.data.count === 1)',
     "sys.send(handle, { type: 'ADD' })",
-    'while (!sys.idle()) await new Promise((resolve) => setImmediate(resolve))',
-    "if (sys.read(handle).data.count !== 1) throw new Error('a state made from the bare installed package did not count')",
+    'const finalValue = await reached',
+    "if (finalValue.data.count !== 1) throw new Error('a state made from the bare installed package did not count')",
+    'guard.assertNone()',
+    "const backend = index.system({ side: 'backend' })",
+    'try { testing.connect(sys, backend); throw new Error("expected connect() to throw without @apackdev/link") } catch (err) { if (!(err instanceof Error) || !err.message.includes("@apackdev/link")) throw err }',
+    'try { await testing.everyOrder(() => () => {}); throw new Error("expected everyOrder() to reject without @apackdev/orderings") } catch (err) { if (!(err instanceof Error) || !err.message.includes("@apackdev/orderings")) throw err }',
+    'backend.stop()',
     'sys.stop()',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'load.mjs'), bareLoad)

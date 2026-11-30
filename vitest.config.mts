@@ -20,6 +20,7 @@ const nodeOnly = [
   'checks/refusals-check.mts',
   'checks/mutants-check.mts',
   'checks/master-status-check.mts',
+  'checks/testing-peers-check.mts',
 ]
 
 /** What every run of the checks is given. */
