@@ -633,23 +633,28 @@ export function analyseGraphs(
       if (!decl) return undefined
       return { symbol, decl, segs: segs.slice(offset) }
     }
-    const memberPropTypes = (member: Type, prop: string, numeric: boolean): Type[] => {
+    const memberPropTypes = (member: Type, prop: string | undefined, numeric: boolean): Type[] => {
       if (member.flags & ts.TypeFlags.Any) return [member]
-      const propSym = member.getProperty?.(prop)
-      if (propSym) return [typeOf(propSym)]
+      if (prop !== undefined) {
+        const propSym = member.getProperty?.(prop)
+        if (propSym) return [typeOf(propSym)]
+      }
       const out: Type[] = []
       const strIdx = checker.getIndexTypeOfType?.(member, ts.IndexKind.String)
       if (strIdx) out.push(strIdx)
-      if (numeric) {
+      if (numeric || prop === undefined) {
         const numIdx = checker.getIndexTypeOfType?.(member, ts.IndexKind.Number)
         if (numIdx) out.push(numIdx)
       }
+      if (prop === undefined && !out.length) {
+        for (const p of member.getProperties?.() ?? []) out.push(typeOf(p))
+      }
       return out
     }
-    const declaredPropTypes = (rootType: Type, props: readonly string[]): Type[] => {
+    const declaredPropTypes = (rootType: Type, props: readonly (string | undefined)[]): Type[] => {
       let current: Type[] = [rootType]
       for (const prop of props) {
-        const numeric = /^\d+$/.test(prop)
+        const numeric = prop !== undefined && /^\d+$/.test(prop)
         current = current.flatMap((t) => real(t).flatMap((m) => memberPropTypes(m, prop, numeric)))
         if (!current.length) return []
       }
@@ -684,74 +689,171 @@ export function analyseGraphs(
       }
       return current
     }
-    const propWriteKind = (
-      lhs: any,
-      symbol: any,
-      props: readonly string[],
-    ): { kind: 'exact' | 'none' } | { kind: 'opaque'; rest: readonly string[] } => {
-      const { root, segs } = extractAccessSegments(lhs)
-      const resolved = resolveAccessRoot(root, segs)
-      if (!resolved || resolved.symbol !== symbol) return { kind: 'none' }
-      const lhsSegs = resolved.segs
-      const limit = Math.min(lhsSegs.length, props.length)
-      for (let i = 0; i < limit; i++) {
-        if (lhsSegs[i] === undefined) return { kind: 'opaque', rest: [] }
-        if (lhsSegs[i] !== props[i]) return { kind: 'none' }
-      }
-      if (lhsSegs.length === props.length) return { kind: 'exact' }
-      if (lhsSegs.length < props.length) return { kind: 'opaque', rest: props.slice(lhsSegs.length) }
-      return { kind: 'none' }
-    }
-    const targetWritesProp = (pat: any, symbol: any, props: readonly string[]): boolean => {
-      const cur = unwrapParens(pat)
+    /** Whether `expr` freshly allocates every container along `prefixProps` (no pre-existing alias or accessor). */
+    const isFreshContainer = (expr: any, prefixProps: readonly (string | undefined)[]): boolean => {
+      const cur = unwrapAssertions(expr)
       if (!cur) return false
-      if (ts.isShorthandPropertyAssignment(cur))
-        return resolveAlias(checker.getShorthandAssignmentValueSymbol(cur)) === symbol
-      if (propWriteKind(cur, symbol, props).kind !== 'none') return true
-      if (ts.isPropertyAssignment(cur)) return targetWritesProp(cur.initializer, symbol, props)
-      if (ts.isBinaryExpression(cur)) return targetWritesProp(cur.left, symbol, props)
-      if (ts.isSpreadAssignment(cur) || ts.isSpreadElement(cur)) return targetWritesProp(cur.expression, symbol, props)
-      if (ts.isObjectLiteralExpression(cur)) return cur.properties.some((p: any) => targetWritesProp(p, symbol, props))
-      if (ts.isArrayLiteralExpression(cur)) return cur.elements.some((e: any) => targetWritesProp(e, symbol, props))
+      if (ts.isConditionalExpression(cur))
+        return isFreshContainer(cur.whenTrue, prefixProps) && isFreshContainer(cur.whenFalse, prefixProps)
+      if (ts.isObjectLiteralExpression(cur)) {
+        if (
+          cur.properties.some(
+            (p: any) =>
+              !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isSpreadAssignment(p),
+          )
+        )
+          return false
+        if (!prefixProps.length) return true
+        const head = prefixProps[0]
+        if (head === undefined) return false
+        let found: any
+        for (const p of cur.properties) {
+          const name = ts.isSpreadAssignment(p) ? undefined : propName(p.name)
+          if (name === undefined) found = undefined
+          else if (name === head) found = ts.isPropertyAssignment(p) ? p.initializer : undefined
+        }
+        return Boolean(found && isFreshContainer(found, prefixProps.slice(1)))
+      }
+      if (ts.isArrayLiteralExpression(cur)) {
+        if (!prefixProps.length) return true
+        const head = prefixProps[0]
+        if (head === undefined || !/^\d+$/.test(head)) return false
+        const idx = Number(head)
+        if (cur.elements.slice(0, idx + 1).some((e: any) => ts.isSpreadElement(e))) return false
+        const elem = cur.elements[idx]
+        return Boolean(elem && !ts.isOmittedExpression(elem) && isFreshContainer(elem, prefixProps.slice(1)))
+      }
       return false
     }
-    /** Collects assignments to `symbol`'s property chain `props` inside `scope` (including inside closures, destructuring, `for..of`/`for..in`, and dynamic element writes). */
-    const propAssignments = (symbol: any, props: readonly string[], scope: any): { values: any[]; opaque: boolean } => {
+    /** Whether `node` is directly written to (assignment, unary update, `delete`, `for..of`/`for..in`, or destructuring LHS). */
+    const isWriteTarget = (node: any): boolean => {
+      let cur = node
+      while (cur?.parent) {
+        const p = cur.parent
+        if (
+          ts.isBinaryExpression(p) &&
+          p.left === cur &&
+          p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        )
+          return true
+        if (
+          (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) &&
+          (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)
+        )
+          return true
+        if (ts.isDeleteExpression(p)) return true
+        if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === cur) return true
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+          ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur) ||
+          ts.isObjectLiteralExpression(p) ||
+          ts.isArrayLiteralExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        return false
+      }
+      return false
+    }
+    const isSafeLocalRef = (ref: any, owner: any, props: readonly (string | undefined)[]): boolean => {
+      if (enclosingFunction(ref) !== owner) return false
+      let cur = ref
+      let depth = 0
+      let matchedPrefix = true
+      while (cur?.parent) {
+        const p = cur.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        if (ts.isPropertyAccessExpression(p) && p.expression === cur) {
+          if (depth < props.length && props[depth] !== undefined && p.name.text !== props[depth]) matchedPrefix = false
+          depth++
+          cur = p
+          continue
+        }
+        if (ts.isElementAccessExpression(p) && p.expression === cur) {
+          const seg = staticElementKey(p.argumentExpression)
+          if (depth < props.length && props[depth] !== undefined && seg !== undefined && seg !== props[depth])
+            matchedPrefix = false
+          depth++
+          cur = p
+          continue
+        }
+        break
+      }
+      if (depth === 0) return false
+      if (matchedPrefix && depth < props.length) return false
+      if (isWriteTarget(cur)) return false
+      const p = cur.parent
+      if (
+        p &&
+        ((ts.isCallExpression(p) && p.expression === cur) ||
+          (ts.isNewExpression(p) && p.expression === cur) ||
+          (ts.isTaggedTemplateExpression(p) && p.tag === cur))
+      )
+        return false
+      return true
+    }
+    /**
+     * Whether `symbol` is a freshly allocated local `const` inside `owner` that is never written, aliased, passed to a
+     * call, invoked as a method receiver, captured by a nested function, or escaped via any proper prefix of `props`.
+     */
+    const isUnescapedLocalObject = (
+      symbol: any,
+      decl: any,
+      owner: any,
+      props: readonly (string | undefined)[],
+    ): boolean => {
+      if (!owner?.body || !ts.isVariableDeclaration(decl) || !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const))
+        return false
+      if (!decl.initializer || !isFreshContainer(decl.initializer, props.slice(0, -1))) return false
+      let safe = true
+      const walk = (node: any): void => {
+        if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+        if (ts.isIdentifier(node) && !isDeclName(node) && resolveAlias(symbolOfExpr(node)) === symbol) {
+          if (!isSafeLocalRef(node, owner, props)) safe = false
+          return
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(owner.body)
+      return safe
+    }
+    /** Collects direct RHS writes to `symbol`'s property chain `props` (or ancestor literal writes) inside `scope` to recover excess-property `at` values. */
+    const directPropWrites = (symbol: any, props: readonly string[], scope: any): any[] => {
       const values: any[] = []
-      let opaque = false
       const assignOps = new Set([
         ts.SyntaxKind.EqualsToken,
         ts.SyntaxKind.BarBarEqualsToken,
         ts.SyntaxKind.QuestionQuestionEqualsToken,
         ts.SyntaxKind.AmpersandAmpersandEqualsToken,
       ])
+      const recordWrite = (node: any): void => {
+        const { root, segs } = extractAccessSegments(node.left)
+        const resolved = resolveAccessRoot(root, segs)
+        if (!resolved || resolved.symbol !== symbol || resolved.segs.length > props.length) return
+        if (!resolved.segs.every((s, i) => s === props[i])) return
+        const rest = props.slice(resolved.segs.length)
+        values.push(...(rest.length ? literalPropsAt(node.right, rest) : [node.right]))
+      }
       const walk = (node: any): void => {
-        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
-          const lhs = unwrapParens(node.left)
-          const write = propWriteKind(lhs, symbol, props)
-          if (write.kind === 'exact') {
-            values.push(node.right)
-          } else if (write.kind === 'opaque') {
-            opaque = true
-            if (write.rest.length) values.push(...literalPropsAt(node.right, write.rest))
-          } else if (
-            (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
-            targetWritesProp(lhs, symbol, props)
-          ) {
-            opaque = true
-          }
-        } else if (
-          (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
-          !ts.isVariableDeclarationList(node.initializer) &&
-          targetWritesProp(node.initializer, symbol, props)
-        ) {
-          opaque = true
-        }
+        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) recordWrite(node)
         ts.forEachChild(node, walk)
       }
       const root = scope?.body ?? scope
       if (root) walk(root)
-      return { values, opaque }
+      return values
     }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
@@ -924,23 +1026,15 @@ export function analyseGraphs(
           if (isMutableDecl(resolved.decl)) followOuterVar(expression, resolved.symbol, resolved.decl)
           return
         }
-        if (resolved.segs.some((s) => s === undefined)) return
-        const props = resolved.segs as string[]
+        const props = resolved.segs
+        const staticProps = props.every((s): s is string => s !== undefined) ? props : undefined
         const { symbol, decl, ownerFn } = resolved
-        const rootType = ownerFn
-          ? checker.getTypeAtLocation(ts.isObjectLiteralExpression(decl) ? decl : root)
-          : checker.getTypeOfSymbolAtLocation(symbol, decl)
-        const fallbackToDeclaredProp = (): void => {
-          const types = declaredPropTypes(rootType, props)
-          if (types.length) declaredTypes.set(expression, types)
-          else anywhere()
-        }
         const owner = ownerFn ?? enclosingFunction(decl)
         const local = Boolean(
           owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
         )
         const initSource = ts.isObjectLiteralExpression(decl) ? decl : decl.initializer
-        const initValues = initSource ? literalPropsAt(initSource, props) : []
+        const initValues = staticProps && initSource ? literalPropsAt(initSource, staticProps) : []
         const markPropSeen = (): boolean => {
           const bucket = seenProps[change ? 1 : 0]
           const key = JSON.stringify(props)
@@ -953,48 +1047,27 @@ export function analyseGraphs(
           seenForDecl.add(key)
           return true
         }
-        if (!local) {
-          if (isAmbientDecl(decl)) {
-            fallbackToDeclaredProp()
-            return
-          }
-          const scopes = new Set<any>()
-          const declScope = owner ?? decl.getSourceFile?.()
-          if (declScope) scopes.add(declScope)
-          if (fn && (!declScope || !isWithin(fn, declScope))) scopes.add(fn.getSourceFile?.() ?? fn)
-          if (scopeFn && ![...scopes].some((s) => isWithin(scopeFn, s)))
-            scopes.add(scopeFn.getSourceFile?.() ?? scopeFn)
-          let mutated = false
-          for (const s of scopes) {
-            const { values, opaque } = propAssignments(symbol, props, s)
-            if (opaque || values.length) mutated = true
-          }
-          if (mutated) {
-            fallbackToDeclaredProp()
-            return
-          }
-          if (
-            !isMutableDecl(decl) &&
-            initValues.length &&
-            mayHideMove(checker.getTypeAtLocation(expression)) &&
-            markPropSeen()
-          ) {
-            for (const initExpr of initValues) value(initExpr, change, owner)
-          }
-          return
-        }
-        const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
-        const { values, opaque } = propAssignments(symbol, props, scanScope)
-        const mutated = opaque || values.length > 0
-        if (!mutated) {
+        if (local && isUnescapedLocalObject(symbol, decl, owner, props)) {
           if (initValues.length && mayHideMove(checker.getTypeAtLocation(expression)) && markPropSeen()) {
             for (const initExpr of initValues) value(initExpr, change, owner)
           }
           return
         }
-        if (opaque) fallbackToDeclaredProp()
-        if (!markPropSeen()) return
-        for (const assigned of [...initValues, ...values]) value(assigned, change, enclosingFunction(assigned) ?? owner)
+        const rootType = ownerFn
+          ? checker.getTypeAtLocation(ts.isObjectLiteralExpression(decl) ? decl : root)
+          : checker.getTypeOfSymbolAtLocation(symbol, decl)
+        const types = declaredPropTypes(rootType, props)
+        if (types.length) declaredTypes.set(expression, types)
+        else anywhere()
+        if (!staticProps || !markPropSeen()) return
+        if (local) {
+          const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
+          const writes = directPropWrites(symbol, staticProps, scanScope)
+          for (const assigned of [...initValues, ...writes])
+            value(assigned, change, enclosingFunction(assigned) ?? owner)
+        } else if (!isMutableDecl(decl) && initValues.length && mayHideMove(checker.getTypeAtLocation(expression))) {
+          for (const initExpr of initValues) value(initExpr, change, owner)
+        }
       }
       gatherFrom(fn, false)
       const recordAtType = (type: Type, seen = new Set<Type>()): void => {

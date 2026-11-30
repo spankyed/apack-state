@@ -418,13 +418,16 @@ points at.
     package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
     variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
-    destructuring or `for..of`/`for..in`. A property access on an object or tuple (`box.next`, `a.b.next`,
-    `box['next']`, `box[0]`, `box[KEY]`, `this.next`, or through a namespace import `ns.box.next`) is read the same
-    way from its object/array literal initializer and direct or ancestor-literal writes in its enclosing function,
-    falling back to its declared property types across unions and index signatures (or anywhere when none can be
-    resolved) on destructuring, `for..of`/`for..in`, ancestor/dynamic element writes, or mutations across its declaring
-    and handler scopes, and unconditionally for ambient objects. Indirect mutations through an alias (`const ref = box`),
-    `Object.assign`, or a mutator helper (`mutate(box)`) are not tracked and remain bounded by the expression's type. A
+    destructuring or `for..of`/`for..in`. A property or element access on an object or tuple (`box.next`, `a.b.next`,
+    `box['next']`, `box[0]`, `box[KEY]`, `box[k]`, `this.next`, or through a namespace import `ns.box.next`) keeps
+    TypeScript's narrowed type only when its root is a freshly allocated local `const` in the enclosing function that
+    is never written, aliased, passed to a call, invoked as a method receiver, captured by a nested function, or
+    escaped through any proper prefix (still inspecting its literal initializer when its type can hide `at`). Every
+    other property access (outer, imported, ambient, `this`, parameters, `let`/`var`, or any written/escaped local
+    `const` — including through closures, aliases, `Object.assign`, mutator helpers, destructuring, `for..of`/`for..in`,
+    method calls, or third-module writers) reads its declared property types across unions and index signatures (falling
+    back to anywhere when none can be resolved), and for local objects also inspects its literal initializer and direct
+    or ancestor-literal writes so excess-property `at` values on narrow-typed properties are still recovered. A
     call to a helper written in source (function, overload implementation,
     `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
     called directly through its own signature, its type parameters in `at` are substituted with the call site's type
