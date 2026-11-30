@@ -69,7 +69,13 @@ const base = (() => {
 const changed = base
   ? git('diff', '--name-only', base, 'HEAD', '--', 'src/')
       .split('\n')
-      .filter((file) => file.endsWith('.ts') && file !== 'src/graph.ts' && existsSync(join(root, file)))
+      .filter(
+        (file) =>
+          file.endsWith('.ts') &&
+          file !== 'src/graph.ts' &&
+          !file.startsWith('src/graph/') &&
+          existsSync(join(root, file)),
+      )
   : []
 
 const npm = [process.execPath, npmCli]

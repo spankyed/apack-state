@@ -1,8 +1,8 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { existsSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
 import type { AnyEvent, Net, Scope } from './types.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
@@ -105,200 +105,6 @@ const WORK = '(its work ends)'
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
-const loadTs = (fromDir: string): any => {
-  try {
-    return createRequire(resolve(fromDir, 'package.json'))('typescript')
-  } catch {
-    return createRequire(import.meta.url)('typescript')
-  }
-}
-
-const MAX_CONFIG_CACHE = 32
-const MAX_PROGRAM_BUCKETS = 8
-const MAX_LIB_FILES = 2_000
-const MAX_USER_FILES = 500
-
-interface CachedConfig {
-  readonly files: ReadonlyArray<readonly [string, string | undefined]>
-  readonly exists: ReadonlyArray<readonly [string, boolean]>
-  readonly options: Record<string, any> | undefined
-}
-interface CachedLibFile {
-  readonly mtimeMs: number
-  readonly size: number
-  readonly sf: any
-}
-interface CachedUserFile {
-  readonly text: string
-  readonly sf: any
-}
-interface OptionsBucket {
-  readonly libFiles: Map<string, CachedLibFile>
-  readonly userFiles: Map<string, CachedUserFile>
-}
-interface TsCache {
-  readonly configs: Map<string, CachedConfig>
-  readonly buckets: Map<string, OptionsBucket>
-}
-
-const tsCaches = new WeakMap<object, TsCache>()
-
-const cacheFor = (ts: any): TsCache => {
-  let cache = tsCaches.get(ts)
-  if (!cache) {
-    cache = { configs: new Map(), buckets: new Map() }
-    tsCaches.set(ts, cache)
-  }
-  return cache
-}
-
-const setBounded = <K, V>(map: Map<K, V>, key: K, value: V, limit: number): void => {
-  map.delete(key)
-  if (map.size >= limit) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
-  map.set(key, value)
-}
-
-const readConfigOptions = (ts: any, cache: TsCache, configPath: string): Record<string, any> | undefined => {
-  const hit = cache.configs.get(configPath)
-  if (
-    hit &&
-    hit.files.every(([path, text]) => ts.sys.readFile(path) === text) &&
-    hit.exists.every(([path, present]) => ts.sys.fileExists(path) === present)
-  ) {
-    setBounded(cache.configs, configPath, hit, MAX_CONFIG_CACHE)
-    return hit.options
-  }
-  const files: Array<readonly [string, string | undefined]> = []
-  const exists: Array<readonly [string, boolean]> = []
-  const host = {
-    ...ts.sys,
-    readDirectory: () => [],
-    fileExists: (path: string) => {
-      const present = ts.sys.fileExists(path)
-      exists.push([path, present])
-      return present
-    },
-    readFile: (path: string, encoding?: string) => {
-      const text = ts.sys.readFile(path, encoding)
-      files.push([path, text])
-      return text
-    },
-    onUnRecoverableConfigFileDiagnostic: () => {},
-  }
-  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host)
-  const options = parsed?.options
-  if (files.length) setBounded(cache.configs, configPath, { files, exists, options }, MAX_CONFIG_CACHE)
-  return options
-}
-
-const bucketFor = (cache: TsCache, optionsKey: string): OptionsBucket => {
-  let bucket = cache.buckets.get(optionsKey)
-  if (!bucket) bucket = { libFiles: new Map(), userFiles: new Map() }
-  setBounded(cache.buckets, optionsKey, bucket, MAX_PROGRAM_BUCKETS)
-  return bucket
-}
-
-const sourceFileKey = (languageVersionOrOptions: any): string =>
-  typeof languageVersionOrOptions === 'object' && languageVersionOrOptions !== null
-    ? `${languageVersionOrOptions.languageVersion ?? ''}:${languageVersionOrOptions.impliedNodeFormat ?? ''}:${languageVersionOrOptions.jsDocParsingMode ?? ''}`
-    : String(languageVersionOrOptions ?? '')
-
-const isLibFile = (fileName: string, defaultLibDir: string): boolean =>
-  fileName.includes('/node_modules/') ||
-  fileName.includes('\\node_modules\\') ||
-  fileName.startsWith(`${defaultLibDir}/`) ||
-  fileName.startsWith(`${defaultLibDir}\\`)
-
-const readText = (ts: any, fileName: string, onError?: (message: string) => void): string | undefined | null => {
-  try {
-    return ts.sys.readFile(fileName)
-  } catch (err: any) {
-    onError?.(err?.message ?? String(err))
-    return null
-  }
-}
-
-const getLibSourceFile = (
-  ts: any,
-  bucket: OptionsBucket,
-  cacheKey: string,
-  fileName: string,
-  languageVersionOrOptions: any,
-  onError: ((message: string) => void) | undefined,
-  fresh: boolean,
-): any => {
-  let stat: { mtimeMs: number; size: number }
-  try {
-    stat = statSync(fileName)
-  } catch {
-    bucket.libFiles.delete(cacheKey)
-    return undefined
-  }
-  const hit = fresh ? undefined : bucket.libFiles.get(cacheKey)
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-    setBounded(bucket.libFiles, cacheKey, hit, MAX_LIB_FILES)
-    return hit.sf
-  }
-  const text = readText(ts, fileName, onError)
-  if (text === undefined) {
-    bucket.libFiles.delete(cacheKey)
-    return undefined
-  }
-  if (text === null) return ts.createSourceFile(fileName, '', languageVersionOrOptions, true)
-  const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true)
-  setBounded(bucket.libFiles, cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, sf }, MAX_LIB_FILES)
-  return sf
-}
-
-const getUserSourceFile = (
-  ts: any,
-  bucket: OptionsBucket,
-  cacheKey: string,
-  fileName: string,
-  languageVersionOrOptions: any,
-  onError: ((message: string) => void) | undefined,
-  fresh: boolean,
-): any => {
-  const text = readText(ts, fileName, onError)
-  if (text === undefined) {
-    bucket.userFiles.delete(cacheKey)
-    return undefined
-  }
-  if (text === null) return ts.createSourceFile(fileName, '', languageVersionOrOptions, true)
-  const hit = fresh ? undefined : bucket.userFiles.get(cacheKey)
-  if (hit && hit.text === text) {
-    setBounded(bucket.userFiles, cacheKey, hit, MAX_USER_FILES)
-    return hit.sf
-  }
-  const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true)
-  setBounded(bucket.userFiles, cacheKey, { text, sf }, MAX_USER_FILES)
-  return sf
-}
-
-const createCachedProgram = (ts: any, resolved: readonly string[], compilerOptions: Record<string, any>): any => {
-  const cache = cacheFor(ts)
-  const optionsKey = JSON.stringify(compilerOptions)
-  const bucket = bucketFor(cache, optionsKey)
-  const host = ts.createCompilerHost(compilerOptions, true)
-  const defaultLibDir = host.getDefaultLibLocation?.() ?? dirname(host.getDefaultLibFileName(compilerOptions))
-  host.getSourceFile = (
-    fileName: string,
-    languageVersionOrOptions: any,
-    onError?: (message: string) => void,
-    shouldCreateNewSourceFile?: boolean,
-  ) => {
-    const cacheKey = `${sourceFileKey(languageVersionOrOptions)}\0${fileName}`
-    const fresh = Boolean(shouldCreateNewSourceFile)
-    return isLibFile(fileName, defaultLibDir)
-      ? getLibSourceFile(ts, bucket, cacheKey, fileName, languageVersionOrOptions, onError, fresh)
-      : getUserSourceFile(ts, bucket, cacheKey, fileName, languageVersionOrOptions, onError, fresh)
-  }
-  return ts.createProgram(resolved, compilerOptions, host)
-}
-
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
 export function formatGraphs(graphs: readonly StateGraph[]): string {
   const joined = graphs.map((graph) => graph.text).join('\n\n')
@@ -323,7 +129,7 @@ export function analyseGraphs(
     : resolved[0]
       ? dirname(resolved[0])
       : process.cwd()
-  const ts = loadTs(baseDir)
+  const ts: any = loadTs(baseDir)
 
   const configPath = options?.tsconfig
     ? resolve(options.tsconfig)
@@ -332,8 +138,8 @@ export function analyseGraphs(
       : undefined
   if (options?.tsconfig && !existsSync(configPath!)) throw new Error(`No such tsconfig: ${configPath}`)
 
-  const configOptions = configPath ? readConfigOptions(ts, cacheFor(ts), configPath) : undefined
-  const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
+  const configOptions = configPath ? readConfigOptions(ts, configPath) : undefined
+  const program: any = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const checker = program.getTypeChecker()
 
   const members = (type: Type): Type[] => (type.isUnion() ? type.types : [type])

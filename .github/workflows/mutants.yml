@@ -17,6 +17,7 @@ on:
     paths:
       - 'src/**'
       - '!src/graph.ts'
+      - '!src/graph/**'
       - 'checks/**'
       - '!checks/graph*-check.mts'
       - '!checks/graph-helpers.mts'
@@ -74,7 +75,7 @@ jobs:
           - id: inspect
             part: 'src/inspect.ts'
           - id: other
-            part: 'src/**/*.ts,!src/kernel.ts,!src/graph.ts,!src/inspect.ts'
+            part: 'src/**/*.ts,!src/kernel.ts,!src/graph.ts,!src/graph/**,!src/inspect.ts'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,7 +88,14 @@ jobs:
       # from vitest.mutants.mts. Any change to these support files misses older caches and runs everything cleanly.
       - name: Cache key
         id: cache
-        run: echo "prefix=mutants-${{ matrix.id }}-${{ hashFiles('checks/**', '!checks/*-check.mts', '!checks/rows-property.mts', '!checks/analyser.mts', '!checks/graph-helpers.mts', 'examples/**', 'scripts/mutants.mjs', 'scripts/mutants-names.mjs', 'stryker.config.mjs', 'vitest.*.mts', 'package.json', 'package-lock.json', 'tsconfig*.json', '.github/workflows/mutants.yml') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          base="${{ hashFiles('checks/**', '!checks/*-check.mts', '!checks/rows-property.mts', '!checks/analyser.mts', '!checks/graph-helpers.mts', 'examples/**', 'scripts/mutants.mjs', 'scripts/mutants-names.mjs', 'stryker.config.mjs', 'vitest.*.mts', 'package.json', 'package-lock.json', 'tsconfig*.json', '.github/workflows/mutants.yml') }}"
+          case "${{ matrix.id }}" in
+            kernel-*) extra="${{ hashFiles('src/draft.ts', 'src/turn.ts') }}" ;;
+            inspect)  extra="${{ hashFiles('src/graph.ts', 'src/graph/**', 'src/kernel.ts') }}" ;;
+            other)    extra="${{ hashFiles('src/kernel.ts') }}" ;;
+          esac
+          echo "prefix=mutants-${{ matrix.id }}-${base}-${extra}" >> "$GITHUB_OUTPUT"
       - name: Results so far
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         id: restored
