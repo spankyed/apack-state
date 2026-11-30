@@ -1925,6 +1925,182 @@ export function localEscaped() {
       }
     },
   ],
+  [
+    'data.loads and on/internal/answers handlers named loads are not trusted as state table builders',
+    () => {
+      const graphs = graphsIn(`
+type Go = { type: 'GO' }
+type SharedOpts = { on: { GO: () => { at?: 'a' | 'b' } } }
+type LoadsEv = { type: 'loads'; cb: (opts: SharedOpts) => { x: number } }
+type DataShape = {
+  data: { loads: (load: (opts: SharedOpts) => unknown) => unknown }
+  states: { a: {}; b: {} }
+}
+type EventShape = { data: { x: number }; states: { a: {}; b: {} } }
+type InternalShape = { data: { x: number }; internal: LoadsEv; states: { a: {}; b: {} } }
+type Asks = { loads: { args: (opts: SharedOpts) => unknown; answer: unknown } }
+
+const dataShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDataLoads = state<DataShape, Go>()({
+  data: {
+    loads: (load) => ({ x: load({ ...dataShared }) }),
+  },
+  initial: 'a',
+  ...dataShared,
+  run: ({ data }) => {
+    data.loads((opts) => {
+      opts.on.GO = () => ({ at: 'b' })
+    })
+  },
+  states: { a: {}, b: {} },
+})
+
+const onShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gOnLoads = state<EventShape, Go | LoadsEv>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...onShared,
+  states: {
+    a: {
+      on: {
+        loads: ({ cb }) => ({ data: cb({ ...onShared }) }),
+      },
+    },
+    b: {},
+  },
+})
+
+const internalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gInternalLoads = state<InternalShape, Go>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...internalShared,
+  states: {
+    a: {
+      internal: {
+        loads: ({ cb }) => ({ data: cb({ ...internalShared }) }),
+      },
+    },
+    b: {},
+  },
+})
+
+const answerShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gAnswerLoads = state<EventShape, Go, Asks>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...answerShared,
+  states: {
+    a: {
+      answers: {
+        loads: (cb) => ({ x: cb({ ...answerShared }) }),
+      },
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+        ok(
+          messages(g).some((m) => m.includes('spread in definition could not be statically read')),
+          `${g.title}: ${messages(g).join('; ')}`,
+        )
+      }
+    },
+  ],
+  [
+    'data.loads and non-table containers using from: keys arrays report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type DataLoadsShape = {
+  data: { q: string; m: string; loads: (load: (opts: { from: K[] }) => unknown) => unknown }
+}
+type DataFromShape = { data: { q: string; m: string; from: K[] } }
+type Asks = { loads: { args: (opts: { from: K[] }) => unknown; answer: unknown } }
+const work = async () => ''
+
+const dataLoadsKeys: K[] = ['q']
+export const gDataLoadsFrom = state<DataLoadsShape>()({
+  data: {
+    q: '',
+    m: '',
+    loads: (load) => ({ x: load({ from: dataLoadsKeys }) }),
+  },
+  run: ({ data }) => {
+    data.loads((opts) => {
+      opts.from.push('m')
+    })
+  },
+  loads: (load) => ({ got: load({ from: dataLoadsKeys, work, done: () => {} }) }),
+})
+
+const dataPropKeys: K[] = ['q']
+export const gDataPropFrom = state<DataFromShape>()({
+  data: { q: '', m: '', from: dataPropKeys },
+  loads: (load) => ({ got: load({ from: dataPropKeys, work, done: () => {} }) }),
+})
+
+const answerKeys: K[] = ['q']
+export const gAnswerLoadsFrom = state<{ data: { q: string; m: string } }, never, Asks>()({
+  data: { q: '', m: '' },
+  answers: {
+    loads: (cb) => ({ x: cb({ from: answerKeys }) }),
+  },
+  loads: (load) => ({ got: load({ from: answerKeys, work, done: () => {} }) }),
+})`)
+      strictEqual(graphs.length, 3)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        ok(
+          messages(g).some((m) => m.includes('could not statically read from in loads.got')),
+          `${g.title}: ${messages(g).join('; ')}`,
+        )
+      }
+    },
+  ],
+  [
+    'nested compound states with spread templates and from: keys arrays remain complete',
+    () => {
+      const [g] = graphsIn(`
+type Shape = {
+  data: { q: string }
+  states: {
+    outer: { states: { inner: {}; on: {} } }
+    done: {}
+  }
+}
+const keys = ['q'] as const
+const work = async () => ''
+const tpl = { from: keys, work, done: () => ({ at: 'outer.on' as const }) }
+const sharedOnSub = { on: { FINISH: () => ({ at: 'done' as const }) } }
+export const compound = state<Shape, { type: 'FINISH' }>()({
+  data: { q: '' },
+  initial: 'outer',
+  states: {
+    outer: {
+      initial: 'inner',
+      states: {
+        inner: {
+          loads: (load) => ({ got: load({ ...tpl }) }),
+        },
+        on: { ...sharedOnSub },
+      },
+    },
+    done: {},
+  },
+})`)
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.loads, ['got in outer.inner: its own work, from q'])
+      deepStrictEqual(g!.moves, [
+        { from: 'outer.on', on: 'FINISH', to: ['done'] },
+        { from: 'outer.inner', on: 'got (done)', to: ['outer.on'] },
+      ])
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

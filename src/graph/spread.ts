@@ -21,6 +21,9 @@ import {
 const MAX_SPREAD_DEPTH = 64
 const MAX_SPREAD_STEPS = 1024
 const TABLE_KEYS = new Set(['loads', 'calls', 'follows', 'arms'])
+const HANDLER_TABLE_KEYS = new Set(['on', 'internal', 'answers'])
+
+type ContainerKind = 'any-slot' | 'state-def' | 'states-map' | 'table-options'
 
 type StateReach = {
   readonly states: ReadonlySet<TS.CallExpression>
@@ -34,7 +37,7 @@ export interface SpreadCache {
   readonly library: TS.SourceFile | undefined
   readonly immutable: Map<TS.VariableDeclaration, boolean>
   readonly immutableFrom: Map<TS.VariableDeclaration, boolean>
-  readonly safeContainer: Map<TS.VariableDeclaration, StateReach | false>
+  readonly safeContainer: Readonly<Record<ContainerKind, Map<TS.VariableDeclaration, StateReach | false>>>
   readonly safeFromDecl: Map<TS.VariableDeclaration, StateReach | false>
   readonly deeplyFrozen: Map<TS.Node, boolean>
   readonly unfrozenNested: Map<TS.VariableDeclaration, boolean>
@@ -45,7 +48,12 @@ export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCac
   library,
   immutable: new Map(),
   immutableFrom: new Map(),
-  safeContainer: new Map(),
+  safeContainer: {
+    'any-slot': new Map(),
+    'state-def': new Map(),
+    'states-map': new Map(),
+    'table-options': new Map(),
+  },
   safeFromDecl: new Map(),
   deeplyFrozen: new Map(),
   unfrozenNested: new Map(),
@@ -438,6 +446,23 @@ const stateCallReach = (env: GraphEnv, callExpr: TS.CallExpression): StateReach 
   return { states, exported, returnedFrom }
 }
 
+/** Whether `tableFn` is a real `loads`/`calls`/`follows`/`arms` table-builder property on a state-level definition. */
+const tableBuilderDefReach = (
+  env: GraphEnv,
+  tableFn: TS.ArrowFunction,
+  cache: SpreadCache,
+  checking: Set<TS.VariableDeclaration>,
+): { readonly key: string; readonly reach: StateReach } | false => {
+  const { ts } = env
+  const tableFnUp = walkUpTransparent(ts, tableFn)
+  const tableProp = tableFnUp.parent as TS.Node | undefined
+  if (!tableProp || !ts.isPropertyAssignment(tableProp) || tableProp.initializer !== tableFnUp) return false
+  const key = propName(env, tableProp.name)
+  if (!key || !TABLE_KEYS.has(key) || !ts.isObjectLiteralExpression(tableProp.parent)) return false
+  const reach = isSafeContainer(env, tableProp.parent, 'state-def', cache, checking)
+  return reach ? { key, reach } : false
+}
+
 /** Whether `call` is a table-builder helper (`load`/`follow`/`single`/`each`/`many`) inside a safe state definition. */
 const isTableBuilderCall = (
   env: GraphEnv,
@@ -447,6 +472,7 @@ const isTableBuilderCall = (
   checking: Set<TS.VariableDeclaration>,
 ): StateReach | false => {
   const { ts } = env
+  if (call.arguments.some((arg) => ts.isSpreadElement(arg))) return false
   if (call.arguments[0] !== argNode && call.arguments[2] !== argNode) return false
   const callUp = walkUpTransparent(ts, call)
   const entryProp = callUp.parent as TS.Node | undefined
@@ -456,55 +482,83 @@ const isTableBuilderCall = (
   const tableFn = tableObjUp.parent as TS.Node | undefined
   if (!tableFn || !ts.isArrowFunction(tableFn) || tableFn.body !== tableObjUp) return false
   if (!madeByHelper(env, call.expression, tableFn)) return false
-  const tableFnUp = walkUpTransparent(ts, tableFn)
-  const tableProp = tableFnUp.parent as TS.Node | undefined
-  if (!tableProp || !ts.isPropertyAssignment(tableProp) || tableProp.initializer !== tableFnUp) return false
-  const key = propName(env, tableProp.name)
-  if (!key || !TABLE_KEYS.has(key) || !ts.isObjectLiteralExpression(tableProp.parent)) return false
-  return isSafeSpreadContainer(env, tableProp.parent, cache, checking)
+  const builder = tableBuilderDefReach(env, tableFn, cache, checking)
+  if (!builder) return false
+  if (builder.key === 'arms')
+    return call.arguments.length === 1 && call.arguments[0] === argNode ? builder.reach : false
+  if (builder.key === 'follows') return call.arguments[2] === argNode ? builder.reach : false
+  return (call.arguments.length === 1 && call.arguments[0] === argNode) || call.arguments[2] === argNode
+    ? builder.reach
+    : false
 }
 
 /**
  * Verifies an enclosing `const` container that captures an unfrozen nested spread (directly or inside a table-builder
- * closure) only flows into safe spread containers / `state()(...)` without escaping — never skipping `checkScopeRefs`
- * via `isDeeplyFrozenValue` (e.g. `Object.freeze({ loads: (load) => ({ x: load({ ...shared }) }) })`).
+ * closure) only flows into structural state-definition containers matching `kind` without escaping — never skipping
+ * `checkScopeRefs` via `isDeeplyFrozenValue` (e.g. `Object.freeze({ loads: (load) => ({ x: load({ ...shared }) }) })`).
  */
-const isSafeSpreadContainerDecl = (
+const isSafeContainerDecl = (
   env: GraphEnv,
   decl: TS.VariableDeclaration,
+  kind: ContainerKind,
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): StateReach | false => {
-  const cached = cache.safeContainer.get(decl)
+  const kindCache = cache.safeContainer[kind]
+  const cached = kindCache.get(decl)
   if (cached !== undefined) return cached
   if (checking.has(decl)) return false
   const { ts, checker } = env
   if (!decl.initializer || !ts.isIdentifier(decl.name) || isExportedDecl(env, decl)) {
-    cache.safeContainer.set(decl, false)
+    kindCache.set(decl, false)
     return false
   }
   const symbol = checker.getSymbolAtLocation(decl.name)
   if (!symbol) {
-    cache.safeContainer.set(decl, false)
+    kindCache.set(decl, false)
     return false
   }
   checking.add(decl)
   const owner = enclosingFunction(ts, decl)
   const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
-  const result = checkScopeRefs(env, root, symbol, owner, (node) => isSafeSpreadRef(env, node, true, cache, checking))
+  const result = checkScopeRefs(env, root, symbol, owner, (node) =>
+    isSafeContainerRef(env, node, kind, cache, checking),
+  )
   checking.delete(decl)
-  cache.safeContainer.set(decl, result)
+  kindCache.set(decl, result)
   return result
+}
+
+const isSafePropContainer = (
+  env: GraphEnv,
+  prop: TS.PropertyAssignment,
+  parentObj: TS.ObjectLiteralExpression,
+  kind: ContainerKind,
+  cache: SpreadCache,
+  checking: Set<TS.VariableDeclaration>,
+): StateReach | false => {
+  if (kind === 'table-options') return false
+  if (kind === 'state-def') return isSafeContainer(env, parentObj, 'states-map', cache, checking)
+  const key = propName(env, prop.name)
+  if (kind === 'states-map')
+    return key === 'states' ? isSafeContainer(env, parentObj, 'state-def', cache, checking) : false
+  if (key === 'states' || (key !== undefined && HANDLER_TABLE_KEYS.has(key)))
+    return (
+      isSafeContainer(env, parentObj, 'state-def', cache, checking) ||
+      isSafeContainer(env, parentObj, 'states-map', cache, checking)
+    )
+  return isSafeContainer(env, parentObj, 'states-map', cache, checking)
 }
 
 /**
  * When a spread source contains unfrozen nested objects/arrays (e.g. `on: { ... }`, `from: ['filter']`), shallow
- * spreading into another object shares those nested references. Ensure the target object literal stays inside a safe
- * `state()(...)` / table-builder container or another unmutated `const` spread without escaping.
+ * spreading into another object shares those nested references. Ensure the target object literal sits in a valid
+ * structural slot matching `kind` inside a safe `state()(...)` definition (never `data:` or arbitrary properties).
  */
-const isSafeSpreadContainer = (
+const isSafeContainer = (
   env: GraphEnv,
   obj: TS.Node,
+  kind: ContainerKind,
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): StateReach | false => {
@@ -513,9 +567,9 @@ const isSafeSpreadContainer = (
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
   if (ts.isPropertyAssignment(p) && p.initializer === cur && ts.isObjectLiteralExpression(p.parent))
-    return isSafeSpreadContainer(env, p.parent, cache, checking)
+    return isSafePropContainer(env, p, p.parent, kind, cache, checking)
   if (ts.isSpreadAssignment(p) && p.expression === cur && ts.isObjectLiteralExpression(p.parent))
-    return isSafeSpreadContainer(env, p.parent, cache, checking)
+    return isSafeContainer(env, p.parent, kind, cache, checking)
   if (
     ts.isVariableDeclaration(p) &&
     p.initializer === cur &&
@@ -523,13 +577,54 @@ const isSafeSpreadContainer = (
     Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
     !hasOpaqueTypeAnnotation(env, p)
   )
-    return isSafeSpreadContainerDecl(env, p, cache, checking)
+    return isSafeContainerDecl(env, p, kind, cache, checking)
+  if (ts.isArrowFunction(p) && p.body === cur && kind === 'any-slot') {
+    const builder = tableBuilderDefReach(env, p, cache, checking)
+    return builder ? builder.reach : false
+  }
   if (ts.isCallExpression(p)) {
-    if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadContainer(env, p, cache, checking)
-    if (isStateDefinitionCall(env, p, cache.library) && p.arguments[0] === cur) return stateCallReach(env, p)
-    return isTableBuilderCall(env, p, cur, cache, checking)
+    if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeContainer(env, p, kind, cache, checking)
+    if (
+      (kind === 'state-def' || kind === 'any-slot') &&
+      isStateDefinitionCall(env, p, cache.library) &&
+      p.arguments[0] === cur
+    )
+      return stateCallReach(env, p)
+    if (kind === 'table-options' || kind === 'any-slot') return isTableBuilderCall(env, p, cur, cache, checking)
   }
   return false
+}
+
+const isSafeContainerRef = (
+  env: GraphEnv,
+  ref: TS.Node,
+  kind: ContainerKind,
+  cache: SpreadCache,
+  checking: Set<TS.VariableDeclaration>,
+): StateReach | false => {
+  const { ts } = env
+  const cur = walkUpTransparent(ts, ref)
+  if (isWriteTarget(env, cur)) return false
+  const p = cur.parent as TS.Node | undefined
+  if (!p) return false
+  if (ts.isSpreadAssignment(p) && p.expression === cur && ts.isObjectLiteralExpression(p.parent))
+    return isSafeContainer(env, p.parent, kind, cache, checking)
+  if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeContainerRef(env, p, kind, cache, checking)
+  if (
+    ts.isVariableDeclaration(p) &&
+    p.initializer === cur &&
+    ts.isIdentifier(p.name) &&
+    Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
+    !hasOpaqueTypeAnnotation(env, p)
+  )
+    return isSafeContainerDecl(env, p, kind, cache, checking)
+  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
+    return isSafePropertyRead(env, p) ? EMPTY_REACH : false
+  return ts.isVoidExpression(p) ||
+    ts.isTypeOfExpression(p) ||
+    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
+    ? EMPTY_REACH
+    : false
 }
 
 const isSafeSpreadRef = (
@@ -539,14 +634,14 @@ const isSafeSpreadRef = (
   cache: SpreadCache,
   checking: Set<TS.VariableDeclaration>,
 ): StateReach | false => {
+  if (unfrozenNested) return isSafeContainerRef(env, ref, 'any-slot', cache, checking)
   const { ts } = env
   const cur = walkUpTransparent(ts, ref)
   if (isWriteTarget(env, cur)) return false
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
-  if (ts.isSpreadAssignment(p) && p.expression === cur)
-    return unfrozenNested ? isSafeSpreadContainer(env, p.parent, cache, checking) : EMPTY_REACH
-  if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadRef(env, p, unfrozenNested, cache, checking)
+  if (ts.isSpreadAssignment(p) && p.expression === cur) return EMPTY_REACH
+  if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadRef(env, p, false, cache, checking)
   if (
     ts.isVariableDeclaration(p) &&
     p.initializer === cur &&
@@ -554,11 +649,7 @@ const isSafeSpreadRef = (
     Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
     !hasOpaqueTypeAnnotation(env, p)
   )
-    return unfrozenNested
-      ? isSafeSpreadContainerDecl(env, p, cache, checking)
-      : isImmutableConstSpread(env, p, cache, checking)
-        ? EMPTY_REACH
-        : false
+    return isImmutableConstSpread(env, p, cache, checking) ? EMPTY_REACH : false
   if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
     return isSafePropertyRead(env, p) ? EMPTY_REACH : false
   return ts.isVoidExpression(p) ||
@@ -704,7 +795,7 @@ const checkFromCastParent = (
       (ts.isShorthandPropertyAssignment(cp) && cp.name === castUp)) &&
     ts.isObjectLiteralExpression(cp.parent)
   )
-    return isSafeSpreadContainer(env, cp.parent, cache, checking)
+    return propName(env, cp.name) === 'from' ? isSafeContainer(env, cp.parent, 'table-options', cache, checking) : false
   if (ts.isSpreadElement(cp) && cp.expression === castUp && ts.isArrayLiteralExpression(cp.parent)) return EMPTY_REACH
   if (isObjectFreeze(env, cp) && cp.arguments[0] === castUp) return isSafeFromRef(env, cp, cache, checking)
   if (
