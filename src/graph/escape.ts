@@ -75,6 +75,7 @@ export const isAmbientDecl = (env: GraphEnv, decl: TS.Node): boolean => {
 export const isExportedDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   const { ts } = env
   for (let cur: TS.Node | undefined = decl; cur && !ts.isSourceFile(cur); cur = cur.parent as TS.Node | undefined) {
+    if (cur !== decl && (ts.isFunctionLike(cur) || ts.isClassStaticBlockDeclaration(cur))) break
     if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
       return true
   }

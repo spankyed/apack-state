@@ -8,6 +8,7 @@ import {
   createSpreadCache,
   findFlattenedOption,
   flattenObjectLiteral,
+  resolveStaticFrom,
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
   type SpreadCache,
@@ -864,6 +865,21 @@ const analyseState = (
   const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
     !prop || ts.isSpreadAssignment(prop) ? undefined : ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
 
+  const readFromLabel = (fromFound: ReturnType<typeof findFlattenedOption>, ownerLabel: string): string | undefined => {
+    if (!fromFound) return undefined
+    const item = fromFound.entry
+    if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node))) {
+      noteUncertain(`could not statically read from in ${ownerLabel}`, item.node)
+      return `from what ${nodeText(ts, item.node.name)} names`
+    }
+    const raw = propValue(item.node)
+    if (!raw || isUndefined(env, raw)) return undefined
+    const resolved = resolveStaticFrom(env, raw, spreadCache)
+    if (resolved.kind === 'static') return resolved.keys.length ? `from ${resolved.keys.join(', ')}` : undefined
+    noteUncertain(`could not statically read from in ${ownerLabel}`, raw)
+    return `from what ${nodeText(ts, resolved.display)} names`
+  }
+
   const readArmEntry = (
     entry: TS.PropertyAssignment & { initializer: TS.CallExpression },
     entryName: string,
@@ -1027,16 +1043,12 @@ const analyseState = (
       }
     }
     const each = unwrapTransparentOrFreeze(env, propValue(findFlattenedOption(entries, 'each')?.entry.node))
-    const from = unwrapTransparentOrFreeze(env, propValue(findFlattenedOption(entries, 'from')?.entry.node))
     const helper = helperOf(entry.initializer.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const named =
-      from &&
-      (!ts.isArrayLiteralExpression(from)
-        ? `from what ${nodeText(ts, from)} names`
-        : from.elements.length
-          ? `from ${from.elements.map((el) => nodeText(ts, el)).join(', ')}`
-          : undefined)
+      name === 'calls'
+        ? undefined
+        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`))
     const depends =
       name === 'calls'
         ? helper === 'each'

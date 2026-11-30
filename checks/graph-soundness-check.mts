@@ -1793,6 +1793,138 @@ export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', state
       }
     },
   ],
+  [
+    'mutated, escaped, exported-unfrozen, let, parameter, and spread-mutated from identifiers report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type Shape = { data: { q: string; m: string } }
+declare function tamper(x: unknown): void
+
+const pushedKeys: K[] = ['q']
+pushedKeys.push('m')
+
+const indexKeys: K[] = ['q']
+indexKeys[0] = 'm'
+
+const escapedKeys: K[] = ['q']
+tamper(escapedKeys)
+
+export const exportedKeys: K[] = ['q']
+
+const reexportedKeys: K[] = ['q']
+export { reexportedKeys }
+
+let reassignedKeys: K[] = ['q']
+reassignedKeys = ['m']
+
+let mutableElem: K = 'q'
+mutableElem = 'm'
+
+const work = async () => ''
+export const gPushed = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: pushedKeys, work, done: () => {} }) }),
+})
+export const gIndexed = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: indexKeys, work, done: () => {} }) }),
+})
+export const gEscaped = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: escapedKeys, work, done: () => {} }) }),
+})
+export const gExported = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: exportedKeys, work, done: () => {} }) }),
+})
+export const gReexported = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: reexportedKeys, work, done: () => {} }) }),
+})
+export const gLet = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: reassignedKeys, work, done: () => {} }) }),
+})
+export const gParam = (keys: K[]) =>
+  state<Shape>()({
+    data: { q: '', m: '' },
+    loads: (load) => ({ got: load({ from: keys, work, done: () => {} }) }),
+  })
+export const gSpreadMut = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: ['q', ...pushedKeys], work, done: () => {} }) }),
+})
+export const gMutElem = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: [mutableElem], work, done: () => {} }) }),
+})`)
+      strictEqual(graphs.length, 9)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: expected complete: false`)
+        ok(
+          messages(g).some((m) => m.includes('could not statically read from in loads.got')),
+          messages(g).join('; '),
+        )
+      }
+      deepStrictEqual(graphs[0]!.loads, ['got: its own work, from what pushedKeys names'])
+    },
+  ],
+  [
+    'mutated/escaping factory-local templates and outer unfrozen templates returned from factories stay sound',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type Shape = { data: { q: string; m: string }; states: { a: {}; b: {} } }
+declare function tamper(x: unknown): void
+const work = async () => ''
+
+const outerUnfrozen = { from: ['q'] as K[], work, done: () => undefined }
+export function fromOuter() {
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...outerUnfrozen }) }) },
+      b: {},
+    },
+  })
+}
+
+export function localMutated() {
+  const tpl = { from: ['q'] as K[], work, done: () => undefined }
+  tpl.from.push('m')
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...tpl }) }) },
+      b: {},
+    },
+  })
+}
+
+export function localEscaped() {
+  const tpl = { from: ['q'] as K[], work, done: () => undefined }
+  tamper(tpl)
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...tpl }) }) },
+      b: {},
+    },
+  })
+}`)
+      strictEqual(graphs.length, 3)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+      }
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

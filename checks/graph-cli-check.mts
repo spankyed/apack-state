@@ -23,7 +23,7 @@ await run([
       const { out, err, status } = graph('checks/graphs/written-short.mts')
       strictEqual(status, 0, err)
       ok(out.includes('reaches: tell where()'), out)
-      ok(out.includes('loads   lookup: library LOOKUP, from what from names'), out)
+      ok(out.includes('loads   lookup: library LOOKUP, from query'), out)
     },
   ],
   [
