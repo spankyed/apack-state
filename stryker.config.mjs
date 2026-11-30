@@ -4,7 +4,7 @@
 //
 // A mutant that hangs is ended by Stryker's own timeout: the specs give a case no time to finish in, and a change to
 // the kernel can make one wait forever. That timeout is the tool's, and decides nothing a spec says. It is the time
-// the mutant's specs took unchanged, three times over, and 5 seconds more: a mutant that hangs costs a worker that
+// the mutant's specs took unchanged, three times over, and 15 seconds more: a mutant that hangs costs a worker that
 // long, and one that only runs slow under four workers still has three times its time.
 //
 // CI runs Stryker with `--incremental`, keeping each job's results in `reports/stryker-incremental.json` across runs.
@@ -25,7 +25,7 @@ export default {
   ignoreStatic: false,
   reporters: ['progress', 'clear-text', 'json'],
   jsonReporter: { fileName: 'reports/mutation/mutation.json' },
-  timeoutMS: 5_000,
+  timeoutMS: 15_000,
   timeoutFactor: 3,
   dryRunTimeoutMinutes: 10,
   // CI's Linux runners have four cores.

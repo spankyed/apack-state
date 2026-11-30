@@ -2,7 +2,7 @@
 //
 //   npx vitest run checks/graph-check.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatGraphs } from '../src/graph.ts'
@@ -1559,6 +1559,55 @@ export const built = makeFactory(1)`,
       for (const g of gs) {
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
         deepStrictEqual(g.findings, [])
+      }
+    },
+  ],
+  [
+    'program and tsconfig caches invalidate when package.json types change or an extended tsconfig appears',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-cache-'))
+      try {
+        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+        const pkgDir = join(work, 'node_modules', 'demo-pkg')
+        mkdirSync(pkgDir, { recursive: true })
+        writeFileSync(join(pkgDir, 'a.d.ts'), `export declare const next: { at: 'a' }\n`)
+        writeFileSync(join(pkgDir, 'b.d.ts'), `export declare const next: { at: 'b' }\n`)
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'demo-pkg', types: './a.d.ts' }))
+        writeFileSync(
+          join(work, 'tsconfig.json'),
+          JSON.stringify({ extends: './base', compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } }),
+        )
+        const file = join(work, 'states.ts')
+        writeFileSync(
+          file,
+          `import { state } from '${stateIndex}'\nimport { next } from 'demo-pkg'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => next }, states: { a: {}, b: {} } })\n`,
+        )
+        const read = () => analyseGraphs([file], { tsconfig: join(work, 'tsconfig.json') }).get(file)![0]!
+        deepStrictEqual(read().moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+
+        // Updating package.json "types" while a.d.ts still exists must not reuse a stale module resolution.
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'demo-pkg', types: './b.d.ts' }))
+        deepStrictEqual(read().moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+
+        // Creating a previously missing extended tsconfig must invalidate cached tsconfig options.
+        writeFileSync(join(work, 'alias.ts'), `export const target = { at: 'a' as const }\n`)
+        writeFileSync(
+          join(work, 'alias-state.ts'),
+          `import { state } from '${stateIndex}'\nimport { target } from '@alias'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => target }, states: { a: {}, b: {} } })\n`,
+        )
+        const readAlias = () =>
+          analyseGraphs([join(work, 'alias-state.ts')], { tsconfig: join(work, 'tsconfig.json') }).get(
+            join(work, 'alias-state.ts'),
+          )![0]!
+        strictEqual(readAlias().complete, false)
+        writeFileSync(
+          join(work, 'base.json'),
+          JSON.stringify({ compilerOptions: { paths: { '@alias': ['./alias.ts'] } } }),
+        )
+        deepStrictEqual(readAlias().moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
+        strictEqual(readAlias().complete, true)
+      } finally {
+        rmSync(work, { recursive: true, force: true })
       }
     },
   ],

@@ -115,10 +115,12 @@ const loadTs = (fromDir: string): any => {
 
 const MAX_CONFIG_CACHE = 32
 const MAX_PROGRAM_BUCKETS = 8
+const MAX_LIB_FILES = 2_000
 const MAX_USER_FILES = 500
 
 interface CachedConfig {
   readonly files: ReadonlyArray<readonly [string, string | undefined]>
+  readonly exists: ReadonlyArray<readonly [string, boolean]>
   readonly options: Record<string, any> | undefined
 }
 interface CachedLibFile {
@@ -133,7 +135,6 @@ interface CachedUserFile {
 interface OptionsBucket {
   readonly libFiles: Map<string, CachedLibFile>
   readonly userFiles: Map<string, CachedUserFile>
-  program?: any
 }
 interface TsCache {
   readonly configs: Map<string, CachedConfig>
@@ -162,14 +163,24 @@ const setBounded = <K, V>(map: Map<K, V>, key: K, value: V, limit: number): void
 
 const readConfigOptions = (ts: any, cache: TsCache, configPath: string): Record<string, any> | undefined => {
   const hit = cache.configs.get(configPath)
-  if (hit && hit.files.every(([path, text]) => ts.sys.readFile(path) === text)) {
+  if (
+    hit &&
+    hit.files.every(([path, text]) => ts.sys.readFile(path) === text) &&
+    hit.exists.every(([path, present]) => ts.sys.fileExists(path) === present)
+  ) {
     setBounded(cache.configs, configPath, hit, MAX_CONFIG_CACHE)
     return hit.options
   }
   const files: Array<readonly [string, string | undefined]> = []
+  const exists: Array<readonly [string, boolean]> = []
   const host = {
     ...ts.sys,
     readDirectory: () => [],
+    fileExists: (path: string) => {
+      const present = ts.sys.fileExists(path)
+      exists.push([path, present])
+      return present
+    },
     readFile: (path: string, encoding?: string) => {
       const text = ts.sys.readFile(path, encoding)
       files.push([path, text])
@@ -179,7 +190,7 @@ const readConfigOptions = (ts: any, cache: TsCache, configPath: string): Record<
   }
   const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host)
   const options = parsed?.options
-  if (files.length) setBounded(cache.configs, configPath, { files, options }, MAX_CONFIG_CACHE)
+  if (files.length) setBounded(cache.configs, configPath, { files, exists, options }, MAX_CONFIG_CACHE)
   return options
 }
 
@@ -227,7 +238,10 @@ const getLibSourceFile = (
     return undefined
   }
   const hit = fresh ? undefined : bucket.libFiles.get(cacheKey)
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.sf
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    setBounded(bucket.libFiles, cacheKey, hit, MAX_LIB_FILES)
+    return hit.sf
+  }
   const text = readText(ts, fileName, onError)
   if (text === undefined) {
     bucket.libFiles.delete(cacheKey)
@@ -235,7 +249,7 @@ const getLibSourceFile = (
   }
   if (text === null) return ts.createSourceFile(fileName, '', languageVersionOrOptions, true)
   const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true)
-  bucket.libFiles.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, sf })
+  setBounded(bucket.libFiles, cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, sf }, MAX_LIB_FILES)
   return sf
 }
 
@@ -282,9 +296,7 @@ const createCachedProgram = (ts: any, resolved: readonly string[], compilerOptio
       ? getLibSourceFile(ts, bucket, cacheKey, fileName, languageVersionOrOptions, onError, fresh)
       : getUserSourceFile(ts, bucket, cacheKey, fileName, languageVersionOrOptions, onError, fresh)
   }
-  const program = ts.createProgram(resolved, compilerOptions, host, bucket.program)
-  bucket.program = program
-  return program
+  return ts.createProgram(resolved, compilerOptions, host)
 }
 
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
