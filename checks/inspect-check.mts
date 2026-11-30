@@ -3598,10 +3598,15 @@ await run([
         s: graphOf({ states: ['', 'a', 'b'], moves: [{ from: 'anywhere', on: '(its work ends)', to: ['b'] }] }),
       })
       deepStrictEqual(visited!.visitedStates, ['b'])
+
+      // Synthetic empty `h.at` also never pollutes `visitedStates` with `''`.
+      stepOf(hooks, 2, 'END', '', { ref: 'empty' })
+      const [emptyVisited] = inspector.coverage({ empty: graphOf({ states: ['', 'a'] }) })
+      deepStrictEqual(emptyVisited!.visitedStates, [])
     },
   ],
   [
-    'coverage resolves nested and union initials and terminates on cyclic initials',
+    'coverage resolves nested and union initials and terminates on self-referential initials',
     () => {
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
@@ -3628,7 +3633,7 @@ await run([
       })[0]!
       deepStrictEqual(union.undeclaredMoves, [])
 
-      // Self-initial and mutually cyclic `initials` terminate cleanly without matching unrelated states.
+      // Terminates on self-referential `initials` maps without matching unrelated states.
       const cyclic = inspector.coverage({
         m: graphOf({
           states,
@@ -3648,6 +3653,7 @@ await run([
       stepOf(hooks, 2, 's', 'a.c', { ref: 'dc', kind: 'result' })
       stepOf(hooks, 3, 's', 'a.ok', { ref: 'dok', kind: 'result' })
       stepOf(hooks, 4, 's', 'a.b.x', { ref: 'dx', kind: 'result' })
+      stepOf(hooks, 5, 's', 'a.', { ref: 'dempty', kind: 'result' })
 
       const dynGraph = graphOf({
         states: ['s', 'a', 'a.c', 'a.ok', 'a.b', 'a.b.x', 'a.b.y'],
@@ -3655,12 +3661,15 @@ await run([
         moves: [{ from: 's', on: '(its work ends)', to: ['a'] }],
       })
       const dynCov = Object.fromEntries(
-        inspector.coverage({ dy: dynGraph, dc: dynGraph, dok: dynGraph, dx: dynGraph }).map((c) => [c.ref, c]),
+        inspector
+          .coverage({ dy: dynGraph, dc: dynGraph, dok: dynGraph, dx: dynGraph, dempty: dynGraph })
+          .map((c) => [c.ref, c]),
       )
       deepStrictEqual(dynCov.dy!.undeclaredMoves, [])
       deepStrictEqual(dynCov.dc!.undeclaredMoves, [])
       deepStrictEqual(dynCov.dok!.undeclaredMoves, [])
       deepStrictEqual(dynCov.dx!.undeclaredMoves, [{ from: 's', on: '(its work ends)', to: 'a.b.x' }])
+      deepStrictEqual(dynCov.dempty!.undeclaredMoves, [{ from: 's', on: '(its work ends)', to: 'a.' }])
     },
   ],
 ])

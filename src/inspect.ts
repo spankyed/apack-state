@@ -337,6 +337,7 @@ const matchesTarget = (obsTo: string, target: string, initials: StateGraph['init
   const init = initials[target]!
   if (init === 'any') {
     const child = obsTo.slice(target.length + 1).split('.')[0]!
+    if (!child) return false
     return matchesTarget(obsTo, `${target}.${child}`, initials)
   }
   return init.some((child) => matchesTarget(obsTo, `${target}.${child}`, initials))
@@ -732,6 +733,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         )
       // In a state, it is in each state that one is inside.
       const visit = (ref: string, at: string): void => {
+        if (!at) return
         at.split('.').forEach((_, depth, path) => seenOf(ref).states.add(path.slice(0, depth + 1).join('.')))
       }
       // A step may handle several things, and each that moved its state says where to: a move is from where the state
@@ -743,7 +745,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, h.at)
         visit(h.ref, h.at)
         if (from === undefined) continue
-        if (from) visit(h.ref, from)
+        visit(h.ref, from)
         const move = { from, on: graphTriggerOf(h), to: h.at }
         const { moves } = seenOf(h.ref)
         if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)

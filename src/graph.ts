@@ -12,8 +12,8 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning an object type
-   * without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
+   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning a non-primitive
+   * type without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
    * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
    * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly constrained type
    * parameter, as unreadable rather than reading them by their declared type alone.
@@ -54,7 +54,7 @@ export interface StateGraph {
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
-  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty. */
+  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on an unfollowed call or `new` expression's declared type alone. */
   readonly complete: boolean
   readonly text: string
 }
@@ -182,6 +182,8 @@ export function analyseGraphs(
     node.parent && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
       ? checker.getShorthandAssignmentValueSymbol(node.parent)
       : checker.getSymbolAtLocation(node)
+  const resolveAlias = (symbol: any): any =>
+    symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
   /** Which of `among` a scope's member is, by the name the scope has it under, whatever it is called by here. */
   const memberOf = (expr: any, among: ReadonlySet<string>): string | undefined => {
     if (ts.isIdentifier(expr)) {
@@ -206,8 +208,7 @@ export function analyseGraphs(
   const constOf = (name: any): any => {
     if (!ts.isIdentifier(name) && !ts.isPropertyAccessExpression(name)) return undefined
     const symbol = ts.isIdentifier(name) ? symbolOfExpr(name) : checker.getSymbolAtLocation(name)
-    const decl = (symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)
-      ?.valueDeclaration
+    const decl = resolveAlias(symbol)?.valueDeclaration
     return decl && ts.isVariableDeclaration(decl) && ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const
       ? decl
       : undefined
@@ -485,33 +486,12 @@ export function analyseGraphs(
       const cur = unwrapParens(node)
       return Boolean(cur && (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)))
     }
-    /** Resolves a symbol to its concrete function body when written in source (functions, overloads, const arrows, object methods, default exports). */
-    const calledSymbol = (symbol: any, seen = new Set<any>()): any => {
-      const named = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
-      if (!named) return undefined
-      const impl = named.declarations?.find(
-        (d: any) => (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && d.body,
-      )
-      if (impl) return impl
-      const decl = named.valueDeclaration ?? named.declarations?.[0]
-      if (!decl || seen.has(decl)) return undefined
-      seen.add(decl)
-      if (ts.isPropertyAssignment(decl)) return calledFunction(decl.initializer, seen)
-      if (ts.isShorthandPropertyAssignment(decl))
-        return calledSymbol(checker.getShorthandAssignmentValueSymbol(decl), seen)
-      if (ts.isExportAssignment(decl)) return calledFunction(decl.expression, seen)
-      if (!ts.isVariableDeclaration(decl) || !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer)
-        return undefined
-      return calledFunction(decl.initializer, seen)
-    }
-    /** Resolves a called expression to its concrete function body when written in source (including IIFEs and asserted const arrows). */
-    const calledFunction = (expr: any, seen = new Set<any>()): any => {
-      const cur = unwrapAssertions(expr)
-      if (!cur) return undefined
-      if (isInlineFn(cur)) return cur
-      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
-      return calledSymbol(checker.getSymbolAtLocation(cur), seen)
-    }
+    const ASSIGN_OPS = new Set([
+      ts.SyntaxKind.EqualsToken,
+      ts.SyntaxKind.BarBarEqualsToken,
+      ts.SyntaxKind.QuestionQuestionEqualsToken,
+      ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+    ])
     /** The nearest enclosing function-like node of a declaration, or undefined if module-scoped. */
     const enclosingFunction = (node: any): any => {
       let cur = node?.parent
@@ -559,19 +539,41 @@ export function analyseGraphs(
       }
       return false
     }
+    const isExportedDecl = (decl: any): boolean => {
+      for (let cur = decl; cur && !ts.isSourceFile(cur); cur = cur.parent) {
+        if (
+          ts.canHaveModifiers?.(cur) &&
+          ts.getModifiers(cur)?.some((m: any) => m.kind === ts.SyntaxKind.ExportKeyword)
+        )
+          return true
+      }
+      return false
+    }
+    const hasCallOrAwait = (scope: any): boolean => {
+      let found = false
+      const walk = (node: any): void => {
+        if (found || ts.isFunctionLike(node) || ts.isTypeNode(node)) return
+        if (
+          ts.isCallExpression(node) ||
+          ts.isNewExpression(node) ||
+          ts.isAwaitExpression(node) ||
+          ts.isTaggedTemplateExpression(node)
+        ) {
+          found = true
+          return
+        }
+        ts.forEachChild(node, walk)
+      }
+      if (scope?.body) ts.forEachChild(scope.body, walk)
+      return found
+    }
     /** Collects a local mutable binding's initializer and every assignment to it inside `scope` (descending into closures, destructuring, and `for..of`/`for..in`). */
     const localAssignments = (symbol: any, decl: any, scope: any): { values: any[]; opaque: boolean } => {
       const values: any[] = []
       let opaque = false
       if (decl.initializer) values.push(decl.initializer)
-      const assignOps = new Set([
-        ts.SyntaxKind.EqualsToken,
-        ts.SyntaxKind.BarBarEqualsToken,
-        ts.SyntaxKind.QuestionQuestionEqualsToken,
-        ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-      ])
       const walk = (node: any): void => {
-        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) {
+        if (ts.isBinaryExpression(node) && ASSIGN_OPS.has(node.operatorToken.kind)) {
           const lhs = unwrapParens(node.left)
           if (ts.isIdentifier(lhs) && checker.getSymbolAtLocation(lhs) === symbol) values.push(node.right)
           else if (
@@ -592,8 +594,6 @@ export function analyseGraphs(
       if (root) walk(root)
       return { values, opaque }
     }
-    const resolveAlias = (symbol: any): any =>
-      symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
     const propName = (nameNode: any): string | undefined => {
       if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode) || ts.isNumericLiteral(nameNode))
         return nameNode.text
@@ -808,7 +808,6 @@ export function analyseGraphs(
         current = next
         if (!current.length) return { types: [], opaque }
       }
-      if (current.flatMap(unwrap).some((m) => isOpaqueLeaf(m))) opaque = true
       return { types: current, opaque }
     }
     const stepLiteralProp = (expr: any, prop: string): any[] => {
@@ -1001,7 +1000,7 @@ export function analyseGraphs(
       return false
     }
     const isSafeLocalRef = (ref: any, owner: any, props: readonly (string | undefined)[]): boolean => {
-      if (enclosingFunction(ref) !== owner) return false
+      if (owner && enclosingFunction(ref) !== owner) return false
       let cur = ref
       let depth = 0
       let matchedPrefix = true
@@ -1049,6 +1048,21 @@ export function analyseGraphs(
         return isPrimitiveOnlyType(checker.getTypeAtLocation(cur)) || isNonEscapingLeafUse(cur)
       return true
     }
+    const isBindingEscaped = (symbol: any, scope: any, requireSameFn?: any): boolean => {
+      const root = scope?.body ?? scope
+      if (!root) return true
+      let escaped = false
+      const walk = (node: any): void => {
+        if (escaped || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+        if (ts.isIdentifier(node) && !isDeclName(node) && resolveAlias(symbolOfExpr(node)) === symbol) {
+          if (!isSafeLocalRef(node, requireSameFn, [])) escaped = true
+          return
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(root)
+      return escaped
+    }
     /**
      * Whether `symbol` is a freshly allocated local `const` inside `owner` whose containers and leaf along `props` are
      * never written, aliased, passed to a call, invoked as a method receiver, captured by a nested function, or escaped.
@@ -1074,15 +1088,41 @@ export function analyseGraphs(
       walk(owner.body)
       return safe
     }
+    const bindingStepProp = (elem: any): string | undefined => {
+      if (elem.dotDotDotToken) return undefined
+      const pat = elem.parent
+      if (ts.isObjectBindingPattern(pat)) {
+        if (elem.propertyName) return staticPropName(elem.propertyName)
+        return ts.isIdentifier(elem.name) ? elem.name.text : undefined
+      }
+      if (ts.isArrayBindingPattern(pat)) {
+        const idx = pat.elements.indexOf(elem)
+        return idx >= 0 ? String(idx) : undefined
+      }
+      return undefined
+    }
+    const bindingRootAndPath = (
+      decl: any,
+    ): { rootDecl: any; props: Array<string | undefined>; defaults: any[]; isRest: boolean } | undefined => {
+      if (!ts.isBindingElement(decl)) return undefined
+      const props: Array<string | undefined> = []
+      const defaults: any[] = []
+      let isRest = false
+      let cur = decl
+      while (cur && ts.isBindingElement(cur)) {
+        if (cur.dotDotDotToken) isRest = true
+        if (cur.initializer) defaults.push(cur.initializer)
+        const pat = cur.parent
+        if (!ts.isObjectBindingPattern(pat) && !ts.isArrayBindingPattern(pat)) return undefined
+        props.push(bindingStepProp(cur))
+        cur = pat.parent
+      }
+      if (!cur || !ts.isVariableDeclaration(cur)) return undefined
+      return { rootDecl: cur, props: props.reverse(), defaults, isRest }
+    }
     /** Collects direct RHS writes to `symbol`'s property chain `props` (or ancestor literal writes) inside `scope` to recover excess-property `at` values. */
     const directPropWrites = (symbol: any, props: readonly string[], scope: any): any[] => {
       const values: any[] = []
-      const assignOps = new Set([
-        ts.SyntaxKind.EqualsToken,
-        ts.SyntaxKind.BarBarEqualsToken,
-        ts.SyntaxKind.QuestionQuestionEqualsToken,
-        ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-      ])
       const recordWrite = (node: any): void => {
         const { root, segs } = extractAccessSegments(node.left)
         const resolved = resolveAccessRoot(root, segs)
@@ -1092,7 +1132,7 @@ export function analyseGraphs(
         values.push(...(rest.length ? literalPropsAt(node.right, rest) : [node.right]))
       }
       const walk = (node: any): void => {
-        if (ts.isBinaryExpression(node) && assignOps.has(node.operatorToken.kind)) recordWrite(node)
+        if (ts.isBinaryExpression(node) && ASSIGN_OPS.has(node.operatorToken.kind)) recordWrite(node)
         ts.forEachChild(node, walk)
       }
       const root = scope?.body ?? scope
@@ -1113,21 +1153,229 @@ export function analyseGraphs(
       const decl = checker.getResolvedSignature(expr)?.declaration
       return Boolean(decl && program.isSourceFileDefaultLibrary(decl.getSourceFile()))
     }
+    const unwrapCallBase = (node: any): { base: any; awaited: boolean } => {
+      let base = unwrapAssertions(node)
+      let awaited = false
+      while (base) {
+        if (ts.isAwaitExpression(base)) {
+          awaited = true
+          base = unwrapAssertions(base.expression)
+        } else if (isObjectFreeze(base)) {
+          base = unwrapAssertions(base.arguments[0])
+        } else break
+      }
+      return { base, awaited }
+    }
+    const resolvedClassOf = (expr: any): any => {
+      const cur = unwrapAssertions(expr)
+      if (!cur) return undefined
+      if (ts.isClassExpression(cur)) return cur
+      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
+      const decl = resolveAlias(checker.getSymbolAtLocation(cur))?.valueDeclaration
+      if (!decl) return undefined
+      if (ts.isClassLike(decl)) return decl
+      if (ts.isVariableDeclaration(decl) && ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const && decl.initializer)
+        return resolvedClassOf(decl.initializer)
+      return undefined
+    }
+    const isPrivateMethod = (node: any): boolean =>
+      ts.isPrivateIdentifier(node.name) ||
+      Boolean(
+        ts.canHaveModifiers?.(node) && ts.getModifiers(node)?.some((m: any) => m.kind === ts.SyntaxKind.PrivateKeyword),
+      )
+    const isSafeReceiverObjRef = (ref: any, prefixLen: number): boolean => {
+      let node = ref
+      let depth = 0
+      while (node?.parent) {
+        const p = node.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          node = p
+          continue
+        }
+        if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node) {
+          depth++
+          node = p
+          continue
+        }
+        break
+      }
+      if (isWriteTarget(node)) return false
+      if (depth > prefixLen) return true
+      const p = node.parent
+      return Boolean(
+        p &&
+        (ts.isVoidExpression(p) ||
+          ts.isTypeOfExpression(p) ||
+          (ts.isBinaryExpression(p) && SAFE_COMPARE_OPS.has(p.operatorToken.kind))),
+      )
+    }
+    /** Whether a property on `receiverExpr` could have been overwritten or mutated via aliasing/Object.assign/reassignment. */
+    const isReceiverPropMutated = (receiverExpr: any): boolean => {
+      const cur = unwrapAssertions(receiverExpr)
+      if (!cur) return true
+      if (ts.isObjectLiteralExpression(cur) || ts.isNewExpression(cur) || cur.kind === ts.SyntaxKind.SuperKeyword)
+        return false
+      const { root, segs } = extractAccessSegments(cur)
+      const resolved = resolveAccessRoot(root, segs)
+      if (!resolved) return true
+      const { symbol, decl } = resolved
+      if (symbol.flags & ts.SymbolFlags.ValueModule || ts.isSourceFile(decl)) return false
+      if (isMutableDecl(decl) || isAmbientDecl(decl) || isExportedDecl(decl)) return true
+      if (resolved.segs.some((s) => s === undefined)) return true
+      const scope = enclosingFunction(decl) ?? decl.getSourceFile?.()
+      if (!scope) return true
+      let mutated = false
+      const walk = (node: any): void => {
+        if (mutated || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+        if (ts.isIdentifier(node) && !isDeclName(node) && resolveAlias(symbolOfExpr(node)) === symbol) {
+          if (!isSafeReceiverObjRef(node, resolved.segs.length)) mutated = true
+          return
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(scope.body ?? scope)
+      return mutated
+    }
+    const canFollowClassMethod = (impl: any, callee: any): boolean => {
+      if (!callee || !ts.isPropertyAccessExpression(callee)) return false
+      const receiver = unwrapAssertions(callee.expression)
+      if (!receiver) return false
+      if (ts.isPrivateIdentifier(impl.name)) return true
+      if (isStaticMember(impl)) return resolvedClassOf(receiver) === impl.parent && !isReceiverPropMutated(receiver)
+      if (isPrivateMethod(impl)) return !isReceiverPropMutated(receiver)
+      if (receiver.kind === ts.SyntaxKind.SuperKeyword) return true
+      const concrete = unwrapAssertions(unwrapConst(receiver))
+      return Boolean(
+        concrete &&
+        ts.isNewExpression(concrete) &&
+        resolvedClassOf(concrete.expression) === impl.parent &&
+        !isReceiverPropMutated(receiver),
+      )
+    }
+    /** Resolves a symbol to its concrete function body when written in source (functions, overloads, const arrows, unmutated object methods, concrete class methods, default exports). */
+    const calledSymbol = (symbol: any, seen = new Set<any>(), callee?: any): any => {
+      const named = resolveAlias(symbol)
+      if (!named) return undefined
+      const impl = named.declarations?.find(
+        (d: any) => (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && d.body,
+      )
+      if (impl) {
+        if (ts.isMethodDeclaration(impl) && ts.isClassLike(impl.parent))
+          return canFollowClassMethod(impl, callee) ? impl : undefined
+        if (
+          ts.isMethodDeclaration(impl) &&
+          ts.isObjectLiteralExpression(impl.parent) &&
+          callee &&
+          ts.isPropertyAccessExpression(callee) &&
+          isReceiverPropMutated(callee.expression)
+        )
+          return undefined
+        return impl
+      }
+      const decl = named.valueDeclaration ?? named.declarations?.[0]
+      if (!decl || seen.has(decl)) return undefined
+      seen.add(decl)
+      if (ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl)) {
+        if (
+          ts.isObjectLiteralExpression(decl.parent) &&
+          callee &&
+          ts.isPropertyAccessExpression(callee) &&
+          isReceiverPropMutated(callee.expression)
+        )
+          return undefined
+        return ts.isPropertyAssignment(decl)
+          ? calledFunction(decl.initializer, seen)
+          : calledSymbol(checker.getShorthandAssignmentValueSymbol(decl), seen)
+      }
+      if (ts.isExportAssignment(decl)) return calledFunction(decl.expression, seen)
+      if (!ts.isVariableDeclaration(decl) || !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer)
+        return undefined
+      return calledFunction(decl.initializer, seen)
+    }
+    /** Resolves a called expression to its concrete function body when written in source (including IIFEs and asserted const arrows). */
+    const calledFunction = (expr: any, seen = new Set<any>()): any => {
+      const cur = unwrapAssertions(expr)
+      if (!cur) return undefined
+      if (isInlineFn(cur)) return cur
+      if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return undefined
+      return calledSymbol(checker.getSymbolAtLocation(cur), seen, cur)
+    }
+    const returnedExprsOf = (targetFn: any, seen = new Set<any>()): any[] => {
+      if (!targetFn || seen.has(targetFn)) return []
+      seen.add(targetFn)
+      const out: any[] = []
+      const collect = (expr: any): void => {
+        const { base } = unwrapCallBase(expr)
+        if (!base) return
+        if (ts.isConditionalExpression(base)) {
+          collect(base.whenTrue)
+          collect(base.whenFalse)
+          return
+        }
+        if (ts.isBinaryExpression(base)) {
+          const op = base.operatorToken.kind
+          if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+            collect(base.left)
+            collect(base.right)
+            return
+          }
+          if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.CommaToken) {
+            collect(base.right)
+            return
+          }
+        }
+        if (ts.isCallExpression(base)) {
+          const inner = calledFunction(base.expression)
+          if (inner) {
+            out.push(...returnedExprsOf(inner, seen))
+            return
+          }
+        }
+        out.push(base)
+      }
+      const walkBody = (node: any): void => {
+        if (ts.isReturnStatement(node)) {
+          if (node.expression) collect(node.expression)
+          return
+        }
+        if (ts.isFunctionLike(node)) return
+        ts.forEachChild(node, walkBody)
+      }
+      if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, walkBody)
+      else collect(targetFn.body)
+      return out
+    }
+    const stringableMembers = (type: Type, seen = new Set<Type>()): Type[] =>
+      real(type).filter((m) => {
+        if (m.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.StringLike) || isEmptyObjectType(m))
+          return true
+        if (m.flags & INSTANTIABLE_FLAGS) {
+          if (seen.has(m)) return true
+          seen.add(m)
+          const base = checker.getBaseConstraintOfType?.(m)
+          return !base || stringableMembers(base, seen).length > 0
+        }
+        return false
+      })
     const mayCarryAnswered = (made: Type, seen = new Set<Type>()): boolean => {
-      if (made.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)) return true
+      if (made.flags & OPAQUE_FLAGS) return true
       if (made.isUnion()) return made.types.some((member: Type) => mayCarryAnswered(member, seen))
-      if (made.flags & ts.TypeFlags.TypeParameter) {
+      if (made.isIntersection()) return made.types.every((member: Type) => mayCarryAnswered(member, seen))
+      if (made.flags & INSTANTIABLE_FLAGS) {
         if (seen.has(made)) return true
         seen.add(made)
-        const base = checker.getBaseConstraintOfType(made)
+        const base = checker.getBaseConstraintOfType?.(made)
         return !base || mayCarryAnswered(base, seen)
       }
-      const strIdx = checker.getIndexTypeOfType(made, ts.IndexKind.String)
+      const strIdx = checker.getIndexTypeOfType?.(made, ts.IndexKind.String)
       if (strIdx && Boolean(strIdx.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return true
-      if (!(made.flags & ts.TypeFlags.Object)) return false
-      if (made.getProperties().length > 0) return false
-      if (made.getCallSignatures().length > 0 || made.getConstructSignatures().length > 0) return false
-      return !strIdx && !checker.getIndexTypeOfType(made, ts.IndexKind.Number)
+      return isEmptyObjectType(made)
     }
     /**
      * Where a handler goes by what its function returns. The type of what it returns may say less than the values
@@ -1151,13 +1399,14 @@ export function analyseGraphs(
         noteUncertain(reason, node)
       }
       const returned = new Set<any>()
-      /** Of what is returned, each that is the change an answer comes with, each `const` kept where it is not read, and each unfollowed call/constructor. */
+      /** Of what is returned, each that is the change an answer comes with, each `const` kept where it is not read, and each unfollowed call/constructor (mapped to the call/new AST node for display). */
       const changes = new Set<any>()
       const keptElsewhere = new Set<any>()
-      const unfollowedCalls = new Set<any>()
+      const unfollowedCalls = new Map<any, any>()
       const declaredTypes = new Map<any, Type[]>()
       const seenFns: [Set<any>, Set<any>] = [new Set<any>([fn]), new Set<any>()]
       const seenVars: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
+      const seenConsts: [Set<any>, Set<any>] = [new Set<any>(), new Set<any>()]
       const seenProps: [Map<any, Set<string>>, Map<any, Set<string>>] = [new Map(), new Map()]
       /** Maps each followed generic helper's own type parameters to the concrete call-site type arguments (TS 5.9+); unmapped params fall back to `anywhere()`. */
       const substitutedParams = new Map<Type, Type[]>()
@@ -1191,6 +1440,22 @@ export function analyseGraphs(
           substitutedParams.set(tp, list)
         }
       }
+      const isLocalScope = (owner: any, scopeFn: any): boolean =>
+        Boolean(owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)))
+      const markPropSeen = (anchor: any, props: readonly (string | undefined)[], change: boolean): boolean => {
+        const bucket = seenProps[change ? 1 : 0]
+        const key = JSON.stringify(props)
+        let seenForAnchor = bucket.get(anchor)
+        if (seenForAnchor?.has(key)) return false
+        if (!seenForAnchor) {
+          seenForAnchor = new Set()
+          bucket.set(anchor, seenForAnchor)
+        }
+        seenForAnchor.add(key)
+        return true
+      }
+      const hasAnyType = (list: readonly Type[]): boolean =>
+        list.flatMap(unwrap).some((m) => Boolean(m.flags & ts.TypeFlags.Any))
       const gatherFrom = (targetFn: any, change: boolean): void => {
         const gather = (node: any): void => {
           if (ts.isReturnStatement(node)) {
@@ -1235,33 +1500,35 @@ export function analyseGraphs(
           )
             value(expression.expression, change, scopeFn)
           else if (ts.isCallExpression(expression)) followCall(expression, change, scopeFn)
-          else if (ts.isNewExpression(expression)) unfollowedCalls.add(expression)
+          else if (ts.isNewExpression(expression)) unfollowedCalls.set(expression, expression)
           else {
-            // A `const` is what it was given, whatever type it was given beside.
-            const given = unwrapConst(expression)
             const kept = constOf(expression)
-            if (given !== expression) followConst(expression, kept, given, change, scopeFn)
-            // One a loop gives a value each time round is a name like any other, read by its type.
+            if (kept?.initializer) followConst(expression, kept, change, scopeFn)
+            // Ambient `declare const` has no initializer in a VariableStatement; a `for (const x of ...)` loop binding is read by its declared symbol type.
             else if (kept && ts.isVariableStatement(kept.parent.parent)) keptElsewhere.add(expression)
-            else if (ts.isIdentifier(expression)) followMutableVar(expression, change, scopeFn)
+            else if (kept) {
+              const sym = resolveAlias(symbolOfExpr(expression))
+              if (sym) declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(sym, kept)])
+            } else if (ts.isIdentifier(expression)) followVar(expression, change, scopeFn)
             else if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
               followMutableProp(expression, change, scopeFn)
           }
         }
       }
-      const followConst = (expression: any, kept: any, given: any, change: boolean, scopeFn: any): void => {
-        if (kept) {
-          const sym = resolveAlias(
-            ts.isIdentifier(expression) ? symbolOfExpr(expression) : checker.getSymbolAtLocation(expression),
-          )
-          const owner = enclosingFunction(kept)
-          const local = Boolean(
-            owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
-          )
-          if (sym && !(local && isUnescapedLocalObject(sym, kept, owner, [])))
-            declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(sym, kept)])
-        }
-        value(given, change, scopeFn)
+      const followConst = (expression: any, kept: any, change: boolean, scopeFn: any): void => {
+        const sym = resolveAlias(
+          ts.isIdentifier(expression) ? symbolOfExpr(expression) : checker.getSymbolAtLocation(expression),
+        )
+        const owner = enclosingFunction(kept)
+        const local = isLocalScope(owner, scopeFn)
+        const initBase = unwrapAssertions(kept.initializer)
+        const immutablePrimitive = Boolean(initBase && isFreshPrimitive(initBase))
+        if (sym && !immutablePrimitive && !(local && isUnescapedLocalObject(sym, kept, owner, [])))
+          declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(sym, kept)])
+        const bucket = seenConsts[change ? 1 : 0]
+        if (bucket.has(kept)) return
+        bucket.add(kept)
+        value(kept.initializer, change, owner ?? scopeFn)
       }
       const followCall = (expression: any, change: boolean, scopeFn: any): void => {
         if (isAnswered(expression.expression)) {
@@ -1270,7 +1537,7 @@ export function analyseGraphs(
         }
         const helper = calledFunction(expression.expression)
         if (!helper) {
-          unfollowedCalls.add(expression)
+          unfollowedCalls.set(expression, expression)
           return
         }
         recordTypeArgs(expression, helper, change)
@@ -1280,34 +1547,198 @@ export function analyseGraphs(
         gatherFrom(helper, change)
       }
       const followOuterVar = (expression: any, symbol: any, decl: any, owner?: any): void => {
-        // An outer or module-level `let` only needs its declared type when ambient or reassigned in its declaring scope.
+        const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
         const outerScope = owner ?? decl.getSourceFile?.()
-        if (isAmbientDecl(decl) || !outerScope) {
-          declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
+        if (isAmbientDecl(decl) || isExportedDecl(decl) || !outerScope) {
+          declaredTypes.set(expression, [declared])
           return
         }
         const { values, opaque } = localAssignments(symbol, decl, outerScope)
-        if (opaque || values.length > (decl.initializer ? 1 : 0))
-          declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
+        const freshInit = Boolean(decl.initializer && isFreshContainer(decl.initializer, []))
+        const mutated =
+          opaque ||
+          values.length > (decl.initializer ? 1 : 0) ||
+          (!isPrimitiveOnlyType(declared) && (!freshInit || isBindingEscaped(symbol, outerScope)))
+        if (mutated) declaredTypes.set(expression, [declared])
       }
-      const followMutableVar = (expression: any, change: boolean, scopeFn: any): void => {
-        const symbol = resolveAlias(symbolOfExpr(expression))
-        const decl = symbol?.valueDeclaration
-        if (!decl || !isMutableDecl(decl)) return
-        const owner = enclosingFunction(decl)
-        const local = Boolean(
-          owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
+      const followHelperReturnProps = (
+        expression: any,
+        helper: any,
+        props: readonly (string | undefined)[],
+        staticProps: readonly string[] | undefined,
+        change: boolean,
+      ): void => {
+        if (!markPropSeen(helper, props, change)) return
+        for (const ret of returnedExprsOf(helper)) {
+          const lit = staticProps ? literalPropsAt(ret, staticProps) : []
+          for (const p of lit) value(p, change, helper)
+          const { base: retBase } = unwrapCallBase(ret)
+          if (!retBase) continue
+          if (!lit.length && (ts.isCallExpression(retBase) || ts.isNewExpression(retBase))) {
+            unfollowedCalls.set(expression, retBase)
+            continue
+          }
+          const retSegs = extractAccessSegments(retBase)
+          const retResolved = resolveAccessRoot(retSegs.root, retSegs.segs)
+          if (!retResolved || retResolved.segs.length) continue
+          if (staticProps) {
+            for (const w of directPropWrites(retResolved.symbol, staticProps, helper)) value(w, change, helper)
+          }
+          if (lit.length) continue
+          if (isAmbientDecl(retResolved.decl)) keptElsewhere.add(expression)
+          else if (retResolved.decl.initializer) {
+            const { base: initBase } = unwrapCallBase(retResolved.decl.initializer)
+            if (
+              initBase &&
+              ((ts.isCallExpression(initBase) && !calledFunction(initBase.expression)) || ts.isNewExpression(initBase))
+            )
+              unfollowedCalls.set(expression, initBase)
+          }
+        }
+      }
+      const followContainerProps = (
+        expression: any,
+        containerExpr: any,
+        props: readonly (string | undefined)[],
+        staticProps: readonly string[] | undefined,
+        change: boolean,
+        scopeFn: any,
+        allowLit: boolean,
+        seenContainers = new Set<any>(),
+      ): void => {
+        const { base } = unwrapCallBase(containerExpr)
+        if (!base || seenContainers.has(base)) return
+        seenContainers.add(base)
+        if (ts.isCallExpression(base)) {
+          const helper = calledFunction(base.expression)
+          if (!helper) {
+            unfollowedCalls.set(expression, base)
+            return
+          }
+          recordTypeArgs(base, helper, change)
+          followHelperReturnProps(expression, helper, props, staticProps, change)
+          return
+        }
+        if (ts.isNewExpression(base)) {
+          unfollowedCalls.set(expression, base)
+          return
+        }
+        if (allowLit && staticProps) {
+          const lits = literalPropsAt(base, staticProps)
+          if (lits.length) {
+            for (const p of lits) value(p, change, scopeFn)
+            return
+          }
+        }
+        const baseSegs = extractAccessSegments(base)
+        const baseResolved = resolveAccessRoot(baseSegs.root, baseSegs.segs)
+        if (!baseResolved) return
+        if (isAmbientDecl(baseResolved.decl)) {
+          keptElsewhere.add(expression)
+          return
+        }
+        if (baseResolved.segs.length) return
+        if (baseResolved.decl.initializer)
+          followContainerProps(
+            expression,
+            baseResolved.decl.initializer,
+            props,
+            staticProps,
+            change,
+            enclosingFunction(baseResolved.decl) ?? scopeFn,
+            allowLit,
+            seenContainers,
+          )
+        if (staticProps) {
+          for (const w of directPropWrites(baseResolved.symbol, staticProps, scopeFn))
+            value(w, change, enclosingFunction(w) ?? scopeFn)
+        }
+      }
+      const followConstBinding = (expression: any, symbol: any, decl: any, change: boolean, scopeFn: any): void => {
+        const info = bindingRootAndPath(decl)
+        if (!info) return
+        const { rootDecl, props, defaults, isRest } = info
+        const owner = enclosingFunction(rootDecl)
+        const local = isLocalScope(owner, scopeFn)
+        const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
+        const staticProps = !isRest && props.every((s): s is string => s !== undefined) ? props : undefined
+        const freshAndSafe = Boolean(
+          local &&
+          !isRest &&
+          !defaults.length &&
+          rootDecl.initializer &&
+          isFreshContainer(rootDecl.initializer, props) &&
+          !isBindingEscaped(symbol, owner, owner),
         )
-        if (!local) {
+        if (!freshAndSafe && !isPrimitiveOnlyType(declared)) declaredTypes.set(expression, [declared])
+        const rootInit = rootDecl.initializer
+        if (rootInit) {
+          const { base } = unwrapCallBase(rootInit)
+          if (base && ((ts.isCallExpression(base) && !calledFunction(base.expression)) || ts.isNewExpression(base)))
+            unfollowedCalls.set(expression, base)
+          else if (base) {
+            const baseSegs = extractAccessSegments(base)
+            const baseResolved = resolveAccessRoot(baseSegs.root, baseSegs.segs)
+            if (baseResolved && isAmbientDecl(baseResolved.decl)) keptElsewhere.add(expression)
+          }
+        }
+        const bucket = seenConsts[change ? 1 : 0]
+        if (bucket.has(decl)) return
+        bucket.add(decl)
+        for (const defExpr of defaults) value(defExpr, change, owner ?? scopeFn)
+        if (rootInit && !isRest)
+          followContainerProps(
+            expression,
+            rootInit,
+            props,
+            staticProps,
+            change,
+            owner ?? scopeFn,
+            mayHideMove(declared),
+          )
+      }
+      const followMutableVar = (expression: any, symbol: any, decl: any, change: boolean, scopeFn: any): void => {
+        const owner = enclosingFunction(decl)
+        if (!isLocalScope(owner, scopeFn)) {
           followOuterVar(expression, symbol, decl, owner)
           return
         }
+        const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
         const { values, opaque } = localAssignments(symbol, decl, owner)
-        if (opaque) declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(symbol, decl)])
+        const freshInit = Boolean(
+          ts.isVariableDeclaration(decl) && decl.initializer && isFreshContainer(decl.initializer, []),
+        )
+        const escapedInPlace = ts.isParameter(decl)
+          ? !isPrimitiveOnlyType(declared) && (isBindingEscaped(symbol, owner, owner) || hasCallOrAwait(owner))
+          : !isPrimitiveOnlyType(declared) && (!freshInit || isBindingEscaped(symbol, owner, owner))
+        if (opaque || escapedInPlace) declaredTypes.set(expression, [declared])
         const bucket = seenVars[change ? 1 : 0]
         if (bucket.has(decl)) return
         bucket.add(decl)
         for (const assigned of values) value(assigned, change, owner)
+        if (ts.isBindingElement(decl)) {
+          const info = bindingRootAndPath(decl)
+          if (info?.rootDecl.initializer && !info.isRest) {
+            const staticProps = info.props.every((s): s is string => s !== undefined) ? info.props : undefined
+            followContainerProps(
+              expression,
+              info.rootDecl.initializer,
+              info.props,
+              staticProps,
+              change,
+              owner,
+              mayHideMove(declared),
+            )
+          }
+        }
+      }
+      const followVar = (expression: any, change: boolean, scopeFn: any): void => {
+        const symbol = resolveAlias(symbolOfExpr(expression))
+        const decl = symbol?.valueDeclaration
+        if (!decl) return
+        if (ts.isBindingElement(decl) && !isMutableDecl(decl))
+          followConstBinding(expression, symbol, decl, change, scopeFn)
+        else if (isMutableDecl(decl)) followMutableVar(expression, symbol, decl, change, scopeFn)
       }
       const mayHideMove = (exprType: Type): boolean =>
         unwrap(exprType).some((made) => {
@@ -1315,10 +1746,42 @@ export function analyseGraphs(
           if (withChange) return real(typeOf(made.getProperty('next'))).some((n) => !n.getProperty?.('at'))
           return !(made.flags & ts.TypeFlags.Primitive) && !made.getProperty?.('at')
         })
+      const followNonIdentifierProp = (
+        expression: any,
+        root: any,
+        segs: readonly (string | undefined)[],
+        change: boolean,
+        scopeFn: any,
+      ): void => {
+        const { base, awaited } = unwrapCallBase(root)
+        if (!base) return
+        const staticSegs = segs.every((s): s is string => s !== undefined) ? segs : undefined
+        const rootTypes = awaited ? unwrap(checker.getTypeAtLocation(base)) : [checker.getTypeAtLocation(base)]
+        const types: Type[] = []
+        let opaque = false
+        for (const rt of rootTypes) {
+          const res = declaredPropTypes(rt, segs)
+          types.push(...res.types)
+          if (res.opaque) opaque = true
+        }
+        followContainerProps(expression, root, segs, staticSegs, change, scopeFn, true)
+        if (types.length) declaredTypes.set(expression, types)
+        const alreadyAny = types.length ? hasAnyType(types) : hasAnyType([checker.getTypeAtLocation(expression)])
+        if (alreadyAny) return
+        if (opaque || !types.length) {
+          anywhere(
+            `could not statically read moves of ${where(path, on)} (property type could not be resolved)`,
+            expression,
+          )
+        }
+      }
       const followMutableProp = (expression: any, change: boolean, scopeFn: any): void => {
         const { root, segs } = extractAccessSegments(expression)
         const resolved = resolveAccessRoot(root, segs)
-        if (!resolved) return
+        if (!resolved) {
+          followNonIdentifierProp(expression, root, segs, change, scopeFn)
+          return
+        }
         if (!resolved.segs.length) {
           if (isMutableDecl(resolved.decl)) followOuterVar(expression, resolved.symbol, resolved.decl)
           return
@@ -1327,48 +1790,54 @@ export function analyseGraphs(
         const staticProps = props.every((s): s is string => s !== undefined) ? props : undefined
         const { symbol, decl, ownerFn } = resolved
         const owner = ownerFn ?? enclosingFunction(decl)
-        const local = Boolean(
-          owner && (owner === scopeFn || isWithin(owner, fn) || seenFns[0].has(owner) || seenFns[1].has(owner)),
-        )
+        const local = isLocalScope(owner, scopeFn)
         const initSource = ts.isObjectLiteralExpression(decl) ? decl : decl.initializer
         const initValues = staticProps && initSource ? literalPropsAt(initSource, staticProps) : []
-        const markPropSeen = (): boolean => {
-          const bucket = seenProps[change ? 1 : 0]
-          const key = JSON.stringify(props)
-          let seenForDecl = bucket.get(decl)
-          if (seenForDecl?.has(key)) return false
-          if (!seenForDecl) {
-            seenForDecl = new Set()
-            bucket.set(decl, seenForDecl)
-          }
-          seenForDecl.add(key)
-          return true
-        }
         const rootType = ownerFn ? thisRootType(ownerFn, decl, root) : checker.getTypeOfSymbolAtLocation(symbol, decl)
         const { types, opaque } = declaredPropTypes(rootType, props)
         const canHideMove = opaque || !types.length || types.some(mayHideMove)
+        if (isAmbientDecl(decl)) keptElsewhere.add(expression)
+        if (!initValues.length && initSource) {
+          const { base: initBase } = unwrapCallBase(initSource)
+          if (
+            initBase &&
+            ((ts.isCallExpression(initBase) && !calledFunction(initBase.expression)) || ts.isNewExpression(initBase))
+          )
+            unfollowedCalls.set(expression, initBase)
+        }
         if (local && isUnescapedLocalObject(symbol, decl, owner, props)) {
-          if (initValues.length && canHideMove && markPropSeen()) {
+          if (initValues.length && canHideMove && markPropSeen(decl, props, change)) {
             for (const initExpr of initValues) value(initExpr, change, owner)
           }
           return
         }
         if (types.length) declaredTypes.set(expression, types)
+        const alreadyAny = types.length ? hasAnyType(types) : hasAnyType([checker.getTypeAtLocation(expression)])
+        if (alreadyAny) return
         if (opaque || !types.length) {
           anywhere(
             `could not statically read moves of ${where(path, on)} (property type could not be resolved)`,
             expression,
           )
         }
-        if (!staticProps || !markPropSeen()) return
+        if (!initValues.length && initSource && canHideMove)
+          followContainerProps(expression, initSource, props, staticProps, change, owner ?? scopeFn, false)
+        if (!staticProps || !markPropSeen(decl, props, change)) return
         if (local) {
           const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
           const writes = directPropWrites(symbol, staticProps, scanScope)
           for (const assigned of [...initValues, ...writes])
             value(assigned, change, enclosingFunction(assigned) ?? owner)
-        } else if (!isMutableDecl(decl) && initValues.length && canHideMove) {
-          for (const initExpr of initValues) value(initExpr, change, owner)
+          return
         }
+        if (!canHideMove) return
+        const writes = directPropWrites(symbol, staticProps, scopeFn)
+        if (fn !== scopeFn) writes.push(...directPropWrites(symbol, staticProps, fn))
+        const outerScope = owner ?? decl.getSourceFile?.()
+        if (outerScope && !isWithin(scopeFn, outerScope))
+          writes.push(...directPropWrites(symbol, staticProps, outerScope))
+        for (const assigned of [...initValues, ...writes])
+          value(assigned, change, enclosingFunction(assigned) ?? scopeFn)
       }
       gatherFrom(fn, false)
       const recordAtType = (type: Type, expr: any, seen = new Set<Type>()): void => {
@@ -1389,24 +1858,54 @@ export function analyseGraphs(
           }
         }
       }
-      const unfollowedReason = (expr: any): string =>
-        `could not statically read moves of ${where(path, on)} (unfollowed call ${
-          ts.isNewExpression(expr) ? `new ${shown(expr.expression)}` : shown(expr.expression)
+      const unfollowedReason = (expr: any): string => {
+        const target = unfollowedCalls.get(expr) ?? expr
+        return `could not statically read moves of ${where(path, on)} (unfollowed call ${
+          ts.isNewExpression(target) ? `new ${shown(target.expression)}` : shown(target.expression)
         })`
-      const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean, expr: any): void => {
+      }
+      const recordChangeMoves = (
+        each: Type,
+        mayBeMore: (type: Type) => boolean,
+        expr: any,
+        seen = new Set<Type>(),
+      ): void => {
         if (each.flags & ts.TypeFlags.Any) {
           anywhere(`could not statically read moves of ${where(path, on)} (returns any)`, expr)
           return
         }
+        if (each.flags & ts.TypeFlags.TypeParameter && !unmappedParams.has(each) && substitutedParams.has(each)) {
+          if (seen.has(each)) return
+          seen.add(each)
+          for (const arg of substitutedParams.get(each)!) {
+            for (const sub of unwrap(arg)) recordChangeMoves(sub, mayBeMore, expr, seen)
+          }
+          return
+        }
         const next = each.getProperty?.('at')
-        if (!next && mayBeMore(each))
+        if (next) {
+          recordAtType(typeOf(next), expr)
+          return
+        }
+        const strIdx = checker.getIndexTypeOfType?.(each, ts.IndexKind.String)
+        const strMembers = strIdx ? stringableMembers(strIdx) : []
+        if (strMembers.length) {
+          for (const sm of strMembers) recordAtType(sm, expr)
+          return
+        }
+        if (declaredTypes.has(expr) && isOpaqueLeaf(each)) {
+          anywhere(
+            `could not statically read moves of ${where(path, on)} (type ${checker.typeToString(each)} could not be statically read)`,
+            expr,
+          )
+          return
+        }
+        if (mayBeMore(each))
           anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
-        else if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive)) {
+        else if (unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive)) {
           reliedOnCallType = true
           if (options?.strict) anywhere(unfollowedReason(expr), expr)
         }
-        if (!next) return
-        recordAtType(typeOf(next), expr)
       }
       for (const expression of returned) {
         // What a type that is no object says is all there is; any other may be said of a value that is more.
@@ -1432,6 +1931,11 @@ export function analyseGraphs(
           else if (!change.length && !withChange && unfollowedCalls.has(expression) && mayCarryAnswered(made)) {
             reliedOnCallType = true
             if (options?.strict) anywhere(unfollowedReason(expression), expression)
+          } else if (!change.length && !withChange && declaredTypes.has(expression) && mayCarryAnswered(made)) {
+            anywhere(
+              `could not statically read moves of ${where(path, on)} (type ${checker.typeToString(made)} could not be statically read)`,
+              expression,
+            )
           }
           for (const each of change) recordChangeMoves(each, mayBeMore, expression)
         }
@@ -1588,9 +2092,7 @@ export function analyseGraphs(
     const text = (node: any): string => (ts.isStringLiteralLike(node) ? node.text : node.getText())
     /** Whether what is called is the `answered` of this package, by whatever name it was imported under. */
     const isAnswered = (callee: any): boolean => {
-      const symbol = checker.getSymbolAtLocation(unwrapParens(callee))
-      const decl = (symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)
-        ?.valueDeclaration
+      const decl = resolveAlias(checker.getSymbolAtLocation(unwrapParens(callee)))?.valueDeclaration
       return Boolean(
         decl && ts.isFunctionDeclaration(decl) && decl.name?.text === 'answered' && decl.getSourceFile() === library,
       )
@@ -1603,7 +2105,7 @@ export function analyseGraphs(
      * say less than its function returns, and so may the type of one chosen between two.
      */
     const namedFunction = (symbol: any, seen = new Set<any>()): any => {
-      const named = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+      const named = resolveAlias(symbol)
       const decl = named?.valueDeclaration
       if (!decl || seen.has(decl)) return undefined
       seen.add(decl)
@@ -1763,12 +2265,8 @@ export function analyseGraphs(
         isSignalExpr(bare(e.expression).expression)
       )
     }
-    const isCancelledClass = (expr: any): boolean => {
-      const sym = checker.getSymbolAtLocation(bare(expr))
-      if (!sym) return false
-      const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym
-      return target.name === 'Cancelled'
-    }
+    const isCancelledClass = (expr: any): boolean =>
+      resolveAlias(checker.getSymbolAtLocation(bare(expr)))?.name === 'Cancelled'
     const cancelledLeaf =
       (errSym: any) =>
       (node: any): boolean =>

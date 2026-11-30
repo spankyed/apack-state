@@ -29,7 +29,6 @@ await run([
       const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
 
       const inspector = createInspector()
-      const hooks = inspector.hooks('one')
       const due: Array<() => void> = []
       const clock: Clock = {
         now: () => 0,
@@ -42,7 +41,7 @@ await run([
         updated({ ok: true, value: 1 })
         return () => {}
       }
-      const sys = system({ side: 'backend', clock, views, ...hooks })
+      const sys = system({ side: 'backend', clock, views, ...inspector.hooks('one') })
       sys.send(sys.start('sent', sent), { type: 'WAIT' })
       sys.start('viewing', viewing)
       sys.start('slow', slow)
@@ -55,6 +54,7 @@ await run([
       await rest()
       for (const expire of due.splice(0)) expire()
       await rest()
+      sys.stop()
 
       const covered = Object.fromEntries(inspector.coverage(graphs).map((each) => [each.ref, each]))
       // Each declared move was made, but for work that could have failed and did not.
@@ -136,27 +136,30 @@ await run([
         'PROP_ASSIGN',
         'PROP_GUARD',
       ] as const
-      const inspector = createInspector()
-      const sys = system({ side: 'backend', ...inspector.hooks('one') })
-      for (const type of events) {
-        const handle = sys.start('live', soundnessLive)
-        sys.send(handle, { type })
-        sys.stop(handle)
-      }
-      sys.stop()
+      // Run twice to confirm module-level state (such as `PROP_GUARD`'s box) is restored cleanly between runs.
+      for (let pass = 0; pass < 2; pass++) {
+        const inspector = createInspector()
+        const sys = system({ side: 'backend', ...inspector.hooks('one') })
+        for (const type of events) {
+          const handle = sys.start('live', soundnessLive)
+          sys.send(handle, { type })
+          sys.stop(handle)
+        }
+        sys.stop()
 
-      const [cov] = inspector.coverage({ live: graph })
-      deepStrictEqual(cov!.undeclaredMoves, [])
-      deepStrictEqual(cov!.unknownMoves, [])
-      deepStrictEqual(cov!.unvisitedStates, [])
-      deepStrictEqual(
-        cov!.declaredMoves.filter((m) => m.to === 'b'),
-        events.map((on) => ({ from: 'anywhere', on, to: 'b', hit: true })),
-      )
-      deepStrictEqual(
-        cov!.observedMoves,
-        events.map((on) => ({ from: 'a', on, to: 'b' })),
-      )
+        const [cov] = inspector.coverage({ live: graph })
+        deepStrictEqual(cov!.undeclaredMoves, [])
+        deepStrictEqual(cov!.unknownMoves, [])
+        deepStrictEqual(cov!.unvisitedStates, [])
+        deepStrictEqual(
+          cov!.declaredMoves.filter((m) => m.to === 'b'),
+          events.map((on) => ({ from: 'anywhere', on, to: 'b', hit: true })),
+        )
+        deepStrictEqual(
+          cov!.observedMoves,
+          events.map((on) => ({ from: 'a', on, to: 'b' })),
+        )
+      }
     },
   ],
 ])

@@ -21,6 +21,9 @@ const sharedBox: Box = { next: { at: 'a' } }
 const resetBox = (b: Box): void => {
   b.next = { at: 'b' }
 }
+const restoreBox = (b: Box): void => {
+  b.next = { at: 'a' }
+}
 const make = state<Shape, Event>()
 
 export const live = make({
@@ -71,11 +74,15 @@ export const live = make({
       return undefined
     },
     PROP_GUARD: () => {
-      if (sharedBox.next.at === 'a') {
-        resetBox(sharedBox)
-        return sharedBox.next
+      try {
+        if (sharedBox.next.at === 'a') {
+          resetBox(sharedBox)
+          return sharedBox.next
+        }
+        return undefined
+      } finally {
+        restoreBox(sharedBox)
       }
-      return sharedBox.next
     },
   },
   states: { a: {}, b: {} },
