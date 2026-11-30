@@ -22,6 +22,7 @@ export interface GraphFinding {
 // @public
 export interface GraphOptions {
     readonly onSkipped?: (skipped: GraphFinding) => void;
+    readonly strict?: boolean;
     readonly tsconfig?: string;
 }
 

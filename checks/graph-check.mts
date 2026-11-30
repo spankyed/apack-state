@@ -305,7 +305,7 @@ await run([
       )
       deepStrictEqual(runCli(), {
         out: '',
-        err: 'Name a file to print its graphs, or give --tsconfig <path> <file...>.\n',
+        err: 'Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] <file...>.\n',
         status: 1,
       })
     },
@@ -3890,6 +3890,92 @@ export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
     },
   ],
   [
+    'strict mode flags unfollowed object-returning calls (ports, interface methods, ambient functions) while default mode marks incomplete without suppressing defects',
+    () => {
+      const source = `
+type Data = { data: { n: number } }
+interface Port { bump(): Data }
+declare const port: Port
+declare function ambientBump(): Data
+type Shape = { data: { n: number }; states: { idle: {}; done: {} } }
+export function make(fn: () => Data) {
+  return state<Shape, { type: 'PARAM' } | { type: 'IFACE' } | { type: 'AMBIENT' }>()({
+    data: { n: 0 }, initial: 'idle',
+    states: {
+      idle: { on: { PARAM: () => fn(), IFACE: () => port.bump(), AMBIENT: () => ambientBump() } },
+      done: {},
+    },
+  })
+}`
+      const normal = graphsIn(source)[0]!
+      strictEqual(normal.complete, false)
+      deepStrictEqual(normal.unknown, [])
+      deepStrictEqual(dead(messages(normal)), ['done is never entered'])
+
+      const strictGraph = strictGraphsIn(source)[0]!
+      strictEqual(strictGraph.complete, false)
+      deepStrictEqual(strictGraph.unknown, [
+        { from: 'idle', on: 'PARAM' },
+        { from: 'idle', on: 'IFACE' },
+        { from: 'idle', on: 'AMBIENT' },
+      ])
+      deepStrictEqual(dead(messages(strictGraph)), [])
+      ok(strictGraph.findings.every((f) => f.kind === 'uncertain'))
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call fn')))
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call port.bump')))
+      ok(messages(strictGraph).some((m) => m.includes('unfollowed call ambientBump')))
+    },
+  ],
+  [
+    'CLI --check exits 1 only on defect findings while --strict exits 1 on uncertain, incomplete, or empty files',
+    () => {
+      const deadSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const uncertainSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: (): any => ({ at: 'b' }) }, states: { a: {}, b: {} } })`
+      const cleanSource = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })`
+      const portSource = `
+declare function ext(): { data: { n: number } }
+type S = { data: { n: number }; states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => ext() }, states: { a: {} } })`
+      const unreadOnSource = `
+declare const handlers: Record<string, () => void>
+type S = { states: { a: {} } }
+export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...handlers } } } })`
+      const emptySource = `export const empty = 1`
+      const cli = (src: string, ...flags: string[]): { out: string; status: number; err: string } =>
+        written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), ...flags, file))
+      strictEqual(cli(deadSource).status, 0)
+      strictEqual(cli(deadSource, '--check').status, 1)
+      strictEqual(cli(deadSource, '--strict').status, 1)
+      strictEqual(cli(uncertainSource).status, 0)
+      strictEqual(cli(uncertainSource, '--check').status, 0)
+      strictEqual(cli(uncertainSource, '--strict').status, 1)
+      const unreadCheck = cli(unreadOnSource, '--check')
+      strictEqual(unreadCheck.status, 0)
+      ok(!unreadCheck.out.includes('nothing takes GO'), unreadCheck.out)
+      strictEqual(cli(unreadOnSource, '--strict').status, 1)
+      strictEqual(cli(cleanSource, '--check').status, 0)
+      strictEqual(cli(cleanSource, '--strict').status, 0)
+      strictEqual(cli(portSource, '--check').status, 0)
+      strictEqual(cli(portSource, '--strict').status, 1)
+      strictEqual(cli(emptySource).status, 0)
+      strictEqual(cli(emptySource, '--check').status, 0)
+      const strictEmpty = cli(emptySource, '--strict')
+      strictEqual(strictEmpty.status, 1)
+      ok(strictEmpty.err.includes('No state definitions found in '), strictEmpty.err)
+      const multiStrict = written(cleanSource, { 'empty.ts': emptySource }, (cleanFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', cleanFile, join(cleanFile, '..', 'empty.ts')),
+      )
+      strictEqual(multiStrict.status, 1)
+      ok(multiStrict.err.includes('No state definitions found in '), multiStrict.err)
+    },
+  ],
+  [
     'timer-less graphs stay complete with named handlers and scope passing, while timed graphs report scope escape',
     () => {
       const [timerless, timed] = graphsIn(`
@@ -4235,7 +4321,196 @@ export const extAns = state<Shape, never, { GET: { args: {}; answer: number } }>
       )
     },
   ],
+  [
+    'strict mode flags awaited port calls (direct and via const) and follows awaited local async helpers',
+    () => {
+      const source = `
+type Data = { data: { n: number } }
+interface Port { bump(): Promise<Data> }
+declare const port: Port
+async function localNext(): Promise<Data> { return { data: { n: 1 }, at: 'done' as const } as Data }
+type Shape = { data: { n: number }; states: { direct: {}; viaConst: {}; local: {}; done: {} } }
+export const s = state<Shape, { type: 'B' } | { type: 'C' }>()({
+  data: { n: 0 }, initial: 'direct',
+  on: { B: () => ({ at: 'viaConst' }), C: () => ({ at: 'local' }) },
+  states: {
+    direct: { run: async () => await port.bump(), failed: () => {} },
+    viaConst: { run: async () => { const next = await port.bump(); return next }, failed: () => {} },
+    local: { run: async () => { const next = await localNext(); return next }, failed: () => {} },
+    done: {},
+  },
+})`
+      const normal = graphsIn(source)[0]!
+      strictEqual(normal.complete, false)
+      deepStrictEqual(normal.unknown, [])
+      deepStrictEqual(dead(messages(normal)), [])
+      ok(normal.moves.some((m) => m.from === 'local' && m.to.includes('done')))
+
+      const strictGraph = strictGraphsIn(source)[0]!
+      strictEqual(strictGraph.complete, false)
+      deepStrictEqual(strictGraph.unknown, [
+        { from: 'direct', on: '(its work ends)' },
+        { from: 'viaConst', on: '(its work ends)' },
+      ])
+      ok(strictGraph.findings.every((f) => f.kind === 'uncertain'))
+      ok(messages(strictGraph).some((m) => m.includes('(its work ends) in direct (unfollowed call port.bump)')))
+      ok(messages(strictGraph).some((m) => m.includes('(its work ends) in viaConst (unfollowed call port.bump)')))
+    },
+  ],
+  [
+    'strict mode flags new expressions, collapses multiline callees, and follows Object.freeze without false positives',
+    () => {
+      const source = `
+type Data = { data: { n: number } }
+declare class ExternalChange { data: { n: number } }
+declare const flag: boolean
+declare const portA: { bump(): Data }
+declare const portB: { bump(): Data }
+type Shape = { data: { n: number }; states: { idle: {}; done: {} } }
+export const s = state<Shape, { type: 'NEW' } | { type: 'MULTI' } | { type: 'FREEZE' } | { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: {
+    idle: {
+      on: {
+        NEW: () => new ExternalChange(),
+        MULTI: () => (flag\n  ? portA.bump\n  : portB.bump)(),
+        FREEZE: () => Object.freeze({ data: { n: 1 } }),
+        GO: () => Object.freeze({ at: 'done' as const }),
+      },
+    },
+    done: {},
+  },
+})`
+      const strictGraph = strictGraphsIn(source)[0]!
+      strictEqual(strictGraph.complete, false)
+      deepStrictEqual(strictGraph.unknown, [
+        { from: 'idle', on: 'NEW' },
+        { from: 'idle', on: 'MULTI' },
+      ])
+      ok(strictGraph.stays.includes('FREEZE in idle'))
+      ok(strictGraph.moves.some((m) => m.from === 'idle' && m.on === 'GO' && m.to.includes('done')))
+      ok(strictGraph.findings.every((f) => f.kind === 'uncertain'))
+      const msgs = messages(strictGraph)
+      ok(
+        msgs.some((m) => m.includes('unfollowed call new ExternalChange')),
+        msgs.join('; '),
+      )
+      const multiMsg = msgs.find((m) => m.includes('MULTI in idle'))
+      ok(multiMsg && !multiMsg.includes('\n'), multiMsg)
+    },
+  ],
+  [
+    'strict mode flags answers returning unknown, object, {}, Record<string, unknown>, union type params, or PromiseLike while allowing concrete shapes',
+    () => {
+      const source = `
+interface Port {
+  getUnknown(): unknown
+  getObject(): object
+  getEmpty(): {}
+  getRecord(): Record<string, unknown>
+  getAnyRecord(): Record<string, any>
+  getThenable(): PromiseLike<unknown>
+  getConcrete(): { x: number }
+  getNumRecord(): Record<string, number>
+  getDate(): Date
+  getMap(): Map<string, number>
+}
+declare const port: Port
+declare function getUnion<T extends string | object>(): T
+type Asks = {
+  U: { args: {}; answer: unknown }; O: { args: {}; answer: object }; E: { args: {}; answer: {} }
+  R: { args: {}; answer: Record<string, unknown> }; A: { args: {}; answer: Record<string, any> }
+  TH: { args: {}; answer: unknown }
+  C: { args: {}; answer: { x: number } }; N: { args: {}; answer: Record<string, number> }
+  D: { args: {}; answer: Date }; M: { args: {}; answer: Map<string, number> }
+}
+export const s = state<{ states: { a: {} } }, never, Asks>()({
+  initial: 'a',
+  answers: {
+    U: () => port.getUnknown(), O: () => port.getObject(), E: () => port.getEmpty(),
+    R: () => port.getRecord(), A: () => port.getAnyRecord(),
+    TH: async () => await port.getThenable(),
+    C: () => port.getConcrete(), N: () => port.getNumRecord(), D: () => port.getDate(), M: () => port.getMap(),
+  },
+  states: { a: {} },
+})
+export const genericS = <T extends string | object>() =>
+  state<{ states: { a: {} } }, never, { UP: { args: {}; answer: T } }>()({
+    initial: 'a',
+    answers: { UP: () => getUnion<T>() },
+    states: { a: {} },
+  })`
+      const [strictGraph, strictGeneric] = strictGraphsIn(source)
+      strictEqual(strictGraph!.complete, false)
+      deepStrictEqual(strictGraph!.unknown, [
+        { from: 'anywhere', on: 'U (answering)' },
+        { from: 'anywhere', on: 'O (answering)' },
+        { from: 'anywhere', on: 'E (answering)' },
+        { from: 'anywhere', on: 'R (answering)' },
+        { from: 'anywhere', on: 'A (answering)' },
+        { from: 'anywhere', on: 'TH (answering)' },
+      ])
+      ok(strictGraph!.findings.every((f) => f.kind === 'uncertain'))
+      strictEqual(strictGeneric!.complete, false)
+      deepStrictEqual(strictGeneric!.unknown, [{ from: 'anywhere', on: 'UP (answering)' }])
+      ok(strictGeneric!.findings.every((f) => f.kind === 'uncertain'))
+    },
+  ],
+  [
+    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and tools/graph.mts --check/--strict delegates',
+    () => {
+      const skippedSrc = `
+type S = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skip
+export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`
+      const defaultSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file))
+      strictEqual(defaultSkipped.status, 0)
+      ok(defaultSkipped.err.includes('Skipped '), defaultSkipped.err)
+      const checkSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
+      )
+      strictEqual(checkSkipped.status, 0)
+      ok(checkSkipped.err.includes('Skipped '), checkSkipped.err)
+      const strictSkipped = written(skippedSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', file),
+      )
+      strictEqual(strictSkipped.status, 1)
+      ok(strictSkipped.err.includes('Skipped '), strictSkipped.err)
+
+      const deadSrc = `
+type S = { states: { a: {}; b: {} } }
+export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const endOpts = written(deadSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--', file),
+      )
+      strictEqual(endOpts.status, 1)
+      ok(endOpts.out.includes('b is never entered'), endOpts.out)
+
+      const literalDashFile = runCli('--', '--check')
+      strictEqual(literalDashFile.status, 1)
+      ok(literalDashFile.err.includes('No such file:'), literalDashFile.err)
+      ok(literalDashFile.err.includes('--check'), literalDashFile.err)
+
+      const toolCheck = written(deadSrc, {}, (file) =>
+        graph('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
+      )
+      strictEqual(toolCheck.status, 1, toolCheck.err)
+      ok(toolCheck.out.includes('b is never entered'), toolCheck.out)
+
+      const toolStrictUsage = graph('--strict')
+      strictEqual(toolStrictUsage.status, 1)
+      ok(toolStrictUsage.err.includes('[--strict] <file...>'), toolStrictUsage.err)
+    },
+  ],
 ])
+
+function strictGraphsIn(source: string): readonly StateGraph[] {
+  return written(
+    source,
+    {},
+    (file) => analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json'), strict: true }).get(file) ?? [],
+  )
+}
 
 function readLetGraph(body: string, outer = ''): StateGraph {
   return graphsIn(`

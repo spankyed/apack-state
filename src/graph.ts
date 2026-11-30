@@ -11,6 +11,14 @@ export interface GraphOptions {
   readonly tsconfig?: string
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
+  /**
+   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning an object type
+   * without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
+   * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
+   * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly constrained type
+   * parameter, as unreadable rather than reading them by their declared type alone.
+   */
+  readonly strict?: boolean
 }
 
 /** One finding from static graph analysis, with its 1-based source location. */
@@ -1091,6 +1099,10 @@ export function analyseGraphs(
       if (root) walk(root)
       return values
     }
+    const shown = (node: any): string => {
+      const text = node.getText().replace(/\s+/g, ' ')
+      return text.length > 60 ? `${text.slice(0, 59)}…` : text
+    }
     const isObjectFreeze = (expr: any): boolean => {
       if (!ts.isCallExpression(expr) || !expr.arguments[0] || ts.isSpreadElement(expr.arguments[0])) return false
       const callee = unwrapParens(expr.expression)
@@ -1377,6 +1389,10 @@ export function analyseGraphs(
           }
         }
       }
+      const unfollowedReason = (expr: any): string =>
+        `could not statically read moves of ${where(path, on)} (unfollowed call ${
+          ts.isNewExpression(expr) ? `new ${shown(expr.expression)}` : shown(expr.expression)
+        })`
       const recordChangeMoves = (each: Type, mayBeMore: (type: Type) => boolean, expr: any): void => {
         if (each.flags & ts.TypeFlags.Any) {
           anywhere(`could not statically read moves of ${where(path, on)} (returns any)`, expr)
@@ -1385,7 +1401,10 @@ export function analyseGraphs(
         const next = each.getProperty?.('at')
         if (!next && mayBeMore(each))
           anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expr)
-        else if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive)) reliedOnCallType = true
+        else if (!next && unfollowedCalls.has(expr) && !(each.flags & ts.TypeFlags.Primitive)) {
+          reliedOnCallType = true
+          if (options?.strict) anywhere(unfollowedReason(expr), expr)
+        }
         if (!next) return
         recordAtType(typeOf(next), expr)
       }
@@ -1410,8 +1429,10 @@ export function analyseGraphs(
                 : [made]
           if (!change.length && !withChange && mayBeMore(made))
             anywhere(`could not statically read moves of ${where(path, on)} (value is declared elsewhere)`, expression)
-          else if (!change.length && !withChange && unfollowedCalls.has(expression) && mayCarryAnswered(made))
+          else if (!change.length && !withChange && unfollowedCalls.has(expression) && mayCarryAnswered(made)) {
             reliedOnCallType = true
+            if (options?.strict) anywhere(unfollowedReason(expression), expression)
+          }
           for (const each of change) recordChangeMoves(each, mayBeMore, expression)
         }
       }
@@ -1718,10 +1739,6 @@ export function analyseGraphs(
       if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true
       if (ts.isBlock(statement)) return leaves(statement.statements.at(-1))
       return ts.isIfStatement(statement) && leaves(statement.thenStatement) && leaves(statement.elseStatement)
-    }
-    const shown = (node: any): string => {
-      const text = node.getText().replace(/\s+/g, ' ')
-      return text.length > 60 ? `${text.slice(0, 59)}…` : text
     }
     /**
      * Whether what is handed this says what it says through the scope: the scope itself, or one of its kernel-guarded
@@ -3039,7 +3056,7 @@ export function analyseGraphs(
   return results
 }
 
-/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] <file...>`), returning the exit code. */
+/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] <file...>`), returning the exit code. */
 export function runGraphCli(
   argv: readonly string[],
   io: { readonly out?: (text: string) => void; readonly err?: (text: string) => void } = {},
@@ -3055,10 +3072,15 @@ export function runGraphCli(
       process.stderr.write(text)
     })
   let tsconfig: string | undefined
+  let check = false
+  let strict = false
   const files: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
-    if (arg === '--tsconfig') {
+    if (arg === '--') {
+      files.push(...argv.slice(i + 1))
+      break
+    } else if (arg === '--tsconfig') {
       const next = argv[++i]
       if (!next) {
         err('Missing path after --tsconfig\n')
@@ -3072,6 +3094,10 @@ export function runGraphCli(
         return 1
       }
       tsconfig = value
+    } else if (arg === '--check') {
+      check = true
+    } else if (arg === '--strict') {
+      strict = true
     } else if (arg.startsWith('--')) {
       err(`Unknown option: ${arg}\n`)
       return 1
@@ -3080,26 +3106,34 @@ export function runGraphCli(
     }
   }
   if (!files.length) {
-    err('Name a file to print its graphs, or give --tsconfig <path> <file...>.\n')
+    err('Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] <file...>.\n')
     return 1
   }
   try {
     const skippedByFile = new Map<string, GraphFinding[]>()
     const all = analyseGraphs(files, {
       ...(tsconfig ? { tsconfig } : {}),
+      ...(strict ? { strict } : {}),
       onSkipped: (entry) => {
         const list = skippedByFile.get(entry.file) ?? []
         list.push(entry)
         skippedByFile.set(entry.file, list)
       },
     })
+    let failed = false
     for (const [file, graphs] of all) {
-      for (const skipped of skippedByFile.get(file) ?? [])
-        err(`Skipped ${skipped.file}:${skipped.line}:${skipped.column}: ${skipped.message}\n`)
-      if (!graphs.length && !(skippedByFile.get(file)?.length ?? 0)) err(`No state definitions found in ${file}\n`)
+      const skipped = skippedByFile.get(file) ?? []
+      for (const entry of skipped) err(`Skipped ${entry.file}:${entry.line}:${entry.column}: ${entry.message}\n`)
+      if (!graphs.length && !skipped.length) err(`No state definitions found in ${file}\n`)
+      if (strict && (skipped.length || !graphs.length)) failed = true
+      for (const graph of graphs) {
+        if (check && graph.findings.some((finding) => finding.kind === 'defect')) failed = true
+        if (strict && (graph.findings.length || !graph.complete)) failed = true
+        if (strict && !graph.complete && !graph.findings.length) err(`Incomplete graph: ${graph.title} in ${file}\n`)
+      }
       out(formatGraphs(graphs))
     }
-    return 0
+    return failed ? 1 : 0
   } catch (error) {
     err(`${error instanceof Error ? error.message : String(error)}\n`)
     return 1
