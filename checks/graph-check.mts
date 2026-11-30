@@ -3692,22 +3692,12 @@ export const dynamic = state<Compound, { type: 'GO' }>()({
     },
   ],
   [
-    'unfollowed calls and constructors mark complete: false in default mode without suppressing dead-state defects',
+    'unfollowed on/run calls and constructors mark complete: false while void and Object.freeze stay complete',
     () => {
-      const [syncCall, asyncCall, ctorCall, ansUnknown, ansEmpty, ansObj, ansRec, voidAndFreeze, ansConcrete] =
-        graphsIn(`
+      const [syncCall, asyncCall, ctorCall, voidAndFreeze] = graphsIn(`
 type Data = { data: { n: number } }
 type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
-declare const port: {
-  bump(): Data
-  bumpAsync(): Promise<Data>
-  log(): void
-  getUnknown(): unknown
-  getEmpty(): {}
-  getObject(): object
-  getRecord(): Record<string, unknown>
-  getItem(): { id: string }
-}
+declare const port: { bump(): Data; bumpAsync(): Promise<Data>; log(): void }
 declare class ExternalChange { data: { n: number } }
 export const syncCall = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle',
@@ -3721,6 +3711,39 @@ export const ctorCall = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle',
   states: { idle: { on: { GO: () => new ExternalChange() } }, dead: {} },
 })
+export const voidAndFreeze = state<Shape, { type: 'A' } | { type: 'B' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: {
+    idle: { on: { A: () => port.log(), B: () => Object.freeze({ data: { n: 1 } }) } },
+    dead: {},
+  },
+})`)
+      for (const g of [syncCall!, asyncCall!, ctorCall!]) {
+        strictEqual(g.complete, false, g.title)
+        deepStrictEqual(g.unknown, [], g.title)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+          g.title,
+        )
+      }
+      strictEqual(voidAndFreeze!.complete, true)
+      deepStrictEqual(voidAndFreeze!.unknown, [])
+      deepStrictEqual(
+        voidAndFreeze!.findings.map((f) => [f.kind, f.message]),
+        [['defect', 'dead is never entered']],
+      )
+    },
+  ],
+  [
+    'unfollowed answers calls with top-like return types mark complete: false while concrete shapes stay complete',
+    () => {
+      const [ansUnknown, ansEmpty, ansObj, ansRec, ansConcrete] = graphsIn(`
+type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
+declare const port: {
+  getUnknown(): unknown; getEmpty(): {}; getObject(): object
+  getRecord(): Record<string, unknown>; getItem(): { id: string }
+}
 export const ansUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
   data: { n: 0 }, initial: 'idle',
   states: { idle: { answers: { GET: () => port.getUnknown() } }, dead: {} },
@@ -3737,23 +3760,11 @@ export const ansRec = state<Shape, never, { GET: { args: {}; answer: Record<stri
   data: { n: 0 }, initial: 'idle',
   states: { idle: { answers: { GET: () => port.getRecord() } }, dead: {} },
 })
-export const voidAndFreeze = state<Shape, { type: 'A' } | { type: 'B' }>()({
-  data: { n: 0 }, initial: 'idle',
-  states: {
-    idle: {
-      on: {
-        A: () => port.log(),
-        B: () => Object.freeze({ data: { n: 1 } }),
-      },
-    },
-    dead: {},
-  },
-})
 export const ansConcrete = state<Shape, never, { GET: { args: {}; answer: { id: string } } }>()({
   data: { n: 0 }, initial: 'idle',
   states: { idle: { answers: { GET: () => port.getItem() } }, dead: {} },
 })`)
-      for (const g of [syncCall!, asyncCall!, ctorCall!, ansUnknown!, ansEmpty!, ansObj!, ansRec!]) {
+      for (const g of [ansUnknown!, ansEmpty!, ansObj!, ansRec!]) {
         strictEqual(g.complete, false, g.title)
         deepStrictEqual(g.unknown, [], g.title)
         deepStrictEqual(
@@ -3762,15 +3773,67 @@ export const ansConcrete = state<Shape, never, { GET: { args: {}; answer: { id: 
           g.title,
         )
       }
-      for (const g of [voidAndFreeze!, ansConcrete!]) {
-        strictEqual(g.complete, true, g.title)
-        deepStrictEqual(g.unknown, [], g.title)
+      strictEqual(ansConcrete!.complete, true)
+      deepStrictEqual(ansConcrete!.unknown, [])
+      deepStrictEqual(
+        ansConcrete!.findings.map((f) => [f.kind, f.message]),
+        [['defect', 'dead is never entered']],
+      )
+    },
+  ],
+  [
+    'unread handler tables suppress false unhandled defects, mark plain answers unknown, and catch union type params, spread freeze, and PromiseLike',
+    () => {
+      const [spreadOn, extOn, unionParam, spreadFreeze, thenableAns, extAns] = graphsIn(`
+type Data = { data: { n: number } }
+type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
+declare const handlers: Record<string, () => void>
+declare const freezeArgs: [Data]
+declare const port: { getThenable(): PromiseLike<unknown> }
+declare const extAnswers: { GET: () => number }
+declare function getUnion<T extends string | object>(): T
+export const spreadOn = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { on: { ...handlers } }, dead: {} },
+})
+export const extOn = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { on: handlers }, dead: {} },
+})
+export const unionParam = <T extends string | object>() => state<Shape, never, { GET: { args: {}; answer: T } }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { answers: { GET: () => getUnion<T>() } }, dead: {} },
+})
+export const spreadFreeze = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { on: { GO: () => Object.freeze(...freezeArgs) } }, dead: {} },
+})
+export const thenableAns = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { answers: { GET: async () => await port.getThenable() } }, dead: {} },
+})
+export const extAns = state<Shape, never, { GET: { args: {}; answer: number } }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: { answers: extAnswers }, dead: {} },
+})`)
+      for (const g of [spreadOn!, extOn!]) {
+        strictEqual(g.complete, false, g.title)
+        deepStrictEqual(
+          g.findings.filter((f) => f.kind === 'defect'),
+          [],
+          g.title,
+        )
+        strictEqual(g.findings.length, 1, g.title)
+        strictEqual(g.findings[0]!.kind, 'uncertain', g.title)
+      }
+      for (const g of [unionParam!, spreadFreeze!, thenableAns!]) {
+        strictEqual(g.complete, false, g.title)
         deepStrictEqual(
           g.findings.map((f) => [f.kind, f.message]),
           [['defect', 'dead is never entered']],
           g.title,
         )
       }
+      strictEqual(extAns!.complete, false)
+      deepStrictEqual(extAns!.unknown, [{ from: 'idle', on: 'GET (answering)' }])
+      deepStrictEqual(
+        extAns!.findings.filter((f) => f.kind === 'defect'),
+        [],
+      )
     },
   ],
   [
