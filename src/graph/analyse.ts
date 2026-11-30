@@ -1,0 +1,1212 @@
+// State discovery, declaration scanning, reachability, dead-state causes, and graph formatting for `@apackdev/state/graph`.
+import { resolve } from 'node:path'
+import type * as TS from 'typescript'
+import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
+import { leadingSuppressDirective } from './directives.ts'
+import { readWritten } from './returns.ts'
+import {
+  getTypeArguments,
+  hasStaticTarget,
+  isChildCall,
+  isDeclName,
+  isInlineFn,
+  isScopeReceiver,
+  isUndefined,
+  joinPath,
+  literalsOf,
+  memberOf,
+  members,
+  namedFunction,
+  nodeText,
+  propName,
+  real,
+  shown,
+  typeOf,
+  unwrap,
+  unwrapConst,
+  unwrapParens,
+  where,
+  type GraphEnv,
+} from './types.ts'
+import { waitsOf, type UnownedFinding } from './waits.ts'
+
+const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
+/** How many states deep a definition is read: one whose type never comes to an end is read this far. */
+const DEEPEST = 64
+/** What a state's work is listed under, where it goes by what it returns. */
+const WORK = '(its work ends)'
+/** A handler written so that where it goes is not read. */
+const UNREAD = Symbol('unread')
+
+interface TimerEntry {
+  readonly key: string
+  readonly name: string
+  readonly within: string
+}
+
+// What can happen is one graph. A state that can be the case lets the handlers written in it run; a handler that
+// can run can enter the states it moves to and arm the timers it arms; a timer that can be armed lets its `expired`
+// run. A `Site` is where handlers are written that can run on the same condition, with all they can do. What
+// could not be read is what it may do, not a fact about the whole definition: `anywhere` is a move to a state
+// that is not known, `armsAround` an `arm` that is not known (it reaches the timers its own state and the states
+// around it declare), and `armsWithin` one written in a state inside this one.
+interface Site {
+  /** The state it is written in. */
+  readonly state: string
+  /** The timer whose `expired` it is: it runs once that is armed, and not otherwise. */
+  readonly timer?: string
+  /** The timers one of whose `expired` it is, where which is not known: it runs once any of them is armed. */
+  readonly anyOf?: readonly string[]
+  /** A `failed`, which runs only where there is work to fail. */
+  readonly ofWork?: true
+  readonly moves: Set<string>
+  readonly arms: Set<string>
+  anywhere: boolean
+  armsAround: boolean
+  armsWithin: boolean
+}
+
+const timerKey = (within: string, name: string): string => `${within}\n${name}`
+/** Whether `outer` is `inner` or a state around it. The state everything is in is around every state. */
+const around = (outer: string, inner: string): boolean => !outer || inner === outer || inner.startsWith(`${outer}.`)
+const stateId = (path: string): string => `state\n${path}`
+const timerId = (key: string): string => `timer\n${key}`
+const isStateId = (id: string): boolean => id.startsWith('state\n')
+
+const computeReachability = (
+  declared: readonly string[],
+  declaredTimers: readonly TimerEntry[],
+  initialOf: ReadonlyMap<string, readonly string[] | 'any'>,
+  working: ReadonlySet<string>,
+  sites: ReadonlyMap<string, Site>,
+): { liveStates: Set<string>; liveTimers: Set<string> } => {
+  // The least set closed under what can happen, from the state everything is in and what it starts at. A state is
+  // live when it can be the case, and a timer when it can be armed.
+  const liveStates = new Set<string>()
+  const liveTimers = new Set<string>()
+  /** The states entered themselves, whose `initial` has been followed. One live only as a state around another is not among them. */
+  const begun = new Set<string>()
+  /**
+   * Entering a state is entering each state around it, and then what it starts at, and what that starts at. A state
+   * around the one entered is not entered at what it starts at.
+   */
+  const enter = (target: string): void => {
+    for (let cut = target.indexOf('.'); cut > 0; cut = target.indexOf('.', cut + 1))
+      liveStates.add(target.slice(0, cut))
+    const next = [target]
+    while (next.length) {
+      const at = next.pop()!
+      liveStates.add(at)
+      if (begun.has(at)) continue
+      begun.add(at)
+      const initial = initialOf.get(at)
+      if (initial === 'any')
+        next.push(
+          ...declared.filter(
+            (name) => name.startsWith(at ? `${at}.` : '') && !name.slice(at ? at.length + 1 : 0).includes('.'),
+          ),
+        )
+      else for (const name of initial ?? []) next.push(joinPath(at, name))
+    }
+  }
+  const canRun = (at: Site): boolean =>
+    at.timer !== undefined
+      ? liveTimers.has(at.timer)
+      : at.anyOf
+        ? at.anyOf.some((key) => liveTimers.has(key))
+        : liveStates.has(at.state) && (!at.ofWork || working.has(at.state))
+  const ran = new Set<Site>()
+  enter('')
+  for (let more = true; more;) {
+    more = false
+    for (const at of sites.values()) {
+      if (ran.has(at) || !canRun(at)) continue
+      ran.add(at)
+      more = true
+      for (const target of at.anywhere ? declared : at.moves) enter(target)
+      for (const key of at.arms) liveTimers.add(key)
+      for (const timer of declaredTimers) {
+        if ((at.armsAround && around(timer.within, at.state)) || (at.armsWithin && around(at.state, timer.within)))
+          liveTimers.add(timer.key)
+      }
+    }
+  }
+  return { liveStates, liveTimers }
+}
+
+const computeDeadCauses = (
+  declared: readonly string[],
+  declaredTimers: readonly TimerEntry[],
+  byTimerKey: ReadonlyMap<string, TimerEntry>,
+  liveStates: ReadonlySet<string>,
+  liveTimers: ReadonlySet<string>,
+  sites: ReadonlyMap<string, Site>,
+  stateNodes: ReadonlyMap<string, TS.Node>,
+  timerNodes: ReadonlyMap<string, TS.Node>,
+): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
+  // What is dead is said by its cause. One dead thing leads to another where it is read to: a state to the states
+  // inside it and the timers it declares, a handler's state to what the handler enters and arms, a timer to what its
+  // `expired` does. What may be, unread, leads nowhere here: it is not known to. A cause is a dead thing nothing dead
+  // leads to but what it leads to itself, and the first of those declared speaks for them.
+  const dead = [
+    ...declared.filter((name) => !liveStates.has(name)).map(stateId),
+    ...declaredTimers.filter((timer) => !liveTimers.has(timer.key)).map((timer) => timerId(timer.key)),
+  ]
+  const order = new Map(dead.map((id, index) => [id, index]))
+  const leadsTo = new Map<string, Set<string>>(dead.map((id) => [id, new Set()]))
+  const ledBy = new Map<string, Set<string>>(dead.map((id) => [id, new Set()]))
+  const lead = (from: string, to: string): void => {
+    if (!order.has(from) || !order.has(to)) return
+    leadsTo.get(from)!.add(to)
+    ledBy.get(to)!.add(from)
+  }
+  for (const name of declared) lead(stateId(name.slice(0, Math.max(0, name.lastIndexOf('.')))), stateId(name))
+  for (const timer of declaredTimers) lead(stateId(timer.within), timerId(timer.key))
+  for (const at of sites.values()) {
+    const from = at.timer !== undefined ? timerId(at.timer) : stateId(at.state)
+    for (const key of at.arms) lead(from, timerId(key))
+    // A move enters the states around its target that the handler is not already in.
+    for (const target of at.moves) {
+      for (const name of declared) if (around(name, target) && !around(name, at.state)) lead(from, stateId(name))
+    }
+  }
+  const reached = new Map<string, Set<string>>()
+  for (const id of dead) {
+    const seen = new Set<string>()
+    const next = [...leadsTo.get(id)!]
+    while (next.length) {
+      const to = next.pop()!
+      if (seen.has(to)) continue
+      seen.add(to)
+      next.push(...leadsTo.get(to)!)
+    }
+    reached.set(id, seen)
+  }
+  const causes = dead.filter((id) =>
+    dead.every(
+      (other) =>
+        other === id ||
+        !reached.get(other)!.has(id) ||
+        (reached.get(id)!.has(other) && order.get(other)! > order.get(id)!),
+    ),
+  )
+  const said = (id: string): string => {
+    const name = id.slice(id.indexOf('\n') + 1)
+    if (isStateId(id)) return name
+    const timer = byTimerKey.get(name)!
+    return where(timer.within, timer.name)
+  }
+  const spoken = new Set<string>(causes)
+  const caused: Array<{ readonly message: string; readonly node: TS.Node | undefined }> = []
+  for (const cause of causes) {
+    const by = [...ledBy.get(cause)!]
+    const fromTimers = by.filter((id) => !isStateId(id) && id !== cause).map(said)
+    const except: string[] = []
+    let subject: string
+    if (isStateId(cause)) {
+      const fromStates = by.filter(isStateId).map(said)
+      if (fromStates.length) except.push(`from ${fromStates.join(', ')}`)
+      if (fromTimers.length) except.push(`by the expiry of ${fromTimers.join(', ')}`)
+      subject = `${said(cause)} is never entered`
+    } else {
+      if (by.includes(cause)) except.push('its own expiry')
+      if (fromTimers.length) except.push(`the expiry of ${fromTimers.join(', ')}`)
+      subject = `nothing arms ${said(cause)}`
+    }
+    const after = dead.filter((id) => !spoken.has(id) && reached.get(cause)!.has(id))
+    for (const id of after) spoken.add(id)
+    // A timer declared in a state never entered is said by that state: nothing in it happens at all.
+    const unarmed = after
+      .filter((id) => !isStateId(id) && liveStates.has(byTimerKey.get(id.slice(id.indexOf('\n') + 1))!.within))
+      .map(said)
+    const unentered = after.filter(isStateId).map(said)
+    const so = [
+      unarmed.length ? `nothing arms ${unarmed.join(', ')}` : '',
+      unentered.length ? `nothing enters ${unentered.join(', ')}` : '',
+    ].filter(Boolean)
+    const name = cause.slice(cause.indexOf('\n') + 1)
+    const node = isStateId(cause) ? stateNodes.get(name) : timerNodes.get(name)
+    caused.push({
+      message: `${subject}${except.length ? ` except ${except.join(' and ')}` : ''}${so.length ? `, so ${so.join('; ')}` : ''}`,
+      node,
+    })
+  }
+  return caused
+}
+
+const analyseState = (
+  env: GraphEnv,
+  options: GraphOptions | undefined,
+  title: string,
+  shape: TS.Type,
+  events: string[],
+  asks: string[],
+  def: TS.Type,
+  literal: TS.Expression | undefined,
+  library: TS.SourceFile | undefined,
+  file: string,
+  source: TS.SourceFile,
+  callNode: TS.CallExpression,
+): StateGraph => {
+  const { ts, checker } = env
+  const verbOf = (expr: TS.Node): string | undefined => memberOf(env, expr, VERBS)
+
+  const atNode = (
+    node: TS.Node | undefined,
+  ): { readonly file: string; readonly line: number; readonly column: number } => {
+    const target = node ?? callNode
+    const sf = target.getSourceFile() ?? source
+    const pos = sf.getLineAndCharacterOfPosition(target.getStart(sf))
+    return {
+      file: sf === source ? file : sf.fileName ? resolve(sf.fileName) : file,
+      line: pos.line + 1,
+      column: pos.character + 1,
+    }
+  }
+
+  /**
+   * Each handler read, in the order they are read: the state it is written in, what it is listed under, the table
+   * it is an entry of where a state has two that may take the same event (`on` and `internal`), the states it
+   * moves to, and whether it may move to one not known.
+   */
+  const handled: Array<{ path: string; on: string; table: string; to: Set<string>; unknown: boolean }> = []
+  const handlerAt = (path: string, on: string, table: string): { to: Set<string>; unknown: boolean } => {
+    let found = handled.find((each) => each.path === path && each.on === on && each.table === table)
+    if (!found) {
+      found = { path, on, table, to: new Set(), unknown: false }
+      handled.push(found)
+    }
+    return found
+  }
+  const answers: string[] = []
+  const answersByPath = new Map<string, string[]>()
+  const takes = new Set<string>()
+  const follows: string[] = []
+  const loads: string[] = []
+  const calls: string[] = []
+  const arms: string[] = []
+  const reachesSet = new Set<string>()
+  const uncertain = new Map<string, TS.Node | undefined>()
+  let reliedOnCallType = false
+  let unreadEvents = false
+  let unreadAsks = false
+
+  const noteUncertain = (message: string, node: TS.Node | undefined): void => {
+    if (!uncertain.has(message)) uncertain.set(message, node)
+  }
+  const hasDynamicNote = (path: string, on: string): boolean => {
+    const prefix = `dynamic move target in ${where(path, on)} `
+    for (const msg of uncertain.keys()) if (msg.startsWith(prefix)) return true
+    return false
+  }
+  /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
+  const unowned: UnownedFinding[] = []
+  const stateNodes = new Map<string, TS.Node>()
+  const timerNodes = new Map<string, TS.Node>()
+
+  const declared: string[] = []
+  const startsStates: string[] = []
+  const declaredTimers: TimerEntry[] = []
+  const byTimerKey = new Map<string, TimerEntry>()
+  const hasTimerAround = (path: string): boolean => declaredTimers.some((t) => around(t.within, path))
+  const hasTimerWithin = (path: string): boolean => declaredTimers.some((t) => around(path, t.within))
+
+  /** `seen` is each shape this one is inside: a shape that holds itself is read once, and none past `DEEPEST`. */
+  const survey = (of: TS.Type, within: string, seen: readonly TS.Type[] = []): void => {
+    const started = of.getProperty('starts')
+    if (started) {
+      for (const each of typeOf(env, started).getProperties()) {
+        startsStates.push(
+          `${each.name}${typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''}${within ? ` in ${within}` : ''}`,
+        )
+      }
+    }
+    const armed = of.getProperty('arms')
+    if (armed) {
+      for (const each of typeOf(env, armed).getProperties()) {
+        const entry: TimerEntry = { key: timerKey(within, each.name), name: each.name, within }
+        declaredTimers.push(entry)
+        byTimerKey.set(entry.key, entry)
+      }
+    }
+    const states = of.getProperty('states')
+    if (!states) return
+    const inside = [...seen, of]
+    for (const inner of typeOf(env, states).getProperties()) {
+      const innerType = typeOf(env, inner)
+      declared.push(joinPath(within, inner.name))
+      if (!inside.includes(innerType) && inside.length < DEEPEST)
+        survey(innerType, joinPath(within, inner.name), inside)
+    }
+  }
+  survey(shape, '')
+
+  const resolveTimer = (fromPath: string, name: string): string | undefined => {
+    for (let at = fromPath; ;) {
+      const key = timerKey(at, name)
+      if (byTimerKey.has(key)) return key
+      if (!at) return undefined
+      const cut = at.lastIndexOf('.')
+      at = cut >= 0 ? at.slice(0, cut) : ''
+    }
+  }
+
+  const sites = new Map<string, Site>()
+  const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf' | 'ofWork'>): Site => {
+    let found = sites.get(key)
+    if (!found) {
+      found = { ...made, moves: new Set(), arms: new Set(), anywhere: false, armsAround: false, armsWithin: false }
+      sites.set(key, found)
+    }
+    return found
+  }
+  /** What a state takes, hears and does while it is the case: its tables, `run`, `listen`, and what its calls, reads and views come back to. */
+  const handlersIn = (path: string): Site => siteAt(`in\n${path}`, { state: path })
+  const failedIn = (path: string): Site => siteAt(`failed\n${path}`, { state: path, ofWork: true })
+  const expiredOf = (key: string): Site =>
+    siteAt(`expired\n${key}`, { state: key.slice(0, key.indexOf('\n')), timer: key })
+  /**
+   * What is written among a state's timers and is the entry of none that is known. It is the `expired` of one of
+   * them, so it runs once one is armed; where the state declares none, it is held to run while the state is the case.
+   */
+  const someExpiredIn = (path: string): Site => {
+    const anyOf = declaredTimers.filter((timer) => timer.within === path).map((timer) => timer.key)
+    return anyOf.length ? siteAt(`some expired\n${path}`, { state: path, anyOf }) : handlersIn(path)
+  }
+  /** A part of a state that could not be read may hold anything a state holds, in it and in every state inside it. */
+  const hidden = (path: string): void => {
+    const all = handlersIn(path)
+    all.anywhere = true
+    all.armsAround = true
+    all.armsWithin = true
+  }
+  const hideTable = (path: string): void => {
+    hidden(path)
+    unreadEvents = true
+    unreadAsks = true
+  }
+  const unreadHandler = (at: Site): void => {
+    at.anywhere = true
+    at.armsAround = true
+  }
+  const siteLabel = (at: Site): string => {
+    if (at.timer !== undefined) {
+      const timer = byTimerKey.get(at.timer)
+      return timer ? where(timer.within, `${timer.name} (expired)`) : at.state || 'this state'
+    }
+    if (at.ofWork) return where(at.state, '(its work fails)')
+    if (at.anyOf) return where(at.state, 'arms')
+    return at.state || 'this state'
+  }
+  const unreadArms: Array<{ readonly at: Site; readonly message: string; readonly node: TS.Node }> = []
+  const noteUnreadArms = (at: Site, label: string, node: TS.Node): void => {
+    at.armsAround = true
+    unreadArms.push({ at, message: `could not statically read which timers ${label} arms`, node })
+  }
+  /** The states with work that can fail: a `run` or a `listen`. */
+  const working = new Set<string>()
+  /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
+  const initialOf = new Map<string, readonly string[] | 'any'>()
+
+  /**
+   * What a handler returns, by its type. One with more than one way to be called, or that may be either of two
+   * functions, is read as its first, and one that is no function as nothing: none of them is a function written
+   * out, so how it is written already leaves where it goes unread (`unreadBy`).
+   */
+  const returnedBy = (handlerType: TS.Type | undefined, at: Site): TS.Type[] | undefined => {
+    if (!handlerType) return undefined
+    const signatures = handlerType.getCallSignatures()
+    const values = signatures.length ? unwrap(env, signatures[0]!.getReturnType()) : undefined
+    if (values?.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) at.anywhere = true
+    return values
+  }
+
+  const recordArmedTargets = (target: TS.Node, resolvedTarget: TS.Node, at: Site): void => {
+    const names: string[] = []
+    if (ts.isStringLiteralLike(resolvedTarget)) {
+      names.push(resolvedTarget.text)
+    } else {
+      for (const m of real(env, checker.getTypeAtLocation(target))) {
+        if (m.isStringLiteral()) names.push(m.value)
+      }
+    }
+    for (const armedName of names) {
+      const targetKey = resolveTimer(at.state, armedName)
+      if (targetKey) at.arms.add(targetKey)
+    }
+  }
+
+  const scan = (inner: TS.Node, at: Site): void => {
+    if (ts.isTypeNode(inner)) return
+    if (!isDeclName(ts, inner)) {
+      const p = inner.parent as TS.Node | undefined
+      if (verbOf(inner) === 'arm' && !(p && ts.isCallExpression(p) && p.expression === inner)) {
+        noteUnreadArms(at, siteLabel(at), inner)
+      } else if (
+        ts.isBindingElement(inner) &&
+        inner.dotDotDotToken &&
+        p &&
+        ts.isObjectBindingPattern(p) &&
+        isScopeReceiver(env, p)
+      ) {
+        // The rest of a scope taken apart holds whatever of it was not named, `arm` among it.
+        noteUnreadArms(at, siteLabel(at), inner)
+      } else if (
+        ts.isIdentifier(inner) &&
+        isScopeReceiver(env, inner) &&
+        !(p && ts.isPropertyAccessExpression(p) && p.expression === inner) &&
+        !(p && ts.isVariableDeclaration(p) && p.initializer === inner && ts.isObjectBindingPattern(p.name))
+      ) {
+        noteUnreadArms(at, siteLabel(at), inner)
+      }
+    }
+    if (ts.isCallExpression(inner) && inner.arguments[0]) {
+      const verb = verbOf(inner.expression)
+      if (verb) {
+        const target = inner.arguments[0]
+        const resolvedTarget = unwrapConst(env, target)
+        reachesSet.add(
+          `${verb} ${isChildCall(env, resolvedTarget) ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`,
+        )
+        if (!hasStaticTarget(env, target)) {
+          noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
+          if (verb === 'arm') at.armsAround = true
+        } else if (verb === 'arm') {
+          recordArmedTargets(target, resolvedTarget, at)
+        }
+      }
+    }
+    ts.forEachChild(inner, (child) => scan(child, at))
+  }
+
+  const read = (returned: readonly TS.Type[], path: string, on: string, at: Site, table = '', node?: TS.Node): void => {
+    const to = new Set<string>()
+    let dynamicAt: string | undefined
+    const entry = handlerAt(path, on, table)
+    for (const value of returned) {
+      if (value.flags & ts.TypeFlags.Any) {
+        noteUncertain(`could not statically read moves of ${where(path, on)} (returns any)`, node)
+        entry.unknown = true
+      }
+      const next = value.getProperty('at')
+      if (!next) continue
+      const atType = typeOf(env, next)
+      for (const member of real(env, atType)) {
+        if (member.isStringLiteral()) to.add(member.value)
+        else dynamicAt = checker.typeToString(atType)
+      }
+    }
+    if (dynamicAt !== undefined) {
+      if (!hasDynamicNote(path, on))
+        noteUncertain(`dynamic move target in ${where(path, on)} (at is ${dynamicAt})`, node)
+      at.anywhere = true
+      entry.unknown = true
+    }
+    for (const target of to) {
+      at.moves.add(target)
+      entry.to.add(target)
+    }
+  }
+
+  const walk = (level: TS.Type, path: string, depth = 1): void => {
+    const here = handlersIn(path)
+    for (const property of level.getProperties()) {
+      const kinds = real(env, typeOf(env, property))
+      const type = kinds[0]
+      if (!type) continue
+      if (property.name === 'on' || property.name === 'internal') {
+        for (const h of type.getProperties()) {
+          takes.add(h.name)
+          const returned = returnedBy(real(env, typeOf(env, h))[0], here)
+          if (returned) read(returned, path, h.name, here, property.name, h.valueDeclaration)
+        }
+      } else if (property.name === 'answers') {
+        const askNames: string[] = []
+        for (const h of type.getProperties()) {
+          askNames.push(h.name)
+          takes.add(h.name)
+          answers.push(where(path, h.name))
+          const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
+          const label = `${h.name} (answering)`
+          if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
+            here.anywhere = true
+            handlerAt(path, label, 'answers').unknown = true
+            noteUncertain(`could not statically read moves of ${where(path, label)} (returns any)`, h.valueDeclaration)
+          }
+          const changes = returned.filter((value) => Boolean(value.getProperty('next') && value.getProperty('answer')))
+          const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
+          if (nexts.some((next) => Boolean(next.flags & ts.TypeFlags.Any))) here.anywhere = true
+          if (changes.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
+        }
+        if (askNames.length) answersByPath.set(path, askNames)
+      } else if (property.name === 'run') {
+        working.add(path)
+        const returned = returnedBy(type, here) ?? []
+        if (returned.length) read(returned, path, WORK, here, '', property.valueDeclaration)
+      } else if (property.name === 'failed') {
+        const failed = failedIn(path)
+        const returned = returnedBy(type, failed)
+        if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
+      } else if (property.name === 'listen') {
+        working.add(path)
+      } else if (property.name === 'initial') {
+        const staticInitial = kinds.every((kind): kind is TS.StringLiteralType => kind.isStringLiteral())
+        if (!staticInitial)
+          noteUncertain(`could not statically read ${where(path, 'initial')}`, property.valueDeclaration)
+        initialOf.set(path, staticInitial ? kinds.map((kind) => kind.value) : 'any')
+      } else if (property.name === 'states') {
+        for (const inner of type.getProperties()) {
+          const innerType = real(env, typeOf(env, inner))[0]
+          if (innerType && depth < DEEPEST) walk(innerType, joinPath(path, inner.name), depth + 1)
+        }
+      }
+    }
+  }
+  walk(def, '')
+
+  /**
+   * What a handler leaves unread by how it is written, and the function it is where that is known. One written out
+   * here leaves nothing. The name of a function leaves what it arms, since its code is elsewhere. Anything else
+   * (either of two, what a call gives back), and a name whose type may say less than its function returns, leaves
+   * where it goes as well: it is `UNREAD`. So does a method with no body yet. `undefined` written where a handler
+   * goes is no handler, and leaves nothing.
+   */
+  const unreadBy = (
+    written: TS.Node,
+    at: Site,
+    moves = true,
+    armLabel?: string,
+  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined => {
+    const value = ts.isMethodDeclaration(written)
+      ? undefined
+      : ts.isShorthandPropertyAssignment(written)
+        ? written.name
+        : unwrapParens(ts, ts.isPropertyAssignment(written) ? written.initializer : written)
+    if (!value) {
+      if (ts.isMethodDeclaration(written) && written.body) return written
+    } else if (isInlineFn(ts, value)) return value
+    else if (isUndefined(env, value)) return undefined
+    at.armsAround = true
+    const symbol = !value
+      ? undefined
+      : ts.isShorthandPropertyAssignment(written)
+        ? checker.getShorthandAssignmentValueSymbol(written)
+        : ts.isIdentifier(value)
+          ? checker.getSymbolAtLocation(value)
+          : undefined
+    const fn = namedFunction(env, symbol)
+    if (fn || !moves) {
+      if (armLabel !== undefined) noteUnreadArms(at, armLabel, written)
+      return fn
+    }
+    at.anywhere = true
+    return UNREAD
+  }
+
+  /**
+   * A handler, where the definition names it: what it leaves unread, and where it goes by what it returns. `on` is
+   * what it is listed under in the state at `path`, and `table` the table it is an entry of, where it is of one.
+   */
+  const handler = (written: TS.Node, at: Site, path: string, on: string, table = ''): void => {
+    const fn = unreadBy(written, at, true, where(path, on))
+    if (fn === UNREAD) {
+      handlerAt(path, on, table).unknown = true
+      noteUncertain(`could not statically read ${where(path, on)}`, written)
+    } else if (fn) {
+      readWritten(fn, {
+        env,
+        library,
+        strict: Boolean(options?.strict),
+        path,
+        on,
+        table,
+        addMove: (target) => {
+          at.moves.add(target)
+          handlerAt(path, on, table).to.add(target)
+        },
+        markAnywhere: (reason, node) => {
+          at.anywhere = true
+          handlerAt(path, on, table).unknown = true
+          if (reason.startsWith('dynamic move target in ') && hasDynamicNote(path, on)) return
+          noteUncertain(reason, node)
+        },
+        markReliedOnCallType: () => {
+          reliedOnCallType = true
+        },
+      })
+      // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
+      // it goes on to do then is its own to do.
+      if (on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
+    }
+  }
+
+  /** Which of what a table is handed made an entry: the name it has there, whatever it is called by. */
+  const helperOf = (callee: TS.Node): string | undefined => {
+    const named = unwrapParens(ts, callee)
+    if (!named) return undefined
+    if (ts.isPropertyAccessExpression(named)) return named.name.text
+    const decl = checker.getSymbolAtLocation(named)?.valueDeclaration
+    return decl && ts.isBindingElement(decl) && decl.propertyName ? propName(env, decl.propertyName) : named.getText()
+  }
+
+  /**
+   * Whether an entry of a table of declarations is made by what the table is handed: `single(...)` or `helpers.single(...)`
+   * of the table's own parameter. One made by anything else holds what that made of it, which is not read.
+   */
+  const madeByHelper = (callee: TS.Node, table: TS.ArrowFunction): boolean => {
+    const named = unwrapParens(ts, callee)
+    if (!named) return false
+    const from = ts.isPropertyAccessExpression(named) ? unwrapParens(ts, named.expression) : named
+    if (!from || !ts.isIdentifier(from)) return false
+    let decl: TS.Node | undefined = checker.getSymbolAtLocation(from)?.valueDeclaration
+    if (
+      decl &&
+      ts.isBindingElement(decl) &&
+      !decl.dotDotDotToken &&
+      ts.isObjectBindingPattern(decl.parent) &&
+      !ts.isPropertyAccessExpression(named)
+    )
+      decl = decl.parent.parent
+    return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
+  }
+
+  const unreadPropNote = (prop: TS.ObjectLiteralElementLike, container: string): string =>
+    ts.isSpreadAssignment(prop)
+      ? `spread in ${container} could not be statically read`
+      : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
+
+  const markUnreadTable = (name: string): void => {
+    if (name === 'on') unreadEvents = true
+    else if (name === 'answers') unreadAsks = true
+  }
+
+  const markUnreadAnswers = (path: string, known?: ReadonlySet<string>): void => {
+    for (const askName of answersByPath.get(path) ?? []) {
+      const label = `${askName} (answering)`
+      if (!known?.has(label)) handlerAt(path, label, 'answers').unknown = true
+    }
+  }
+
+  const readHandlerTable = (
+    made: TS.Node | undefined,
+    here: Site,
+    path: string,
+    name: string,
+    property?: TS.Node,
+  ): void => {
+    // Handlers that are not each written out under a name of their own are not all read.
+    if (!made || !ts.isObjectLiteralExpression(made)) {
+      noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
+      unreadHandler(here)
+      markUnreadTable(name)
+      for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
+      if (name === 'answers') markUnreadAnswers(path)
+      return
+    }
+    const known = new Set<string>()
+    let hasUnread = false
+    for (const entry of made.properties) {
+      const taken = entry.name ? propName(env, entry.name) : undefined
+      if (taken === undefined) {
+        hasUnread = true
+        known.clear()
+        markUnreadTable(name)
+        noteUncertain(unreadPropNote(entry, where(path, name)), entry)
+        unreadBy(entry, here)
+        here.anywhere = true
+      } else {
+        const label = name === 'answers' ? `${taken} (answering)` : taken
+        known.add(label)
+        handler(entry, here, path, label, name)
+      }
+    }
+    if (hasUnread) {
+      for (const entry of handled) {
+        if (entry.path === path && entry.table === name && !known.has(entry.on)) entry.unknown = true
+      }
+      if (name === 'answers') markUnreadAnswers(path, known)
+    }
+  }
+
+  const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
+    !prop
+      ? undefined
+      : ts.isPropertyAssignment(prop)
+        ? prop.initializer
+        : ts.isShorthandPropertyAssignment(prop)
+          ? prop.name
+          : prop
+
+  const readArmEntry = (
+    entry: TS.PropertyAssignment & { initializer: TS.CallExpression },
+    entryName: string,
+    path: string,
+  ): void => {
+    const expired = expiredOf(timerKey(path, entryName))
+    scan(entry.initializer, expired)
+    const given = unwrapParens(ts, entry.initializer.arguments[0])
+    // No options, written as `undefined`, are no options written at all.
+    const armOpts = given && isUndefined(env, given) ? undefined : given
+    const helper = helperOf(entry.initializer.expression)
+    let msLabel = 'ms at arm'
+    let ignoredWhileArmed = false
+    if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
+      const unreadOption = armOpts.properties.find(
+        (p) => ts.isSpreadAssignment(p) || (p.name !== undefined && propName(env, p.name) === undefined),
+      )
+      if (unreadOption) {
+        noteUncertain(unreadPropNote(unreadOption, where(path, `arms.${entryName}`)), unreadOption)
+        unreadHandler(expired)
+      }
+      const named = (key: string): TS.ObjectLiteralElementLike | undefined =>
+        armOpts.properties.find((each) => each.name !== undefined && propName(env, each.name) === key)
+      const after = propValue(named('after'))
+      if (after && !isUndefined(env, after))
+        msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after)
+      const whenArmed = propValue(named('whenArmed'))
+      const whenArmedType = whenArmed && checker.getTypeAtLocation(whenArmed)
+      if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
+      const expiredProp = named('expired')
+      if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
+      // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
+      const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
+      const returned = expiredNode
+        ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each, expired) ?? [])
+        : []
+      if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
+    } else if (armOpts) {
+      // Options written elsewhere: what is read of them is what their type says, for the moves listed.
+      unreadHandler(expired)
+      noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
+      const optionsType = checker.getTypeAtLocation(armOpts)
+      if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
+      const expiredProp = optionsType.getProperty('expired')
+      const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
+      if (returned) read(returned, path, `${entryName} (expired)`, expired, '', armOpts)
+      if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+    }
+    arms.push(
+      `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
+    )
+  }
+
+  const readSubstateEntry = (inner: TS.ObjectLiteralElementLike, path: string, here: Site): void => {
+    if (ts.isSpreadAssignment(inner)) {
+      noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
+      hideTable(path)
+      scan(inner, here)
+      return
+    }
+    if (ts.isPropertyAssignment(inner)) {
+      const subName = propName(env, inner.name)
+      const subInit = unwrapParens(ts, inner.initializer)
+      if (subName === undefined) {
+        noteUncertain(`could not statically read ${where(path, inner.name.getText())}`, inner.name)
+        hideTable(path)
+        scan(inner, here)
+      } else if (subInit && ts.isObjectLiteralExpression(subInit)) {
+        stateNodes.set(joinPath(path, subName), inner.name)
+        declarations(subInit, joinPath(path, subName))
+      } else {
+        stateNodes.set(joinPath(path, subName), inner.name)
+        noteUncertain(`could not statically read ${joinPath(path, subName)}`, inner)
+        hideTable(joinPath(path, subName))
+        scan(inner, handlersIn(joinPath(path, subName)))
+      }
+      return
+    }
+    if (ts.isShorthandPropertyAssignment(inner)) {
+      stateNodes.set(joinPath(path, inner.name.text), inner.name)
+      noteUncertain(`could not statically read ${joinPath(path, inner.name.text)}`, inner)
+      hideTable(joinPath(path, inner.name.text))
+      scan(inner, handlersIn(joinPath(path, inner.name.text)))
+      return
+    }
+    const subName = inner.name ? propName(env, inner.name) : undefined
+    const subLabel =
+      subName !== undefined ? joinPath(path, subName) : where(path, inner.name ? shown(inner.name) : 'states')
+    noteUncertain(`could not statically read state ${subLabel}`, inner)
+    hideTable(path)
+    scan(inner, here)
+  }
+
+  const readTableEntry = (
+    entry: TS.ObjectLiteralElementLike,
+    name: 'follows' | 'loads' | 'calls' | 'arms',
+    made: TS.ArrowFunction,
+    path: string,
+    here: Site,
+    unplaced: Site,
+    unreadEntries: () => void,
+  ): void => {
+    if (ts.isSpreadAssignment(entry)) {
+      noteUncertain(`spread in ${where(path, name)} could not be statically read`, entry)
+      unreadEntries()
+      scan(entry, unplaced)
+      return
+    }
+    const entryName = entry.name ? propName(env, entry.name) : undefined
+    if (name === 'arms' && entryName !== undefined) timerNodes.set(timerKey(path, entryName), entry.name!)
+    if (
+      !ts.isPropertyAssignment(entry) ||
+      !ts.isCallExpression(entry.initializer) ||
+      entryName === undefined ||
+      !madeByHelper(entry.initializer.expression, made)
+    ) {
+      noteUncertain(
+        `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
+        entry,
+      )
+      // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
+      const expired =
+        name === 'arms' && entryName !== undefined && byTimerKey.has(timerKey(path, entryName))
+          ? expiredOf(timerKey(path, entryName))
+          : undefined
+      if (expired) unreadHandler(expired)
+      else unreadEntries()
+      scan(entry, expired ?? (entryName === undefined ? unplaced : here))
+      return
+    }
+    if (name === 'arms') {
+      readArmEntry(entry as TS.PropertyAssignment & { initializer: TS.CallExpression }, entryName, path)
+      return
+    }
+    scan(entry.initializer, here)
+    const given = entry.initializer.arguments
+    // A read or a write of the state's own is given as a single options object holding `work`.
+    const firstArg = unwrapParens(ts, given[0])
+    const own = name !== 'follows' && given.length === 1 && Boolean(firstArg && ts.isObjectLiteralExpression(firstArg))
+    const first = own ? undefined : given[0]
+    const second = own ? undefined : given[1]
+    const opts = own ? firstArg : given[2]
+    if ((!own && (!first || !second)) || !opts || !ts.isObjectLiteralExpression(opts)) {
+      noteUncertain(`could not statically read ${where(path, `${name}.${entryName}`)}`, entry)
+      unreadHandler(here)
+      return
+    }
+    // What is spread into its options, or put there under a name worked out, may be what it hears with.
+    const unreadOpt = opts.properties.find(
+      (each) => ts.isSpreadAssignment(each) || (each.name !== undefined && propName(env, each.name) === undefined),
+    )
+    if (unreadOpt) {
+      noteUncertain(unreadPropNote(unreadOpt, where(path, `${name}.${entryName}`)), unreadOpt)
+      unreadHandler(here)
+    }
+    const option = (key: string): TS.ObjectLiteralElementLike | undefined =>
+      opts.properties.find((each) => each.name !== undefined && propName(env, each.name) === key)
+    const each = propValue(option('each'))
+    const from = propValue(option('from'))
+    const helper = helperOf(entry.initializer.expression)
+    // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
+    const named =
+      from &&
+      (!ts.isArrayLiteralExpression(from)
+        ? `from what ${nodeText(ts, from)} names`
+        : from.elements.length
+          ? `from ${from.elements.map((el) => nodeText(ts, el)).join(', ')}`
+          : undefined)
+    const depends =
+      name === 'calls'
+        ? helper === 'each'
+          ? 'for each key it is told'
+          : helper === 'many'
+            ? 'many at once'
+            : 'one at a time'
+        : each
+          ? `one for each key of ${nodeText(ts, each)}${named ? `, each ${named}` : ''}`
+          : (named ?? 'from nothing: once')
+    ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
+      `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
+    )
+    for (const hears of name === 'follows' ? ['updated'] : ['done', 'progress']) {
+      const heard = option(hears)
+      if (heard) handler(heard, here, path, `${entryName} (${hears})`)
+      // One that may be `undefined`, or one of two functions, moves as each function it may be does.
+      const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
+      const returned = heardNode
+        ? real(env, checker.getTypeAtLocation(heardNode)).flatMap((fnType) => {
+            const by = returnedBy(fnType, here)
+            return by ? [by] : []
+          })
+        : []
+      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, '', heard)
+    }
+  }
+
+  const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
+    const here = handlersIn(path)
+    for (const property of object.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        noteUncertain(`spread in ${path || 'definition'} could not be statically read`, property)
+        hideTable(path)
+        scan(property.expression, here)
+        continue
+      }
+      if (
+        !ts.isPropertyAssignment(property) &&
+        !ts.isShorthandPropertyAssignment(property) &&
+        !ts.isMethodDeclaration(property)
+      ) {
+        const propLabel = property.name ? (propName(env, property.name) ?? shown(property.name)) : 'property'
+        noteUncertain(`could not statically read ${where(path, propLabel)}`, property)
+        hideTable(path)
+        scan(property, here)
+        continue
+      }
+      const name = propName(env, property.name)
+      if (name === undefined) {
+        noteUncertain(
+          `computed property ${property.name.getText()} in ${path || 'definition'} could not be statically read`,
+          property.name,
+        )
+        hideTable(path)
+        scan(property, here)
+        continue
+      }
+      const made = ts.isPropertyAssignment(property) ? unwrapParens(ts, property.initializer) : undefined
+      // `undefined` written under a name is nothing written there.
+      if (made && isUndefined(env, made)) continue
+      if (name === 'on' || name === 'internal' || name === 'answers') {
+        readHandlerTable(made, here, path, name, property)
+        scan(property, here)
+        continue
+      }
+      if (name === 'listen' || name === 'run' || name === 'failed') {
+        // What a `listen` returns is how it stops hearing, not where the state goes.
+        if (name === 'listen') unreadBy(property, here, false, where(path, 'listen'))
+        else if (name === 'run') handler(property, here, path, WORK)
+        else handler(property, failedIn(path), path, '(its work fails)')
+        scan(property, name === 'failed' ? failedIn(path) : here)
+        continue
+      }
+      if (name === 'states') {
+        if (!made || !ts.isObjectLiteralExpression(made)) {
+          noteUncertain(`could not statically read ${where(path, 'states')}`, property)
+          hideTable(path)
+          scan(property, here)
+          continue
+        }
+        for (const inner of made.properties) readSubstateEntry(inner, path, here)
+        continue
+      }
+      if (name !== 'follows' && name !== 'loads' && name !== 'calls' && name !== 'arms') {
+        scan(property, here)
+        continue
+      }
+      // What a table of declarations hears with, where it is not read: the `expired` of each timer the state declares,
+      // which runs once that timer is armed, and for the rest what the state hears while it is the case.
+      const unreadEntries = (): void => {
+        if (name !== 'arms') unreadHandler(here)
+        else for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
+      }
+      // Where what is written in the table is not the entry of one name: among timers, the `expired` of one of them.
+      const unplaced = name === 'arms' ? someExpiredIn(path) : here
+      if (!made || !ts.isArrowFunction(made)) {
+        noteUncertain(`could not statically read ${where(path, name)}`, property)
+        unreadEntries()
+        scan(property, unplaced)
+        continue
+      }
+      const body = unwrapParens(ts, made.body)
+      if (!body || !ts.isObjectLiteralExpression(body)) {
+        noteUncertain(`could not statically read ${where(path, name)}`, body ?? made.body)
+        unreadEntries()
+        scan(property, unplaced)
+        continue
+      }
+      for (const entry of body.properties) readTableEntry(entry, name, made, path, here, unplaced, unreadEntries)
+    }
+  }
+
+  if (literal && ts.isObjectLiteralExpression(literal)) {
+    declarations(literal, '')
+  } else {
+    noteUncertain(
+      'definition is not an inline object literal; reaches, follows, loads, calls, and arms could not be scanned',
+      literal ?? callNode,
+    )
+    hidden('')
+  }
+  for (const entry of unreadArms) {
+    if (hasTimerAround(entry.at.state)) noteUncertain(entry.message, entry.node)
+  }
+
+  const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, working, sites)
+  const caused = computeDeadCauses(
+    declared,
+    declaredTimers,
+    byTimerKey,
+    liveStates,
+    liveTimers,
+    sites,
+    stateNodes,
+    timerNodes,
+  )
+
+  const moves = handled
+    .filter((each) => each.to.size)
+    .map((each) => ({ from: each.path || 'anywhere', on: each.on, to: [...each.to] }))
+  const stays = handled.filter((each) => !each.to.size && !each.unknown).map((each) => where(each.path, each.on))
+  const unknownSeen = new Set<string>()
+  const unknown: Array<{ readonly from: string; readonly on: string }> = []
+  for (const each of handled) {
+    if (!each.unknown) continue
+    const from = each.path || 'anywhere'
+    const key = `${from}\0${each.on}`
+    if (unknownSeen.has(key)) continue
+    unknownSeen.add(key)
+    unknown.push({ from, on: each.on })
+  }
+  const initials: Record<string, readonly string[] | 'any'> = Object.fromEntries(initialOf)
+  const reaches = [...reachesSet]
+  const findings: GraphFinding[] = []
+  const addFinding = (kind: 'defect' | 'uncertain', message: string, node?: TS.Node): void => {
+    findings.push({ kind, ...atNode(node), message })
+  }
+  if (!unreadEvents) {
+    for (const taken of events) if (!takes.has(taken)) addFinding('defect', `nothing takes ${taken}`, callNode)
+  }
+  if (!unreadAsks) {
+    for (const taken of asks) if (!takes.has(taken)) addFinding('defect', `nothing takes ${taken}`, callNode)
+  }
+  for (const entry of caused) addFinding('defect', entry.message, entry.node)
+  for (const entry of unowned) addFinding('defect', entry.message, entry.node)
+  for (const [note, node] of uncertain) addFinding('uncertain', note, node)
+
+  const hasUnreadSite = [...sites.values()].some(
+    (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
+  )
+  const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
+  const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial && !reliedOnCallType
+
+  const lines: string[] = [title]
+  if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
+  for (const each of handled) {
+    if (!each.to.size && !each.unknown) continue
+    const from = each.path || 'anywhere'
+    const targets = [...each.to, ...(each.unknown ? ['?'] : [])]
+    lines.push(`    ${from.padEnd(16)} ${each.on.padEnd(18)} → ${targets.join(' | ')}`)
+  }
+  if (stays.length) lines.push(`  changes data only: ${stays.join(', ')}`)
+  if (answers.length) lines.push(`  answers: ${answers.join(', ')}`)
+  if (startsStates.length) lines.push(`  starts: ${startsStates.join(', ')}`)
+  for (const followed of follows) lines.push(`  follows ${followed}`)
+  for (const loaded of loads) lines.push(`  loads   ${loaded}`)
+  for (const called of calls) lines.push(`  calls   ${called}`)
+  for (const armed of arms) lines.push(`  arms    ${armed}`)
+  if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
+  lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
+
+  return {
+    title,
+    states: declared,
+    initials,
+    moves,
+    stays,
+    unknown,
+    answers,
+    starts: startsStates,
+    follows,
+    loads,
+    calls,
+    arms,
+    reaches,
+    findings,
+    complete,
+    text: lines.join('\n').replaceAll('\r\n', '\n'),
+  }
+}
+
+/** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
+const isStateBuilderCall = (env: GraphEnv, node: TS.CallExpression, stateFile: TS.SourceFile | undefined): boolean => {
+  const { ts, checker } = env
+  if (!stateFile) return ts.isCallExpression(node.expression)
+  const sig = checker.getResolvedSignature(node)
+  const sigDecl = sig?.declaration
+  const sigFile = sigDecl?.getSourceFile()
+  if (!sig || !sigDecl || !sigFile) return false
+  if (sigFile === stateFile) return true
+  if (!sigFile.isDeclarationFile) return false
+  const refsDef = (t: TS.Type | undefined): boolean => {
+    if (!t) return false
+    if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
+    if (t.isIntersection()) return t.types.some((part) => refsDef(part))
+    const base = checker.getBaseConstraintOfType(t)
+    return Boolean(base && base !== t && refsDef(base))
+  }
+  const tpConstraint = 'typeParameters' in sigDecl ? sigDecl.typeParameters?.[0]?.constraint : undefined
+  if (tpConstraint && refsDef(checker.getTypeFromTypeNode(tpConstraint))) return true
+  const param = sig.parameters[0]
+  return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
+}
+
+/** Discovers and analyses every state definition in a single `SourceFile`. */
+export const analyseFile = (
+  env: GraphEnv,
+  file: string,
+  source: TS.SourceFile,
+  options?: GraphOptions,
+): readonly StateGraph[] => {
+  const { ts, checker } = env
+  const graphs: StateGraph[] = []
+  const visitCall = (node: TS.CallExpression): boolean => {
+    const returned = checker.getTypeAtLocation(node)
+    const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
+    if (
+      returned.symbol?.name !== 'State' ||
+      !returned.getProperty('def') ||
+      !returned.getProperty('_') ||
+      !isStateBuilderCall(env, node, stateFile)
+    )
+      return false
+    const directive = leadingSuppressDirective(ts, source, node)
+    if (directive) {
+      const pos = source.getLineAndCharacterOfPosition(node.getStart(source))
+      options?.onSkipped?.({
+        kind: 'uncertain',
+        file,
+        line: pos.line + 1,
+        column: pos.character + 1,
+        message: `suppressed by ${directive} directive`,
+      })
+      return true
+    }
+    const [shapeType, eventType, askType] = getTypeArguments(env, returned)
+    if (!shapeType) return false
+    const builder = unwrapConst(env, node.expression)
+    const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
+    const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
+    const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
+    const events = eventType
+      ? members(eventType).flatMap((m) => {
+          const t = m.getProperty('type')
+          return t ? literalsOf(typeOf(env, t)) : []
+        })
+      : []
+    const asks = askType ? askType.getProperties().map((p) => p.name) : []
+    const arg = node.arguments[0]!
+    graphs.push(
+      analyseState(
+        env,
+        options,
+        title,
+        shapeType,
+        events,
+        asks,
+        checker.getTypeAtLocation(arg),
+        arg,
+        stateFile,
+        file,
+        source,
+        node,
+      ),
+    )
+    return false
+  }
+  const visit = (node: TS.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments.length === 1 && visitCall(node)) return
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return graphs
+}
