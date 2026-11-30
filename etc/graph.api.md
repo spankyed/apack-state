@@ -14,12 +14,15 @@ export function formatGraphs(graphs: readonly StateGraph[]): string;
 export interface GraphFinding {
     readonly column: number;
     readonly file: string;
+    readonly kind: 'defect' | 'uncertain';
     readonly line: number;
     readonly message: string;
 }
 
 // @public
 export interface GraphOptions {
+    readonly onSkipped?: (skipped: GraphFinding) => void;
+    readonly strict?: boolean;
     readonly tsconfig?: string;
 }
 
@@ -37,9 +40,11 @@ export interface StateGraph {
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
+    readonly complete: boolean;
     readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
+    readonly initials: Readonly<Record<string, readonly string[] | 'any'>>;
     // (undocumented)
     readonly loads: readonly string[];
     // (undocumented)
@@ -60,6 +65,10 @@ export interface StateGraph {
     readonly text: string;
     // (undocumented)
     readonly title: string;
+    readonly unknown: ReadonlyArray<{
+        readonly from: string;
+        readonly on: string;
+    }>;
 }
 
 // (No @packageDocumentation comment for this package)

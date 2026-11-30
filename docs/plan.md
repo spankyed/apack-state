@@ -418,13 +418,51 @@ points at.
     package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
     variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
     enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
-    destructuring or `for..of`/`for..in`, and a call to a helper written in source (function, overload implementation,
-    `const` arrow, object method, default export, or IIFE) is read from what that helper returns (for a generic helper
-    called directly through its own signature, its type parameters in `at` are substituted with the call site's type
-    arguments when the compiler exposes them, falling back to anywhere otherwise). An outer or imported
-    `let`, a `const` loop variable, or a call whose body cannot be read is read by its type alone (using the declared
-    symbol type for outer `let`s that are ambient or reassigned in their declaring scope): where that type says less
-    than the value, the move is not read.
+    destructuring or `for..of`/`for..in`. A property or element access on an object or tuple (`box.next`, `a.b.next`,
+    `box['next']`, `box[0]`, `box[KEY]`, `box[k]`, `this.next`, or through a namespace import `ns.box.next`) keeps
+    TypeScript's narrowed type only when its root is a local `const` in the enclosing function that freshly allocates
+    every container and leaf along the full static property chain (rejecting spreads, accessors, methods, `__proto__`,
+    shared/call leaves, and non-`const` element keys) and whose root, prefixes, and leaf are never written, aliased,
+    passed to a call, invoked as a method receiver, captured by a nested function, or otherwise escaped (still
+    inspecting its literal initializer whenever its declared property type can hide `at`). Every other property access
+    (outer, imported, ambient — including ambient narrow-typed objects — `this` resolved from its declared `this`
+    parameter / class type / typed object binding, non-identifier roots such as literals, calls, `await`ed calls, or
+    `new` expressions, parameters, `let`/`var`, destructured bindings, non-`const` element keys, or any written/escaped
+    local `const` — including leaf mutation, multi-hop `const` aliases, closures, aliases, `Object.assign`, mutator
+    helpers, destructuring, `for..of`/`for..in`, method calls, or third-module writers) reads its declared property or
+    binding types across unions, constrained instantiable types, index signatures (including `Record<string, ...>`
+    leaves), and named properties (falling back to anywhere whenever an opaque container/leaf such as `any`, `unknown`,
+    `object`, `{}`, or an unconstrained type parameter is encountered or no type can be resolved), and inspects literal
+    initializers and direct or ancestor-literal writes so excess-property `at` values on narrow-typed properties are
+    still recovered. A call to a helper written in source (function, overload implementation, `const` arrow, unmutated
+    object-literal method/property, concrete class method on a known `new` receiver / `super` / `private`, default
+    export, or IIFE) is read from what that helper returns (for a generic helper called directly through its own
+    signature, its type parameters are substituted with the call site's type arguments when the compiler exposes them,
+    falling back to anywhere otherwise); overridable class methods on non-concrete receivers and mutated object-literal
+    properties are treated as unfollowed calls. An outer or imported `let`, a `for..of`/`for..in` `const` loop variable,
+    or a call whose body cannot be read uses its declared symbol or return type (with in-place escape checks for local
+    `let`/`var`, parameters, and outer `let`s): where that type says less than the value, the move is not read, and an
+    unfollowed call (including `await`ed calls and property accesses or destructuring on unfollowed calls) or `new`
+    expression returning a non-primitive type without `at` — or in `answers` returning `unknown`, `object`, `{}`,
+    `Record<string, unknown>` / `Record<string, any>`, or an unconstrained/openly constrained instantiable or
+    intersection type (excluding global `Object.freeze(...)`, whose argument is followed) — still marks the graph
+    `complete: false` in default mode without adding an `'uncertain'` finding or suppressing dead-state defects. Under
+    `strict: true` (or `--strict` on the CLI), those same unfollowed calls and `new` expressions are also treated as
+    unread (`unknown` plus an `'uncertain'` finding) instead of being read by their declared type alone.
+    **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain'`,
+    separating proven defects (dead state or timer, unhandled event or ask, unowned `await` or swallowed `Cancelled` in
+    `run`) from static-analysis uncertainty; `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and
+    declared `initials` per compound state (`''` for the root, or `'any'` when dynamic). `findings: none` means neither
+    a defect nor an uncertainty finding was reported — not that every path is dynamically reachable. The analysis
+    over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
+    `run` can succeed or fail (`failed` runs in states with `run` or `listen`), any **armed** timer can expire, and data
+    guards can branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target,
+    and `initial` was read without uncertainty and without relying on an unfollowed call's declared type alone. On the
+    CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
+    `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
+    and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
+    / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
+    exit 0 for empty or skipped-only files).
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
