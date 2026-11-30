@@ -2362,6 +2362,171 @@ export const gObjHelperMutate = state<CallShape>()({
       }
     },
   ],
+  [
+    'destructured param defaults, computed destructuring keys, wrapped direct eval, and class member decorators using this reject unfrozen spreads',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type Ev = { type: 'GO' } | { type: 'HACK'; x?: unknown }
+
+const paramDefaultShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParamDefault = state<Shape, Ev>()({
+  initial: 'a',
+  ...paramDefaultShared,
+  states: {
+    a: {
+      on: {
+        HACK({ x = ((this as any).of.top.root.def.on.GO = () => ({ at: 'b' })) }: { type: 'HACK'; x?: unknown }) {
+          void x
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const paramComputedShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParamComputed = state<Shape, Ev>()({
+  initial: 'a',
+  ...paramComputedShared,
+  states: {
+    a: {
+      on: {
+        HACK({ [(((this as any).of.top.root.def.on.GO = () => ({ at: 'b' })), 'type')]: t }: { type: 'HACK' }) {
+          void t
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const parenEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParenEval = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...parenEvalShared,
+  run() {
+    ;(eval)('this.on.GO = () => ({ at: "b" })')
+  },
+  states: { a: {}, b: {} },
+})
+
+const castEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gCastEval = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...castEvalShared,
+  run() {
+    ;(eval as any)('this.on.GO = () => ({ at: "b" })')
+  },
+  states: { a: {}, b: {} },
+})
+
+const decMethodShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDecMethod = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...decMethodShared,
+  run() {
+    class C {
+      @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
+      m() {}
+    }
+    void C
+  },
+  states: { a: {}, b: {} },
+})
+
+const decPropShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDecProp = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...decPropShared,
+  run() {
+    class C {
+      @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
+      p = 1
+    }
+    void C
+  },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 6)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'direct eval in loads table builders and computed state-def methods with unknown keys reject unfrozen spreads soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const evil: any
+declare const k: string
+
+const evalTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gLoadsEval = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ [(eval('load = evil'), 'x')]: load({ ...evalTpl }) }) },
+    b: {},
+  },
+})
+export const gLoadsEvalConsumer = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ x: load({ ...evalTpl }) }) },
+    b: {},
+  },
+})
+
+const castEvalTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gLoadsCastEval = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        a: load({ from: ['q'] as const, work: async () => ((eval as any)('load = evil'), ''), done: () => ({ at: 'a' }) }),
+        b: load({ ...castEvalTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const compMethodShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gCompMethodHost = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...compMethodShared,
+  [k](load: any) {
+    return {
+      x: load({
+        from: [],
+        work,
+        done() {
+          ;(this as any).from.push('q')
+        },
+      }),
+    }
+  },
+  states: { a: {}, b: {} },
+})
+export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...compMethodShared,
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 5)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

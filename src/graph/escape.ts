@@ -4,6 +4,7 @@ import {
   bodyOf,
   enclosingFunction,
   isDeclName,
+  isDirectEvalCall,
   isPrimitiveOnlyType,
   isTsSymbol,
   propName,
@@ -755,6 +756,10 @@ const isHelperParamSafe = (
   let safe = true
   const walk = (node: TS.Node): void => {
     if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (isWriteTarget(env, node)) {
         safe = false

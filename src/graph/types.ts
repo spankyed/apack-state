@@ -245,6 +245,12 @@ export const unwrapAssertions = (ts: TsModule, node: TS.Node | undefined): TS.No
   return cur
 }
 
+export const isDirectEvalCall = (ts: TsModule, node: TS.Node): boolean => {
+  if (!ts.isCallExpression(node)) return false
+  const callee = unwrapAssertions(ts, node.expression)
+  return Boolean(callee && ts.isIdentifier(callee) && callee.text === 'eval')
+}
+
 /** An expression with what is written around it and changes nothing taken off: brackets, and what it is said to be. */
 export const bare = (ts: TsModule, node: TS.Node | undefined): TS.Node | undefined => {
   let cur = node

@@ -7,6 +7,7 @@ import {
   constOf,
   enclosingFunction,
   isDeclName,
+  isDirectEvalCall,
   isObjectFreeze,
   isStateDefinitionCall,
   isUndefined,
@@ -484,28 +485,33 @@ const fnUsesOwnThis = (
   fn: TS.FunctionDeclaration | TS.FunctionExpression | TS.MethodDeclaration,
 ): boolean => {
   let found = false
+  const walkDecorators = (node: TS.Node): void => {
+    if (!ts.canHaveDecorators(node)) return
+    for (const dec of ts.getDecorators(node) ?? []) walk(dec)
+  }
   const walk = (node: TS.Node): void => {
     if (found || ts.isTypeNode(node)) return
-    if (node.kind === ts.SyntaxKind.ThisKeyword) {
-      found = true
-      return
-    }
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'eval') {
+    if (node.kind === ts.SyntaxKind.ThisKeyword || isDirectEvalCall(ts, node)) {
       found = true
       return
     }
     if (node !== fn && isNewThisScope(ts, node)) {
+      walkDecorators(node)
       const name = 'name' in node ? (node.name as TS.Node | undefined) : undefined
       if (name && ts.isComputedPropertyName(name)) walk(name.expression)
       return
     }
     if (ts.isPropertyDeclaration(node) && ts.isClassLike(node.parent)) {
+      walkDecorators(node)
       if (ts.isComputedPropertyName(node.name)) walk(node.name.expression)
       return
     }
     ts.forEachChild(node, walk)
   }
-  for (const param of fn.parameters) if (param.initializer) walk(param.initializer)
+  for (const param of fn.parameters) {
+    walk(param.name)
+    if (param.initializer) walk(param.initializer)
+  }
   if (fn.body) walk(fn.body)
   return found
 }
@@ -720,7 +726,7 @@ const objHasThisAsStateDef = (
     }
     if (ts.isMethodDeclaration(prop)) {
       const key = propName(env, prop.name)
-      if (key && ALL_TABLE_KEYS.has(key)) return true
+      if (key === undefined || ALL_TABLE_KEYS.has(key)) return true
       if (key !== 'failed' && fnUsesOwnThis(ts, prop)) return true
       continue
     }
