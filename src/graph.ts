@@ -1,8 +1,8 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
 import { existsSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
+import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
 import type { AnyEvent, Net, Scope } from './types.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
@@ -105,14 +105,6 @@ const WORK = '(its work ends)'
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
-const loadTs = (fromDir: string): any => {
-  try {
-    return createRequire(resolve(fromDir, 'package.json'))('typescript')
-  } catch {
-    return createRequire(import.meta.url)('typescript')
-  }
-}
-
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
 export function formatGraphs(graphs: readonly StateGraph[]): string {
   const joined = graphs.map((graph) => graph.text).join('\n\n')
@@ -137,7 +129,7 @@ export function analyseGraphs(
     : resolved[0]
       ? dirname(resolved[0])
       : process.cwd()
-  const ts = loadTs(baseDir)
+  const ts: any = loadTs(baseDir)
 
   const configPath = options?.tsconfig
     ? resolve(options.tsconfig)
@@ -146,10 +138,8 @@ export function analyseGraphs(
       : undefined
   if (options?.tsconfig && !existsSync(configPath!)) throw new Error(`No such tsconfig: ${configPath}`)
 
-  const parsed = configPath
-    ? ts.getParsedCommandLineOfConfigFile(configPath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })
-    : undefined
-  const program = ts.createProgram(resolved, { ...parsed?.options, noEmit: true })
+  const configOptions = configPath ? readConfigOptions(ts, configPath) : undefined
+  const program: any = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const checker = program.getTypeChecker()
 
   const members = (type: Type): Type[] => (type.isUnion() ? type.types : [type])

@@ -8,16 +8,17 @@
 // long, and one that only runs slow under four workers still has three times its time.
 //
 // CI runs Stryker with `--incremental`, keeping each job's results in `reports/stryker-incremental.json` across runs.
-// A run on master mutates everything and writes it afresh (`--incremental --force`); a pull request starts from the
-// last cached file and reruns any mutant whose code changed, any mutant killed by a changed spec file, and any
-// non-killed mutant covered by a changed or newly added spec file (Vitest reports tests per file rather than per line,
-// so editing a spec file invalidates every test in it). Local runs (`npm run mutants`, `npm run pre-push`) stay
-// non-incremental so stale results never carry across branches or support-file edits.
+// Both pull requests and pushes to master start from the last cached file and rerun any mutant whose code changed, any
+// mutant killed by a changed spec file, and any non-killed mutant covered by a changed or newly added spec file
+// (Vitest reports tests per file rather than per line, so editing a spec file invalidates every test in it). Nightly
+// scheduled runs and manual dispatches mutate everything afresh (`--incremental --force`) as clean-room verification.
+// Local runs (`npm run mutants`, `npm run pre-push`) stay non-incremental so stale results never carry across branches
+// or support-file edits.
 export default {
   testRunner: 'vitest',
   // The checks in Node: a browser is not opened for each mutant.
   vitest: { configFile: 'vitest.mutants.mts' },
-  mutate: (process.env.MUTATE ?? 'src/**/*.ts,!src/graph.ts').split(','),
+  mutate: (process.env.MUTATE ?? 'src/**/*.ts,!src/graph.ts,!src/graph/**').split(','),
   coverageAnalysis: 'perTest',
   // A mutant of what runs as a module loads (a constant, a pattern) is run against every spec, not only the ones it
   // reaches: it costs a full run each, and there are few. Types are not mutated whatever this says.
