@@ -3918,7 +3918,7 @@ await run([
     },
   ],
   [
-    'throwing onUndeclared still reports remaining undeclared moves in the step, runs forward.log, and rethrows the first error',
+    'throwing onUndeclared still reports remaining undeclared moves in the step, runs forward.log, and aggregates all errors',
     () => {
       const seenViolations: string[] = []
       const forwardedSteps: number[] = []
@@ -3957,14 +3957,36 @@ await run([
         },
         sent: [],
       }
-      // First onUndeclared throws, second still runs, forward.log still runs, and the first error is rethrown.
-      throws(() => hooks.log(twoMoveStep), /boom:first/)
+      // First onUndeclared throws, second still runs, forward.log still runs, and all errors are aggregated.
+      let caughtTwo: unknown
+      try {
+        hooks.log(twoMoveStep)
+      } catch (err) {
+        caughtTwo = err
+      }
+      ok(caughtTwo instanceof AggregateError)
+      strictEqual(caughtTwo.message, 'Multiple inspector callbacks threw')
+      deepStrictEqual(
+        caughtTwo.errors.map((e: Error) => e.message),
+        ['boom:first', 'boom:second'],
+      )
       deepStrictEqual(seenViolations, ['first:BAD1', 'second:BAD2'])
       deepStrictEqual(forwardedSteps, [1, 2, 3])
 
-      // When both onUndeclared and forward.log throw, forward.log still runs and the first error wins.
+      // When both onUndeclared and forward.log throw, forward.log still runs and all errors are included.
       forwardThrows = true
-      throws(() => hooks.log({ ...twoMoveStep, number: 4 }), /boom:first/)
+      let caughtThree: unknown
+      try {
+        hooks.log({ ...twoMoveStep, number: 4 })
+      } catch (err) {
+        caughtThree = err
+      }
+      ok(caughtThree instanceof AggregateError)
+      strictEqual(caughtThree.message, 'Multiple inspector callbacks threw')
+      deepStrictEqual(
+        caughtThree.errors.map((e: Error) => e.message),
+        ['boom:first', 'boom:second', 'forward-boom'],
+      )
       deepStrictEqual(forwardedSteps, [1, 2, 3, 4])
 
       // Throwing a falsy error value is preserved and rethrown.
@@ -4567,6 +4589,160 @@ await run([
       deepStrictEqual(violations, [{ ref: 'p/c', from: '', on: '(start)', to: 'wrong', step: 2 }])
       deepStrictEqual(defectEvents, ['Undeclared initial state on p/c (Child): -> wrong'])
       deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'wrong' }])
+    },
+  ],
+  [
+    'first move after clear() is enforced and data-only changes after clear() do not false-positive',
+    () => {
+      const box = state<
+        { data: { n: number }; states: { idle: {}; active: {}; bogus: {} } },
+        { type: 'GO' } | { type: 'BAD' } | { type: 'BUMP' }
+      >()({
+        data: { n: 0 },
+        initial: 'idle',
+        states: {
+          idle: { on: { GO: () => ({ at: 'active' }) } },
+          active: {
+            on: {
+              BAD: () => ({ at: 'bogus' }),
+              BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }),
+            },
+          },
+          bogus: {},
+        },
+      })
+      const graph = graphOf({
+        title: 'Box',
+        states: ['idle', 'active', 'bogus'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'idle', on: 'GO', to: ['active'] }],
+      })
+      const violations: Array<{ ref: string; from: string; on: string; to: string }> = []
+      const inspector = createInspector({
+        graphs: { s: graph, d: graph },
+        onUndeclared: (m) => violations.push({ ref: m.ref, from: m.from, on: m.on, to: m.to }),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('live') })
+      const hs = sys.start('s', box)
+      const hd = sys.start('d', box)
+      sys.send(hs, { type: 'GO' })
+      sys.send(hd, { type: 'GO' })
+      inspector.clear()
+
+      // Immediately after clear(), coverage() reports no visited states and no currentAt.
+      for (const cov of inspector.coverage()) {
+        deepStrictEqual(cov.visitedStates, [])
+        strictEqual('currentAt' in cov, false)
+      }
+
+      // Very first move on 's' right after clear() must be checked against its pre-clear 'active' state.
+      sys.send(hs, { type: 'BAD' })
+      deepStrictEqual(violations, [{ ref: 's', from: 'active', on: 'BAD', to: 'bogus' }])
+      deepStrictEqual(
+        inspector.defects.map((d) => d.message),
+        ['Undeclared move on s (Box): active -> bogus on BAD'],
+      )
+      const covS = inspector.coverage().find((c) => c.ref === 's')!
+      deepStrictEqual(covS.observedMoves, [{ from: 'active', on: 'BAD', to: 'bogus' }])
+      deepStrictEqual(covS.undeclaredMoves, [{ from: 'active', on: 'BAD', to: 'bogus' }])
+
+      // Data-only change on 'd' right after clear() must not false-positive as an initial placement.
+      sys.send(hd, { type: 'BUMP' })
+      strictEqual(violations.length, 1)
+      strictEqual(inspector.defects.length, 1)
+      sys.stop()
+    },
+  ],
+  [
+    'multiple callback throws aggregate into AggregateError while a single throw rethrows unchanged',
+    () => {
+      const catchError = (fn: () => void): unknown => {
+        try {
+          fn()
+        } catch (error) {
+          return error
+        }
+        return undefined
+      }
+      const graph = graphOf({
+        title: 'Strict',
+        states: ['idle', 'active', 'bogus'],
+        initials: { '': ['idle'] },
+        moves: [{ from: 'idle', on: 'GO', to: ['active'] }],
+      })
+
+      // 1. Only onUndeclared throws -> exact error rethrown unchanged.
+      const onlyUndeclaredErr = new Error('only-undeclared')
+      const insp1 = createInspector({
+        graphs: { s: graph },
+        onUndeclared: () => {
+          throw onlyUndeclaredErr
+        },
+      })
+      const h1 = insp1.hooks('a', { log: () => {} })
+      strictEqual(
+        catchError(() => stepOf(h1, 1, '', 'bogus')),
+        onlyUndeclaredErr,
+      )
+
+      // 2. Only forward.log throws -> exact error rethrown unchanged.
+      const onlyForwardErr = new Error('only-forward')
+      const insp2 = createInspector({ graphs: { s: graph } })
+      const h2 = insp2.hooks('a', {
+        log: () => {
+          throw onlyForwardErr
+        },
+      })
+      strictEqual(
+        catchError(() => stepOf(h2, 1, '', 'idle')),
+        onlyForwardErr,
+      )
+
+      // 3. Both onUndeclared and forward.log throw -> AggregateError containing both errors in order.
+      const err1 = new Error('undeclared-boom')
+      const err2 = new Error('forward-boom')
+      const insp3 = createInspector({
+        graphs: { s: graph },
+        onUndeclared: () => {
+          throw err1
+        },
+      })
+      const h3 = insp3.hooks('a', {
+        log: () => {
+          throw err2
+        },
+      })
+      const agg1 = catchError(() => stepOf(h3, 1, '', 'bogus'))
+      ok(agg1 instanceof AggregateError)
+      strictEqual(agg1.message, 'Multiple inspector callbacks threw')
+      deepStrictEqual(agg1.errors, [err1, err2])
+
+      // 4. Two undeclared violations in a single step both throw -> AggregateError containing both.
+      const errA = new Error('first-violation')
+      const errB = new Error('second-violation')
+      let count = 0
+      const insp4 = createInspector({
+        graphs: { a: graph, b: graph },
+        onUndeclared: () => {
+          throw count++ === 0 ? errA : errB
+        },
+      })
+      const h4 = insp4.hooks('a')
+      const agg2 = catchError(() =>
+        h4.log({
+          number: 1,
+          status: 'committed',
+          handled: [],
+          changed: {
+            a: { fields: [], moved: false, at: 'bogus', pending: false, armed: false },
+            b: { fields: [], moved: false, at: 'bogus', pending: false, armed: false },
+          },
+          sent: [],
+        }),
+      )
+      ok(agg2 instanceof AggregateError)
+      strictEqual(agg2.message, 'Multiple inspector callbacks threw')
+      deepStrictEqual(agg2.errors, [errA, errB])
     },
   ],
 ])

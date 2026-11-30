@@ -518,7 +518,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   /** What a backend has broadcast, by `${ref}\0${name}`. Once overflowed, no broadcast edges are guessed. */
   const shouts = new Map<string, Shouts>()
   let shoutsOverflowed = false
-  /** Where each state with states of its own is, by `${system}\0${ref}`, to tell where a move was from. */
+  /** Where each state with states of its own is, by `${system}\0${ref}`, to tell where a move was from; preserved across `clear()`. */
   const lastAt = new Map<string, string>()
   /** Which stateful refs are currently running, by `${system}\0${ref}`; preserved across `clear()`. */
   const knownRunning = new Set<string>()
@@ -941,20 +941,22 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
     emit({ kind: 'step', step: record })
     for (const defect of undeclaredDefects) emit({ kind: 'defect', defect })
-    let firstError: { readonly error: unknown } | undefined
+    const errors: unknown[] = []
     for (const violation of undeclared) {
       try {
         onUndeclared?.(violation)
       } catch (error) {
-        firstError ??= { error }
+        errors.push(error)
       }
     }
     try {
       forwardLog?.(log)
     } catch (error) {
-      firstError ??= { error }
+      errors.push(error)
     }
-    if (firstError) throw firstError.error
+    if (errors.length) {
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Multiple inspector callbacks threw')
+    }
   }
 
   const recordDefect = (systemName: string, d: Defect): void => {
@@ -1229,7 +1231,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         }
       }
       for (const all of shouts.values()) all.last.clear()
-      for (const kept of [pendingDefects, ops, lastAt, seen]) kept.clear()
+      for (const kept of [pendingDefects, ops, seen]) kept.clear()
     },
   }
 
