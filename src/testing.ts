@@ -9,9 +9,8 @@ import type { Lane } from './port.ts'
 import { dial, join, listen, memoryPair, type Link } from '@apackdev/link'
 import { explore, sample, type Clock, type Explored, type ExploreOptions, type Schedule } from '@apackdev/orderings'
 import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
-import { system as kernel, type Defect, type StepLog, type System } from './kernel.ts'
+import { system as kernel, type Defect, type System } from './kernel.ts'
 import { createInspector, type Inspector, type InspectorHooks } from './inspect.ts'
-import { graphTriggerOf } from './trigger.ts'
 
 export type { InspectorHooks } from './inspect.ts'
 
@@ -416,106 +415,5 @@ export function defectGuard(forward?: (defect: Defect) => void): DefectGuard {
     },
     assertNone,
     [Symbol.dispose]: assertNone,
-  }
-}
-
-/** One runtime state transition observed from a kernel `StepLog`. */
-export interface ObservedMove {
-  /** Ref of the running state instance that moved. */
-  readonly ref: string
-  /** State path before the transition (empty string if no prior state was observed or seeded for `ref`). */
-  readonly from: string
-  /** Trigger name matching `StateGraph.moves[].on` (event name, `(its work ends)`, `<name> (done)`, etc.). */
-  readonly on: string
-  /** State path after the transition. */
-  readonly to: string
-}
-
-/** Minimal graph shape needed by `MoveWitness.assertCoveredBy` (structurally compatible with `StateGraph`). */
-export interface WitnessGraph {
-  /** Human-readable graph name included in mismatch error messages. */
-  readonly title: string
-  /** Declared transitions (`from` state path or `'anywhere'`, trigger label `on`, and allowed target paths `to`). */
-  readonly moves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: readonly string[] }>
-}
-
-/**
- * Records runtime transitions from kernel `StepLog`s and verifies each observed move appears in a static graph.
- *
- * Known limitations (inherited from `StepLog`, which does not carry per-entry `from` paths or child lifecycle markers):
- * - If a parent stops and restarts the same child `ref` within a single step, intermediate moves on that `ref` may use
- *   the prior instance's state path as `from`.
- * - Compound-state targets match by prefix (`target` matches `target` and `target.*`), so moving into any substate of
- *   a declared compound target is accepted.
- * - Handlers omitted from `graph.moves` (such as handlers whose targets were statically `unknown` to the graph analyser)
- *   are rejected by `assertCoveredBy`.
- */
-export interface MoveWitness {
-  /** Pass as `system({ log: witness.log })` (or forward from an existing `log` callback). */
-  readonly log: (step: StepLog) => void
-  /**
-   * Records a running instance's initial state path so even its first transition checks `from` strictly.
-   * Must be called *before* `sys.start()` if an initial state moves synchronously on start via `listen` + `raise`
-   * (synchronous `run`/`failed` transitions on start infer `from` automatically from the handled state path).
-   */
-  seed(ref: string, at: string): void
-  /** Every transition recorded so far (in order). */
-  readonly moves: readonly ObservedMove[]
-  /**
-   * Asserts that every recorded move for `ref` (or for all refs when `ref` is omitted) appears in `graph.moves`.
-   * Matches compound targets by prefix (`target` or `target.*`) and rejects moves whose handler is omitted from
-   * `graph.moves` (for example, statically `unknown` handlers). Throws an `Error` listing any missing moves.
-   */
-  assertCoveredBy(graph: WitnessGraph, ref?: string): void
-}
-
-const coveredMove = (graph: WitnessGraph, move: ObservedMove): boolean =>
-  graph.moves.some(
-    (declared) =>
-      declared.on === move.on &&
-      (move.from === '' ||
-        declared.from === 'anywhere' ||
-        move.from === declared.from ||
-        move.from.startsWith(`${declared.from}.`)) &&
-      declared.to.some((target) => move.to === target || move.to.startsWith(`${target}.`)),
-  )
-
-/**
- * Watches a system's `log` hook and records every runtime state transition so tests can assert that every move the
- * kernel actually took is present in the static graph (`analyseGraphs`).
- */
-export function moveWitness(forward?: (step: StepLog) => void): MoveWitness {
-  const moves: ObservedMove[] = []
-  const lastAt = new Map<string, string>()
-  return {
-    log: (step) => {
-      if (step.status === 'lost') {
-        lastAt.clear()
-        forward?.(step)
-        return
-      }
-      for (const h of step.handled) {
-        if (h.at === undefined || !Object.hasOwn(step.changed, h.ref) || !step.changed[h.ref]!.moved) continue
-        const from = lastAt.get(h.ref) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined) ?? ''
-        lastAt.set(h.ref, h.at)
-        moves.push({ ref: h.ref, from, on: graphTriggerOf(h), to: h.at })
-      }
-      for (const [ref, change] of Object.entries(step.changed)) {
-        if (change.at) lastAt.set(ref, change.at)
-        else lastAt.delete(ref)
-      }
-      forward?.(step)
-    },
-    seed: (ref, at) => {
-      lastAt.set(ref, at)
-    },
-    moves,
-    assertCoveredBy: (graph, ref) => {
-      const selected = ref === undefined ? moves : moves.filter((move) => move.ref === ref)
-      const missing = selected.filter((move) => !coveredMove(graph, move))
-      if (!missing.length) return
-      const details = missing.map((m) => `  ${m.ref}: ${m.from || '*'} ${m.on} -> ${m.to}`).join('\n')
-      throw new Error(`Observed kernel move(s) missing from ${graph.title} graph:\n${details}`)
-    },
   }
 }

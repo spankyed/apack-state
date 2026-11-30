@@ -1097,6 +1097,8 @@ await run([
             { from: 'busy', on: 'TO', to: 'idle', hit: false },
           ],
           observedMoves: [{ from: 'idle', on: 'TO', to: 'idle' }],
+          undeclaredMoves: [],
+          unknownMoves: [],
           defects: 0,
           currentAt: 'idle',
         },
@@ -2497,7 +2499,7 @@ await run([
       const deepGraph: StateGraph = {
         title: 'Deep',
         states: ['out', 'in', 'in.near', 'in.far', 'i', 'in.f'],
-        initials: { '': ['out'], in: ['near'] },
+        initials: { '': ['out'], in: ['near', 'far'] },
         moves: [
           { from: 'out', on: 'IN', to: ['in'] },
           { from: 'in', on: 'OUT', to: ['out'] },
@@ -2563,6 +2565,8 @@ await run([
             { from: 'out', on: 'IN', to: 'in.far' },
             { from: 'in.far', on: 'OUT', to: 'out' },
           ],
+          undeclaredMoves: [],
+          unknownMoves: [],
           defects: 2,
           currentAt: 'out',
         },
@@ -3428,6 +3432,285 @@ await run([
         inspector.steps.at(-1)!.log.sent.map((s) => `${s.kind}:${s.to}:${s.name}`),
         ['cancelled:gapAsync:fastOk'],
       )
+    },
+  ],
+  [
+    'coverage flags undeclaredMoves for missing moves, wrong trigger, wrong origin, and wrong compound initial',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      const graph: StateGraph = {
+        title: 'Strict',
+        states: ['idle', 'a', 'a.x', 'a.y', 'd', 'd.z', 'dx'],
+        initials: { '': ['idle'], a: ['y'], d: 'any' },
+        moves: [
+          { from: 'idle', on: 'GO', to: ['a'] },
+          { from: 'idle', on: 'DYN', to: ['d'] },
+          { from: 'a.y', on: 'BACK', to: ['idle'] },
+        ],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        reaches: [],
+        findings: [],
+        complete: false,
+        text: 'Strict',
+      }
+      const step = (number: number, on: string, at: string): void => {
+        hooks.log({
+          number,
+          status: 'committed',
+          handled: on ? [{ kind: 'event', ref: 's', name: on, at }] : [],
+          changed: { s: { fields: [], moved: true, at, pending: false, armed: false } },
+          sent: [],
+        })
+      }
+      step(1, '', 'idle')
+      step(2, 'GO', 'a.y')
+      step(3, 'BACK', 'idle')
+      step(4, 'GO', 'a.x')
+      step(5, 'BACK', 'idle')
+      step(6, 'DYN', 'd.z')
+      step(7, '', 'idle')
+      step(8, 'DYN', 'dx')
+      step(9, '', 'idle')
+      step(10, 'MISSING', 'a.y')
+
+      const [cov] = inspector.coverage({ s: graph })
+      deepStrictEqual(cov!.unknownMoves, [])
+      deepStrictEqual(
+        cov!.declaredMoves.map((m) => m.hit),
+        [true, true, true],
+      )
+      deepStrictEqual(cov!.undeclaredMoves, [
+        { from: 'idle', on: 'GO', to: 'a.x' },
+        { from: 'a.x', on: 'BACK', to: 'idle' },
+        { from: 'idle', on: 'DYN', to: 'dx' },
+        { from: 'idle', on: 'MISSING', to: 'a.y' },
+      ])
+    },
+  ],
+  [
+    'coverage separates unknownMoves from undeclaredMoves using graph.unknown',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      const graph: StateGraph = {
+        title: 'Unknowns',
+        states: ['a', 'b', 'c'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'MIX', to: ['b'] }],
+        stays: [],
+        unknown: [
+          { from: 'a', on: 'MIX' },
+          { from: 'b', on: 'DYN' },
+        ],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        reaches: [],
+        findings: [],
+        complete: false,
+        text: 'Unknowns',
+      }
+      const step = (number: number, on: string, at: string): void => {
+        hooks.log({
+          number,
+          status: 'committed',
+          handled: on ? [{ kind: 'event', ref: 's', name: on, at }] : [],
+          changed: { s: { fields: [], moved: true, at, pending: false, armed: false } },
+          sent: [],
+        })
+      }
+      step(1, '', 'a')
+      step(2, 'MIX', 'b')
+      step(3, 'DYN', 'c')
+      step(4, '', 'a')
+      step(5, 'MIX', 'c')
+      step(6, '', 'a')
+      step(7, 'DYN', 'c')
+      step(8, '', 'b')
+      step(9, 'OTHER', 'c')
+
+      const [cov] = inspector.coverage({ s: graph })
+      deepStrictEqual(cov!.unknownMoves, [
+        { from: 'b', on: 'DYN', to: 'c' },
+        { from: 'a', on: 'MIX', to: 'c' },
+      ])
+      deepStrictEqual(cov!.undeclaredMoves, [
+        { from: 'a', on: 'DYN', to: 'c' },
+        { from: 'b', on: 'OTHER', to: 'c' },
+      ])
+    },
+  ],
+  [
+    'coverage ignores uncommitted moves and clears lastAt on a lost step',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      const graph: StateGraph = {
+        title: 'Lost',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'Lost',
+      }
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: { s: { fields: [], moved: true, at: 'a', pending: false, armed: false } },
+        sent: [],
+      })
+      hooks.log({
+        number: 2,
+        status: 'lost',
+        handled: [{ kind: 'event', ref: 's', name: 'GO', at: 'b' }],
+        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
+        sent: [],
+      })
+      const [afterLost] = inspector.coverage({ s: graph })
+      strictEqual('currentAt' in afterLost!, false)
+      deepStrictEqual(afterLost!.visitedStates, ['a'])
+      deepStrictEqual(afterLost!.observedMoves, [])
+      deepStrictEqual(afterLost!.undeclaredMoves, [])
+
+      // Because the lost step cleared `lastAt`, a later committed move without prior state records no bogus `from`.
+      hooks.log({
+        number: 3,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 's', name: 'GO', at: 'b' }],
+        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
+        sent: [],
+      })
+      deepStrictEqual(inspector.coverage({ s: graph })[0]!.observedMoves, [])
+    },
+  ],
+  [
+    'coverage matches birth-step root work against anywhere and root initials',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'result', ref: 's', name: '', at: 'b' }],
+        changed: { s: { fields: [], moved: true, at: 'b', pending: false, armed: false } },
+        sent: [],
+      })
+      const base = {
+        title: 'RootWork',
+        states: ['a', 'b'],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'RootWork',
+      } as const
+      const check = (from: string, initials: StateGraph['initials']): number =>
+        inspector.coverage({
+          s: { ...base, initials, moves: [{ from, on: '(its work ends)', to: ['b'] }] },
+        })[0]!.undeclaredMoves.length
+
+      strictEqual(check('anywhere', {}), 0)
+      strictEqual(check('a', { '': ['a'] }), 0)
+      strictEqual(check('a', { '': ['other', 'a'] }), 0)
+      strictEqual(check('a', { '': ['a.x'] }), 0)
+      strictEqual(check('a', { '': ['ax'] }), 1)
+      strictEqual(check('x', { '': ['a'] }), 1)
+      strictEqual(check('x', {}), 1)
+      strictEqual(check('x', { '': 'any' }), 0)
+    },
+  ],
+  [
+    'coverage resolves nested and union initials and terminates on cyclic initials',
+    () => {
+      const inspector = createInspector()
+      const hooks = inspector.hooks('one')
+      const base = {
+        title: 'Initials',
+        states: ['s', 'a', 'a.x', 'a.y', 'a.b', 'a.b.c', 'a.b.d', 'b'],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'Initials',
+      } as const
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'failure', ref: 'm', name: 's', at: 'a.b.c' }],
+        changed: { m: { fields: [], moved: true, at: 'a.b.c', pending: false, armed: false } },
+        sent: [],
+      })
+      hooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [{ kind: 'result', ref: 'u', name: 's', at: 'a.y' }],
+        changed: { u: { fields: [], moved: true, at: 'a.y', pending: false, armed: false } },
+        sent: [],
+      })
+      const deepMatch = inspector.coverage({
+        m: {
+          ...base,
+          initials: { '': ['s'], a: ['b'], 'a.b': ['c'] },
+          moves: [{ from: 's', on: '(its work fails)', to: ['a'] }],
+        },
+      })[0]!
+      deepStrictEqual(deepMatch.undeclaredMoves, [])
+      deepStrictEqual(deepMatch.visitedStates, ['s', 'a', 'a.b', 'a.b.c'])
+
+      const unionMatch = inspector.coverage({
+        u: {
+          ...base,
+          initials: { '': ['s'], a: ['x', 'y'] },
+          moves: [{ from: 's', on: '(its work ends)', to: ['a'] }],
+        },
+      })[0]!
+      deepStrictEqual(unionMatch.undeclaredMoves, [])
+
+      // Self-initial and mutually cyclic `initials` terminate cleanly without matching unrelated states.
+      const cyclic = inspector.coverage({
+        m: {
+          ...base,
+          initials: { '': ['s'], a: ['a'], b: ['c'], c: ['b'] },
+          moves: [{ from: 's', on: '(its work fails)', to: ['a'] }],
+        },
+      })[0]!
+      deepStrictEqual(cyclic.undeclaredMoves, [{ from: 's', on: '(its work fails)', to: 'a.b.c' }])
     },
   ],
 ])

@@ -10,12 +10,13 @@ import { fileURLToPath } from 'node:url'
 import { rest, run, system } from './checks.mts'
 import { analyseGraphs } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
-import { moveWitness } from '../src/testing.ts'
 import type { Clock, ViewHost } from '../src/index.ts'
+import { instant, instantFailed, rootInstant } from './graphs/birth-step.mts'
 import { breaking, calling, resting, sent, shifting, slow, viewing } from './graphs/moved.mts'
 import { live as soundnessLive } from './graphs/soundness.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const tsconfig = join(here, '..', 'tsconfig.json')
 const file = join(here, 'graphs', 'moved.mts')
 
 await run([
@@ -24,12 +25,11 @@ await run([
     async () => {
       // In the order the file declares them, which is the order the tool reads them in.
       const names = ['sent', 'viewing', 'slow', 'calling', 'resting', 'breaking', 'shifting']
-      const read = analyseGraphs([file], { tsconfig: join(here, '..', 'tsconfig.json') }).get(file)!
+      const read = analyseGraphs([file], { tsconfig }).get(file)!
       const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
 
       const inspector = createInspector()
       const hooks = inspector.hooks('one')
-      const witness = moveWitness(hooks.log)
       const due: Array<() => void> = []
       const clock: Clock = {
         now: () => 0,
@@ -42,7 +42,7 @@ await run([
         updated({ ok: true, value: 1 })
         return () => {}
       }
-      const sys = system({ side: 'backend', clock, views, ...hooks, log: witness.log })
+      const sys = system({ side: 'backend', clock, views, ...hooks })
       sys.send(sys.start('sent', sent), { type: 'WAIT' })
       sys.start('viewing', viewing)
       sys.start('slow', slow)
@@ -72,37 +72,83 @@ await run([
           shifting: [],
         },
       )
-      // And nothing was seen to move for a reason its graph does not give.
+      // Explicit trigger verification for progress, failure, sync ask, and async answer.
+      deepStrictEqual(covered.calling!.observedMoves, [
+        { from: 'idle', on: 'slow (progress)', to: 'hearing' },
+        { from: 'hearing', on: 'slow (done)', to: 'heard' },
+      ])
+      deepStrictEqual(covered.breaking!.observedMoves, [{ from: 'busy', on: '(its work fails)', to: 'upset' }])
+      deepStrictEqual(covered.shifting!.observedMoves, [
+        { from: 'idle', on: 'SHIFT (answering)', to: 'shifted' },
+        { from: 'shifted', on: 'LATER (answering)', to: 'later' },
+      ])
+      // Nothing moved outside its static graph, and every state was visited.
       for (const name of names) {
-        const declared = new Set(graphs[name]!.moves.map((move) => move.on))
-        deepStrictEqual(
-          covered[name]!.observedMoves.filter((move) => !declared.has(move.on)),
-          [],
-        )
+        deepStrictEqual(covered[name]!.undeclaredMoves, [])
+        deepStrictEqual(covered[name]!.unknownMoves, [])
         deepStrictEqual(covered[name]!.unvisitedStates, [])
-        witness.assertCoveredBy(graphs[name]!, name)
       }
     },
   ],
   [
-    'moveWitness verifies soundness.mts transitions directly against its static graph',
+    'coverage records birth-step synchronous run and failed moves against their static graphs',
+    () => {
+      const birthFile = join(here, 'graphs', 'birth-step.mts')
+      const names = ['instant', 'instantFailed', 'rootInstant']
+      const read = analyseGraphs([birthFile], { tsconfig }).get(birthFile)!
+      const graphs = Object.fromEntries(names.map((name, index) => [name, read[index]!]))
+
+      const inspector = createInspector()
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      sys.start('instant', instant)
+      sys.start('instantFailed', instantFailed)
+      sys.start('rootInstant', rootInstant)
+      sys.stop()
+
+      const covered = Object.fromEntries(inspector.coverage(graphs).map((each) => [each.ref, each]))
+      deepStrictEqual(covered.instant!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
+      deepStrictEqual(covered.instant!.unvisitedStates, [])
+      deepStrictEqual(covered.instantFailed!.observedMoves, [{ from: 'boot', on: '(its work fails)', to: 'upset' }])
+      deepStrictEqual(covered.instantFailed!.unvisitedStates, [])
+      deepStrictEqual(covered.rootInstant!.observedMoves, [{ from: '', on: '(its work ends)', to: 'done' }])
+      for (const name of names) {
+        deepStrictEqual(covered[name]!.undeclaredMoves, [])
+        deepStrictEqual(covered[name]!.unknownMoves, [])
+        deepStrictEqual(
+          covered[name]!.declaredMoves.filter((move) => !move.hit),
+          [],
+        )
+      }
+    },
+  ],
+  [
+    'coverage verifies soundness.mts transitions directly against its static graph',
     () => {
       const soundnessFile = join(here, 'graphs', 'soundness.mts')
-      const graph = analyseGraphs([soundnessFile], { tsconfig: join(here, '..', 'tsconfig.json') }).get(
-        soundnessFile,
-      )![0]!
-      const witness = moveWitness()
-      const sys = system({ side: 'backend', log: witness.log })
-      const h1 = sys.start('s1', soundnessLive)
-      const h2 = sys.start('s2', soundnessLive)
-      sys.send(h1, { type: 'LET' })
-      sys.send(h2, { type: 'HELPER' })
+      const graph = analyseGraphs([soundnessFile], { tsconfig }).get(soundnessFile)![0]!
+
+      const inspector = createInspector()
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const first = sys.start('live', soundnessLive)
+      sys.send(first, { type: 'LET' })
+      sys.stop(first)
+      const second = sys.start('live', soundnessLive)
+      sys.send(second, { type: 'HELPER' })
       sys.stop()
-      deepStrictEqual(witness.moves, [
-        { ref: 's1', from: 'a', on: 'LET', to: 'b' },
-        { ref: 's2', from: 'a', on: 'HELPER', to: 'b' },
+
+      const [cov] = inspector.coverage({ live: graph })
+      deepStrictEqual(cov!.undeclaredMoves, [])
+      deepStrictEqual(cov!.unknownMoves, [])
+      deepStrictEqual(cov!.unvisitedStates, [])
+      deepStrictEqual(cov!.declaredMoves, [
+        { from: 'anywhere', on: 'LET', to: 'a', hit: false },
+        { from: 'anywhere', on: 'LET', to: 'b', hit: true },
+        { from: 'anywhere', on: 'HELPER', to: 'b', hit: true },
       ])
-      witness.assertCoveredBy(graph)
+      deepStrictEqual(cov!.observedMoves, [
+        { from: 'a', on: 'LET', to: 'b' },
+        { from: 'a', on: 'HELPER', to: 'b' },
+      ])
     },
   ],
 ])

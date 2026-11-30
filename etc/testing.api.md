@@ -112,25 +112,6 @@ export type Makers<E extends AnyEvent> = {
 };
 
 // @public
-export interface MoveWitness {
-    assertCoveredBy(graph: WitnessGraph, ref?: string): void;
-    readonly log: (step: StepLog) => void;
-    readonly moves: readonly ObservedMove[];
-    seed(ref: string, at: string): void;
-}
-
-// @public
-export function moveWitness(forward?: (step: StepLog) => void): MoveWitness;
-
-// @public
-export interface ObservedMove {
-    readonly from: string;
-    readonly on: string;
-    readonly ref: string;
-    readonly to: string;
-}
-
-// @public
 export function onSchedule(schedule: Schedule, name?: string): {
     later(lane: Lane, run: () => void): void;
     frame(run: () => void): void;
@@ -164,16 +145,6 @@ export interface WaitForOptions {
     readonly clock?: Pick<Clock, 'after'>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;
-}
-
-// @public
-export interface WitnessGraph {
-    readonly moves: ReadonlyArray<{
-        readonly from: string;
-        readonly on: string;
-        readonly to: readonly string[];
-    }>;
-    readonly title: string;
 }
 
 // Warnings were encountered during analysis:

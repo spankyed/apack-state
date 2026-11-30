@@ -254,6 +254,16 @@ export interface StateCoverage {
     readonly system?: string;
     // (undocumented)
     readonly title: string;
+    readonly undeclaredMoves: ReadonlyArray<{
+        readonly from: string;
+        readonly on: string;
+        readonly to: string;
+    }>;
+    readonly unknownMoves: ReadonlyArray<{
+        readonly from: string;
+        readonly on: string;
+        readonly to: string;
+    }>;
     // (undocumented)
     readonly unvisitedStates: readonly string[];
     // (undocumented)
