@@ -110,7 +110,8 @@ await run([
       deepStrictEqual(covered.instant!.unvisitedStates, [])
       deepStrictEqual(covered.instantFailed!.observedMoves, [{ from: 'boot', on: '(its work fails)', to: 'upset' }])
       deepStrictEqual(covered.instantFailed!.unvisitedStates, [])
-      deepStrictEqual(covered.rootInstant!.observedMoves, [{ from: '', on: '(its work ends)', to: 'done' }])
+      deepStrictEqual(covered.rootInstant!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
+      deepStrictEqual(covered.rootInstant!.unvisitedStates, [])
       for (const name of names) {
         deepStrictEqual(covered[name]!.undeclaredMoves, [])
         deepStrictEqual(covered[name]!.unknownMoves, [])

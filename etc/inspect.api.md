@@ -88,6 +88,7 @@ export interface GraphFinding {
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
+    readonly from?: string;
     readonly id?: number;
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
@@ -327,7 +328,7 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
-        readonly restarted?: true;
+        readonly started?: readonly string[];
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

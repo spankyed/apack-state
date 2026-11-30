@@ -1189,13 +1189,26 @@ await run([
       )
       deepStrictEqual(seen, ['mover/3', 'mover/4'])
       strictEqual(inspector.steps.length, 2)
-      // Where eight states are is kept, four for each step. With five more begun, where the first was is forgotten:
-      // moved, it is from nobody knows where, which is no move anyone saw. The last is still known.
+      // Where eight states are is kept, four for each step. With five more begun, mover/0 is evicted from lastAt,
+      // while mover/2..mover/9 remain: a real kernel move on mover/0 still carries exact Handled.from, whereas a
+      // synthetic log without Handled.from falls back to lastAt (forgotten for mover/0, retained for mover/2).
       for (let index = 5; index < 10; index++) sys.start(`mover/${index}`, mover)
+      const syntheticHooks = inspector.hooks('syn')
+      for (let index = 0; index < 10; index++) stepOf(syntheticHooks, index + 1, '', 'idle', { ref: `syn/${index}` })
+      stepOf(syntheticHooks, 11, 'TO', 'busy', { ref: 'syn/2' })
+      deepStrictEqual(
+        inspector.coverage({ 'syn/2': moverGraph }).map((each) => [each.currentAt, each.observedMoves]),
+        [['busy', [{ from: 'idle', on: 'TO', to: 'busy' }]]],
+      )
+      stepOf(syntheticHooks, 12, 'TO', 'busy', { ref: 'syn/0' })
+      deepStrictEqual(
+        inspector.coverage({ 'syn/0': moverGraph }).map((each) => [each.currentAt, each.observedMoves]),
+        [['busy', []]],
+      )
       sys.send({ ref: 'mover/0' } as never, { type: 'TO', at: 'idle' } as never)
       deepStrictEqual(
         inspector.coverage({ 'mover/0': moverGraph }).map((each) => [each.currentAt, each.observedMoves]),
-        [['idle', []]],
+        [['idle', [{ from: 'busy', on: 'TO', to: 'idle' }]]],
       )
       sys.send({ ref: 'mover/9' } as never, { type: 'TO', at: 'busy' } as never)
       deepStrictEqual(
@@ -4809,10 +4822,10 @@ await run([
 
       deepStrictEqual(violations, [])
       deepStrictEqual(inspector.defects, [])
-      strictEqual(inspector.steps[0]!.log.changed['parent/child']!.restarted, undefined)
-      strictEqual(inspector.steps[2]!.log.changed['parent/child']!.restarted, true)
-      strictEqual(inspector.steps[2]!.log.changed['parent/birth']!.restarted, true)
-      strictEqual(inspector.steps[2]!.log.changed.parent!.restarted, undefined)
+      deepStrictEqual(inspector.steps[0]!.log.changed['parent/child']!.started, ['a'])
+      deepStrictEqual(inspector.steps[2]!.log.changed['parent/child']!.started, ['a'])
+      deepStrictEqual(inspector.steps[2]!.log.changed['parent/birth']!.started, ['boot'])
+      strictEqual(inspector.steps[2]!.log.changed.parent!.started, undefined)
       const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
       deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
       deepStrictEqual(byRef['parent/birth']!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
@@ -4926,6 +4939,344 @@ await run([
         ['Undeclared initial state on parent/c (Child): -> bad'],
       )
       deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'bad' }])
+    },
+  ],
+  [
+    'live enforcement catches move-before-restart bugs (repros 1A, 1B, 1C) without phantom moves',
+    () => {
+      // 1A: declared move a -> bad on GO_BAD, then parent restarts child at undeclared 'bad'.
+      const child1A = state<{ states: { a: {}; bad: {} }; reports: { type: 'SWAP' } }, { type: 'GO_BAD' }>()({
+        initial: 'a',
+        states: {
+          a: {
+            on: {
+              GO_BAD: (_, { report }) => {
+                report({ type: 'SWAP' })
+                return { at: 'bad' }
+              },
+            },
+          },
+          bad: {},
+        },
+      })
+      const badInit = state<{ states: { a: {}; bad: {} } }, { type: 'GO_BAD' }>()({
+        initial: 'bad',
+        states: { a: {}, bad: {} },
+      })
+      const parent1A = state<
+        { states: { first: { starts: { c: typeof child1A } }; second: { starts: { c: typeof badInit } } } },
+        { type: 'SWAP' }
+      >()({
+        initial: 'first',
+        states: {
+          first: { starts: () => ({ c: child1A }), on: { SWAP: () => ({ at: 'second' }) } },
+          second: { starts: () => ({ c: badInit }) },
+        },
+      })
+      const graph1A = graphOf({
+        title: 'C1A',
+        states: ['a', 'bad'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO_BAD', to: ['bad'] }],
+      })
+      const v1A: string[] = []
+      const insp1A = createInspector({
+        graphs: { 'p/c': graph1A },
+        onUndeclared: (m) => v1A.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys1A = system({ side: 'backend', ...insp1A.hooks('s') })
+      const p1A = sys1A.start('p', parent1A)
+      sys1A.send(sys1A.child(p1A, 'c'), { type: 'GO_BAD' })
+      sys1A.stop()
+      deepStrictEqual(v1A, ['->bad on (start)'])
+      deepStrictEqual(insp1A.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'bad' }])
+
+      // 1B: undeclared move a -> bad on EVIL, then parent restarts child at valid 'a'.
+      const child1B = state<{ states: { a: {}; bad: {} }; reports: { type: 'RESET' } }, { type: 'EVIL' }>()({
+        initial: 'a',
+        states: {
+          a: {
+            on: {
+              EVIL: (_, { report }) => {
+                report({ type: 'RESET' })
+                return { at: 'bad' }
+              },
+            },
+          },
+          bad: {},
+        },
+      })
+      const parent1B = state<{ states: { active: { starts: { c: typeof child1B } } } }, { type: 'RESET' }>()({
+        initial: 'active',
+        states: { active: { starts: () => ({ c: child1B }), on: { RESET: () => ({ at: 'active' }) } } },
+      })
+      const graph1B = graphOf({ title: 'C1B', states: ['a', 'bad'], initials: { '': ['a'] } })
+      const v1B: string[] = []
+      const insp1B = createInspector({
+        graphs: { 'p/c': graph1B },
+        onUndeclared: (m) => v1B.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys1B = system({ side: 'backend', ...insp1B.hooks('s') })
+      const p1B = sys1B.start('p', parent1B)
+      sys1B.send(sys1B.child(p1B, 'c'), { type: 'EVIL' })
+      sys1B.stop()
+      deepStrictEqual(v1B, ['a->bad on EVIL'])
+      deepStrictEqual(insp1B.coverage()[0]!.undeclaredMoves, [{ from: 'a', on: 'EVIL', to: 'bad' }])
+
+      // 1C: a -> b on GO, then parent restarts child at undeclared 'x' whose sync run moves x -> a (no phantom b -> a).
+      const child1C = state<{ states: { a: {}; b: {}; x: {} }; reports: { type: 'SWAP' } }, { type: 'GO' }>()({
+        initial: 'a',
+        states: {
+          a: {
+            on: {
+              GO: (_, { report }) => {
+                report({ type: 'SWAP' })
+                return { at: 'b' }
+              },
+            },
+          },
+          b: {},
+          x: {},
+        },
+      })
+      const syncX = state<{ states: { a: {}; b: {}; x: {} } }, { type: 'GO' }>()({
+        initial: 'x',
+        states: { a: {}, b: {}, x: { run: () => ({ at: 'a' }) } },
+      })
+      const parent1C = state<
+        { states: { first: { starts: { c: typeof child1C } }; second: { starts: { c: typeof syncX } } } },
+        { type: 'SWAP' }
+      >()({
+        initial: 'first',
+        states: {
+          first: { starts: () => ({ c: child1C }), on: { SWAP: () => ({ at: 'second' }) } },
+          second: { starts: () => ({ c: syncX }) },
+        },
+      })
+      const graph1C = graphOf({
+        title: 'C1C',
+        states: ['a', 'b', 'x'],
+        initials: { '': ['a'] },
+        moves: [
+          { from: 'a', on: 'GO', to: ['b'] },
+          { from: 'x', on: '(its work ends)', to: ['a'] },
+        ],
+      })
+      const v1C: string[] = []
+      const insp1C = createInspector({
+        graphs: { 'p/c': graph1C },
+        onUndeclared: (m) => v1C.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys1C = system({ side: 'backend', ...insp1C.hooks('s') })
+      const p1C = sys1C.start('p', parent1C)
+      sys1C.send(sys1C.child(p1C, 'c'), { type: 'GO' })
+      sys1C.stop()
+      deepStrictEqual(v1C, ['->x on (start)'])
+      deepStrictEqual(insp1C.coverage()[0]!.observedMoves, [
+        { from: 'a', on: 'GO', to: 'b' },
+        { from: 'x', on: '(its work ends)', to: 'a' },
+      ])
+      deepStrictEqual(insp1C.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'x' }])
+    },
+  ],
+  [
+    'live enforcement catches step-1 birth and restart event moves (repros 2A, 2B, 2C)',
+    () => {
+      // 2A: root starts at undeclared 'bad' and sync run raises JUMP moving bad -> a in step 1.
+      const root2A = state<{ internal: { type: 'JUMP' }; states: { a: {}; bad: {} } }>()({
+        initial: 'bad',
+        states: {
+          a: {},
+          bad: {
+            run: ({ raise }) => {
+              raise({ type: 'JUMP' })
+            },
+            internal: { JUMP: () => ({ at: 'a' }) },
+          },
+        },
+      })
+      const graph2A = graphOf({ title: 'R2A', states: ['a', 'bad'], initials: { '': ['a'] } })
+      const v2A: string[] = []
+      const insp2A = createInspector({
+        graphs: { s: graph2A },
+        onUndeclared: (m) => v2A.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys2A = system({ side: 'backend', ...insp2A.hooks('s') })
+      sys2A.start('s', root2A)
+      sys2A.stop()
+      deepStrictEqual(v2A, ['bad->a on JUMP', '->bad on (start)'])
+      deepStrictEqual(insp2A.coverage()[0]!.undeclaredMoves, [
+        { from: '', on: '(start)', to: 'bad' },
+        { from: 'bad', on: 'JUMP', to: 'a' },
+      ])
+
+      // 2B & 2C: brand-new AND restarted child starts at undeclared 'bad', parent immediately tells GO moving bad -> a.
+      const okChild = state<{ states: { a: {}; bad: {} } }, { type: 'GO' }>()({
+        initial: 'a',
+        states: { a: {}, bad: {} },
+      })
+      const badChild = state<{ states: { a: {}; bad: {} } }, { type: 'GO' }>()({
+        initial: 'bad',
+        states: { a: {}, bad: { on: { GO: () => ({ at: 'a' }) } } },
+      })
+      const parent2BC = state<
+        {
+          states: {
+            idle: {}
+            fresh: { starts: { c: typeof badChild } }
+            good: { starts: { c: typeof okChild } }
+          }
+        },
+        { type: 'START_FRESH' } | { type: 'START_GOOD' }
+      >()({
+        initial: 'idle',
+        states: {
+          idle: {
+            on: {
+              START_FRESH: () => ({ at: 'fresh' }),
+              START_GOOD: () => ({ at: 'good' }),
+            },
+          },
+          fresh: {
+            starts: () => ({ c: badChild }),
+            run: ({ child, tell }) => {
+              tell(child('c'), { type: 'GO' })
+            },
+          },
+          good: {
+            starts: () => ({ c: okChild }),
+            on: {
+              START_FRESH: () => ({ at: 'fresh' }),
+            },
+          },
+        },
+      })
+      const graph2BC = graphOf({ title: 'C2BC', states: ['a', 'bad'], initials: { '': ['a'] } })
+
+      // 2B: brand-new child (never ran before).
+      const v2B: string[] = []
+      const insp2B = createInspector({
+        graphs: { 'p/c': graph2BC },
+        onUndeclared: (m) => v2B.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys2B = system({ side: 'backend', ...insp2B.hooks('s') })
+      const p2B = sys2B.start('p', parent2BC)
+      sys2B.send(p2B, { type: 'START_FRESH' })
+      sys2B.stop()
+      deepStrictEqual(v2B, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(insp2B.coverage()[0]!.undeclaredMoves, [
+        { from: '', on: '(start)', to: 'bad' },
+        { from: 'bad', on: 'GO', to: 'a' },
+      ])
+
+      // 2C: restarted child (previously running in valid 'a').
+      const v2C: string[] = []
+      const insp2C = createInspector({
+        graphs: { 'p/c': graph2BC },
+        onUndeclared: (m) => v2C.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const sys2C = system({ side: 'backend', ...insp2C.hooks('s') })
+      const p2C = sys2C.start('p', parent2BC)
+      sys2C.send(p2C, { type: 'START_GOOD' })
+      deepStrictEqual(v2C, [])
+      sys2C.send(p2C, { type: 'START_FRESH' })
+      sys2C.stop()
+      deepStrictEqual(v2C, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(insp2C.coverage()[0]!.undeclaredMoves, [
+        { from: '', on: '(start)', to: 'bad' },
+        { from: 'bad', on: 'GO', to: 'a' },
+      ])
+    },
+  ],
+  [
+    'surviving child is not re-checked as initial while multi-start and same-step stop check every initial and visit it',
+    () => {
+      // Surviving child on shared parent state is never falsely re-checked when parent transitions.
+      const kid = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+        initial: 'a',
+        states: { a: { on: { GO: () => ({ at: 'b' }) } }, b: {} },
+      })
+      const host = state<{ starts: { kid: typeof kid }; states: { p1: {}; p2: {} } }, { type: 'NEXT' }>()({
+        initial: 'p1',
+        starts: () => ({ kid }),
+        states: { p1: { on: { NEXT: () => ({ at: 'p2' }) } }, p2: {} },
+      })
+      const kidGraph = graphOf({
+        title: 'Kid',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const survViolations: string[] = []
+      const survInsp = createInspector({
+        graphs: { 'h/kid': kidGraph },
+        onUndeclared: (m) => survViolations.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const survSys = system({ side: 'backend', ...survInsp.hooks('s') })
+      const hh = survSys.start('h', host)
+      survSys.send(survSys.child(hh, 'kid'), { type: 'GO' })
+      survSys.send(hh, { type: 'NEXT' })
+      survSys.stop()
+      deepStrictEqual(survViolations, [])
+
+      // Multi-start + same-step stop: parent starts child at 'bad1', child reports NEXT restarting at 'bad2', then reports DONE stopping it in same step.
+      const c1 = state<{ states: { a: {}; bad1: {}; bad2: {} }; reports: { type: 'NEXT' } }>()({
+        initial: 'bad1',
+        states: {
+          a: {},
+          bad1: {
+            run: ({ report }) => {
+              report({ type: 'NEXT' })
+            },
+          },
+          bad2: {},
+        },
+      })
+      const c2 = state<{ states: { a: {}; bad1: {}; bad2: {} }; reports: { type: 'DONE' } }>()({
+        initial: 'bad2',
+        states: {
+          a: {},
+          bad1: {},
+          bad2: {
+            run: ({ report }) => {
+              report({ type: 'DONE' })
+            },
+          },
+        },
+      })
+      const multi = state<
+        {
+          states: {
+            s1: { starts: { c: typeof c1 } }
+            s2: { starts: { c: typeof c2 } }
+            done: {}
+          }
+        },
+        { type: 'NEXT' } | { type: 'DONE' }
+      >()({
+        initial: 's1',
+        states: {
+          s1: { starts: () => ({ c: c1 }), on: { NEXT: () => ({ at: 's2' }) } },
+          s2: { starts: () => ({ c: c2 }), on: { DONE: () => ({ at: 'done' }) } },
+          done: {},
+        },
+      })
+      const multiGraph = graphOf({ title: 'Multi', states: ['a', 'bad1', 'bad2'], initials: { '': ['a'] } })
+      const multiViolations: string[] = []
+      const multiInsp = createInspector({
+        graphs: { 'm/c': multiGraph },
+        onUndeclared: (m) => multiViolations.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const multiSys = system({ side: 'backend', ...multiInsp.hooks('s') })
+      multiSys.start('m', multi)
+      multiSys.stop()
+      deepStrictEqual(multiInsp.steps[0]!.log.changed['m/c']!.started, ['bad1', 'bad2'])
+      deepStrictEqual(multiViolations, ['->bad1 on (start)', '->bad2 on (start)'])
+      deepStrictEqual(multiInsp.coverage()[0]!.visitedStates, ['bad1', 'bad2'])
+      deepStrictEqual(multiInsp.coverage()[0]!.undeclaredMoves, [
+        { from: '', on: '(start)', to: 'bad1' },
+        { from: '', on: '(start)', to: 'bad2' },
+      ])
     },
   ],
   [

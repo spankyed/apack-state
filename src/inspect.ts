@@ -883,20 +883,15 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      for (const [ref, change] of Object.entries(log.changed)) {
-        if (change.restarted) lastAt.delete(`${systemName}\0${ref}`)
-      }
       const movedRefs = new Set<string>()
-      // A step may handle several things, and each that moved its state says where to: a move is from where the state
-      // was before it, on what was handled. A move to the state it was in is a move: it left, and entered again.
+      // A step may handle several things, and each that moved its state says where from and where to:
+      // a move to the state it was in is a move: it left, and entered again.
       for (const h of log.handled) {
         if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
         const stateKey = `${systemName}\0${h.ref}`
-        const isFirstMove = !movedRefs.has(h.ref)
         movedRefs.add(h.ref)
-        const from = lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
-        if (isFirstMove && (!knownRunning.has(stateKey) || log.changed[h.ref]!.restarted) && from)
-          checkInitial(h.ref, from)
+        const from =
+          h.from ?? lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
         visit(h.ref, h.at)
         if (from === undefined) continue
@@ -917,8 +912,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
         const wasRunning = knownRunning.has(stateKey)
-        const lastHandledAt = lastAt.get(stateKey)
         lastAt.delete(stateKey)
+        for (const initAt of change.started ?? []) {
+          visit(ref, initAt)
+          checkInitial(ref, initAt)
+        }
         if (!change.at) {
           knownRunning.delete(stateKey)
           continue
@@ -927,8 +925,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if ((!movedRefs.has(ref) && !wasRunning) || (change.restarted && lastHandledAt !== change.at))
-          checkInitial(ref, change.at)
+        if (!change.started && !wasRunning && !movedRefs.has(ref)) checkInitial(ref, change.at)
       }
     }
 

@@ -430,6 +430,8 @@ export interface Handled {
    * and `'unhandled'` otherwise (the state is not running, or takes no such event where it is).
    */
   readonly ignored?: 'unhandled' | 'internal'
+  /** Where its state was right before this moved it, if this moved it. */
+  readonly from?: string
   /** Where its state was once this was handled, if this moved it. A step that handles several things says which moved what. */
   readonly at?: string
   /**
@@ -476,7 +478,7 @@ export interface StepLog {
   readonly status: 'committed' | 'lost' | 'halted'
   /** Everything it handled, in order: the first is what began it. */
   readonly handled: readonly Handled[]
-  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, whether its pending calls or armed timers changed, and whether it restarted in this step. */
+  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, whether its pending calls or armed timers changed, and the initial state paths it entered when started in this step. */
   readonly changed: Readonly<
     Record<
       string,
@@ -486,8 +488,8 @@ export interface StepLog {
         readonly at: string
         readonly pending: boolean
         readonly armed: boolean
-        /** Set when an already-running state was restarted in this step. */
-        readonly restarted?: true
+        /** Initial state paths entered when this ref was started (or restarted) in this step, in start order. */
+        readonly started?: readonly string[]
       }
     >
   >
@@ -726,6 +728,8 @@ export function system<N extends Net = Net>(host: {
   const changed = new Set<string>()
   /** Running states that were committed before this step and started afresh within it, so commit diffs them against their prior snapshot. */
   const restarted = new Set<string>()
+  /** Initial state paths entered by each `begin(ref)` in this step, in start order. */
+  const started = new Map<string, string[]>()
   /** For each running state that changed in this step, the fields of its data that did. */
   const fields = new Map<string, Set<string>>()
   /**
@@ -891,12 +895,15 @@ export function system<N extends Net = Net>(host: {
     placesOf(top.ref).armed = true
   }
   /** A move can add and remove fields as states are left and entered: each one that differs afterwards changed. */
-  const moved = (top: Running, was: Plain): void => {
+  const moved = (top: Running, was: Plain, from: string): void => {
     mark(top.ref)
     placesOf(top.ref).moved = true
     // What is being handled is the last thing noted, and it is what moved the state.
-    const by = logging?.handled.at(-1) as { ref: string; at?: string } | undefined
-    if (by?.ref === top.ref) by.at = valueOf(top).at as string
+    const by = logging?.handled.at(-1) as { ref: string; from?: string; at?: string } | undefined
+    if (by?.ref === top.ref) {
+      by.from = from
+      by.at = innermost(top).path
+    }
     for (const field of new Set([...Object.keys(was), ...Object.keys(top.data)])) {
       if (Object.hasOwn(was, field) !== Object.hasOwn(top.data, field) || !Object.is(was[field], top.data[field]))
         touch(top.ref, field)
@@ -1682,6 +1689,12 @@ export function system<N extends Net = Net>(host: {
     if (kept.inside) exit(kept.inside)
     descend(kept, names.slice(shared), entering)
   }
+  const move = (top: Running, at: string, entering: Plain): void => {
+    const from = innermost(top).path
+    const was = top.data
+    go(top, at, entering)
+    moved(top, was, from)
+  }
 
   /**
    * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused: anything
@@ -2230,6 +2243,12 @@ export function system<N extends Net = Net>(host: {
     }
     running.set(ref, top)
     descend(enter(top, def, '', undefined, entering), [], {})
+    const initAt = innermost(top).path
+    if (initAt) {
+      const list = started.get(ref)
+      if (list) list.push(initAt)
+      else started.set(ref, [initAt])
+    }
   }
 
   const end = (ref: string): void => {
@@ -2277,11 +2296,7 @@ export function system<N extends Net = Net>(host: {
       for (const path of touched) touch(top.ref, path[0]!)
       top.data = touched.length ? value : before
       for (const field of fields.get(top.ref) ?? []) large(top, field)
-      if (at !== undefined) {
-        const was = top.data
-        go(top, at, {})
-        moved(top, was)
-      }
+      if (at !== undefined) move(top, at, {})
       return MADE
     }
     if (!isPlainObject(data)) {
@@ -2313,11 +2328,7 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
       for (const field of fields.get(top.ref) ?? []) large(top, field)
     }
-    if (at !== undefined) {
-      const was = top.data
-      go(top, at, data)
-      moved(top, was)
-    }
+    if (at !== undefined) move(top, at, data)
     return MADE
   }
 
@@ -2867,6 +2878,7 @@ export function system<N extends Net = Net>(host: {
     places.clear()
     stale.clear()
     restarted.clear()
+    started.clear()
   }
   /**
    * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The
@@ -2925,17 +2937,13 @@ export function system<N extends Net = Net>(host: {
     if (changed.size) {
       const refs = [...changed]
       changed.clear()
-      const restartedRefs = new Set<string>()
       for (const ref of refs) {
         const before = restarted.has(ref) ? (committed.get(ref) as { at?: string; data: Plain } | undefined) : undefined
         const top = running.get(ref)
         if (top) {
           const after = valueOf(top) as { at?: string; data: Plain }
           committed.set(ref, after)
-          if (before) {
-            restartedRefs.add(ref)
-            diffRestarted(ref, before, after)
-          }
+          if (before) diffRestarted(ref, before, after)
         } else {
           committed.delete(ref)
         }
@@ -2947,21 +2955,22 @@ export function system<N extends Net = Net>(host: {
       places.clear()
       if (told)
         told.changed = dict(
-          refs.map(
-            (ref) =>
-              [
-                ref,
-                {
-                  fields: which[ref] ?? [],
-                  moved: where[ref]?.moved ?? false,
-                  pending: where[ref]?.pending ?? false,
-                  armed: where[ref]?.armed ?? false,
-                  at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
-                  ...(restartedRefs.has(ref) ? { restarted: true as const } : {}),
-                },
-              ] as const,
-          ),
+          refs.map((ref) => {
+            const init = started.get(ref)
+            return [
+              ref,
+              {
+                fields: which[ref] ?? [],
+                moved: where[ref]?.moved ?? false,
+                pending: where[ref]?.pending ?? false,
+                armed: where[ref]?.armed ?? false,
+                at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
+                ...(init ? { started: init } : {}),
+              },
+            ] as const
+          }),
         )
+      started.clear()
       leaving.push(() => {
         for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where))
       })

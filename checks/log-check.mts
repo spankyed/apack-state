@@ -546,7 +546,7 @@ await run([
       has(handled, { kind: 'done', ref: 'jobs', name: 'run', key: 'now', id: 2 })
       has(handled, { kind: 'cancel', ref: 'jobs', name: 'run', key: 'later' })
       has(handled, { kind: 'result', ref: 'ends', name: 'busy', since: 3 })
-      has(handled, { kind: 'failure', ref: 'breaks', name: 'busy', since: 4, at: 'idle' })
+      has(handled, { kind: 'failure', ref: 'breaks', name: 'busy', since: 4, from: 'busy', at: 'idle' })
       has(handled, { kind: 'view', ref: 'watcher', name: 'count', id: 1 })
       // A state that moved and changed none of its fields says so, and where it is.
       const broke = logs.find((step) => step.handled.some((one) => one.kind === 'failure'))!
@@ -927,9 +927,9 @@ await run([
         handledIn(both.logs.window).filter((each) => each.kind === 'event'),
         [
           { kind: 'event', ref: 'panel', name: 'TYPE' },
-          { kind: 'event', ref: 'panel', name: 'SEND', at: 'sending' },
+          { kind: 'event', ref: 'panel', name: 'SEND', from: 'idle', at: 'sending' },
           { kind: 'event', ref: 'panel', name: 'NOTED', across: 'backend' },
-          { kind: 'event', ref: 'panel', name: 'SENT', own: true, since: 3, at: 'idle' },
+          { kind: 'event', ref: 'panel', name: 'SENT', own: true, since: 3, from: 'sending', at: 'idle' },
         ],
       )
     },
