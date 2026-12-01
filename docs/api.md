@@ -557,12 +557,19 @@ apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--] <file..
 | `--tsconfig <path>` / `--tsconfig=<path>` | Compiler config to load (defaults to nearest `tsconfig.json`). |
 | `--check` | Exit `1` if any analysed state has a `finding.kind === 'defect'`. |
 | `--strict` | Enable strict analysis and exit `1` on any finding (`defect` or `uncertain`), incomplete graph (`!graph.complete`), skipped state definition, or file with no state definitions. |
-| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. When `--check` or `--strict` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout. |
+| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. When `--check` or `--strict` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout (see below). |
 | `--` | End of flags; remaining arguments are treated as file paths. |
 
 When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [{ file, graphs }] }` under `--json`) to stdout (`io.out`) and writes diagnostics (`Skipped ...`, `No state definitions found ...`, under `--strict` `Incomplete graph: ...` when `!graph.complete && !graph.findings.length`, and under `--check --json` or `--strict --json` a one-line failure summary on exit `1`) to stderr (`io.err`). On argument/option errors or thrown analysis errors, writes only the error to stderr (`io.err`) and does not call `io.out`.
 
+What each kind of input does, with or without `--json`:
+
+- No file named, an unknown option, `--tsconfig` with no path, or a `--tsconfig` that is not there: stderr says so, nothing on stdout, exit `1`.
+- A path that is not there (`No such file: <path>`), a directory (`<path> is a directory`), a file that cannot be read (`<path> cannot be read: <code>`, such as `EACCES`), or a file the TypeScript program does not read as source under its compiler options (`<path> is not a file TypeScript reads as source under its compiler options`: an extension it does not take, such as `.txt`, or `.js` without `allowJs`): stderr names each such path and why, nothing on stdout, exit `1`. Whether a path is a file that can be read is asked of every path first, and whether TypeScript reads it as source only once all of them are, so a run with both kinds names the first kind. Nothing is printed for the other paths either. `analyseGraphs` throws the same message.
+- A source file that declares no states: no graphs for it (`graphs: []` under `--json`) and `No state definitions found in <file>` on stderr, exit `0`, or `1` under `--strict`.
+- A source file that declares states: its graphs, exit `0` unless `--check` or `--strict` fails it.
+
 | Exit code | Meaning |
 |---|---|
 | `0` | Analysis succeeded with no failure condition triggered. |
-| `1` | Invalid/missing CLI arguments or files, missing `--tsconfig`, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |
+| `1` | Invalid/missing CLI arguments, a path that is missing, a directory, unreadable or not read as source, missing `--tsconfig`, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |

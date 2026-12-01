@@ -473,7 +473,10 @@ points at.
     / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
     exit 0 for empty or skipped-only files); `--json` emits `{ version: 1, files: [{ file, graphs }] }` JSON on
     `stdout` for a run that read its files (keeping warnings and, on a failing `--check` or `--strict` exit, a
-    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`.
+    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`
+    and exits 1: a path named that is not there, is a directory, cannot be read, or is not a file TypeScript reads as
+    source under the compiler options is a run that could not, since read as a file with no states it would pass for
+    one. A source file that declares no states was read, and is in the envelope with `graphs: []`.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
