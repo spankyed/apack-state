@@ -105,6 +105,37 @@ type Heard = { systems: { svc: { events: never; asks: { X: { args: {}; answer: v
 type Arming = { arm: (k: 'u') => void }
 `
 
+/**
+ * STAND-IN, until the kernel branch that deep-freezes definitions is merged: `state` as that contract makes it. What it
+ * returns has its definition frozen before it is returned, with every plain object and array reachable from it through
+ * own properties; functions and class instances are left as they are. A case run with `frozen` imports this in place of
+ * the library's `state`; once the builder does it, `frozen` and this go, and those cases run the library's.
+ */
+const FROZEN_STATE = `import { forNet as unfrozen } from '${INDEX}'
+const freeze = (value: unknown, seen = new Set<object>()): void => {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return
+  seen.add(value)
+  Object.freeze(value)
+  for (const key of Reflect.ownKeys(value)) {
+    const own = Object.getOwnPropertyDescriptor(value, key)
+    if (own && 'value' in own) freeze(own.value, seen)
+  }
+}
+export const forNet =
+  (resolve?: (name: string) => string) =>
+  () =>
+  (def: never): { def: unknown } => {
+    const made = unfrozen(resolve)()(def) as { def: unknown }
+    freeze(made.def)
+    return made
+  }
+export const state = forNet()
+`
+/** The library's `state`, as `HEAD` imports it. */
+const STATE_IMPORT = `import { state } from '${INDEX}'`
+
 type G = State<{ arms: { u: 'single' }; states: { a: {} } }, { type: 'GO' }, {}>
 
 interface Seen {
@@ -113,6 +144,8 @@ interface Seen {
   readonly armed: boolean
   /** Where `g` is then. */
   readonly at: string
+  /** The module `g` was run from, as its exports are once it has run. */
+  readonly mod: Record<string, unknown>
 }
 
 interface Reading {
@@ -134,6 +167,8 @@ interface Reading {
   readonly updates?: number
   /** An export started, under its own name, before `g`, whose work is waited for before `g`'s events are sent. */
   readonly alongside?: string
+  /** Whether `g` is run with its definition deep-frozen as it is made (`FROZEN_STATE`, a stand-in for the builder). */
+  readonly frozen?: boolean
 }
 
 /**
@@ -142,7 +177,7 @@ interface Reading {
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
   const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
-  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0, alongside } = reading
+  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0, alongside, frozen = false } = reading
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
@@ -155,6 +190,11 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       ?.at(which)
     ok(graph, 'g is read')
     let entry = file
+    if (frozen) {
+      entry = join(work, 'frozen-states.ts')
+      writeFileSync(join(work, 'frozen-state.ts'), FROZEN_STATE)
+      writeFileSync(entry, full.replace(STATE_IMPORT, `import { state } from './frozen-state.ts'`))
+    }
     if (transpile) {
       entry = join(work, 'states.mjs')
       const { outputText } = ts.transpileModule(full, {
@@ -185,7 +225,7 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
     const { armed, at: where } = sys.read(at)
-    return { graph, armed: armed.u === true, at: where }
+    return { graph, armed: armed.u === true, at: where, mod }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -1015,6 +1055,25 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
       const { graph, armed } = await seen(twoSharing(`${V}, listen: f${depth}`, before), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
+    },
+  ],
+  [
+    'a listen that writes its own table through g.def, with no spread, throws, and the table is read as written',
+    async () => {
+      const top = `\n  listen: () => {\n    try {\n      ;(g${ARMED_THROUGH}\n    } catch {\n      wrote.threw = true\n    }\n  },`
+      const source = `export const wrote = { threw: false }\n${stateWith(`{ on: { GO: ${QUIET} } }`, { top })}`
+      const result = await seen(source, { frozen: true })
+      read(result)
+      ok((result.mod.wrote as { threw: boolean }).threw, 'the write throws')
+    },
+  ],
+  [
+    'a write to g.def after g is made, with no spread, throws, and the table is read as written',
+    async () => {
+      const after = `export const wrote = { threw: false }\ntry {\n  ;(g${ARMED_THROUGH}\n} catch {\n  wrote.threw = true\n}\n`
+      const result = await seen(stateWith(`{ on: { GO: ${QUIET} } }`) + after, { frozen: true })
+      read(result)
+      ok((result.mod.wrote as { threw: boolean }).threw, 'the write throws')
     },
   ],
 ])
