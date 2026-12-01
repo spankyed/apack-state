@@ -34,6 +34,10 @@ export const own = state<{ data: { id: string; ids: string[]; box: { n: number }
     each: load({ each: 'packs', args: (key) => key, work: (key) => key.length, done: (outcome, { key }) => { const n: number = outcome.ok ? outcome.value : -1; void n; void key } }),
     readonlyIds: load({ from: ['ids'], args: ({ ids }) => ids, work: (ids) => ids.length, done: () => {} }),
     copiedIds: load({ from: ['ids'], args: ({ ids }) => [...ids], work: (ids) => ids.push('a'), done: () => {} }),
+    polledWithArgs: load({ from: ['id'], every: 500, args: ({ id }) => id, work: (id) => id.length, done: () => {} }),
+    polledNoArgs: load({ every: 1000, work: () => client.packs(), done: () => {} }),
+    polledEach: load({ each: 'packs', every: 250, args: (key) => key, work: (key) => key.length, done: () => {} }),
+    polledAfter: load({ every: { ms: 1000, first: 'after' }, work: () => client.packs(), done: () => {} }),
   }),
   calls: ({ single, each, many }) => ({
     save: single({ work: async ({ text }) => text.length, done: (outcome, { input }) => { const n: number = outcome.ok ? outcome.value : 0; void n; void input.text } }),
@@ -86,4 +90,9 @@ export const frozenCallArray = state<{ data: { n: number }; calls: { batch: { si
   data: { n: 0 },
   // @ts-expect-error readonly string[] input does not allow push
   calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} }) }),
+})
+export const badWorkEvery = state<{ data: { n: number } }>()({
+  data: { n: 0 },
+  // @ts-expect-error every must be a number of milliseconds on own-work loads
+  loads: (load) => ({ bad: load({ every: '500', work: () => 1, done: () => {} }) }),
 })

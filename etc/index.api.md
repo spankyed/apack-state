@@ -415,7 +415,7 @@ export interface Handled {
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
     // (undocumented)
-    readonly kind: 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'answer';
+    readonly kind: 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
     readonly name?: string;
     readonly own?: true;
     // (undocumented)
@@ -443,6 +443,10 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
     readonly of?: string;
     readonly ask?: string;
     readonly work?: OwnWork<unknown, unknown>;
+    readonly every?: number | {
+        readonly ms: number;
+        readonly first?: 'immediately' | 'after';
+    };
     readonly done: (outcome: Outcome<unknown, {
         readonly kind: string;
         readonly message: string;

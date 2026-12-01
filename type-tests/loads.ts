@@ -130,6 +130,21 @@ forNet<BatchNet>()<{ data: { ids: string[]; rev: number }; calls: { run: 'single
     maybe: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => ({ ids: [rev === undefined ? '' : rev.toFixed()] }), done: () => {} }),
     // @ts-expect-error fields whose `from` may be `undefined` may each not be there
     maybeRead: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => ({ ids: [rev.toFixed()] }), done: () => {} }),
+    // Standing polling via `every` works with single, from, each, object options, and undefined, and refuses invalid values.
+    pollOnce: load('svc', 'PING', { every: 1000, done: () => {} }),
+    pollFrom: load('svc', 'PING', { from: ['rev'], every: 500, done: () => {} }),
+    pollEach: load('svc', 'PING', { each: 'ids', every: 250, done: () => {} }),
+    pollEachFrom: load('svc', 'BATCH', { each: 'ids', from: ['rev'], every: 250, args: (id, { rev }) => ({ ids: [id, rev.toFixed()] }), done: () => {} }),
+    pollObj: load('svc', 'PING', { every: { ms: 1000 }, done: () => {} }),
+    pollImmediate: load('svc', 'PING', { every: { ms: 1000, first: 'immediately' }, done: () => {} }),
+    pollAfter: load('svc', 'PING', { every: { ms: 1000, first: 'after' }, done: () => {} }),
+    pollOff: load('svc', 'PING', { every: undefined, done: () => {} }),
+    // @ts-expect-error every must be a number of milliseconds or `{ ms, first? }`
+    pollBadEvery: load('svc', 'PING', { every: '1000', done: () => {} }),
+    // @ts-expect-error every.first must be `'immediately'` or `'after'`
+    pollBadFirst: load('svc', 'PING', { every: { ms: 1000, first: 'later' }, done: () => {} }),
+    // @ts-expect-error every object requires `ms`
+    pollMissingMs: load('svc', 'PING', { every: { first: 'after' }, done: () => {} }),
   }),
   calls: ({ single, each }) => ({
     run: single('svc', 'BATCH', { args: (data) => ({ ids: data.ids }), done: () => {} }),

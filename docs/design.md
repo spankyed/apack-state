@@ -55,7 +55,15 @@ of them asked again when a field in `from` changes, the one before for that key 
 still starts or stops its own alone. `args` is given the key, and then the fields named: the key alone where there
 is no `from`, and the key and an empty object where it is `from: []`. A `from` of `undefined` is no `from`, and one
 that may be `undefined` types the fields as perhaps `undefined` too. An `args` that throws is reported once for the
-values it threw for, and what it had live goes on as it was.
+values it threw for, and what it had live goes on as it was. A `load` may also pass **`every`** (finite milliseconds
+`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) for standing polling: once a read settles, the next read is
+scheduled after `ms` on `clock` without overlapping in-flight work, keeping `idle()` true while waiting between polls,
+and cancelling on `from` changes, removed `each` keys, state exit, or system stop. With `first: 'after'`, entering the
+state or adding a new `each` key waits `ms` before the first poll (no `args` call or request is made until then, and
+leaving or removing the key before `ms` cancels it with zero requests), while any `from` change cancels the waiting
+timer and loads immediately for the new inputs. If `args` returns nothing or throws (either on a `from` change or on a
+poll tick), further polling pauses for those values — reporting one defect on a throw while letting any read already
+under way finish — until a named field changes, its key goes and comes back, or the state is re-entered.
 
 So changing data is how they start and stop:
 
@@ -223,7 +231,7 @@ follows: (follow) => ({
 
 | What it is | Use |
 |---|---|
-| A value fetched for some arguments | `loads`, with `from` |
+| A value fetched for some arguments | `loads`, with `from` (and `every` to poll after each read settles) |
 | A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
 | A value fetched for each of many things | `loads`, with `each` |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
@@ -289,13 +297,15 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   or asked here says nothing. An ask, its progress, its answer and what is done with it carry one `id`, the system's
   own, as do a state's own work and what is done with it, and a view's updates, so that what one step began is found
   in the steps it led to. Everything else an earlier
-  step led to says which (`since`): a timer's expiry the step that armed it, what a state's work came to the step it
+  step led to says which (`since`): a timer's expiry the step that armed it, a load's poll tick the step that
+  scheduled it, what a state's work came to the step it
   began in, and what work or a listener sent once its step was over the step that began it. What came from outside
   any step, or was sent in the step that handled it, says nothing. When the system is given
   a `clock`, `now` stamps when the step began, and every handler in the step reads that same `now`.
 - **What changed**: for each state that did, the fields of its data, whether it moved, where it is, and whether
   its pending calls or armed timers changed.
-- **Only what was taken.** A view's update, how a read or write finished, its progress, or a timer's expiry that is
+- **Only what was taken.** A view's update, how a read or write finished, its progress, a timer's expiry, or a load's
+  poll tick that is
   stale when its turn comes (the state no longer follows, awaits, has pending or has armed the one it belongs to) takes
   no step, so no log names it and the numbers have no gap for it.
 - **What was sent at the commit (`sent`)**, in order: answers, with `ok` or the failure's kind; progress; tells, peer tells (with

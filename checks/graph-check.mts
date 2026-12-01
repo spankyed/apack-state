@@ -1757,6 +1757,200 @@ export const makeArrow = (param: string) => {
       }
     },
   ],
+  [
+    'loads with every resolve literal constants, keep non-literal expressions, format object options, and omit undefined',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string }; GET: { args: { id: string }; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+const POLL = 1000
+const poll: number = 1000
+const POLL_CFG = { ms: 2000, first: 'after' } as const
+const pollCfg: { ms: number; first: 'after' } = { ms: 2000, first: 'after' }
+type Shape = { data: { rev: number; ids: string[] } }
+export const s = net<Shape, never>()({
+  data: { rev: 0, ids: [] },
+  loads: (load) => ({
+    once: load('svc', 'PING', { every: 5000, done: () => {} }),
+    emptyFrom: load('svc', 'PING', { from: [], every: 500, done: () => {} }),
+    fromField: load('svc', 'PING', { from: ['rev'], every: POLL, done: () => {} }),
+    nonLiteral: load('svc', 'PING', { every: poll, done: () => {} }),
+    objDefault: load('svc', 'PING', { every: { ms: 500 }, done: () => {} }),
+    objImmediate: load('svc', 'PING', { every: { ms: POLL, first: 'immediately' }, done: () => {} }),
+    objAfter: load('svc', 'PING', { every: { ms: POLL, first: 'after' }, done: () => {} }),
+    objAfterDynamic: load('svc', 'PING', { every: { ms: poll, first: 'after' }, done: () => {} }),
+    constObj: load('svc', 'PING', { every: POLL_CFG, done: () => {} }),
+    typedObj: load('svc', 'PING', { every: pollCfg, done: () => {} }),
+    perKey: load('svc', 'GET', { each: 'ids', args: (id) => ({ id }), every: POLL, done: () => {} }),
+    perKeyFrom: load('svc', 'GET', { each: 'ids', from: ['rev'], args: (id) => ({ id }), every: { ms: 750, first: 'after' }, done: () => {} }),
+    local: load({ work: () => 1, every: 250, done: () => {} }),
+    notPolling: load('svc', 'PING', { every: undefined, done: () => {} }),
+  }),
+})`)
+      deepStrictEqual(g!.loads, [
+        'once: svc PING, every 5000ms',
+        'emptyFrom: svc PING, every 500ms',
+        'fromField: svc PING, from rev, every 1000ms',
+        'nonLiteral: svc PING, every poll',
+        'objDefault: svc PING, every 500ms',
+        'objImmediate: svc PING, every 1000ms',
+        'objAfter: svc PING, every 1000ms, first after',
+        'objAfterDynamic: svc PING, every poll, first after',
+        'constObj: svc PING, every 2000ms, first after',
+        'typedObj: svc PING, every pollCfg, first after',
+        'perKey: svc GET, one for each key of ids, every 1000ms',
+        'perKeyFrom: svc GET, one for each key of ids, each from rev, every 750ms, first after',
+        'local: its own work, every 250ms',
+        'notPolling: svc PING, from nothing: once',
+      ])
+      deepStrictEqual(g!.findings, [])
+    },
+  ],
+  [
+    'loads with shorthand every and ms/first properties resolve literal constants',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+const every = 1000
+const ms = 500
+const first = 'after'
+export const s = net<{}, never>()({
+  loads: (load) => ({
+    shorthandEvery: load('svc', 'PING', { every, done: () => {} }),
+    shorthandObj: load('svc', 'PING', { every: { ms, first }, done: () => {} }),
+  }),
+})`)
+      deepStrictEqual(g!.loads, [
+        'shorthandEvery: svc PING, every 1000ms',
+        'shorthandObj: svc PING, every 500ms, first after',
+      ])
+      deepStrictEqual(g!.findings, [])
+    },
+  ],
+  [
+    'loads with union-annotated shorthand every and first preserve control-flow narrowing',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+const first: 'after' | 'immediately' = 'after'
+let every: 1000 | 2000 = 1000
+export const s = net<{}, never>()({
+  loads: (load) => ({
+    narrowedEvery: load('svc', 'PING', { every, done: () => {} }),
+    narrowedFirst: load('svc', 'PING', { every: { ms: 500, first }, done: () => {} }),
+  }),
+})`)
+      deepStrictEqual(g!.loads, [
+        'narrowedEvery: svc PING, every 1000ms',
+        'narrowedFirst: svc PING, every 500ms, first after',
+      ])
+      deepStrictEqual(g!.findings, [])
+    },
+  ],
+  [
+    'follows every options through const spread templates in exported factories',
+    () => {
+      const [objEvery, constEvery] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: [string, string]; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+const POLL = 1000
+type Shape = { data: { q: string }; states: { a: {}; b: {} } }
+export function makeObj(param: string) {
+  const tpl = {
+    from: ['q'] as 'q'[],
+    every: { ms: 1000, first: 'after' as const },
+    args: (d: { q: string }): [string, string] => [param, d.q],
+    done: () => undefined,
+  }
+  return net<Shape, { type: 'NEXT' }>()({
+    data: { q: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
+      b: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
+    },
+  })
+}
+export function makeConst(param: string) {
+  const tpl = {
+    from: ['q'] as const,
+    every: POLL,
+    args: (d: { q: string }): [string, string] => [param, d.q],
+    done: () => undefined,
+  }
+  return net<Shape, { type: 'NEXT' }>()({
+    data: { q: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
+      b: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
+    },
+  })
+}`)
+      strictEqual(objEvery!.complete, true, messages(objEvery!).join('; '))
+      deepStrictEqual(objEvery!.findings, [])
+      deepStrictEqual(objEvery!.loads, [
+        'got in a: svc GET, from q, every 1000ms, first after',
+        'got in b: svc GET, from q, every 1000ms, first after',
+      ])
+      strictEqual(constEvery!.complete, true, messages(constEvery!).join('; '))
+      deepStrictEqual(constEvery!.findings, [])
+      deepStrictEqual(constEvery!.loads, [
+        'got in a: svc GET, from q, every 1000ms',
+        'got in b: svc GET, from q, every 1000ms',
+      ])
+    },
+  ],
+  [
+    'follows spreads inside every object literals and spread overrides on own work',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type Shape = { data: { q: string } }
+const pollBase = { ms: 1000 } as const
+const ownTpl = { from: ['q'] as const, every: { ...pollBase, first: 'after' as const } }
+export const s = net<Shape, never>()({
+  data: { q: '' },
+  loads: (load) => ({
+    spreadEvery: load('svc', 'PING', { every: { ...pollBase, first: 'after' }, done: () => {} }),
+    ownSpread: load({ ...ownTpl, work: (d) => d.q, done: () => {} }),
+    cleared: load({ ...ownTpl, every: undefined, work: (d) => d.q, done: () => {} }),
+  }),
+})`)
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.loads, [
+        'spreadEvery: svc PING, every 1000ms, first after',
+        'ownSpread: its own work, from q, every 1000ms, first after',
+        'cleared: its own work, from q',
+      ])
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {

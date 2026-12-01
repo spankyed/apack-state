@@ -1133,6 +1133,12 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
+  /**
+   * Poll interval in milliseconds (`>= 1`), or `{ ms, first }`: once a read settles, asks again after `ms` while still
+   * active. `first` defaults to `'immediately'`; `'after'` waits `ms` before the first poll on entry or a new `each`
+   * key, while a `from` change cancels the waiting timer and asks immediately.
+   */
+  readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
   readonly done: (
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,
@@ -1157,6 +1163,7 @@ type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   ask: Q,
   options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> &
     EachOpt<Many> & {
+      readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
       done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
       progress?: (
         updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>,
@@ -1178,6 +1185,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   >(
     options: FromOpt<From> &
       EachOpt<Many> & {
+        readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args: (...given: Given_<R, H, From, Many>) => A | null | undefined | false
         work: OwnWork<Exclude<A, null | undefined | false>, T>
         done: (
@@ -1198,6 +1206,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   >(
     options: FromOpt<From> &
       EachOpt<Many> & {
+        readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args?: undefined
         work: OwnWork<{}, T>
         done: (
@@ -1212,11 +1221,14 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
  *
  * It is a read: it runs because the data says so, for as long as it does. With `from`, it is asked for what `args`
  * makes of those fields, and asked again when one of them changes, cancelling the previous one. Where `args` returns
- * nothing, nothing is asked. To refresh with nothing else changed, name a counter field and increment it. With `each`
- * there is one for each key of that field: an added key asks, and a removed key cancels, and `args` is given the
- * key: alone where there is no `from`, and with the fields named in `from` after it where there is one, which is an
- * empty object for `from: []`. A `from` of `undefined` is no `from`, and where it may be `undefined` the fields may
- * be too. With both, each key's is asked again when a field in `from` changes, the one before for
+ * nothing, nothing is asked. To refresh with nothing else changed, name a counter field and increment it, or pass
+ * `every` (finite milliseconds `>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) to poll again after each read
+ * settles without overlapping while still active; with `first: 'after'`, entering the state or adding a new `each` key
+ * waits `ms` before the first poll (while any `from` change cancels the waiting timer and asks immediately).
+ * With `each` there is one for each key of that field: an added key asks, and a removed key cancels, and `args` is
+ * given the key: alone where there is no `from`, and with the fields named in `from` after it where there is one,
+ * which is an empty object for `from: []`. A `from` of `undefined` is no `from`, and where it may be `undefined` the
+ * fields may be too. With both, each key's is asked again when a field in `from` changes, the one before for
  * that key cancelled. `args` may be omitted when the ask accepts `{}`.
  *
  * Outcomes go to `done`, and streamed progress to `progress` as a list at most once a frame.

@@ -50,6 +50,7 @@ export interface CausalEdge {
     | 'arm'
     | 'disarm'
     | 'expired'
+    | 'poll'
   readonly fromSystem: string
   readonly fromStep: number
   readonly toSystem: string
