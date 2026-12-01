@@ -34,7 +34,7 @@ jobs:
       - run: npm run typecheck
       # The oldest TypeScript the package and its type tests are held to
       - run: npm run typecheck:floor
-      # What the package offers is what etc/*.api.md says it is
+      # What the package offers is what etc/*.api.md and docs/api.md say it is
       - run: npm run api:check
       # Each example's graph, read from its types, is what etc/graphs/ says it is
       - run: npm run graph:check
