@@ -12,6 +12,7 @@ import {
   isExportedDecl,
   isFreshContainer,
   isFreshPrimitive,
+  isHeldElsewhere,
   isMutableDecl,
   isPropContainerSafe,
   isReceiverPropMutated,
@@ -37,6 +38,7 @@ import {
   enclosingFunction,
   isAnswered,
   isInlineFn,
+  isNonComputedProtoProp,
   isObjectFreeze,
   isOpaqueLeaf,
   isPrimitiveOnlyType,
@@ -98,7 +100,9 @@ const callLabel = (ts: GraphEnv['ts'], target: TS.Node): string =>
     ? `new ${shown(target.expression)}`
     : ts.isCallExpression(target)
       ? shown(target.expression)
-      : shown(target)
+      : ts.isTaggedTemplateExpression(target)
+        ? `${shown(target.tag)}\`\``
+        : shown(target)
 
 /** Resolves a symbol to its concrete function body when written in source (functions, overloads, const arrows, unmutated object methods, concrete class methods, default exports). */
 const calledSymbol = (
@@ -162,13 +166,13 @@ const calledFunction = (
   return calledSymbol(env, checker.getSymbolAtLocation(cur), seen, cur)
 }
 
-const asUnfollowedCall = (
-  env: GraphEnv,
-  node: TS.Node | undefined,
-): TS.CallExpression | TS.NewExpression | undefined => {
+/** A call that is not read where it returns: of a function not followed, a constructor, or a template's tag. */
+type Unfollowed = TS.CallExpression | TS.NewExpression | TS.TaggedTemplateExpression
+
+const asUnfollowedCall = (env: GraphEnv, node: TS.Node | undefined): Unfollowed | undefined => {
   const { ts } = env
   if (!node) return undefined
-  if (ts.isNewExpression(node)) return node
+  if (ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node)) return node
   if (ts.isCallExpression(node) && !calledFunction(env, node.expression)) return node
   return undefined
 }
@@ -375,6 +379,11 @@ abstract class BodyReader<M extends number> {
         this.visitValue(expression.right, scopeFn, mode)
         return
       }
+      // An assignment is what it assigns.
+      if (op === ts.SyntaxKind.EqualsToken) {
+        this.visitValue(expression.right, scopeFn, mode)
+        return
+      }
     }
     this.onValueNode(expression, mode)
     if (
@@ -495,17 +504,35 @@ type ParamRead = {
 }
 
 /**
- * Whether a value written here may be other than its type says: under a type it is said to be, `any`, or what a call,
- * a binding that is no `const`, or a property gives, which is written elsewhere. A value that may not is what its
- * type says, and reading it adds nothing that type does not.
+ * The one judgement both readers make of a value: whether what runs there may be other than what its type says, and
+ * if so the form that may make it so, named for the finding. It is an allowlist. A value is what its type says only
+ * in a form read here as one:
+ *
+ * - a literal (a string, a template with nothing in it, a number, a bigint, a regular expression, `true`, `false`,
+ *   `null`), the global `undefined`, `void` of anything, and a function written out;
+ * - what is in brackets, `satisfies` a type, or is said to be `as const`, where that value is;
+ * - either side of `?:`, `&&`, `||`, `??` or `,`, where each is;
+ * - a template whose every `${}` is;
+ * - an object written out whose every value and spread is, with no accessor and no `__proto__:`, which sets what it
+ *   inherits rather than a property of its own;
+ * - an array written out whose every element and spread is;
+ * - a name of a `const` that is given a value here (not only declared) that is, and, where that value is an object
+ *   or array, nothing writes into, nothing outside this file can reach, and no name other than its own is given.
+ *
+ * Every other form may be other than its type says: a cast, `any`, any call, `new` or tagged template (one followed
+ * is read where it returns, not here), `this`, a property, a binding that is not a `const`, and any construct not
+ * named above, including JavaScript written after this was. A form left out costs precision, never soundness.
  */
-const mayDifferFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>()): boolean => {
+const differsFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>()): string | undefined => {
   const { ts, checker } = env
-  if (seen.has(node)) return false
+  if (seen.has(node)) return undefined
   seen.add(node)
   if (ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node))
-    return mayDifferFromType(env, node.expression, seen)
-  if (ts.isAsExpression(node)) return !isConstAssertion(ts, node) || mayDifferFromType(env, node.expression, seen)
+    return differsFromType(env, node.expression, seen)
+  if (ts.isAsExpression(node))
+    return isConstAssertion(ts, node) ? differsFromType(env, node.expression, seen) : 'a type it is said to be'
+  if (ts.isTypeAssertionExpression(node)) return 'a type it is said to be'
+  if (ts.isNonNullExpression(node)) return 'a non-null assertion'
   if (
     ts.isStringLiteralLike(node) ||
     ts.isNumericLiteral(node) ||
@@ -513,14 +540,16 @@ const mayDifferFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>
     ts.isRegularExpressionLiteral(node) ||
     ts.isArrowFunction(node) ||
     ts.isFunctionExpression(node) ||
+    ts.isVoidExpression(node) ||
     node.kind === ts.SyntaxKind.TrueKeyword ||
     node.kind === ts.SyntaxKind.FalseKeyword ||
     node.kind === ts.SyntaxKind.NullKeyword
   )
-    return false
-  if (ts.isExpression(node) && checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) return true
+    return undefined
+  if (ts.isIdentifier(node) && node.text === 'undefined' && !symbolOfExpr(env, node)?.valueDeclaration) return undefined
+  if (ts.isExpression(node) && checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) return 'any'
   if (ts.isConditionalExpression(node))
-    return mayDifferFromType(env, node.whenTrue, seen) || mayDifferFromType(env, node.whenFalse, seen)
+    return differsFromType(env, node.whenTrue, seen) ?? differsFromType(env, node.whenFalse, seen)
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind
     if (
@@ -529,38 +558,131 @@ const mayDifferFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>
       op === ts.SyntaxKind.AmpersandAmpersandToken ||
       op === ts.SyntaxKind.CommaToken
     )
-      return mayDifferFromType(env, node.left, seen) || mayDifferFromType(env, node.right, seen)
-    return true
+      return differsFromType(env, node.left, seen) ?? differsFromType(env, node.right, seen)
+    if (op === ts.SyntaxKind.EqualsToken) return differsFromType(env, node.right, seen)
+    return 'an operator'
   }
-  if (ts.isObjectLiteralExpression(node))
-    return node.properties.some((p) =>
-      ts.isPropertyAssignment(p)
-        ? mayDifferFromType(env, p.initializer, seen)
-        : ts.isShorthandPropertyAssignment(p)
-          ? mayDifferFromType(env, p.name, seen)
-          : ts.isSpreadAssignment(p)
-            ? mayDifferFromType(env, p.expression, seen)
-            : !ts.isMethodDeclaration(p),
-    )
-  if (ts.isArrayLiteralExpression(node))
-    return node.elements.some((e) =>
-      ts.isSpreadElement(e) ? mayDifferFromType(env, e.expression, seen) : mayDifferFromType(env, e, seen),
-    )
-  if (ts.isOmittedExpression(node)) return false
+  if (ts.isTemplateExpression(node)) {
+    for (const span of node.templateSpans) {
+      const why = differsFromType(env, span.expression, seen)
+      if (why) return why
+    }
+    return undefined
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const p of node.properties) {
+      if (ts.isPropertyAssignment(p)) {
+        if (isNonComputedProtoProp(env, p)) return 'a __proto__ it inherits from'
+        const why = differsFromType(env, p.initializer, seen)
+        if (why) return why
+      } else if (ts.isShorthandPropertyAssignment(p)) {
+        const why = differsFromType(env, p.name, seen)
+        if (why) return why
+      } else if (ts.isSpreadAssignment(p)) {
+        const why = differsFromType(env, p.expression, seen)
+        if (why) return why
+      } else if (!ts.isMethodDeclaration(p)) {
+        return 'an accessor'
+      }
+    }
+    return undefined
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    for (const e of node.elements) {
+      const why = differsFromType(env, ts.isSpreadElement(e) ? e.expression : e, seen)
+      if (why) return why
+    }
+    return undefined
+  }
+  if (ts.isOmittedExpression(node)) return undefined
   if (ts.isIdentifier(node)) {
-    if (node.text === 'undefined' && !symbolOfExpr(env, node)?.valueDeclaration) return false
     const kept = constOf(env, node)
-    if (!kept?.initializer || isAmbientDecl(env, kept) || mayDifferFromType(env, kept.initializer, seen)) return true
-    // What a `const` holds is what it was made with only where nothing is written into it after.
-    const symbol = resolveAlias(env, symbolOfExpr(env, node))
-    return Boolean(
-      symbol &&
-      !isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, kept)) &&
-      isWrittenThrough(env, symbol, enclosingFunction(ts, kept) ?? kept.getSourceFile()),
+    if (!kept) return 'a binding that is not a const'
+    return constDiffers(env, kept, resolveAlias(env, symbolOfExpr(env, node)), seen)
+  }
+  return formOf(ts, node)
+}
+
+/** `differsFromType` of what a `const` holds wherever it is read by its name. */
+const constDiffers = (
+  env: GraphEnv,
+  kept: TS.VariableDeclaration,
+  symbol: TS.Symbol | undefined,
+  seen: Set<TS.Node>,
+): string | undefined => {
+  const { ts, checker } = env
+  if (!kept.initializer || isAmbientDecl(env, kept)) return 'a const declared without its value'
+  const why = differsFromType(env, kept.initializer, seen)
+  if (why) return why
+  if (!symbol || isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, kept))) return undefined
+  // What a `const` holds is what it was made with only where nothing is written into it after, through its own name
+  // or another it is given, and only code that can see it could. A spread of it is another name for what it holds
+  // only where what it is spread into is one.
+  const scope = enclosingFunction(ts, kept) ?? kept.getSourceFile()
+  if (isWrittenThrough(env, symbol, scope)) return 'an object written into'
+  if (isExportedDecl(env, kept)) return 'an object another file can reach'
+  const shared = (into: TS.Expression): boolean => {
+    let holder: TS.Node = into
+    while (
+      holder.parent &&
+      (ts.isParenthesizedExpression(holder.parent) ||
+        ts.isSatisfiesExpression(holder.parent) ||
+        (ts.isAsExpression(holder.parent) && isConstAssertion(ts, holder.parent)))
+    )
+      holder = holder.parent
+    const decl = holder.parent
+    if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== holder || !ts.isIdentifier(decl.name))
+      return true
+    const named = constOf(env, decl.name)
+    return !named || constDiffers(env, named, checker.getSymbolAtLocation(decl.name), seen) !== undefined
+  }
+  if (isHeldElsewhere(env, symbol, scope, shared)) return 'an object another name is given'
+  return undefined
+}
+
+/** What a form is called in a finding, where it is read no further. */
+const formOf = (ts: GraphEnv['ts'], node: TS.Node): string => {
+  if (ts.isCallExpression(node)) return 'a call'
+  if (ts.isNewExpression(node)) return 'a new expression'
+  if (ts.isTaggedTemplateExpression(node)) return 'a tagged template'
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return 'a property'
+  if (node.kind === ts.SyntaxKind.ThisKeyword) return 'this'
+  if (ts.isAwaitExpression(node)) return 'await'
+  if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node) || ts.isTypeOfExpression(node))
+    return 'an operator'
+  return `a form not read (${ts.SyntaxKind[node.kind]})`
+}
+
+/** Whether a form makes no object whatever its parts hold, and so no change, whatever its type was worked out to be. */
+const isAlwaysPrimitive = (ts: GraphEnv['ts'], node: TS.Node): boolean => {
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind
+    return !(
+      (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) ||
+      op === ts.SyntaxKind.QuestionQuestionToken ||
+      op === ts.SyntaxKind.BarBarToken ||
+      op === ts.SyntaxKind.AmpersandAmpersandToken ||
+      op === ts.SyntaxKind.CommaToken
     )
   }
-  return true
+  return (
+    ts.isStringLiteralLike(node) ||
+    ts.isNumericLiteral(node) ||
+    ts.isBigIntLiteral(node) ||
+    ts.isTemplateExpression(node) ||
+    ts.isPrefixUnaryExpression(node) ||
+    ts.isPostfixUnaryExpression(node) ||
+    ts.isTypeOfExpression(node) ||
+    ts.isVoidExpression(node) ||
+    ts.isDeleteExpression(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.NullKeyword
+  )
 }
+
+/** Whether a value written here may be other than its type says (`differsFromType`). */
+const mayDifferFromType = (env: GraphEnv, node: TS.Node): boolean => differsFromType(env, node) !== undefined
 
 /** `literalPropsAtAny`, where a spread of a value that is what its type says is read by the type it is spread into. */
 const literalPropsAtAnyTyped = (
@@ -617,7 +739,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
   /** Of what is returned: changes an answer comes with, `const`s kept elsewhere, and unfollowed calls/constructors. */
   readonly #changes = new Set<TS.Node>()
   readonly #keptElsewhere = new Set<TS.Node>()
-  readonly #unfollowedCalls = new Map<TS.Node, TS.CallExpression | TS.NewExpression>()
+  readonly #unfollowedCalls = new Map<TS.Node, Unfollowed>()
   readonly #declaredTypes = new Map<TS.Node, TS.Type[]>()
   /** Each helper followed and the calls it was followed from, where what its parameters hold is written. */
   readonly #helperCalls = new Map<TS.FunctionLikeDeclaration, HelperSite[]>()
@@ -943,7 +1065,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       this.followHelperCall(expression, mode, this.#shouldRecordTypeArgs(expression, helper, mode))
       return
     }
-    if (ts.isNewExpression(expression)) {
+    if (ts.isNewExpression(expression) || ts.isTaggedTemplateExpression(expression)) {
       this.#unfollowedCalls.set(expression, expression)
       return
     }
@@ -1000,6 +1122,11 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (ts.isIdentifier(expression)) this.#followVar(expression, scopeFn, mode)
     else if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
       this.#followProp(expression, scopeFn, mode)
+    else if (!isAlwaysPrimitive(ts, expression)) {
+      // Any other form is read by its type alone, which says where it goes only where it may be nothing else.
+      const why = differsFromType(this.env, expression)
+      if (why) this.#fail(why, expression)
+    }
   }
 
   #hasAnyType(list: readonly TS.Type[]): boolean {
@@ -1482,12 +1609,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     for (const t of types) this.#recordAtTypes(t, expr, awaited)
   }
 
-  #recordAtCall(
-    expr: TS.CallExpression | TS.NewExpression,
-    scopeFn: TS.Node | undefined,
-    seen: Set<TS.Node>,
-    awaited: boolean,
-  ): void {
+  #recordAtCall(expr: Unfollowed, scopeFn: TS.Node | undefined, seen: Set<TS.Node>, awaited: boolean): void {
     const { ts, checker } = this.env
     const callType = checker.getTypeAtLocation(expr)
     if (ts.isCallExpression(expr)) {
@@ -1890,17 +2012,17 @@ class ReturnReader extends BodyReader<ReturnMode> {
         this.#recordAtExpr(expr.right, scopeFn, nextSeen, awaited)
         return
       }
-      if (op === ts.SyntaxKind.CommaToken || op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      if (
+        op === ts.SyntaxKind.CommaToken ||
+        op === ts.SyntaxKind.AmpersandAmpersandToken ||
+        op === ts.SyntaxKind.EqualsToken
+      ) {
         this.#recordAtExpr(expr.right, scopeFn, nextSeen, awaited)
         return
       }
     }
-    if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) {
+    if (ts.isCallExpression(expr) || ts.isNewExpression(expr) || ts.isTaggedTemplateExpression(expr)) {
       this.#recordAtCall(expr, scopeFn, nextSeen, awaited)
-      return
-    }
-    if (ts.isTemplateExpression(expr) && expr.templateSpans.some((s) => hasUnsafeAssertion(ts, s.expression))) {
-      this.#fail('cast template expression in at', expr)
       return
     }
     const kept = constOf(this.env, expr)
@@ -1928,7 +2050,12 @@ class ReturnReader extends BodyReader<ReturnMode> {
       this.#recordAtProp(expr, scopeFn, nextSeen, awaited)
       return
     }
-    this.#recordAtTypes(checker.getTypeAtLocation(expr), expr, awaited)
+    // Any other form is read by its type alone, which says where it goes only where it may be nothing else, or where
+    // it says itself that it may go anywhere.
+    const type = checker.getTypeAtLocation(expr)
+    const why = differsFromType(this.env, expr)
+    if (why && !this.#hasDynamicAtMember(type, awaited)) this.#fail(why, expr)
+    else this.#recordAtTypes(type, expr, awaited)
   }
 
   #failUnfollowed(expr: TS.Node): void {
@@ -2270,7 +2397,7 @@ class InitialReader extends BodyReader<InitialMode> {
       this.followHelperCall(expression, mode)
       return
     }
-    if (ts.isNewExpression(expression)) {
+    if (ts.isNewExpression(expression) || ts.isTaggedTemplateExpression(expression)) {
       this.#noteUnfollowedOrQueue(expression, expression, mode)
       return
     }
@@ -2295,7 +2422,10 @@ class InitialReader extends BodyReader<InitialMode> {
       this.#followProp(expression, scopeFn, mode)
       return
     }
-    this.#queueResolve(expression, mode)
+    // Any other form is read by its type alone, which says what it starts at only where it may be nothing else.
+    const why = differsFromType(this.env, expression)
+    if (why) this.#fail(why, expression)
+    else this.#queueResolve(expression, mode)
   }
 
   #typeMayBeFalsy(type: TS.Type, mode: InitialMode, seen = new Set<TS.Type>()): boolean {
@@ -3018,7 +3148,7 @@ class InitialReader extends BodyReader<InitialMode> {
     }
   }
 
-  #noteUnfollowedOrQueue(target: TS.CallExpression | TS.NewExpression, expr: TS.Node, mode: InitialMode): void {
+  #noteUnfollowedOrQueue(target: Unfollowed, expr: TS.Node, mode: InitialMode): void {
     this.#host.markReliedOnCallType()
     if (this.#host.strict) this.#fail(`unfollowed call ${callLabel(this.env.ts, target)}`, expr)
     else this.#queueResolve(expr, mode)

@@ -10,6 +10,7 @@ import {
   isPrimitiveOnlyType,
   isPureTypeNode,
   isTsSymbol,
+  members,
   propName,
   resolveAlias,
   staticElementKey,
@@ -844,6 +845,75 @@ export const isBindingEscaped = (
   }
   walk(root)
   return escaped
+}
+
+/** The object or array written out a use of a name is spread into, if it is one. */
+const spreadInto = (env: GraphEnv, ref: TS.Node): TS.Expression | undefined => {
+  const { ts } = env
+  let cur: TS.Node = ref
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isTypeAssertionExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  )
+    cur = cur.parent
+  const p = cur.parent as TS.Node | undefined
+  if (!p || !(ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) || p.expression !== cur) return undefined
+  return p.parent as TS.Expression
+}
+
+/** Whether every value a spread of `ref` copies is no object, so that the copy shares nothing it holds. */
+const copiesNoObject = (env: GraphEnv, ref: TS.Node, into: TS.Expression): boolean => {
+  const { ts, checker } = env
+  return members(checker.getTypeAtLocation(ref)).every((m) => {
+    if (!(m.flags & ts.TypeFlags.Object) || m.getCallSignatures().length || m.getConstructSignatures().length)
+      return false
+    if (checker.isArrayType(m) || checker.isTupleType(m))
+      return (
+        ts.isArrayLiteralExpression(into) &&
+        checker.getTypeArguments(m as TS.TypeReference).every((t) => isPrimitiveOnlyType(env, t))
+      )
+    return (
+      checker.getPropertiesOfType(m).every((prop) => isPrimitiveOnlyType(env, checker.getTypeOfSymbol(prop))) &&
+      checker.getIndexInfosOfType(m).every((info) => isPrimitiveOnlyType(env, info.type))
+    )
+  })
+}
+
+/**
+ * Whether what `symbol` holds may also be held under another name in `scope`: any use of it but a read of it or along
+ * it (as `isBindingEscaped` reads one), or a spread of it into an object or array written out that copies no object
+ * it holds, or that `shared` says is itself held nowhere else.
+ */
+export const isHeldElsewhere = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  scope: TS.Node | undefined,
+  shared: (into: TS.Expression) => boolean = () => true,
+): boolean => {
+  const { ts } = env
+  const root = scopeRoot(scope)
+  if (!root) return true
+  let held = false
+  const walk = (node: TS.Node): void => {
+    if (held || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      held = true
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      if (isSafeLocalRef(env, node, undefined, [])) return
+      const into = spreadInto(env, node)
+      if (!into || (!copiesNoObject(env, node, into) && shared(into))) held = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return held
 }
 
 /**

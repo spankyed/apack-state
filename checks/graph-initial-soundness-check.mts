@@ -678,6 +678,36 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
+    'a template is read by what is written in it, not by the type worked out of what it says it holds',
+    async () => {
+      const X = `const X = 'c' as string as 'a'`
+      await movesWhereRead('() => ({ at: `${X}` })', X)
+      await startsWhereRead('() => `${X}`', { before: X })
+      await movesWhereRead('() => ({ at: `${go()}` })', `const go = (): 'a' => 'c' as string as 'a'`)
+    },
+  ],
+  [
+    'a value made by a form not read where it is written is read by its type only where it can be nothing else',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      await movesWhereRead(`() => { let r: { at: 'a' } | undefined; return (r ??= { at: ${CAST} }) }`)
+      await movesWhereRead(`() => { let v: 'a' | undefined; return { at: (v ??= ${CAST}) } }`)
+      await startsWhereRead(`() => { let v: 'a' | undefined; return (v ??= ${CAST}) }`)
+    },
+  ],
+  [
+    'what a tagged template makes is what its tag returns, which is not read by its type alone',
+    async () => {
+      const TAG = `const tag = (_s: TemplateStringsArray, ...v: string[]) => v[0] as 'a'`
+      await movesWhereRead('() => ({ at: tag`${"c"}` })', TAG)
+      await movesWhereRead(
+        '() => tag`${"c"}`',
+        `const tag = (_s: TemplateStringsArray, ...v: string[]) => ({ at: v[0] as 'a' })`,
+      )
+      await startsWhereRead('() => tag`${"c"}`', { before: TAG })
+    },
+  ],
+  [
     'what a call or new not followed returns is not read by its type alone, whatever that type says',
     async () => {
       const CAST = `'c' as string as 'a'`
