@@ -19,6 +19,9 @@ import {
   isSafeParamArg,
   isUnescapedLocalObject,
   isWrittenThrough,
+  isWrittenPast,
+  isWrittenUnread,
+  isWriteTarget,
   literalPropsAt,
   literalPropsAtAny,
   localAssignments,
@@ -27,6 +30,7 @@ import {
   propWritesAlong,
   resolveAccessRoot,
   thisRootType,
+  type AccessRoot,
   type DynamicKeyInfo,
   type ParamBindingPath,
   type PropWrite,
@@ -36,12 +40,14 @@ import {
   declaredPropTypes,
   declaredPropTypesStrict,
   enclosingFunction,
+  isDeclName,
   isAnswered,
   isInlineFn,
   isNonComputedProtoProp,
   isObjectFreeze,
   isOpaqueLeaf,
   isPrimitiveOnlyType,
+  isStateDefinitionCall,
   isTsSymbol,
   isWithin,
   mayCarryAnswered,
@@ -56,6 +62,7 @@ import {
   typeOf,
   unwrap,
   unwrapAssertions,
+  unwrapParens,
   unwrapCallBase,
   where,
   type GraphEnv,
@@ -450,6 +457,8 @@ const objectAtProp = (env: GraphEnv, obj: TS.ObjectLiteralExpression): ObjectAtI
   let unnamed: TS.Expression[] = []
   let unnamedGetters: TS.GetAccessorDeclaration[] = []
   let spreads: TS.Expression[] = []
+  // What it inherits (`__proto__:`) is where its `at` comes from where it names none of its own.
+  const inherits: TS.Expression[] = []
   const named = (): void => {
     overridden = false
     unnamed = []
@@ -457,7 +466,9 @@ const objectAtProp = (env: GraphEnv, obj: TS.ObjectLiteralExpression): ObjectAtI
     spreads = []
   }
   for (const p of obj.properties) {
-    if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+    if (ts.isPropertyAssignment(p) && isNonComputedProtoProp(env, p)) {
+      inherits.push(p.initializer)
+    } else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
       const name = staticPropName(env, p.name)
       if (name === 'at') {
         expr = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
@@ -485,7 +496,7 @@ const objectAtProp = (env: GraphEnv, obj: TS.ObjectLiteralExpression): ObjectAtI
   const rest = { unnamed, unnamedGetters, spreads }
   if (expr) return { kind: 'expr', expr, overridden, ...rest }
   if (getter) return { kind: 'getter', getter, overridden, ...rest }
-  return { kind: 'none', ...rest }
+  return { kind: 'none', ...rest, spreads: [...spreads, ...inherits] }
 }
 
 /** Where a helper was followed from: the call, and the function it was written in. */
@@ -596,12 +607,26 @@ const differsFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>()
   }
   if (ts.isOmittedExpression(node)) return undefined
   if (ts.isIdentifier(node)) {
+    const symbol = resolveAlias(env, symbolOfExpr(env, node))
     const kept = constOf(env, node)
-    if (!kept) return 'a binding that is not a const'
-    return constDiffers(env, kept, resolveAlias(env, symbolOfExpr(env, node)), seen)
+    if (kept) return constDiffers(env, kept, symbol, seen)
+    const decl = symbol?.valueDeclaration
+    if (symbol && decl && ts.isBindingElement(decl) && !isMutableDecl(env, decl))
+      return constBindingDiffers(env, symbol, decl, seen)
+    return 'a binding that is not a const'
   }
+  // What is along a value that is what its type says is what its type says there, under a key that is.
+  if (ts.isPropertyAccessExpression(node)) return differsFromType(env, node.expression, seen)
+  if (ts.isElementAccessExpression(node))
+    return differsFromType(env, node.expression, seen) ?? differsFromType(env, node.argumentExpression, seen)
   return formOf(ts, node)
 }
+
+/**
+ * What a `const` declared without its value (`declare const`, or given each value of a loop) holds: what its type says
+ * is all there is to read of it, and is relied on as the type of a call not followed is.
+ */
+const DECLARED_ONLY = 'a const declared without its value'
 
 /** `differsFromType` of what a `const` holds wherever it is read by its name. */
 const constDiffers = (
@@ -611,34 +636,440 @@ const constDiffers = (
   seen: Set<TS.Node>,
 ): string | undefined => {
   const { ts, checker } = env
-  if (!kept.initializer || isAmbientDecl(env, kept)) return 'a const declared without its value'
+  if (!kept.initializer || isAmbientDecl(env, kept)) return DECLARED_ONLY
   const why = differsFromType(env, kept.initializer, seen)
   if (why) return why
   if (!symbol || isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, kept))) return undefined
-  // What a `const` holds is what it was made with only where nothing is written into it after, through its own name
-  // or another it is given, and only code that can see it could. A spread of it is another name for what it holds
-  // only where what it is spread into is one.
-  const scope = enclosingFunction(ts, kept) ?? kept.getSourceFile()
-  if (isWrittenThrough(env, symbol, scope)) return 'an object written into'
-  if (isExportedDecl(env, kept)) return 'an object another file can reach'
-  const shared = (into: TS.Expression): boolean => {
-    let holder: TS.Node = into
-    while (
-      holder.parent &&
-      (ts.isParenthesizedExpression(holder.parent) ||
-        ts.isSatisfiesExpression(holder.parent) ||
-        (ts.isAsExpression(holder.parent) && isConstAssertion(ts, holder.parent)))
-    )
-      holder = holder.parent
-    const decl = holder.parent
-    if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== holder || !ts.isIdentifier(decl.name))
-      return true
-    const named = constOf(env, decl.name)
-    return !named || constDiffers(env, named, checker.getSymbolAtLocation(decl.name), seen) !== undefined
+  return (
+    elsewhereDiffers(env, symbol, kept, seen) ??
+    objectDiffers(env, symbol, enclosingFunction(ts, kept) ?? kept.getSourceFile(), seen)
+  )
+}
+
+/**
+ * Why what a binding another file can reach holds may be other than what is read of it where it is declared: each
+ * other file of the program that writes into it, or gives it to another name, through its name.
+ */
+const elsewhereDiffers = (env: GraphEnv, symbol: TS.Symbol, decl: TS.Node, seen: Set<TS.Node>): string | undefined => {
+  if (!isExportedDecl(env, decl)) return undefined
+  // One a namespace exports is a property of the namespace's object, read under names this does not follow.
+  for (let cur: TS.Node | undefined = decl.parent; cur; cur = cur.parent)
+    if (env.ts.isModuleDeclaration(cur)) return 'an object a namespace holds'
+  const own = decl.getSourceFile()
+  for (const file of env.program.getSourceFiles()) {
+    if (file === own || file.isDeclarationFile) continue
+    if (isWrittenThrough(env, symbol, file)) return 'an object another file writes into'
+    if (isHeldElsewhere(env, symbol, file, (ref) => givesNothingKept(env, ref, seen)))
+      return 'an object another file gives another name'
   }
-  if (isHeldElsewhere(env, symbol, scope, shared)) return 'an object another name is given'
   return undefined
 }
+
+/**
+ * `differsFromType` of a name a `const` destructures: what is along its path in what the `const` is given, or its
+ * default, where each is, and, where it holds an object, nothing writes into it and no other name holds it.
+ */
+const constBindingDiffers = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  decl: TS.BindingElement,
+  seen: Set<TS.Node>,
+): string | undefined => {
+  const { ts, checker } = env
+  const info = bindingRootAndPath(env, decl)
+  if (!info) return 'a binding that is not a const'
+  const init = info.rootDecl.initializer
+  if (!init || isAmbientDecl(env, info.rootDecl)) return DECLARED_ONLY
+  for (const given of [...info.defaults, init]) {
+    const why = differsFromType(env, given, seen)
+    if (why) return why
+  }
+  if (isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, decl))) return undefined
+  return (
+    elsewhereDiffers(env, symbol, info.rootDecl, seen) ??
+    objectDiffers(env, symbol, enclosingFunction(ts, info.rootDecl) ?? info.rootDecl.getSourceFile(), seen)
+  )
+}
+
+/**
+ * Why an object a binding holds may be other than what it was given: something writes into it through the binding,
+ * or another name holds it (and may write into it), in `scope`, where all that can see the binding is.
+ */
+const objectDiffers = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  scope: TS.Node | undefined,
+  seen: Set<TS.Node>,
+): string | undefined => {
+  if (isWrittenThrough(env, symbol, scope)) return 'an object written into'
+  if (isHeldElsewhere(env, symbol, scope, (ref) => givesNothingKept(env, ref, seen)))
+    return 'an object another name is given'
+  return undefined
+}
+
+/**
+ * Whether a use of a name gives what it holds to nothing that keeps it or writes into it: a spread of it into an object
+ * or array written out, every value it copies no object or what it is spread into a `const` nothing else differs in; a
+ * destructuring of it into bindings each holding no object or one nothing writes into and no other name holds; or an
+ * argument of a helper that is followed, whose parameter it is nothing writes into and no other name holds.
+ */
+const givesNothingKept = (env: GraphEnv, ref: TS.Node, seen: Set<TS.Node>): boolean => {
+  const { ts, checker, flags } = env
+  // What it holds, or a part of it, as it is passed on: inside an object or array written out, or as either of two
+  // values chosen between.
+  let cur: TS.Node = ref
+  for (let p = cur.parent as TS.Node | undefined; p; p = cur.parent as TS.Node | undefined) {
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isArrayLiteralExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur) ||
+      (ts.isConditionalExpression(p) && p.condition !== cur) ||
+      (ts.isBinaryExpression(p) &&
+        (flags.logicalOps.has(p.operatorToken.kind) ||
+          (p.operatorToken.kind === ts.SyntaxKind.CommaToken && p.right === cur)))
+    )
+      cur = p
+    else if (
+      (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === cur)
+    )
+      cur = p.parent
+    else break
+  }
+  const p = cur.parent as TS.Node | undefined
+  if (!p) return false
+  // What is written there is written into what it holds; a part that is no object shares nothing, and one only looked
+  // at is given to nothing.
+  if (isWriteTarget(env, cur)) return false
+  if (ts.isExpression(cur) && isPrimitiveOnlyType(env, checker.getTypeAtLocation(cur))) return true
+  if (
+    ts.isExpressionStatement(p) ||
+    ts.isVoidExpression(p) ||
+    ts.isTypeOfExpression(p) ||
+    (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) ||
+    (ts.isBinaryExpression(p) && flags.safeCompareOps.has(p.operatorToken.kind)) ||
+    ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isSwitchStatement(p)) &&
+      p.expression === cur) ||
+    (ts.isConditionalExpression(p) && p.condition === cur)
+  )
+    return true
+  if ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur) {
+    if (copiesNoObject(env, cur, p.parent as TS.Expression)) return true
+    return givesNothingKept(env, p.parent, seen)
+  }
+  // Given to a binding, as its value, its default or what is assigned to it: what that binding does with it.
+  if ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) && p.initializer === cur) {
+    const scope = enclosingFunction(ts, p) ?? p.getSourceFile()
+    if (ts.isIdentifier(p.name)) return keepsNothing(env, p, scope, seen)
+    return leavesOf(ts, p.name).every((leaf) => keepsNothing(env, leaf, scope, seen))
+  }
+  // What a loop goes through is given to the name it gives each value.
+  if (ts.isForOfStatement(p) && p.expression === cur) {
+    const list = p.initializer
+    if (!ts.isVariableDeclarationList(list) || list.declarations.length !== 1) return false
+    const each = list.declarations[0]!
+    const scope = enclosingFunction(ts, p) ?? p.getSourceFile()
+    if (ts.isIdentifier(each.name)) return keepsNothing(env, each, scope, seen)
+    return leavesOf(ts, each.name).every((leaf) => keepsNothing(env, leaf, scope, seen))
+  }
+  if (ts.isBinaryExpression(p) && p.right === cur && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    const target = unwrapParens(ts, p.left)
+    // Written along a binding: what holds it there is the binding, which nothing may write into past it.
+    if (target && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) {
+      const { root, segs } = extractAccessSegments(env, target)
+      const holder = resolveAccessRoot(env, root, segs)
+      if (!holder || holder.ownerFn || !isTsSymbol(holder.symbol) || isAmbientDecl(env, holder.decl)) return false
+      if (isExportedDecl(env, holder.decl)) return false
+      const scope = enclosingFunction(ts, holder.decl) ?? holder.decl.getSourceFile()
+      return (
+        !isWrittenPast(env, holder.symbol, holder.segs, scope) &&
+        !isHeldElsewhere(env, holder.symbol, scope, (ref) => givesNothingKept(env, ref, seen))
+      )
+    }
+    const decl =
+      target && ts.isIdentifier(target) ? resolveAlias(env, symbolOfExpr(env, target))?.valueDeclaration : undefined
+    if (!decl || !(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl))) return false
+    if (!ts.isIdentifier(decl.name) || isExportedDecl(env, decl)) return false
+    return keepsNothing(env, decl, enclosingFunction(ts, decl) ?? decl.getSourceFile(), seen)
+  }
+  if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression)) {
+    const index = p.arguments.indexOf(cur as TS.Expression)
+    if (p.arguments.slice(0, index).some((a) => ts.isSpreadElement(a))) return false
+    const helper = calledFunction(env, p.expression)
+    // What `answered` is given goes where the answer it makes does, to the kernel that reads it.
+    if (helper && isLibraryAnswered(env, helper)) return givesNothingKept(env, p, seen)
+    if (!helper?.body || usesArguments(env, helper)) return false
+    const first = helper.parameters[0]
+    const param =
+      helper.parameters[index + (first && ts.isIdentifier(first.name) && first.name.text === 'this' ? 1 : 0)]
+    if (!param || param.dotDotDotToken) return false
+    if (ts.isIdentifier(param.name)) return keepsNothing(env, param, helper, seen)
+    return leavesOf(ts, param.name).every((leaf) => keepsNothing(env, leaf, helper, seen))
+  }
+  // What a function the kernel calls returns is the kernel's to read, which keeps none of it; what a helper returns
+  // is what each call of it gives on.
+  if ((ts.isReturnStatement(p) && p.expression === cur) || (ts.isArrowFunction(p) && p.body === cur)) {
+    const fn = ts.isArrowFunction(p) ? p : enclosingFunction(ts, p)
+    return Boolean(fn && callsKeepNothing(env, fn, seen))
+  }
+  return false
+}
+
+/**
+ * Whether every call of a helper gives what it returns to nothing that keeps it: a function declared, or a `const`
+ * given one written out, that no other file reaches and whose name is only called, given to the kernel in a state
+ * definition, or given to a `const` of which the same holds.
+ */
+const callsKeepNothing = (env: GraphEnv, fn: TS.Node, seen: Set<TS.Node>): boolean => {
+  const { ts } = env
+  if (seen.has(fn)) return true
+  seen.add(fn)
+  // The function as it is used: itself, in brackets, said to be of a type.
+  let used: TS.Node = fn
+  while (
+    ts.isParenthesizedExpression(used.parent) ||
+    ts.isSatisfiesExpression(used.parent) ||
+    ts.isAsExpression(used.parent) ||
+    ts.isTypeAssertionExpression(used.parent)
+  )
+    used = used.parent
+  const p = used.parent
+  if (ts.isFunctionDeclaration(fn)) return Boolean(fn.name) && namedCallsKeepNothing(env, fn, fn.name!, seen)
+  if (ts.isCallExpression(p) && p.expression === used) return givesNothingKept(env, p, seen)
+  if (ts.isVariableDeclaration(p) && p.initializer === used && ts.isIdentifier(p.name) && constOf(env, p.name))
+    return namedCallsKeepNothing(env, p, p.name, seen)
+  // A file's default export is used by the name each file that imports it gives it.
+  if (ts.isExportAssignment(p) && p.expression === used && !p.isExportEquals) {
+    const file = env.checker.getSymbolAtLocation(p.getSourceFile())
+    const exported = file && env.checker.getExportsOfModule(file).find((e) => e.name === 'default')
+    return Boolean(exported) && namedCallsKeepNothing(env, p, undefined, seen, exported)
+  }
+  if (isKernelCalled(env, used)) return true
+  // A function an object written out holds under a name is what is called by that name on what holds the object.
+  const member = ts.isMethodDeclaration(fn)
+    ? fn
+    : (ts.isPropertyAssignment(p) && p.initializer === used) || (ts.isShorthandPropertyAssignment(p) && p.name === used)
+      ? p
+      : undefined
+  const name = member && staticPropName(env, member.name)
+  return Boolean(member && name !== undefined && memberCallsKeepNothing(env, member.parent, name!, seen))
+}
+
+/** `callsKeepNothing` of a function under a name of its own: each use of the name. */
+const namedCallsKeepNothing = (
+  env: GraphEnv,
+  holder: TS.FunctionDeclaration | TS.VariableDeclaration | TS.ExportAssignment,
+  name: TS.Identifier | undefined,
+  seen: Set<TS.Node>,
+  symbol = name && env.checker.getSymbolAtLocation(name),
+): boolean => {
+  const { ts } = env
+  // Where its name can be used: the function it is in, or else its file, and every other file where it is exported.
+  const scopes: TS.Node[] = isExportedDecl(env, holder)
+    ? env.program.getSourceFiles().filter((file) => !file.isDeclarationFile)
+    : [enclosingFunction(ts, holder) ?? holder.getSourceFile()]
+  let kept = false
+  const walk = (node: TS.Node): void => {
+    if (kept) return
+    if (
+      ts.isIdentifier(node) &&
+      node !== name &&
+      !isDeclName(ts, node) &&
+      !ts.isImportSpecifier(node.parent) &&
+      !ts.isExportSpecifier(node.parent) &&
+      !ts.isImportClause(node.parent) &&
+      resolveAlias(env, symbolOfExpr(env, node)) === symbol
+    ) {
+      kept = !callsKeepNothing(env, node, seen)
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  for (const scope of scopes) {
+    const root = ts.isSourceFile(scope) ? scope : (scope as TS.FunctionLikeDeclaration).body
+    if (root) walk(root)
+  }
+  return !kept
+}
+
+/**
+ * `callsKeepNothing` of a function an object written out holds under `name`: the object is a `const`'s that no other
+ * file reaches, each use of which is a call of `name` on it, or a read of some other name of it.
+ */
+const memberCallsKeepNothing = (env: GraphEnv, obj: TS.Node, name: string, seen: Set<TS.Node>): boolean => {
+  const { ts, checker } = env
+  let held: TS.Node = obj
+  while (ts.isParenthesizedExpression(held.parent) || ts.isSatisfiesExpression(held.parent)) held = held.parent
+  const decl = held.parent
+  if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== held || !ts.isIdentifier(decl.name)) return false
+  if (!constOf(env, decl.name) || isExportedDecl(env, decl)) return false
+  const symbol = checker.getSymbolAtLocation(decl.name)
+  const scope = enclosingFunction(ts, decl) ?? decl.getSourceFile()
+  let kept = false
+  const walk = (node: TS.Node): void => {
+    if (kept) return
+    if (
+      ts.isIdentifier(node) &&
+      node !== decl.name &&
+      !isDeclName(ts, node) &&
+      resolveAlias(env, symbolOfExpr(env, node)) === symbol
+    ) {
+      let used: TS.Node = node
+      while (ts.isParenthesizedExpression(used.parent)) used = used.parent
+      const access = used.parent
+      const key =
+        ts.isPropertyAccessExpression(access) && access.expression === used
+          ? access.name.text
+          : ts.isElementAccessExpression(access) && access.expression === used
+            ? staticElementKey(env, access.argumentExpression)
+            : null
+      if (key === null || key === undefined) kept = true
+      else if (key === name) {
+        let callee: TS.Node = access
+        while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent
+        const call = callee.parent
+        kept = !ts.isCallExpression(call) || call.expression !== callee || !givesNothingKept(env, call, seen)
+      }
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  const root = ts.isSourceFile(scope) ? scope : (scope as TS.FunctionLikeDeclaration).body
+  if (root) walk(root)
+  return !kept
+}
+
+/** Whether a function is this package's `answered`: declared so in the file that also declares `state` and `forNet`. */
+const isLibraryAnswered = (env: GraphEnv, fn: TS.FunctionLikeDeclaration): boolean => {
+  const { ts, checker } = env
+  if (!ts.isFunctionDeclaration(fn) || fn.name?.text !== 'answered') return false
+  const file = checker.getSymbolAtLocation(fn.getSourceFile())
+  const exported = file ? checker.getExportsOfModule(file).map((e) => e.name) : []
+  return ['answered', 'state', 'forNet'].every((name) => exported.includes(name))
+}
+
+/** The names a destructuring pattern binds, however deep. */
+const leavesOf = (ts: GraphEnv['ts'], pattern: TS.BindingPattern): TS.BindingElement[] => {
+  const leaves: TS.BindingElement[] = []
+  for (const e of pattern.elements) {
+    if (ts.isOmittedExpression(e)) continue
+    if (ts.isIdentifier(e.name)) leaves.push(e)
+    else leaves.push(...leavesOf(ts, e.name))
+  }
+  return leaves
+}
+
+/**
+ * Whether a function is written in a state definition, where only the kernel calls it: a function or method written
+ * as a property of the object a state-definition call is given, or of one written inside it, or of one given to a
+ * helper the kernel passes such a function (a table's `single`).
+ */
+const isKernelCalled = (env: GraphEnv, fn: TS.Node): boolean => {
+  const { ts } = env
+  let cur: TS.Node = fn
+  for (;;) {
+    const p = cur.parent as TS.Node | undefined
+    if (!p) return false
+    if (ts.isParenthesizedExpression(p) || ts.isSatisfiesExpression(p)) cur = p
+    else if (
+      (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === cur)
+    )
+      cur = p.parent
+    else if (ts.isMethodDeclaration(cur) && ts.isObjectLiteralExpression(p)) cur = p
+    else if (ts.isObjectLiteralExpression(cur) && ts.isCallExpression(p) && p.arguments.includes(cur)) {
+      if (p.arguments[0] === cur && isStateDefinitionCall(env, p)) return true
+      // Or of one given to a helper the kernel passes a function it calls, such as a table's `single`.
+      const callee = unwrapParens(ts, p.expression)
+      const decl = callee && ts.isIdentifier(callee) ? symbolOfExpr(env, callee)?.valueDeclaration : undefined
+      const owner = decl && paramBindingPath(env, decl)?.owner
+      return Boolean(owner && isKernelCalled(env, owner))
+    } else return false
+  }
+}
+
+/** Whether a binding holds no object, or one that nothing writes into through it and no other name holds in `scope`. */
+const keepsNothing = (
+  env: GraphEnv,
+  binding: TS.BindingElement | TS.ParameterDeclaration | TS.VariableDeclaration,
+  scope: TS.Node,
+  seen: Set<TS.Node>,
+): boolean => {
+  const { checker } = env
+  const symbol = checker.getSymbolAtLocation(binding.name)
+  if (!symbol) return false
+  if (isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, binding))) return true
+  if (seen.has(binding)) return true
+  seen.add(binding)
+  return !objectDiffers(env, symbol, scope, seen)
+}
+
+/** Whether a function reads its arguments through `arguments`, under which any of them may be kept. */
+const usesArguments = (env: GraphEnv, fn: TS.FunctionLikeDeclaration): boolean => {
+  const { ts } = env
+  let found = false
+  const walk = (node: TS.Node): void => {
+    if (found) return
+    if (ts.isIdentifier(node) && node.text === 'arguments' && !isDeclName(ts, node)) {
+      found = true
+      return
+    }
+    if (ts.isFunctionLike(node) && !ts.isArrowFunction(node)) return
+    ts.forEachChild(node, walk)
+  }
+  if (fn.body) ts.forEachChild(fn.body, walk)
+  return found
+}
+
+/** Whether every value a spread copies is no object, so that the copy shares nothing it holds. */
+const copiesNoObject = (env: GraphEnv, spread: TS.Node, into: TS.Expression): boolean => {
+  const { ts, checker } = env
+  return members(checker.getTypeAtLocation(spread)).every((m) => {
+    if (!(m.flags & ts.TypeFlags.Object) || m.getCallSignatures().length || m.getConstructSignatures().length)
+      return false
+    if (checker.isArrayType(m) || checker.isTupleType(m))
+      return (
+        ts.isArrayLiteralExpression(into) &&
+        checker.getTypeArguments(m as TS.TypeReference).every((t) => isPrimitiveOnlyType(env, t))
+      )
+    return (
+      checker.getPropertiesOfType(m).every((prop) => isPrimitiveOnlyType(env, checker.getTypeOfSymbol(prop))) &&
+      checker.getIndexInfosOfType(m).every((info) => isPrimitiveOnlyType(env, info.type))
+    )
+  })
+}
+
+/**
+ * Why what is along a path under a binding may be other than what is read of it there: what the binding was given,
+ * and each assignment through its own name along the path, in the scope that can see it. `this` may be any object a
+ * function is called on; the arguments the kernel passes the function read (`readerFn`) are what their types say;
+ * and any other binding may be written where it is not read, from another file or by a name other than its own.
+ */
+const containerDiffers = (env: GraphEnv, root: AccessRoot, readerFn: TS.Node): string | undefined => {
+  const { ts } = env
+  const { symbol, decl } = root
+  if (!isTsSymbol(symbol)) return 'this'
+  if (paramBindingPath(env, decl)?.owner === readerFn) return undefined
+  if (isAmbientDecl(env, decl)) return DECLARED_ONLY
+  const elsewhere = elsewhereDiffers(env, symbol, decl, new Set())
+  if (elsewhere) return elsewhere
+  if (ts.isClassLike(decl) && hasThis(ts, decl)) return 'a class its own code may write through this'
+  const scope = enclosingFunction(ts, decl) ?? decl.getSourceFile()
+  if (isMutableDecl(env, decl) && localAssignments(env, symbol, decl, scope).opaque)
+    return 'a binding written where it is not read'
+  if (isWrittenUnread(env, symbol, scope)) return 'an object written where it is not read'
+  if (isHeldElsewhere(env, symbol, scope, (ref) => givesNothingKept(env, ref, new Set())))
+    return 'an object another name is given'
+  return undefined
+}
+
+/** Whether `this` is written anywhere in a class, where it may be the class itself. */
+const hasThis = (ts: GraphEnv['ts'], node: TS.Node): boolean =>
+  node.kind === ts.SyntaxKind.ThisKeyword || Boolean(ts.forEachChild(node, (child) => hasThis(ts, child) || undefined))
 
 /** What a form is called in a finding, where it is read no further. */
 const formOf = (ts: GraphEnv['ts'], node: TS.Node): string => {
@@ -741,9 +1172,19 @@ class ReturnReader extends BodyReader<ReturnMode> {
   readonly #keptElsewhere = new Set<TS.Node>()
   readonly #unfollowedCalls = new Map<TS.Node, Unfollowed>()
   readonly #declaredTypes = new Map<TS.Node, TS.Type[]>()
+  /**
+   * Of what is returned, each value every source of which was read where it was written: what a helper followed
+   * returns, an object written out, a binding nothing writes into but where it is read, the kernel's own arguments.
+   * Any other is read by its type alone, which says where it goes only where `differsFromType` says it can be nothing
+   * else.
+   */
+  readonly #read = new Set<TS.Node>()
+  readonly #pendingBindings = new Set<TS.Node>()
   /** Each helper followed and the calls it was followed from, where what its parameters hold is written. */
   readonly #helperCalls = new Map<TS.FunctionLikeDeclaration, HelperSite[]>()
   readonly #paramReads = new Map<TS.FunctionLikeDeclaration, Map<string, ParamRead>>()
+  /** Whether all a helper returns along a path was read, by the path, once it has been read. */
+  readonly #helperPropsRead = new Map<TS.FunctionLikeDeclaration, Map<string, boolean>>()
   /**
    * Each reading of `at` made, by what it was made from. Made again from the same, it reads what it read the first
    * time, so it is made once, however many ways lead to it: a helper two calls in another reach is read once, not once
@@ -786,6 +1227,16 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (this.#atReads.has(key)) return false
     this.#atReads.add(key)
     return true
+  }
+
+  /** What may be other than what is read fails, and what is declared without its value is relied on. */
+  #differs(why: string, node: TS.Node): void {
+    if (why !== DECLARED_ONLY) {
+      this.#fail(why, node)
+      return
+    }
+    this.#host.markReliedOnCallType()
+    if (this.#host.strict) this.#fail(why, node)
   }
 
   #fail(reason: string, node: TS.Node): void {
@@ -864,6 +1315,23 @@ class ReturnReader extends BodyReader<ReturnMode> {
     for (const [owner, reads] of this.#paramReads) {
       if (this.#helperCalls.get(owner)?.length) continue
       for (const read of reads.values()) this.#fail('uncalled helper parameter', read.report)
+    }
+    const { ts } = this.env
+    for (const expression of this.#returned) {
+      if (this.#read.has(expression) || this.#unfollowedCalls.has(expression) || isAlwaysPrimitive(ts, expression))
+        continue
+      // A value of type `any` is said to be one where it is returned.
+      if (this.env.checker.getTypeAtLocation(expression).flags & ts.TypeFlags.Any) continue
+      // A value said to be of a type is read as what is under it, which is read for itself.
+      if (
+        ts.isAsExpression(expression) ||
+        ts.isTypeAssertionExpression(expression) ||
+        ts.isSatisfiesExpression(expression) ||
+        ts.isNonNullExpression(expression)
+      )
+        continue
+      const why = differsFromType(this.env, expression)
+      if (why) this.#differs(why, expression)
     }
   }
 
@@ -969,14 +1437,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
       this.visitValue(arg, site.scopeFn, mode)
       return
     }
-    const staticProps = asStaticProps(read.props)
-    const nodes = staticProps ? literalPropsAt(this.env, arg, staticProps) : []
-    if (!nodes.length) {
-      if (this.#tryReadSafeHandlerParamArg(arg, read)) return
+    if (this.#tryReadSafeHandlerParamArg(arg, read)) return
+    if (!this.#followContainerProps(read.report, arg, read.props, mode, site.scopeFn, false))
       this.#fail('helper argument could not be read', read.report)
-      return
-    }
-    for (const node of nodes) if (mayDifferFromType(this.env, node)) this.visitValue(node, site.scopeFn, mode)
   }
 
   /** `at` of what is found along `props` from `base`, read where it was written. */
@@ -1053,6 +1516,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const { ts, checker } = this.env
     if (ts.isCallExpression(expression)) {
       if (isAnswered(this.env, expression.expression, this.#host.library)) {
+        this.#read.add(expression)
         if (expression.arguments[1]) this.visitValue(expression.arguments[1], scopeFn, RETURN_CHANGE)
         return
       }
@@ -1061,6 +1525,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
         this.#unfollowedCalls.set(expression, expression)
         return
       }
+      this.#read.add(expression)
       this.#recordHelperCall(helper, expression, scopeFn)
       this.followHelperCall(expression, mode, this.#shouldRecordTypeArgs(expression, helper, mode))
       return
@@ -1071,6 +1536,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     // What an object spreads after the last `at` it names is where its `at` comes from, as if it were returned.
     if (ts.isObjectLiteralExpression(expression)) {
+      this.#read.add(expression)
       for (const spread of objectAtProp(this.env, expression).spreads) this.visitValue(spread, scopeFn, mode)
       return
     }
@@ -1085,6 +1551,10 @@ class ReturnReader extends BodyReader<ReturnMode> {
       const immutablePrimitive = Boolean(initBase && isFreshPrimitive(this.env, initBase))
       if (!immutablePrimitive && this.#hasVisibleDirectEval(kept, owner, scopeFn))
         this.#fail('binding written by a direct eval', expression)
+      // What it was given is read, and what is written into it through its name; what else may be written into it
+      // is not.
+      if (immutablePrimitive || (sym && !containerDiffers(this.env, { symbol: sym, decl: kept, segs: [] }, this.fn)))
+        this.#read.add(expression)
       if (
         sym &&
         !immutablePrimitive &&
@@ -1122,11 +1592,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (ts.isIdentifier(expression)) this.#followVar(expression, scopeFn, mode)
     else if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
       this.#followProp(expression, scopeFn, mode)
-    else if (!isAlwaysPrimitive(ts, expression)) {
-      // Any other form is read by its type alone, which says where it goes only where it may be nothing else.
-      const why = differsFromType(this.env, expression)
-      if (why) this.#fail(why, expression)
-    }
   }
 
   #hasAnyType(list: readonly TS.Type[]): boolean {
@@ -1169,116 +1634,155 @@ class ReturnReader extends BodyReader<ReturnMode> {
       values.length > (init ? 1 : 0) ||
       (!isPrimitiveOnlyType(this.env, declared) && (!freshInit || isBindingEscaped(this.env, symbol, outerScope)))
     if (mutated) this.#declaredTypes.set(expression, [declared])
+    // Each value it is given is read, where nothing writes into what it holds some other way.
+    if (!opaque && !unchecked && !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn)) {
+      this.#read.add(expression)
+      if (this.markSeen(this.seenVars, decl, mode)) this.visitAssigned(values, outerScope, mode)
+    }
   }
 
+  /**
+   * What a followed helper returns, along `props`, read where it was written; whether every value it returns was.
+   * Read again by the same path, it says what it said the first time (and, while it is being read, that it was).
+   */
   #followHelperReturnProps(
     expression: TS.Node,
     helper: TS.FunctionLikeDeclaration,
     props: readonly (string | undefined)[],
-    staticProps: readonly string[] | undefined,
     mode: ReturnMode,
-  ): void {
+  ): boolean {
     const { ts } = this.env
-    if (!this.markPropSeen(helper, props, mode)) return
+    const key = JSON.stringify(props)
+    let readFor = this.#helperPropsRead.get(helper)
+    if (!readFor) {
+      readFor = new Map()
+      this.#helperPropsRead.set(helper, readFor)
+    }
+    if (!this.markPropSeen(helper, props, mode)) return readFor.get(key) ?? true
     const returned = returnedExprsOf(this.env, helper)
     // What a helper it returns through is passed there is what that helper's parameters hold.
     for (const { call, helper: inner } of returned.calls)
       this.#recordHelperCall(inner, call, enclosingFunction(ts, call))
-    for (const { expr: ret, fn } of returned.exprs) {
-      const lit = staticProps
-        ? literalPropsAt(this.env, ret, staticProps)
-        : literalPropsAtAnyTyped(this.env, ret, props).nodes
-      for (const p of lit) this.visitValue(p, fn, mode)
-      const { base: retBase } = unwrapCallBase(this.env, ret)
-      if (!retBase) continue
-      if (!lit.length && (ts.isCallExpression(retBase) || ts.isNewExpression(retBase))) {
-        this.#unfollowedCalls.set(expression, retBase)
-        continue
-      }
-      const retSegs = extractAccessSegments(this.env, retBase)
-      const retResolved = resolveAccessRoot(this.env, retSegs.root, retSegs.segs)
-      if (!retResolved) continue
-      // What a helper returns of one of its parameters is what each call passes there.
-      const pInfo = lit.length || retResolved.ownerFn ? undefined : paramBindingPath(this.env, retResolved.decl)
-      if (pInfo && pInfo.owner !== this.fn)
-        this.#readParam(pInfo, retResolved.decl, [...retResolved.segs, ...props], expression, { at: false, mode })
-      if (retResolved.segs.length) continue
-      if (staticProps) {
-        for (const w of directPropWrites(this.env, retResolved.symbol, staticProps, fn)) this.visitValue(w, fn, mode)
-      }
-      if (lit.length) continue
-      if (isAmbientDecl(this.env, retResolved.decl)) {
-        this.#keptElsewhere.add(expression)
-        continue
-      }
-      const init = initializerOf(ts, retResolved.decl)
-      const unfollowed = init && asUnfollowedCall(this.env, unwrapCallBase(this.env, init).base)
-      if (unfollowed) this.#unfollowedCalls.set(expression, unfollowed)
-    }
+    let read = true
+    for (const { expr: ret, fn } of returned.exprs)
+      if (!this.#followContainerProps(expression, ret, props, mode, fn, true)) read = false
+    readFor.set(key, read)
+    return read
   }
 
+  /**
+   * What is along `props` in a container, read where it was written: what a helper returns there, what an object or
+   * array written out holds there, what the binding it is holds there and has written there after, and what is passed
+   * to a helper's parameter there. Whether every value it may hold there was read; a call not followed is relied on
+   * instead, and a binding something writes into some other way fails.
+   */
   #followContainerProps(
     expression: TS.Node,
     containerExpr: TS.Node,
     props: readonly (string | undefined)[],
-    staticProps: readonly string[] | undefined,
     mode: ReturnMode,
     scopeFn: TS.Node | undefined,
     allowLit: boolean,
     seenContainers = new Set<TS.Node>(),
-  ): void {
+  ): boolean {
     const { ts } = this.env
     const { base } = unwrapCallBase(this.env, containerExpr)
-    if (!base || seenContainers.has(base)) return
+    if (!base) return false
+    if (seenContainers.has(base)) return true
     seenContainers.add(base)
     if (ts.isCallExpression(base)) {
       const helper = calledFunction(this.env, base.expression)
       if (!helper) {
         this.#unfollowedCalls.set(expression, base)
-        return
+        return true
       }
       this.#recordHelperCall(helper, base, scopeFn)
       if (this.#shouldRecordTypeArgs(base, helper, mode)) this.recordTypeArgs(base, helper)
-      this.#followHelperReturnProps(expression, helper, props, staticProps, mode)
-      return
+      return this.#followHelperReturnProps(expression, helper, props, mode)
     }
-    if (ts.isNewExpression(base)) {
+    if (ts.isNewExpression(base) || ts.isTaggedTemplateExpression(base)) {
       this.#unfollowedCalls.set(expression, base)
-      return
+      return true
     }
-    {
-      const lits = staticProps
-        ? literalPropsAt(this.env, base, staticProps)
-        : literalPropsAtAnyTyped(this.env, base, props).nodes
-      if (lits.length) {
-        // Where the type it is read by says where it goes, only what may be other than that type is read.
-        for (const p of lits) if (allowLit || mayDifferFromType(this.env, p)) this.visitValue(p, scopeFn, mode)
-        return
+    const follow = (node: TS.Node, rest: readonly (string | undefined)[]): boolean =>
+      this.#followContainerProps(expression, node, rest, mode, scopeFn, allowLit, seenContainers)
+    if (ts.isConditionalExpression(base))
+      return [follow(base.whenTrue, props), follow(base.whenFalse, props)].every(Boolean)
+    if (!props.length) {
+      // Where the type it is read by says where it goes, only what may be other than that type is read.
+      if (allowLit || mayDifferFromType(this.env, base)) this.visitValue(base, scopeFn, mode)
+      return true
+    }
+    // A step at a time through what is written out: under the name looked for (or, for a name not known until it
+    // runs, any), what it is given, what it spreads and what it inherits may each be what is there.
+    const [head, ...rest] = props
+    if (ts.isObjectLiteralExpression(base)) {
+      let read = true
+      for (const p of base.properties) {
+        if (ts.isSpreadAssignment(p)) {
+          if (!follow(p.expression, props)) read = false
+        } else if (ts.isPropertyAssignment(p) && isNonComputedProtoProp(this.env, p)) {
+          if (!follow(p.initializer, props)) read = false
+        } else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+          const name = staticPropName(this.env, p.name)
+          if (head === undefined || name === undefined || name === head)
+            if (!follow(ts.isPropertyAssignment(p) ? p.initializer : p.name, rest)) read = false
+        } else {
+          const name = p.name ? staticPropName(this.env, p.name) : undefined
+          if (head === undefined || name === undefined || name === head) read = false
+        }
       }
+      return read
+    }
+    if (ts.isArrayLiteralExpression(base)) {
+      if (head !== undefined && !/^\d+$/.test(head)) return false
+      const index = head === undefined ? -1 : Number(head)
+      const spreadBefore = base.elements.some((e, i) => ts.isSpreadElement(e) && (index < 0 || i <= index))
+      let read = true
+      base.elements.forEach((e, i) => {
+        if (ts.isOmittedExpression(e) || (index >= 0 && !spreadBefore && i !== index)) return
+        if (!(ts.isSpreadElement(e) ? follow(e.expression, [undefined, ...rest]) : follow(e, rest))) read = false
+      })
+      return read
     }
     const baseSegs = extractAccessSegments(this.env, base)
-    const baseResolved = resolveAccessRoot(this.env, baseSegs.root, baseSegs.segs)
-    if (!baseResolved) return
-    if (isAmbientDecl(this.env, baseResolved.decl)) {
-      this.#keptElsewhere.add(expression)
-      return
+    const resolved = resolveAccessRoot(this.env, baseSegs.root, baseSegs.segs)
+    // What is along a value that is what its type says is what its type says there.
+    if (!resolved) return !differsFromType(this.env, base)
+    const { symbol, decl } = resolved
+    const fullProps = [...resolved.segs, ...props]
+    const pInfo = resolved.ownerFn ? undefined : paramBindingPath(this.env, decl)
+    if (pInfo?.owner === this.fn) return true
+    const differs = containerDiffers(this.env, resolved, this.fn)
+    if (differs) this.#differs(differs, expression)
+    // What is declared without its value is relied on by its type, as a call not followed is.
+    if (differs === DECLARED_ONLY) return true
+    if (pInfo) {
+      this.#readParam(pInfo, decl, fullProps, expression, { at: false, mode })
+      return true
     }
-    if (baseResolved.segs.length) return
-    const baseInit = initializerOf(ts, baseResolved.decl)
-    if (baseInit) {
-      this.#followContainerProps(
-        expression,
-        baseInit,
-        props,
-        staticProps,
-        mode,
-        enclosingFunction(ts, baseResolved.decl) ?? scopeFn,
-        allowLit,
-        seenContainers,
+    if (!isTsSymbol(symbol)) return false
+    const scope = enclosingFunction(ts, decl) ?? decl.getSourceFile()
+    let read = true
+    const given = isMutableDecl(this.env, decl)
+      ? localAssignments(this.env, symbol, decl, scope).values
+      : [initializerOf(ts, decl)].filter((v): v is TS.Expression => v !== undefined)
+    if (!given.length) read = false
+    for (const value of given)
+      if (
+        !this.#followContainerProps(
+          expression,
+          value,
+          fullProps,
+          mode,
+          enclosingFunction(ts, value) ?? scopeFn,
+          allowLit,
+          seenContainers,
+        )
       )
-    }
-    if (staticProps)
-      this.visitAssigned(directPropWrites(this.env, baseResolved.symbol, staticProps, scopeFn), scopeFn, mode)
+        read = false
+    this.visitAssigned(directPropWrites(this.env, symbol, fullProps, scope), scope, mode)
+    return read
   }
 
   #followConstBinding(
@@ -1296,7 +1800,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (this.#hasVisibleDirectEval(rootDecl, owner, scopeFn)) this.#fail('binding written by a direct eval', expression)
     const local = this.isLocalScope(owner, scopeFn)
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
-    const staticProps = !isRest ? asStaticProps(props) : undefined
     const freshAndSafe = Boolean(
       local &&
       !isRest &&
@@ -1319,16 +1822,16 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     if (!this.markSeen(this.seenConsts, decl, mode)) return
     for (const defExpr of defaults) this.visitValue(defExpr, owner ?? scopeFn, mode)
-    if (rootInit && !isRest)
-      this.#followContainerProps(
-        expression,
-        rootInit,
-        props,
-        staticProps,
-        mode,
-        owner ?? scopeFn,
-        this.#mayHideMove(declared),
-      )
+    // What it holds is what is along its path in what it destructures, where that was all read and nothing writes
+    // into what it holds or holds it under another name.
+    if (
+      rootInit &&
+      !isRest &&
+      this.#followContainerProps(expression, rootInit, props, mode, owner ?? scopeFn, this.#mayHideMove(declared)) &&
+      (isPrimitiveOnlyType(this.env, declared) ||
+        !objectDiffers(this.env, symbol, owner ?? rootDecl.getSourceFile(), new Set()))
+    )
+      this.#read.add(expression)
   }
 
   #followVar(expression: TS.Identifier, scopeFn: TS.Node | undefined, mode: ReturnMode): void {
@@ -1360,33 +1863,40 @@ class ReturnReader extends BodyReader<ReturnMode> {
         (isBindingEscaped(this.env, symbol, owner, owner) || hasCallOrAwait(this.env, owner))
       : !isPrimitiveOnlyType(this.env, declared) && (!freshInit || isBindingEscaped(this.env, symbol, owner, owner))
     if (opaque || escapedInPlace) this.#declaredTypes.set(expression, [declared])
+    // What the kernel passes the handler, and each value the binding is given, are read; what may be written into
+    // what it holds some other way is not.
+    const bindingRead = !ts.isBindingElement(decl) || Boolean(pInfo)
+    if (
+      !opaque &&
+      !unchecked &&
+      (pInfo?.owner === this.fn || !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn))
+    ) {
+      // A name a `let` destructures holds what is along its path in what it destructures, read below.
+      if (bindingRead) this.#read.add(expression)
+      else this.#pendingBindings.add(expression)
+    }
     if (!this.markSeen(this.seenVars, decl, mode)) return
     for (const assigned of values) this.visitValue(assigned, owner, mode)
     if (!isPrimitiveOnlyType(this.env, declared))
       this.#readWritesPast(this.#writesAlong(symbol, decl, [], owner, scopeFn, true), expression, mode)
     if (ts.isBindingElement(decl)) {
       const info = bindingRootAndPath(this.env, decl)
-      if (info?.rootDecl.initializer && !info.isRest) {
+      if (
+        info?.rootDecl.initializer &&
+        !info.isRest &&
         this.#followContainerProps(
           expression,
           info.rootDecl.initializer,
           info.props,
-          asStaticProps(info.props),
           mode,
           owner,
           this.#mayHideMove(declared),
-        )
-      }
+        ) &&
+        this.#pendingBindings.has(expression)
+      )
+        this.#read.add(expression)
       for (const def of paramEnclosingDefaults(this.env, decl)) {
-        this.#followContainerProps(
-          expression,
-          def.initializer,
-          def.props,
-          asStaticProps(def.props),
-          mode,
-          owner,
-          this.#mayHideMove(declared),
-        )
+        this.#followContainerProps(expression, def.initializer, def.props, mode, owner, this.#mayHideMove(declared))
       }
     }
   }
@@ -1409,7 +1919,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       types.push(...res.types)
       if (res.opaque) opaque = true
     }
-    this.#followContainerProps(expression, root, segs, asStaticProps(segs), mode, scopeFn, true)
+    if (this.#followContainerProps(expression, root, segs, mode, scopeFn, true)) this.#read.add(expression)
     if (types.length) this.#declaredTypes.set(expression, types)
     const alreadyAny = this.#hasAnyType(types.length ? types : [checker.getTypeAtLocation(expression)])
     if (!alreadyAny && (opaque || !types.length)) this.#fail('property type could not be resolved', expression)
@@ -1433,6 +1943,10 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const owner = ownerFn ?? enclosingFunction(ts, decl)
     const local = this.isLocalScope(owner, scopeFn)
     if (this.#hasVisibleDirectEval(decl, owner, scopeFn)) this.#fail('binding written by a direct eval', expression)
+    // What may be written into it some other way is not read: what is, is read still, to list where it may go. A
+    // value of type `any` is said so already.
+    const differs = containerDiffers(this.env, resolved, this.fn)
+    if (differs && !(checker.getTypeAtLocation(expression).flags & ts.TypeFlags.Any)) this.#differs(differs, expression)
     const pInfo = ownerFn ? undefined : paramBindingPath(this.env, decl)
     if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, props, expression, { at: false, mode })
     const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
@@ -1448,7 +1962,8 @@ class ReturnReader extends BodyReader<ReturnMode> {
         this.#fail('property on non-literal container could not be read', expression)
       given.push(...values.filter((v) => v !== initSource))
     }
-    const initValues = staticProps && initSource ? literalPropsAt(this.env, initSource, staticProps) : []
+    const initWalk = initSource ? literalPropsAtAnyTyped(this.env, initSource, props) : undefined
+    const initValues = staticProps && initWalk?.complete ? initWalk.nodes : []
     const rootType = ownerFn
       ? thisRootType(this.env, ownerFn, decl, root!)
       : checker.getTypeOfSymbolAtLocation(symbol as TS.Symbol, decl)
@@ -1461,7 +1976,10 @@ class ReturnReader extends BodyReader<ReturnMode> {
       const unfollowed = asUnfollowedCall(this.env, unwrapCallBase(this.env, initSource).base)
       if (unfollowed) this.#unfollowedCalls.set(expression, unfollowed)
     }
+    // What is along a parameter is what each call passes there, or the kernel does.
+    if (pInfo) this.#read.add(expression)
     if (local && isUnescapedLocalObject(this.env, symbol, decl, owner, props)) {
+      this.#read.add(expression)
       if (initValues.length && this.markPropSeen(decl, props, mode))
         for (const initExpr of initValues.filter(mayDiffer)) this.visitValue(initExpr, owner, mode)
       return
@@ -1469,11 +1987,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (types.length) this.#declaredTypes.set(expression, types)
     if (this.#hasAnyType(types.length ? types : [checker.getTypeAtLocation(expression)])) return
     if (opaque || !types.length) this.#fail('property type could not be resolved', expression)
-    if (!initValues.length && initSource && canHideMove)
-      this.#followContainerProps(expression, initSource, props, staticProps, mode, owner ?? scopeFn, false)
-    if (!this.markPropSeen(decl, props, mode)) return
+    // What is along a binding is what is along each value it is given, and what is written there after.
+    let read = Boolean(pInfo || initSource || given.length)
+    if (initSource && !initWalk?.complete)
+      read = this.#followContainerProps(expression, initSource, props, mode, owner ?? scopeFn, false)
     for (const value of given)
-      this.#followContainerProps(expression, value, props, staticProps, mode, enclosingFunction(ts, value), false)
+      if (!this.#followContainerProps(expression, value, props, mode, enclosingFunction(ts, value), false)) read = false
+    if (read) this.#read.add(expression)
+    if (!this.markPropSeen(decl, props, mode)) return
     const writes = this.#writesAlong(symbol, decl, props, owner, scopeFn, local, ownerFn)
     this.#readWritesPast(writes, expression, mode)
     const written = writes.flatMap((w) => (w.past.length ? [] : [w.value]))
@@ -1551,6 +2072,18 @@ class ReturnReader extends BodyReader<ReturnMode> {
         )
       }
     }
+  }
+
+  /**
+   * `at` read by a type alone, which says where it goes only where `why`, the reason what is there may be other than
+   * the type says, is nothing, or where the type says itself that it may go anywhere.
+   */
+  #recordAtByType(type: TS.Type, expr: TS.Node, awaited: boolean, why: string | undefined): void {
+    if (why && !this.#hasDynamicAtMember(type, awaited)) {
+      this.#differs(why, expr)
+      if (why !== DECLARED_ONLY || this.#host.strict) return
+    }
+    this.#recordAtTypes(type, expr, awaited)
   }
 
   #recordAtTypes(type: TS.Type, expr: TS.Node, awaited: boolean): void {
@@ -1644,8 +2177,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
   ): void {
     const { ts, checker } = this.env
     const info = bindingRootAndPath(this.env, decl)
-    if (!info) {
-      this.#recordAtTypes(checker.getTypeOfSymbolAtLocation(symbol, decl), expr, awaited)
+    const rootInit = info?.rootDecl.initializer
+    if (!info || !rootInit) {
+      this.#recordAtByType(
+        checker.getTypeOfSymbolAtLocation(symbol, decl),
+        expr,
+        awaited,
+        differsFromType(this.env, expr) ?? 'a binding given its value where it is not read',
+      )
       return
     }
     const declOwner = enclosingFunction(ts, info.rootDecl)
@@ -1653,9 +2192,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
       this.#fail('binding written by a direct eval', expr)
     const owner = declOwner ?? scopeFn
     for (const defExpr of info.defaults) this.#recordAtExpr(defExpr, owner, seen, awaited)
-    const rootInit = info.rootDecl.initializer
+    // What it holds is what is along its path in what is destructured, read where that was written.
     const staticProps = !info.isRest ? asStaticProps(info.props) : undefined
-    if (rootInit && staticProps) {
+    if (staticProps) {
       const walked = literalPropsAtAnyTyped(this.env, rootInit, staticProps)
       if (walked.opaque) {
         this.#fail('property on non-literal container could not be read', expr)
@@ -1665,24 +2204,13 @@ class ReturnReader extends BodyReader<ReturnMode> {
         for (const node of walked.nodes) this.#recordAtExpr(node, owner, seen, awaited)
         return
       }
-      const { base, awaited: rootAwaited } = unwrapCallBase(this.env, rootInit)
-      if (base && (ts.isCallExpression(base) || ts.isNewExpression(base))) {
-        this.#recordAtPath(rootInit, info.props, expr, owner, seen, awaited || rootAwaited)
-        return
-      }
-      if (hasUnsafeAssertion(ts, rootInit)) {
-        if (!base) {
-          this.#fail('property type could not be resolved', expr)
-          return
-        }
-        const rootTypes = rootAwaited
-          ? unwrap(this.env, checker.getTypeAtLocation(base))
-          : [checker.getTypeAtLocation(base)]
-        this.#recordAtDeclaredProps(rootTypes, info.props, expr, awaited)
-        return
-      }
     }
-    this.#recordAtTypes(checker.getTypeAtLocation(expr), expr, awaited)
+    if (info.isRest) {
+      this.#recordAtByType(checker.getTypeAtLocation(expr), expr, awaited, differsFromType(this.env, expr))
+      return
+    }
+    const { awaited: rootAwaited } = unwrapCallBase(this.env, rootInit)
+    this.#recordAtPath(rootInit, info.props, expr, owner, seen, awaited || rootAwaited)
   }
 
   #recordAtIdent(expr: TS.Identifier, scopeFn: TS.Node | undefined, seen: Set<TS.Node>, awaited: boolean): void {
@@ -1690,7 +2218,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const symbol = resolveAlias(this.env, symbolOfExpr(this.env, expr))
     const decl = symbol?.valueDeclaration
     if (!symbol || !decl) {
-      this.#recordAtTypes(checker.getTypeAtLocation(expr), expr, awaited)
+      this.#recordAtByType(checker.getTypeAtLocation(expr), expr, awaited, differsFromType(this.env, expr))
       return
     }
     if (ts.isBindingElement(decl) && !isMutableDecl(this.env, decl)) {
@@ -1698,9 +2226,10 @@ class ReturnReader extends BodyReader<ReturnMode> {
       return
     }
     if (!isMutableDecl(this.env, decl)) {
-      this.#recordAtTypes(checker.getTypeAtLocation(expr), expr, awaited)
+      this.#recordAtByType(checker.getTypeAtLocation(expr), expr, awaited, differsFromType(this.env, expr))
       return
     }
+    const unread = 'a binding written where it is not read'
     const pInfo = paramBindingPath(this.env, decl)
     if (pInfo) {
       const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, pInfo.owner)
@@ -1708,7 +2237,12 @@ class ReturnReader extends BodyReader<ReturnMode> {
       // A helper's parameter holds what each call passes it, which may be other than its type says.
       if (pInfo.owner !== this.fn) this.#readParam(pInfo, decl, [], expr, { at: true, awaited })
       if (opaque || values.length) {
-        this.#recordAtTypes(checker.getTypeOfSymbolAtLocation(symbol, decl), expr, awaited)
+        this.#recordAtByType(
+          checker.getTypeOfSymbolAtLocation(symbol, decl),
+          expr,
+          awaited,
+          opaque ? unread : undefined,
+        )
         for (const v of values) this.#recordAtExpr(v, pInfo.owner, seen, awaited)
       } else {
         this.#recordAtTypes(checker.getTypeAtLocation(expr), expr, awaited)
@@ -1726,7 +2260,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (unchecked) this.#fail('binding written by a direct eval', expr)
     if (ts.isBindingElement(decl)) this.#recordAtConstBinding(expr, symbol, decl, scopeFn, seen, awaited)
     else if (opaque || !values.length)
-      this.#recordAtTypes(checker.getTypeOfSymbolAtLocation(symbol, decl), expr, awaited)
+      this.#recordAtByType(checker.getTypeOfSymbolAtLocation(symbol, decl), expr, awaited, opaque ? unread : undefined)
     for (const v of values) this.#recordAtExpr(v, owner ?? scopeFn, seen, awaited)
   }
 
@@ -1812,6 +2346,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
           return
         }
       }
+    }
+    // What is along a value read no further is what its type says only where the value is what its type says, or
+    // where a call not followed is relied on.
+    const relied = Boolean(base && (ts.isCallExpression(base) || ts.isNewExpression(base)))
+    const why = relied || !base ? undefined : differsFromType(this.env, base)
+    if (why) {
+      this.#fail(why, access.report)
+      return
     }
     if (!access.unsafe) {
       this.#recordAtTypesAt(access, awaited)
@@ -1901,6 +2443,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const propStatic = asStaticProps(props)
     const owner = ownerFn ?? enclosingFunction(ts, decl)
     if (this.#hasVisibleDirectEval(decl, owner, scopeFn)) this.#fail('binding written by a direct eval', report)
+    // What may be written into it some other way is not read: what is, is read still, to list where it may go.
+    const differs = containerDiffers(this.env, resolved, this.fn)
+    if (differs) this.#differs(differs, report)
     // What is under a helper's parameter is what each call passes it, which may be other than its type says.
     const pInfo = ownerFn ? undefined : paramBindingPath(this.env, decl)
     if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, props, report, { at: true, awaited })
@@ -1939,20 +2484,22 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     if (isMutableDecl(this.env, decl) && isTsSymbol(symbol) && !ownerFn && !pInfo)
       this.#checkAtMutableContainer(symbol, decl, props, report, owner, scopeFn, seen, awaited)
-    if (ts.isBindingElement(decl)) {
+    // What a name a `const` destructures holds along a path is what is along its own path and that one in what the
+    // `const` is given, or in its default.
+    if (ts.isBindingElement(decl) && !pInfo) {
       const info = bindingRootAndPath(this.env, decl)
-      if (info?.rootDecl.initializer && !info.isRest && hasUnsafeAssertion(ts, info.rootDecl.initializer)) {
-        const { base, awaited: rootAwaited } = unwrapCallBase(this.env, info.rootDecl.initializer)
-        if (!base) {
-          this.#fail('property type could not be resolved', report)
-          return
-        }
-        const rootTypes = rootAwaited
-          ? unwrap(this.env, checker.getTypeAtLocation(base))
-          : [checker.getTypeAtLocation(base)]
-        this.#recordAtDeclaredProps(rootTypes, [...info.props, ...props], report, awaited)
+      const rootInit = info?.rootDecl.initializer
+      if (!info || !rootInit || info.defaults.length > (decl.initializer ? 1 : 0)) {
+        this.#fail(differsFromType(this.env, root!) ?? 'a binding given its value where it is not read', report)
         return
       }
+      const along = info.isRest ? info.props.slice(0, -1) : info.props
+      const rootScope = enclosingFunction(ts, info.rootDecl) ?? scopeFn
+      if (decl.initializer) this.#recordAtPath(decl.initializer, props, report, rootScope, seen, awaited)
+      this.#recordAtPath(rootInit, [...along, ...props], report, rootScope, seen, awaited)
+      for (const node of directPropWrites(this.env, symbol, props, scanScope))
+        this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
+      return
     }
     if (
       !access.unsafe &&
@@ -1969,10 +2516,30 @@ class ReturnReader extends BodyReader<ReturnMode> {
       ? thisRootType(this.env, ownerFn, decl, root!)
       : checker.getTypeOfSymbolAtLocation(symbol as TS.Symbol, decl)
     this.#recordAtDeclaredProps([rootType], props, report, awaited)
-    // What was written there is read too, where the type says less than it.
-    const initNodes = initSource ? literalPropsAtAnyTyped(this.env, initSource, props).nodes : []
-    const writes = directPropWrites(this.env, symbol, props, scanScope)
-    for (const node of [...initNodes, ...writes])
+    // What was written there is read too, where the type says less than it: in what it is given, and after.
+    if (initSource) {
+      const walked = literalPropsAtAnyTyped(this.env, initSource, props)
+      if (walked.complete)
+        for (const node of walked.nodes)
+          this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
+      else this.#recordAtPath(initSource, props, report, owner ?? scopeFn, seen, awaited)
+    } else if (ts.isClassLike(decl) && !ownerFn) {
+      // A class's static property is what it is declared with.
+      const [head, ...rest] = props
+      const declared = decl.members.filter(
+        (m) =>
+          (head === undefined || (m.name && staticPropName(this.env, m.name) === head)) &&
+          Boolean(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static),
+      )
+      for (const m of declared) {
+        if (ts.isPropertyDeclaration(m) && m.initializer)
+          this.#recordAtPath(m.initializer, rest, report, owner ?? scopeFn, seen, awaited)
+        else this.#fail('a static member not read', report)
+      }
+    } else if (!pInfo && !isMutableDecl(this.env, decl)) {
+      this.#differs(DECLARED_ONLY, report)
+    }
+    for (const node of directPropWrites(this.env, symbol, props, scanScope))
       this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
   }
 
@@ -2035,10 +2602,11 @@ class ReturnReader extends BodyReader<ReturnMode> {
         this.env,
         ts.isIdentifier(expr) ? symbolOfExpr(this.env, expr) : checker.getSymbolAtLocation(expr),
       )
-      this.#recordAtTypes(
+      this.#recordAtByType(
         sym ? checker.getTypeOfSymbolAtLocation(sym, kept) : checker.getTypeAtLocation(expr),
         expr,
         awaited,
+        DECLARED_ONLY,
       )
       return
     }
@@ -2408,6 +2976,12 @@ class InitialReader extends BodyReader<InitialMode> {
       return
     }
     if (kept) {
+      // What it holds is what its type says, relied on as a call's is.
+      this.#host.markReliedOnCallType()
+      if (this.#host.strict) {
+        this.#fail(DECLARED_ONLY, expression)
+        return
+      }
       const sym = resolveAlias(this.env, symbolOfExpr(this.env, expression))
       this.#queueResolve(expression, mode, [
         sym ? checker.getTypeOfSymbolAtLocation(sym, kept) : checker.getTypeAtLocation(expression),
@@ -2690,14 +3264,37 @@ class InitialReader extends BodyReader<InitialMode> {
    */
   #mayBeUninitialized(decl: TS.Node, expr: TS.Node, owner: TS.Node | undefined, local: boolean): boolean {
     const { ts } = this.env
-    let outer = expr.parent
-    while (outer && ts.isParenthesizedExpression(outer)) outer = outer.parent
+    // What it is said to be, or not to be null, around it may be all that tells the compiler it is assigned.
+    let told = false
+    for (let outer = expr.parent; outer; outer = outer.parent) {
+      if (ts.isNonNullExpression(outer) || ts.isAsExpression(outer) || ts.isTypeAssertionExpression(outer)) told = true
+      else if (!ts.isParenthesizedExpression(outer) && !ts.isSatisfiesExpression(outer)) break
+    }
     return (
       !local ||
       Boolean(ts.isVariableDeclaration(decl) && decl.exclamationToken) ||
       !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Let) ||
       enclosingFunction(ts, expr) !== owner ||
-      Boolean(outer && ts.isNonNullExpression(outer))
+      told
+    )
+  }
+
+  /**
+   * Whether a `var` given a value where it is declared may be read before that runs: it is the function's (or the
+   * file's) wherever in it it is written, so it is `undefined` until its declaration runs, unless that is a statement
+   * of the function itself written before where it is read, in the same function.
+   */
+  #varMayBeUnset(decl: TS.Node, expr: TS.Node, owner: TS.Node | undefined): boolean {
+    const { ts } = this.env
+    if (!ts.isVariableDeclaration(decl) || ts.getCombinedNodeFlags(decl) & ts.NodeFlags.BlockScoped) return false
+    const statement = decl.parent?.parent
+    const body = owner ? (owner as TS.FunctionLikeDeclaration).body : decl.getSourceFile()
+    return !(
+      statement &&
+      ts.isVariableStatement(statement) &&
+      statement.parent === body &&
+      enclosingFunction(ts, expr) === owner &&
+      statement.end <= expr.getStart()
     )
   }
 
@@ -3289,6 +3886,8 @@ class InitialReader extends BodyReader<InitialMode> {
         const types = [checker.getTypeAtLocation(expression)]
         if (this.#mayBeUninitialized(decl, expression, owner, local)) types.push(checker.getUndefinedType())
         this.#queueResolve(expression, mode, types)
+      } else if (this.#varMayBeUnset(decl, expression, owner)) {
+        this.#queueResolve(expression, mode, [checker.getUndefinedType()])
       }
     }
     if (!this.markSeen(this.seenVars, decl, mode)) return

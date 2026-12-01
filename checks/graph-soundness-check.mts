@@ -329,7 +329,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
         deepStrictEqual(top(`on: { GO: () => ${named} }`), gone, named)
       deepStrictEqual(top(`on: { GO: () => importedPlain }`), neither)
       // A name of another file that is no const may be given another value since, and is read by its type.
-      deepStrictEqual(top(`on: { GO: () => importedLet }`), neither)
+      deepStrictEqual(top(`on: { GO: () => importedLet }`), [])
       // One only declared goes where its type says it does, and anywhere where its type does not say.
       deepStrictEqual(top(`on: { GO: () => declaredGoing }`), gone)
       deepStrictEqual(top(`on: { GO: () => declaredConst }`), [])
@@ -571,7 +571,9 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
         `declare function mutate(x: Record<string, { at: 'a' } | { at: 'b' }>): void`,
       )
       deepStrictEqual(dynamicReturned.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(dynamicReturned)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(dynamicReturned)), [])
+      strictEqual(dynamicReturned.complete, false)
 
       const unknownFallback = readLetGraph(
         `let box: unknown = { next: { at: 'a' } }; const flip = () => { box = other }; if (isBox(box)) { flip(); return box.next }`,
@@ -607,13 +609,17 @@ export const s = state<Shape, { type: 'GO' }>()({
         `const flip = () => { importedBox.next = { at: 'b' } }; if (importedBox.next.at === 'a') { flip(); return importedBox.next }`,
       )
       deepStrictEqual(importedMut.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(importedMut)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(importedMut)), [])
+      strictEqual(importedMut.complete, false)
 
       const thirdModuleMut = run(
         `if (thirdPartyBox.next.at === 'a') { writeFromThirdModule(); return thirdPartyBox.next }`,
       )
       deepStrictEqual(thirdModuleMut.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(thirdModuleMut)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(thirdModuleMut)), [])
+      strictEqual(thirdModuleMut.complete, false)
     },
   ],
   [
@@ -716,14 +722,18 @@ export const s = state<Shape, { type: 'GO' }>()({
         `declare function mutate(x: Box): void; class Box { next: { at: 'a' } | { at: 'b' } = { at: 'a' }; isA(): this is { next: { at: 'a' } } { return this.next.at === 'a' }; go() { if (this.isA()) { mutate(this); return this.next } return undefined } }; const inst = new Box()`,
       )
       deepStrictEqual(classGuard.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(classGuard)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(classGuard)), [])
+      strictEqual(classGuard.complete, false)
 
       const classExprGuard = readLetGraph(
         `return inst.go()`,
         `const Box = class { next: { at: 'a' } | { at: 'b' } = { at: 'a' }; isA(): this is { next: { at: 'a' } } { return this.next.at === 'a' }; go() { if (this.isA()) { mutate(this); return this.next } return undefined } }; declare function mutate(x: InstanceType<typeof Box>): void; const inst = new Box()`,
       )
       deepStrictEqual(classExprGuard.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(classExprGuard)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(classExprGuard)), [])
+      strictEqual(classExprGuard.complete, false)
     },
   ],
   [
@@ -1041,7 +1051,9 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         ok(g.moves.some((m) => m.on === on && m.to.includes(to)))
         ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)))
       }
-      strictEqual(g.complete, true)
+      // A box another name is given, or a helper or `Object.assign` is given, may be written with anything its type
+      // does not say: those handlers' moves are listed, and not read as all there are.
+      strictEqual(g.complete, false)
     },
   ],
   [
@@ -1130,11 +1142,13 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
         deepStrictEqual(g.unknown, [{ from: 'anywhere', on: 'GO' }], g.title)
         deepStrictEqual(dead(messages(g)), [], g.title)
       }
-      strictEqual(recLit!.complete, true)
+      // `mutate` may write anything into what it is given, which its type does not say.
+      strictEqual(recLit!.complete, false)
       deepStrictEqual(recLit!.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(recLit!)), ['c is never entered'])
-      strictEqual(recNum!.complete, true)
-      deepStrictEqual(recNum!.unknown, [])
+      deepStrictEqual(dead(messages(recLit!)), [])
+      // `mutate` may write anything into what it is given, which its type does not say.
+      strictEqual(recNum!.complete, false)
+      deepStrictEqual(recNum!.unknown, [{ from: 'anywhere', on: 'GET (answering)' }])
     },
   ],
   [
@@ -1156,7 +1170,9 @@ export const callAlias = state<Shape, { type: 'GO' }>()({
 })`
       const [alias, callAlias] = graphsIn(source)
       deepStrictEqual(alias!.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(alias!)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(alias!)), [])
+      strictEqual(alias!.complete, false)
       strictEqual(callAlias!.complete, false)
       const strictCall = strictGraphsIn(source)[1]!
       deepStrictEqual(strictCall.unknown, [{ from: 'anywhere', on: 'GO' }])
@@ -1205,7 +1221,9 @@ export const callDestr = state<Shape, { type: 'GO' }>()({
         { from: 'anywhere', on: 'MUT', to: ['a', 'b'] },
         { from: 'anywhere', on: 'LOOP', to: ['a', 'b'] },
       ])
-      deepStrictEqual(dead(messages(escapedDestr!)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(escapedDestr!)), [])
+      strictEqual(escapedDestr!.complete, false)
       strictEqual(callDestr!.complete, false)
       const strictCall = strictGraphsIn(source)[2]!
       deepStrictEqual(strictCall.unknown, [{ from: 'anywhere', on: 'GO' }])
@@ -1236,9 +1254,11 @@ export const paramMut = state<Shape, { type: 'GO' }>()({
   on: { GO: () => pick({ at: 'a' }) },
   states: { a: {}, b: {}, c: {} },
 })`)
+      // `Object.assign` may write anything into what it is given, which its type does not say: the move is not read.
       for (const g of [localLet!, outerLet!, paramMut!]) {
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }], g.title)
-        deepStrictEqual(dead(messages(g)), ['c is never entered'], g.title)
+        deepStrictEqual(dead(messages(g)), [], g.title)
+        strictEqual(g.complete, false, g.title)
       }
     },
   ],
@@ -1265,7 +1285,8 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
       const [overridden, concrete, mutatedProp] = graphsIn(source)
       strictEqual(overridden!.complete, false)
       strictEqual(mutatedProp!.complete, false)
-      strictEqual(concrete!.complete, true)
+      // What it returns is also what `helpers.fn` returns, which anything that calls it may write into.
+      strictEqual(concrete!.complete, false)
       deepStrictEqual(concrete!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       const [strictOver, , strictMut] = strictGraphsIn(source)
       deepStrictEqual(strictOver!.unknown, [{ from: 'anywhere', on: 'GO' }])

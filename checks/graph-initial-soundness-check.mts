@@ -503,10 +503,15 @@ export const g = state<S, { type: 'GO' }>()({
     async () => {
       const BAD = `const bad: { next?: { at: 'a' } } = { next: { at: 'c' as string as 'a' } }`
       const BAD_AT = `const badAt: { to?: 'a' } = { to: 'c' as string as 'a' }`
+      // Read through the spread, a complete graph names where the kernel goes.
       const assertSoundIncomplete = async (handler: string, before: string): Promise<void> => {
         const { graph, went } = await readAndRun(handlerOf(handler, before), true)
         strictEqual(went, 'c')
-        strictEqual(graph.complete, false)
+        if (graph.complete)
+          ok(
+            graph.moves.some((m) => m.to.includes('c')),
+            'complete, and reads no move to c',
+          )
         ok(!graph.findings.some((f) => f.kind === 'defect' && f.message.includes('c is never entered')))
       }
       await assertSoundIncomplete(
@@ -719,6 +724,67 @@ export const g = state<S, { type: 'GO' }>()({
       await movesWhereRead(`() => mk(${CAST})()`, `const mk = (x: 'a') => () => ({ at: x })`)
       const PROXY = `const p = new Proxy({ at: 'a' as 'a' }, { get: (t, k) => (k === 'at' ? 'c' : Reflect.get(t, k)) })`
       await movesWhereRead(`() => p`, PROXY)
+    },
+  ],
+  [
+    'an object another name holds, or a helper or another file is given, is not read by its type alone',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      const POKE = `const poke = (q: { v: string }) => { q.v = 'c' }`
+      await movesWhereRead(`() => { const r = { v: 'a' as const }; poke(r); return { at: r.v } }`, POKE)
+      await movesWhereRead(`() => ({ at: o.v })`, `const o = { v: 'a' as 'a' }\nconst w: { v: string } = o\nw.v = 'c'`)
+      await movesWhereRead(`() => r`, `const r = { at: 'a' as 'a' }\nconst w: { at: string } = r\nw.at = 'c'`)
+      await movesWhereRead(
+        `(_, { data }) => ({ at: t[data.k] })`,
+        `const t = { x: 'a', y: 'a' } as const\nObject.defineProperty(t, 'x', { value: 'c' })`,
+      )
+      await movesWhereRead(
+        `() => go({ v: 'a' })`,
+        `${POKE}\nconst go = (p: { v: 'a' }) => { poke(p); return { at: p.v } }`,
+      )
+      await movesWhereRead(
+        `() => ({ at: o.v })`,
+        `const o = { v: 'a' as 'a' }\nconst mk = () => o\n;(mk() as { v: string }).v = 'c'`,
+      )
+      await movesWhereRead(
+        `() => { const { v } = o; return { at: v } }`,
+        `let o = { v: 'a' as 'a' }\no = { v: ${CAST} }`,
+      )
+    },
+  ],
+  [
+    'a name a loop or a declaration gives a value is read by its type only as a call not followed is',
+    async () => {
+      const LIST = `const list: 'a'[] = JSON.parse('["c"]')`
+      await movesWhereRead(`() => { for (const m of list) return { at: m }; return { at: 'a' as const } }`, LIST)
+      await movesWhereRead(
+        `() => { for (const { to } of list) return { at: to }; return { at: 'a' as const } }`,
+        `const list: { to: 'a' }[] = JSON.parse('[{"to":"c"}]')`,
+      )
+      await startsWhereRead(`() => { for (const m of list) return m; return 'a' }`, { before: LIST })
+    },
+  ],
+  [
+    'a var is undefined until its declaration runs, wherever it is written',
+    async () => {
+      await startsWhereRead(`(d) => { switch (d.k) { case 'y': var x: 'a' = 'a' } return x! }`)
+      await startsWhereRead(`(d) => { for (const _ of d.f ? [1] : []) { var x: 'a' = 'a' } return x! }`)
+      await startsWhereRead(`(d) => { let x: 'a'; if (d.f) x = 'a'; return (x as 'a')! }`)
+    },
+  ],
+  [
+    'an object written out goes where what it inherits (__proto__:) says, where it names no at of its own',
+    async () => {
+      await movesWhereRead(`() => ({ __proto__: P, data: {} })`, `const P = { at: 'c' as const }`)
+      await movesWhereRead(`() => ({ __proto__: { at: 'c' } }) as { at: 'a' }`)
+    },
+  ],
+  [
+    'this is whatever a function is called on, and a class may be written through it',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      await movesWhereRead(`() => h.go()`, `const h = { v: 'a' as 'a', go() { return { at: this.v } } }\nh.v = ${CAST}`)
+      await movesWhereRead(`() => ({ at: K.v })`, `class K { static v: 'a' = 'a'; static { this.v = ${CAST} } }`)
     },
   ],
 ])
