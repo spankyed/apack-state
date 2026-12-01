@@ -12,9 +12,9 @@ import { pathToFileURL } from 'node:url'
 import { runInThisContext } from 'node:vm'
 import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
-import type { State } from '../src/index.ts'
+import type { State, ViewHost, ViewUpdate } from '../src/index.ts'
 import { analyseGraphs } from './analyser.mts'
-import { run, system } from './checks.mts'
+import { rest, run, system } from './checks.mts'
 import { messages, root } from './graph-helpers.mts'
 
 const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
@@ -90,6 +90,15 @@ export const g = state<Starting, { type: 'GO' }>()({
 `
 /** A state the other name is spread into, so that it is read first or last. */
 const ALIAS_STATE = `export const other = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...alias } } })\n`
+/** What, written after `g`'s definition is read as `g.def`, puts `armsU` in place of the `GO` of its state `a`. */
+const ARMED_THROUGH = `.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU`
+/** `g` written in a namespace, spreading `sub`, which is written outside it. */
+const IN_NAMESPACE = `export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })`
+/** A net with a view to follow and a system that answers `X` with progress, for the table options that hear them. */
+const OPTIONS_NET = `import { forNet } from '${INDEX}'
+type Heard = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: number } } } }
+type Arming = { arm: (k: 'u') => void }
+`
 
 type G = State<{ arms: { u: 'single' }; states: { a: {} } }, { type: 'GO' }, {}>
 
@@ -116,6 +125,10 @@ interface Reading {
   readonly pick?: (mod: Record<string, unknown>) => G
   /** Whether to transpile `states.ts` to `.mjs` before importing (for non-erasable TypeScript syntax like `namespace`). */
   readonly transpile?: boolean
+  /** How many updates each view `g` follows is delivered, one after another, before its events are sent. */
+  readonly updates?: number
+  /** An export started, under its own name, before `g`, whose work is waited for before `g`'s events are sent. */
+  readonly alongside?: string
 }
 
 /**
@@ -124,7 +137,7 @@ interface Reading {
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
   const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
-  const { events = ['GO'], expire = false, pick, transpile = false } = reading
+  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0, alongside } = reading
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
@@ -151,8 +164,16 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       due.push(fire)
       return () => {}
     }
-    const sys = system({ side: 'backend', clock: { now: () => 0, after } })
+    const heard: Array<(update: ViewUpdate<unknown>) => void> = []
+    const views: ViewHost = (_feature, _view, _args, hear) => {
+      heard.push(hear)
+      return () => {}
+    }
+    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views })
+    if (alongside) sys.start(alongside, mod[alongside] as G)
     const at = sys.start('g', g)
+    for (let i = 0; i < updates; i++) for (const hear of heard) hear({ ok: true, value: i })
+    if (alongside) await rest()
     const rounds = expire === true ? 1 : expire || 0
     for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
@@ -577,10 +598,10 @@ ${SUB}${stateWith('{ ...sub }')}const { g: h } = self
   [
     'a parenthesized namespace mutating N.g.def is not read as written',
     async () => {
-      const source = `export namespace N {
-  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+      const source = `${SUB}export namespace N {
+  ${IN_NAMESPACE}
 }
-;((N).g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+;((N).g${ARMED_THROUGH}
 `
       const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
       notDenied(result)
@@ -590,15 +611,112 @@ ${SUB}${stateWith('{ ...sub }')}const { g: h } = self
   [
     'an aliased namespace mutating m.g.def is not read as written',
     async () => {
-      const source = `export namespace N {
-  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+      const source = `${SUB}export namespace N {
+  ${IN_NAMESPACE}
 }
 const m = N
-;(m.g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+;(m.g${ARMED_THROUGH}
 `
       const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
       notDenied(result)
       strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a namespace in a namespace, named under another name, reaches the definitions in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const m = N.M
+;(m.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a namespace under another name reaches the definitions of the namespaces in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const m = N
+;(m.M.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'the rest of a self-import destructured holds every export',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}const { ...rest } = self
+;(rest.g${ARMED_THROUGH}
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a follows updated that replaces itself through this is what hears the next update',
+    async () => {
+      const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
+  initial: 'a',
+  ${ARMS}
+  follows: (follow) => ({
+    docs: follow('docs', 'all', {
+      updated(this: { updated: unknown }) {
+        this.updated = (_update: unknown, { arm }: Arming) => {
+          arm('u')
+        }
+      },
+    }),
+  }),
+  states: { a: {} },
+})
+`
+      notDenied(await seen(source, { updates: 2, events: [] }))
+    },
+  ],
+  [
+    'a load progress that replaces itself through this is what hears the next progress',
+    async () => {
+      const source = `${OPTIONS_NET}import { nextTurn } from '${join(root, 'src', 'turn.ts').replaceAll('\\', '/')}'
+export const svc = forNet<Heard>()<{}, never, { X: { args: {}; answer: void; progress: number } }>()({
+  answers: {
+    X: async (_args, { progress }) => {
+      progress(1)
+      await new Promise<void>((resolve) => nextTurn(resolve))
+      progress(2)
+    },
+  },
+})
+export const g = forNet<Heard>()<Shape, never>()({
+  initial: 'a',
+  ${ARMS}
+  loads: (load) => ({
+    x: load('svc', 'X', {
+      done: () => {},
+      progress(this: { progress: unknown }) {
+        this.progress = (_updates: unknown, { arm }: Arming) => {
+          arm('u')
+        }
+      },
+    }),
+  }),
+  states: { a: {} },
+})
+`
+      notDenied(await seen(source, { alongside: 'svc', events: [] }))
     },
   ],
   [
