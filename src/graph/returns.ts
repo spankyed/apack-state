@@ -2266,7 +2266,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, scanScope)
     if (unchecked) this.#fail('binding written by a direct eval', expr)
-    if (ts.isBindingElement(decl)) this.#recordAtConstBinding(expr, symbol, decl, scopeFn, seen, awaited)
+    // A binding that is part of a pattern holds what its initializer gives it until it is written: past a write the
+    // reading cannot follow (a destructuring assignment among them), it holds what that write gave, as any other does.
+    if (ts.isBindingElement(decl) && !opaque) this.#recordAtConstBinding(expr, symbol, decl, scopeFn, seen, awaited)
     else if (opaque || !values.length)
       this.#recordAtByType(checker.getTypeOfSymbolAtLocation(symbol, decl), expr, awaited, opaque ? unread : undefined)
     for (const v of values) this.#recordAtExpr(v, owner ?? scopeFn, seen, awaited)

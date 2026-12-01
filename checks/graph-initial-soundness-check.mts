@@ -314,6 +314,20 @@ await run([
     },
   ],
   [
+    'a destructured binding given another value by a destructuring assignment holds what it is given there',
+    async () => {
+      await movesWhereRead(
+        `() => { let { at } = { at: 'a' as 'a' }; ({ at } = { at: 'c' as string as 'a' }); return { at } }`,
+      )
+      await movesWhereRead(`() => { let [at] = ['a' as 'a']; [at] = ['c' as string as 'a']; return { at } }`)
+      await movesWhereRead(
+        `() => { ({ at } = { at: 'c' as string as 'a' }); return { at } }`,
+        `let { at } = { at: 'a' as 'a' }`,
+      )
+      await startsWhereRead(`() => { let { x } = { x: 'a' as 'a' }; ({ x } = { x: 'c' as string as 'a' }); return x }`)
+    },
+  ],
+  [
     'a binding read where the compiler is told it is assigned may not be, and is then undefined',
     async () => {
       await startsWhereRead(`() => { let x: 'a'; if (Math.random() > 2) x = 'a'; return x! }`)
