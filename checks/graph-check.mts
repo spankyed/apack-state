@@ -2251,6 +2251,194 @@ export const sOptMidTable = state<S>()({
       }
     },
   ],
+  [
+    'derives titles for inline shape type literals from enclosing bindings, exports, properties, and factory functions',
+    () => {
+      const gs = graphsIn(`
+type MyShape = { states: { a: {}; b: {} } }
+type Box<T> = { data: { value: T } }
+const named = state<MyShape>()({ initial: 'a', states: { a: {}, b: {} } })
+const genericNamed = state<Box<number>>()({ data: { value: 1 } })
+const counter = state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })
+export const exportedDef = state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })
+export function makeWidget() {
+  return state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })
+}
+const makeArrow = () => state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })
+export const wrapped = (state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } }) as const)
+const bag = {
+  myDef: state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } }),
+  'str-def': state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } }),
+}
+class Holder {
+  propDef = state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })
+}
+void [named, genericNamed, counter, makeArrow, bag, Holder]
+export default state<{ states: { a: {}; b: {} } }>()({ initial: 'a', states: { a: {}, b: {} } })`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        [
+          'MyShape',
+          'Box<number>',
+          'counter',
+          'exportedDef',
+          'makeWidget',
+          'makeArrow',
+          'wrapped',
+          'myDef',
+          'str-def',
+          'propDef',
+          'default',
+        ],
+      )
+    },
+  ],
+  [
+    'falls back cleanly for bare inline shapes and handles parenthesized, satisfies, method, and anonymous non-const builders',
+    () => {
+      const gs = graphsIn(`
+interface IfaceShape { states: { a: {} } }
+type AliasShape = { states: { a: {} } }
+state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+const parenShape = state<({ states: { a: {} } })>()({ initial: 'a', states: { a: {} } })
+export const satisfiesDef = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } }) satisfies object
+let anonBuilder = state<{ states: { a: {} } }>()
+export const fromLet = anonBuilder({ initial: 'a', states: { a: {} } })
+let ifaceBuilder = state<IfaceShape>()
+export const fromIface = ifaceBuilder({ initial: 'a', states: { a: {} } })
+let aliasBuilder = state<AliasShape>()
+export const fromAlias = aliasBuilder({ initial: 'a', states: { a: {} } })
+const methodHost = {
+  makeMethod() {
+    return state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  },
+  get getterDef() {
+    return state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  },
+}
+const fnExpr = function () {
+  return state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+}
+void function namedOnly() {
+  return state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+}
+const dynamicKey = 'k'
+const computedBag = {
+  [dynamicKey]: state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } }),
+}
+void [parenShape, methodHost, fnExpr, computedBag]
+export default function () {
+  return state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+}`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        [
+          '{ states: { a: {} } }',
+          'parenShape',
+          'satisfiesDef',
+          'fromLet',
+          'IfaceShape',
+          'AliasShape',
+          'makeMethod',
+          'getterDef',
+          'fnExpr',
+          'namedOnly',
+          '{ states: { a: {} } }',
+          'default',
+        ],
+      )
+    },
+  ],
+  [
+    'disambiguates colliding inline-derived titles by enclosing scope and keeps matching text headers',
+    () => {
+      const gs = graphsIn(`
+export function makeA() {
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  return def
+}
+export function makeB() {
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  return def
+}
+class MyClass {
+  makeC() {
+    const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+    return def
+  }
+}
+const makeD = () => {
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  return def
+}
+const bag = {
+  makeE: {
+    def: state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } }),
+  },
+}
+void [MyClass, makeD, bag]`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        ['makeA.def', 'makeB.def', 'MyClass.makeC.def', 'makeD.def', 'bag.makeE.def'],
+      )
+      deepStrictEqual(
+        gs.map((g) => g.text.split('\n')[0]),
+        ['makeA.def', 'makeB.def', 'MyClass.makeC.def', 'makeD.def', 'bag.makeE.def'],
+      )
+    },
+  ],
+  [
+    'disambiguates colliding inline-derived titles in anonymous blocks with deterministic numeric suffixes',
+    () => {
+      const gs = graphsIn(`
+{
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  void def
+}
+{
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  void def
+}
+export function make() {
+  {
+    const inner = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+    void inner
+  }
+  {
+    const inner = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+    void inner
+  }
+}`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        ['def (1)', 'def (2)', 'make.inner (1)', 'make.inner (2)'],
+      )
+      deepStrictEqual(
+        gs.map((g) => g.text.split('\n')[0]),
+        ['def (1)', 'def (2)', 'make.inner (1)', 'make.inner (2)'],
+      )
+    },
+  ],
+  [
+    'keeps unique factory-local inline titles short and rejects blank or multiline string literal property keys',
+    () => {
+      const gs = graphsIn(`
+export function makeOnly() {
+  const def = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+  return def
+}
+const bag = {
+  '   ': state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } }),
+  'bad\\nkey': state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } }),
+}
+void bag`)
+      deepStrictEqual(
+        gs.map((g) => g.title),
+        ['def', '{ states: { a: {} } }', '{ states: { a: {} } }'],
+      )
+      strictEqual(gs[0]!.text.split('\n')[0], 'def')
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {

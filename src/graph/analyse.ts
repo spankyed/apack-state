@@ -15,6 +15,7 @@ import {
   type SpreadCache,
 } from './spread.ts'
 import {
+  enclosingFunction,
   getTypeArguments,
   hasStaticTarget,
   isChildCall,
@@ -1422,6 +1423,175 @@ const analyseState = (
   }
 }
 
+const unwrapTypeParens = (ts: GraphEnv['ts'], node: TS.TypeNode | undefined): TS.TypeNode | undefined => {
+  let cur = node
+  while (cur && ts.isParenthesizedTypeNode(cur)) cur = cur.type
+  return cur
+}
+
+const isInlineShape = (env: GraphEnv, titleNode: TS.TypeNode | undefined, shapeType: TS.Type): boolean => {
+  const { ts } = env
+  const unwrapped = unwrapTypeParens(ts, titleNode)
+  if (unwrapped) return ts.isTypeLiteralNode(unwrapped)
+  if (shapeType.aliasSymbol || !(shapeType.flags & ts.TypeFlags.Object)) return false
+  if (!((shapeType as TS.ObjectType).objectFlags & ts.ObjectFlags.Anonymous)) return false
+  return (
+    !shapeType.symbol || Boolean(shapeType.symbol.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral))
+  )
+}
+
+const propertyBindingName = (ts: GraphEnv['ts'], name: TS.PropertyName): string | undefined =>
+  (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) && name.text.trim() && !/[\r\n]/.test(name.text)
+    ? name.text
+    : undefined
+
+interface Binding {
+  readonly name: string
+  readonly anchor: TS.Node
+}
+
+const unwrapExpressionAncestors = (ts: GraphEnv['ts'], node: TS.Node): TS.Node => {
+  let cur = node
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      (ts.isParenthesizedExpression(p) ||
+        ts.isAsExpression(p) ||
+        ts.isTypeAssertionExpression(p) ||
+        ts.isSatisfiesExpression(p) ||
+        ts.isNonNullExpression(p)) &&
+      p.expression === cur
+    )
+      cur = p
+    else break
+  }
+  return cur
+}
+
+const bindingOf = (ts: GraphEnv['ts'], node: TS.Node): Binding | undefined => {
+  const cur = unwrapExpressionAncestors(ts, node)
+  const parent = cur.parent as TS.Node | undefined
+  if (!parent) return undefined
+  if (ts.isVariableDeclaration(parent) && parent.initializer === cur && ts.isIdentifier(parent.name))
+    return { name: parent.name.text, anchor: parent }
+  if (ts.isExportAssignment(parent) && !parent.isExportEquals && parent.expression === cur)
+    return { name: 'default', anchor: parent }
+  if ((ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent)) && parent.initializer === cur) {
+    const name = propertyBindingName(ts, parent.name)
+    return name ? { name, anchor: parent } : undefined
+  }
+  return undefined
+}
+
+const functionBindingOf = (ts: GraphEnv['ts'], fn: TS.SignatureDeclaration): Binding | undefined => {
+  if (ts.isFunctionDeclaration(fn)) {
+    if (fn.name) return { name: fn.name.text, anchor: fn }
+    return fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      ? { name: 'default', anchor: fn }
+      : undefined
+  }
+  if (ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) {
+    const name = propertyBindingName(ts, fn.name)
+    return name ? { name, anchor: fn } : undefined
+  }
+  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))
+    return (
+      bindingOf(ts, fn) ?? (ts.isFunctionExpression(fn) && fn.name ? { name: fn.name.text, anchor: fn } : undefined)
+    )
+  return undefined
+}
+
+const enclosingBinding = (ts: GraphEnv['ts'], callNode: TS.CallExpression): Binding | undefined => {
+  const direct = bindingOf(ts, callNode)
+  if (direct) return direct
+  const cur = unwrapExpressionAncestors(ts, callNode)
+  const parent = cur.parent as TS.Node | undefined
+  if (!parent) return undefined
+  if (ts.isArrowFunction(parent) && parent.body === cur) return functionBindingOf(ts, parent)
+  if (ts.isReturnStatement(parent) && parent.expression === cur) {
+    const fn = enclosingFunction(ts, parent)
+    return fn ? functionBindingOf(ts, fn) : undefined
+  }
+  return undefined
+}
+
+const scopePartOf = (ts: GraphEnv['ts'], node: TS.Node): Binding | undefined => {
+  if (ts.isFunctionLike(node)) return functionBindingOf(ts, node)
+  if (ts.isClassDeclaration(node)) {
+    if (node.name) return { name: node.name.text, anchor: node }
+    return node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      ? { name: 'default', anchor: node }
+      : undefined
+  }
+  if (ts.isClassExpression(node))
+    return bindingOf(ts, node) ?? (node.name ? { name: node.name.text, anchor: node } : undefined)
+  if (ts.isModuleDeclaration(node))
+    return ts.isIdentifier(node.name) ? { name: node.name.text, anchor: node } : undefined
+  if (ts.isVariableDeclaration(node))
+    return ts.isIdentifier(node.name) ? { name: node.name.text, anchor: node } : undefined
+  if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
+    const name = propertyBindingName(ts, node.name)
+    return name ? { name, anchor: node } : undefined
+  }
+  if (ts.isExportAssignment(node) && !node.isExportEquals) return { name: 'default', anchor: node }
+  return undefined
+}
+
+const qualifiedBindingTitle = (ts: GraphEnv['ts'], binding: Binding): string => {
+  const parts = [binding.name]
+  let cur = binding.anchor.parent as TS.Node | undefined
+  while (cur) {
+    const part = scopePartOf(ts, cur)
+    if (part) {
+      parts.push(part.name)
+      cur = part.anchor.parent as TS.Node | undefined
+    } else {
+      cur = cur.parent as TS.Node | undefined
+    }
+  }
+  return parts.reverse().join('.')
+}
+
+interface PendingState {
+  title: string
+  readonly qualified: string | undefined
+  readonly shapeType: TS.Type
+  readonly events: string[]
+  readonly asks: string[]
+  readonly defType: TS.Type
+  readonly arg: TS.Expression
+  readonly stateFile: TS.SourceFile | undefined
+  readonly node: TS.CallExpression
+}
+
+const disambiguateTitles = (entries: PendingState[]): void => {
+  for (let changed = true; changed;) {
+    changed = false
+    const counts = new Map<string, number>()
+    for (const entry of entries) counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1)
+    for (const entry of entries) {
+      if (entry.qualified !== undefined && entry.title !== entry.qualified && counts.get(entry.title)! > 1) {
+        entry.title = entry.qualified
+        changed = true
+      }
+    }
+  }
+  const counts = new Map<string, number>()
+  for (const entry of entries) counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1)
+  const used = new Set(entries.map((entry) => entry.title))
+  const nextIndex = new Map<string, number>()
+  for (const entry of entries) {
+    if (entry.qualified === undefined || counts.get(entry.title)! <= 1) continue
+    const base = entry.title
+    let n = nextIndex.get(base) ?? 1
+    while (used.has(`${base} (${n})`)) n++
+    const candidate = `${base} (${n})`
+    nextIndex.set(base, n + 1)
+    used.add(candidate)
+    entry.title = candidate
+  }
+}
+
 /** Discovers and analyses every state definition in a single `SourceFile`. */
 export const analyseFile = (
   env: GraphEnv,
@@ -1430,7 +1600,7 @@ export const analyseFile = (
   options?: GraphOptions,
 ): readonly StateGraph[] => {
   const { ts, checker } = env
-  const graphs: StateGraph[] = []
+  const pending: PendingState[] = []
   const spreadCaches = new Map<TS.SourceFile | undefined, SpreadCache>()
   const spreadCacheFor = (stateFile: TS.SourceFile | undefined): SpreadCache => {
     let cache = spreadCaches.get(stateFile)
@@ -1467,7 +1637,10 @@ export const analyseFile = (
     const builder = unwrapConst(env, node.expression)
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
     const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
-    const title = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
+    const fallbackTitle = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
+    const binding = isInlineShape(env, titleNode, shapeType) ? enclosingBinding(ts, node) : undefined
+    const title = binding?.name ?? fallbackTitle
+    const qualified = binding ? qualifiedBindingTitle(ts, binding) : undefined
     const events = eventType
       ? members(eventType).flatMap((m) => {
           const t = m.getProperty('type')
@@ -1476,23 +1649,17 @@ export const analyseFile = (
       : []
     const asks = askType ? askType.getProperties().map((p) => p.name) : []
     const arg = node.arguments[0]!
-    graphs.push(
-      analyseState(
-        env,
-        options,
-        title,
-        shapeType,
-        events,
-        asks,
-        checker.getTypeAtLocation(arg),
-        arg,
-        stateFile,
-        file,
-        source,
-        node,
-        spreadCacheFor(stateFile),
-      ),
-    )
+    pending.push({
+      title,
+      qualified,
+      shapeType,
+      events,
+      asks,
+      defType: checker.getTypeAtLocation(arg),
+      arg,
+      stateFile,
+      node,
+    })
     return false
   }
   const visit = (node: TS.Node): void => {
@@ -1500,5 +1667,22 @@ export const analyseFile = (
     ts.forEachChild(node, visit)
   }
   visit(source)
-  return graphs
+  disambiguateTitles(pending)
+  return pending.map((entry) =>
+    analyseState(
+      env,
+      options,
+      entry.title,
+      entry.shapeType,
+      entry.events,
+      entry.asks,
+      entry.defType,
+      entry.arg,
+      entry.stateFile,
+      file,
+      source,
+      entry.node,
+      spreadCacheFor(entry.stateFile),
+    ),
+  )
 }
