@@ -13,7 +13,6 @@ import {
   isFreshPrimitive,
   isHeldElsewhere,
   isMutableDecl,
-  isPropContainerSafe,
   isReceiverPropMutated,
   isSafeParamArg,
   isUnescapedLocalObject,
@@ -2424,7 +2423,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
       return
     }
     const { symbol, decl, ownerFn, segs: props } = resolved
-    const propStatic = asStaticProps(props)
     const owner = ownerFn ?? enclosingFunction(ts, decl)
     // What may be written into it some other way is not read: what is, is read still, to list where it may go.
     const differs = containerDiffers(this.env, resolved, this.fn)
@@ -2448,7 +2446,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       const isCallInit = Boolean(
         initCall.base && (ts.isCallExpression(initCall.base) || ts.isNewExpression(initCall.base)),
       )
-      if (isPropContainerSafe(this.env, symbol, decl, scanScope, props, Boolean(propStatic))) {
+      if (!differs && !isMutableDecl(this.env, decl) && !ts.isBindingElement(decl)) {
         const writes = directPropWrites(this.env, symbol, props, scanScope)
         if (walked.complete && walked.nodes.length) {
           for (const node of [...walked.nodes, ...writes])
@@ -3811,7 +3809,9 @@ class InitialReader extends BodyReader<InitialMode> {
       if (
         srcInit &&
         fullStatic &&
-        isPropContainerSafe(this.env, baseResolved.symbol, baseResolved.decl, srcScope, fullProps, true) &&
+        !isMutableDecl(this.env, baseResolved.decl) &&
+        !ts.isBindingElement(baseResolved.decl) &&
+        !containerDiffers(this.env, baseResolved, this.fn) &&
         isFreshContainer(this.env, srcInit, fullStatic)
       ) {
         const lits = literalPropsAt(this.env, srcInit, fullStatic)
@@ -4008,35 +4008,27 @@ class InitialReader extends BodyReader<InitialMode> {
       })
       return
     }
-    const local = this.isLocalScope(owner, scopeFn)
-    const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
-    if (initSource) {
-      const unfollowed = asUnfollowedCall(this.env, unwrapCallBase(this.env, initSource).base)
-      if (unfollowed) {
-        const containerScope = local ? owner : (owner ?? decl.getSourceFile())
-        if (!isPropContainerSafe(this.env, symbol, decl, containerScope, props, false))
-          this.#fail('escaped mutable object', expression)
-        else this.#noteUnfollowedOrQueue(unfollowed, expression, mode)
-        return
-      }
+    // What is along a binding is what it was given and what is written there after, where nothing writes into it some
+    // other way or holds it under another name (the check the move reader makes), and it is a `const` given a value.
+    const differs = containerDiffers(this.env, resolved, this.fn)
+    if (differs) {
+      this.#fail(differs, expression)
+      return
     }
-    if (isAmbientDecl(this.env, decl) || isExportedDecl(this.env, decl)) {
-      this.#fail('external mutable object', expression)
+    const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
+    if (!initSource || isMutableDecl(this.env, decl) || ts.isBindingElement(decl)) {
+      this.#fail('escaped mutable object', expression)
       return
     }
     const scanScope =
-      local && ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl))
+      ownerFn && this.isLocalScope(owner, scopeFn) && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl))
         ? decl
         : (owner ?? decl.getSourceFile())
-    if (local && staticProps && isUnescapedLocalObject(this.env, symbol, decl, owner, props)) {
-      if (!this.markPropSeen(decl, props, mode)) return
-      const initValues = initSource ? literalPropsAt(this.env, initSource, staticProps) : []
-      if (!initValues.length) this.#fail('missing property', expression)
-      else for (const initExpr of initValues) this.visitValue(initExpr, owner, mode)
-      return
-    }
-    if (!initSource || !isPropContainerSafe(this.env, symbol, decl, scanScope, props, Boolean(staticProps))) {
-      this.#fail('escaped mutable object', expression)
+    // What a call not followed made holds what its type says, relied on as the call's is, and what is written there.
+    const unfollowed = asUnfollowedCall(this.env, unwrapCallBase(this.env, initSource).base)
+    if (unfollowed) {
+      this.#noteUnfollowedOrQueue(unfollowed, expression, mode)
+      this.visitAssigned(directPropWrites(this.env, symbol, props, scanScope), owner ?? scopeFn, mode)
       return
     }
     if (staticProps) {
@@ -4059,7 +4051,8 @@ class InitialReader extends BodyReader<InitialMode> {
     }
     this.#queueDynamicKeyChecks(props, walked.dynamicKeys, expression, mode)
     if (!this.markPropSeen(decl, props, mode)) return
-    for (const node of walked.nodes) this.visitValue(node, owner ?? scopeFn, mode)
+    // A key not known until it runs may be the one any write along it names.
+    this.visitAssigned([...walked.nodes, ...directPropWrites(this.env, symbol, props, scanScope)], owner ?? scopeFn, mode)
   }
 }
 
