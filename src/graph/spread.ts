@@ -54,6 +54,8 @@ type StateReach = {
 
 const EMPTY_REACH: StateReach = { states: new Set(), exported: new Set(), returnedFrom: new Set() }
 
+type HelperFn = TS.FunctionDeclaration | TS.ArrowFunction | TS.FunctionExpression
+
 export interface SpreadCache {
   readonly library: TS.SourceFile | undefined
   readonly immutable: Map<TS.VariableDeclaration, boolean>
@@ -64,6 +66,8 @@ export interface SpreadCache {
   readonly unfrozenNested: Map<TS.VariableDeclaration, boolean>
   readonly stateHasThis: Map<TS.CallExpression, boolean>
   readonly flattened: Map<TS.ObjectLiteralExpression, readonly FlattenedEntry[]>
+  readonly unmutatedFnDecl: Map<TS.FunctionDeclaration, boolean>
+  readonly helperReturn: Map<HelperFn, TS.Node | null>
 }
 
 export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCache => ({
@@ -81,6 +85,8 @@ export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCac
   unfrozenNested: new Map(),
   stateHasThis: new Map(),
   flattened: new Map(),
+  unmutatedFnDecl: new Map(),
+  helperReturn: new Map(),
 })
 
 export type FlattenedEntry =
@@ -348,43 +354,325 @@ const isSafePropertyRead = (
   return isStrictPrimitiveType(env, checker.getTypeAtLocation(propAccess)) || isStrictlyNonEscapingTest(env, propAccess)
 }
 
+const hasThisOrDirectEval = (ts: TsModule, root: TS.Node): boolean => {
+  let found = false
+  const walk = (node: TS.Node): void => {
+    if (found || isPureTypeNode(ts, node)) return
+    if (node.kind === ts.SyntaxKind.ThisKeyword || isDirectEvalCall(ts, node)) {
+      found = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return found
+}
+
+const isExportedRef = (ts: TsModule, node: TS.Node): boolean => {
+  const p = walkUpTransparent(ts, node).parent as TS.Node | undefined
+  return Boolean(p && (ts.isExportSpecifier(p) || ts.isExportAssignment(p)))
+}
+
+const isUnmutatedFnDecl = (env: GraphEnv, decl: TS.FunctionDeclaration, cache: SpreadCache): boolean => {
+  const cached = cache.unmutatedFnDecl.get(decl)
+  if (cached !== undefined) return cached
+  const { ts, checker } = env
+  if (!decl.body || !decl.name || isExportedDecl(env, decl)) {
+    cache.unmutatedFnDecl.set(decl, false)
+    return false
+  }
+  const sym = checker.getSymbolAtLocation(decl.name)
+  if (!sym?.declarations || sym.declarations.length !== 1 || sym.declarations[0] !== decl) {
+    cache.unmutatedFnDecl.set(decl, false)
+    return false
+  }
+  const owner = enclosingFunction(ts, decl)
+  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
+    if (ts.isPropertyAccessExpression(node) && resolveAlias(env, checker.getSymbolAtLocation(node)) === sym) {
+      if (isWriteTarget(env, node)) safe = false
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === sym) {
+      if (isWriteTarget(env, node) || isExportedRef(ts, node)) safe = false
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  cache.unmutatedFnDecl.set(decl, safe)
+  return safe
+}
+
+const areSafeHelperCallArgs = (env: GraphEnv, call: TS.CallExpression): boolean =>
+  call.arguments.every(
+    (arg) =>
+      !env.ts.isSpreadElement(arg) &&
+      !hasTypeCast(env.ts, arg) &&
+      isStrictPrimitiveType(env, env.checker.getTypeAtLocation(arg)),
+  )
+
+const resolveHelperCallee = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache): HelperFn | undefined => {
+  const { ts } = env
+  if (call.questionDotToken || !areSafeHelperCallArgs(env, call)) return undefined
+  const initial = unwrapTransparentOrFreeze(env, call.expression)
+  if (!initial || !ts.isIdentifier(initial)) return undefined
+  const seenDecls = new Set<TS.VariableDeclaration>()
+  let cur: TS.Node | undefined = initial
+  while (cur) {
+    cur = unwrapTransparentOrFreeze(env, cur)
+    if (!cur) return undefined
+    if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) return cur
+    if (!ts.isIdentifier(cur)) return undefined
+    const sym = resolveAlias(env, symbolOfExpr(env, cur))
+    if (!sym?.declarations || sym.declarations.length !== 1) return undefined
+    const decl = sym.valueDeclaration
+    if (!decl || decl !== sym.declarations[0]) return undefined
+    if (ts.isFunctionDeclaration(decl)) return isUnmutatedFnDecl(env, decl, cache) ? decl : undefined
+    if (
+      !ts.isVariableDeclaration(decl) ||
+      !(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) ||
+      !decl.initializer ||
+      !ts.isIdentifier(decl.name) ||
+      hasOpaqueTypeAnnotation(env, decl) ||
+      seenDecls.has(decl)
+    )
+      return undefined
+    seenDecls.add(decl)
+    cur = decl.initializer
+  }
+  return undefined
+}
+
+const hasOtherReturn = (ts: TsModule, block: TS.Block, last: TS.ReturnStatement): boolean => {
+  let found = false
+  const walk = (node: TS.Node): void => {
+    if (found || ts.isFunctionLike(node) || isPureTypeNode(ts, node)) return
+    if (ts.isReturnStatement(node) && node !== last) {
+      found = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  ts.forEachChild(block, walk)
+  return found
+}
+
+const isSafeLocalTemplateRef = (env: GraphEnv, node: TS.Node): boolean => {
+  const { ts } = env
+  const cur = walkUpTransparent(ts, node)
+  if (isWriteTarget(env, cur)) return false
+  const p = cur.parent as TS.Node | undefined
+  if (!p) return false
+  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
+    return isSafePropertyRead(env, p)
+  return Boolean(
+    ts.isVoidExpression(p) ||
+    ts.isTypeOfExpression(p) ||
+    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur)),
+  )
+}
+
+const isSafeLocalHelperReturn = (
+  env: GraphEnv,
+  fn: HelperFn,
+  decl: TS.VariableDeclaration,
+  retNode: TS.Node,
+): boolean => {
+  const { ts, checker } = env
+  if (!fn.body || !ts.isBlock(fn.body) || !ts.isIdentifier(decl.name)) return false
+  const sym = checker.getSymbolAtLocation(decl.name)
+  if (!sym) return false
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
+    if (ts.isPropertyAccessExpression(node) && resolveAlias(env, checker.getSymbolAtLocation(node)) === sym) {
+      if (!isSafeLocalTemplateRef(env, node)) safe = false
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === sym) {
+      if (node !== retNode && !isSafeLocalTemplateRef(env, node)) safe = false
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(fn.body)
+  return safe
+}
+
+const hasSafeHelperParams = (env: GraphEnv, fn: HelperFn): boolean =>
+  fn.parameters.every(
+    (param) =>
+      !param.dotDotDotToken &&
+      !(env.ts.isIdentifier(param.name) && param.name.text === 'this') &&
+      (!param.initializer || !hasTypeCast(env.ts, param.initializer)) &&
+      isStrictPrimitiveType(env, env.checker.getTypeAtLocation(param)),
+  )
+
+const extractSingleHelperReturnExpr = (ts: TsModule, fn: HelperFn): TS.Expression | undefined => {
+  if (!fn.body) return undefined
+  if (!ts.isBlock(fn.body)) return fn.body
+  const stmts = fn.body.statements
+  if (stmts.length === 0) return undefined
+  const last = stmts[stmts.length - 1]!
+  if (!ts.isReturnStatement(last) || !last.expression) return undefined
+  return hasOtherReturn(ts, fn.body, last) ? undefined : last.expression
+}
+
+const computePureHelperReturn = (env: GraphEnv, fn: HelperFn): TS.Node | null => {
+  const { ts } = env
+  if (fn.asteriskToken) return null
+  if (ts.canHaveModifiers(fn) && ts.getModifiers(fn)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return null
+  if (!hasSafeHelperParams(env, fn) || hasThisOrDirectEval(ts, fn)) return null
+  const rawRet = extractSingleHelperReturnExpr(ts, fn)
+  const ret = unwrapTransparentOrFreeze(env, rawRet)
+  if (!ret) return null
+  if (ts.isObjectLiteralExpression(ret) || ts.isCallExpression(ret)) return ret
+  const decl = constOf(env, ret)
+  if (!decl?.initializer || hasOpaqueTypeAnnotation(env, decl)) return null
+  if (enclosingFunction(ts, decl) === fn) return isSafeLocalHelperReturn(env, fn, decl, ret) ? decl.initializer : null
+  return ret
+}
+
+const resolvePureHelperReturn = (env: GraphEnv, fn: HelperFn, cache: SpreadCache): TS.Node | undefined => {
+  const cached = cache.helperReturn.get(fn)
+  if (cached !== undefined) return cached ?? undefined
+  const computed = computePureHelperReturn(env, fn)
+  cache.helperReturn.set(fn, computed)
+  return computed ?? undefined
+}
+
+const resolveHelperForUnfrozen = (
+  env: GraphEnv,
+  call: TS.CallExpression,
+  cache: SpreadCache,
+  cycle: { hit: boolean },
+  budget: { steps: number },
+): TS.ObjectLiteralExpression | undefined => {
+  const { ts } = env
+  const seenFns = new Set<HelperFn>()
+  let cur: TS.Node | undefined = call
+  while (cur) {
+    if (budget.steps <= 0) {
+      cycle.hit = true
+      return undefined
+    }
+    budget.steps--
+    cur = unwrapTransparentOrFreeze(env, cur)
+    if (!cur) return undefined
+    if (ts.isObjectLiteralExpression(cur)) return cur
+    if (!ts.isCallExpression(cur)) return undefined
+    const fn = resolveHelperCallee(env, cur, cache)
+    if (!fn) return undefined
+    if (seenFns.has(fn)) {
+      cycle.hit = true
+      return undefined
+    }
+    seenFns.add(fn)
+    cur = resolvePureHelperReturn(env, fn, cache)
+  }
+  return undefined
+}
+
+const spreadHasUnfrozenNested = (
+  env: GraphEnv,
+  prop: TS.SpreadAssignment,
+  cache: SpreadCache,
+  activeDecls: Set<TS.VariableDeclaration>,
+  activeObjs: Set<TS.ObjectLiteralExpression>,
+  cycle: { hit: boolean },
+  depth: number,
+  budget: { steps: number },
+): boolean => {
+  const { ts } = env
+  const sub = unwrapTransparentOrFreeze(env, prop.expression)
+  if (!sub) return true
+  if (ts.isObjectLiteralExpression(sub))
+    return objHasUnfrozenNestedValue(env, sub, cache, activeDecls, activeObjs, cycle, depth + 1, budget)
+  if (ts.isCallExpression(sub)) {
+    const resolved = resolveHelperForUnfrozen(env, sub, cache, cycle, budget)
+    return resolved
+      ? objHasUnfrozenNestedValue(env, resolved, cache, activeDecls, activeObjs, cycle, depth + 1, budget)
+      : !isDeeplyFrozenValue(env, prop.expression, cache)
+  }
+  const subDecl = constOf(env, sub)
+  return subDecl
+    ? hasUnfrozenNestedValue(env, subDecl, cache, activeDecls, activeObjs, cycle, depth + 1, budget)
+    : !isDeeplyFrozenValue(env, prop.expression, cache)
+}
+
+const objHasUnfrozenNestedValue = (
+  env: GraphEnv,
+  obj: TS.ObjectLiteralExpression,
+  cache: SpreadCache,
+  activeDecls: Set<TS.VariableDeclaration>,
+  activeObjs: Set<TS.ObjectLiteralExpression>,
+  cycle: { hit: boolean },
+  depth: number,
+  budget: { steps: number },
+): boolean => {
+  const { ts } = env
+  if (depth > MAX_SPREAD_DEPTH || budget.steps <= 0 || activeObjs.has(obj) || hasAccessor(ts, obj)) {
+    if (activeObjs.has(obj) || depth > MAX_SPREAD_DEPTH || budget.steps <= 0) cycle.hit = true
+    return true
+  }
+  budget.steps--
+  activeObjs.add(obj)
+  const result = obj.properties.some((prop) => {
+    if (isNonComputedProtoProp(env, prop)) return true
+    if (ts.isSpreadAssignment(prop))
+      return spreadHasUnfrozenNested(env, prop, cache, activeDecls, activeObjs, cycle, depth, budget)
+    if (ts.isMethodDeclaration(prop)) return false
+    if (ts.isPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.initializer, cache)
+    if (ts.isShorthandPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.name, cache)
+    return true
+  })
+  activeObjs.delete(obj)
+  return result
+}
+
 const hasUnfrozenNestedValue = (
   env: GraphEnv,
   decl: TS.VariableDeclaration,
   cache: SpreadCache,
   active = new Set<TS.VariableDeclaration>(),
+  activeObjs = new Set<TS.ObjectLiteralExpression>(),
   cycle = { hit: false },
+  depth = 0,
+  budget = { steps: MAX_SPREAD_STEPS },
 ): boolean => {
   const cached = cache.unfrozenNested.get(decl)
   if (cached !== undefined) return cached
-  if (active.has(decl)) {
+  if (active.has(decl) || depth > MAX_SPREAD_DEPTH || budget.steps <= 0) {
     cycle.hit = true
     return true
   }
+  budget.steps--
   active.add(decl)
   const { ts } = env
   const localCycle = { hit: false }
-  const init = decl.initializer ? unwrapTransparent(ts, decl.initializer) : undefined
-  const obj = init && isObjectFreeze(env, init) ? unwrapTransparent(ts, init.arguments[0]) : init
+  const obj = decl.initializer ? unwrapTransparentOrFreeze(env, decl.initializer) : undefined
   let result = true
   if (obj && ts.isObjectLiteralExpression(obj)) {
-    result = obj.properties.some((prop) => {
-      if (isNonComputedProtoProp(env, prop)) return true
-      if (ts.isSpreadAssignment(prop)) {
-        const sub = unwrapTransparent(ts, prop.expression)
-        const subDecl = sub ? constOf(env, sub) : undefined
-        return subDecl
-          ? hasUnfrozenNestedValue(env, subDecl, cache, active, localCycle)
-          : !isDeeplyFrozenValue(env, prop.expression, cache)
-      }
-      if (ts.isMethodDeclaration(prop)) return false
-      if (ts.isPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.initializer, cache)
-      if (ts.isShorthandPropertyAssignment(prop)) return !isDeeplyFrozenValue(env, prop.name, cache)
-      return true
-    })
+    result = objHasUnfrozenNestedValue(env, obj, cache, active, activeObjs, localCycle, depth + 1, budget)
+  } else if (obj && ts.isCallExpression(obj)) {
+    const resolved = resolveHelperForUnfrozen(env, obj, cache, localCycle, budget)
+    if (resolved)
+      result = objHasUnfrozenNestedValue(env, resolved, cache, active, activeObjs, localCycle, depth + 1, budget)
   } else if (obj) {
     const nextDecl = constOf(env, obj)
-    if (nextDecl) result = hasUnfrozenNestedValue(env, nextDecl, cache, active, localCycle)
+    if (nextDecl)
+      result = hasUnfrozenNestedValue(env, nextDecl, cache, active, activeObjs, localCycle, depth + 1, budget)
   }
   active.delete(decl)
   if (localCycle.hit) cycle.hit = true
@@ -478,6 +766,7 @@ const stateCallReach = (env: GraphEnv, callExpr: TS.CallExpression): StateReach 
 type ThisScanRole = 'def' | 'handlers' | 'states' | 'opts'
 
 type StateThisScan = {
+  readonly cache: SpreadCache
   readonly spreadDecls: Set<TS.VariableDeclaration>
   readonly seen: Readonly<Record<ThisScanRole, Set<TS.Node>>>
   readonly budget: { steps: number }
@@ -564,14 +853,26 @@ const resolveObjForThisScan = (
   scan.budget.steps--
   const { ts } = env
   const roleSeen = scan.seen[role]
+  const seenFns = new Set<HelperFn>()
   let cur: TS.Node | undefined = expr
   while (cur) {
+    if (scan.budget.steps <= 0) return 'unsafe'
+    scan.budget.steps--
     cur = unwrapTransparentOrFreeze(env, cur)
     if (!cur || isUndefined(env, cur)) return 'skip'
     if (ts.isObjectLiteralExpression(cur)) {
       if (roleSeen.has(cur)) return 'skip'
       roleSeen.add(cur)
       return cur
+    }
+    if (ts.isCallExpression(cur)) {
+      const fn = resolveHelperCallee(env, cur, scan.cache)
+      if (!fn || seenFns.has(fn)) return 'unsafe'
+      seenFns.add(fn)
+      const ret = resolvePureHelperReturn(env, fn, scan.cache)
+      if (!ret) return 'unsafe'
+      cur = ret
+      continue
     }
     const decl = constOf(env, cur)
     if (!decl?.initializer || hasOpaqueTypeAnnotation(env, decl)) return 'unsafe'
@@ -655,12 +956,51 @@ const tableEntryOptionsArg = (tableName: string, call: TS.CallExpression): TS.No
   return call.arguments.length === 1 ? call.arguments[0] : call.arguments[2]
 }
 
+const isEmptyObject = (env: GraphEnv, type: TS.Type): boolean =>
+  Boolean(type.flags & env.ts.TypeFlags.Object) &&
+  type.getProperties().length === 0 &&
+  !env.checker.getIndexTypeOfType(type, env.ts.IndexKind.Number) &&
+  type.getCallSignatures().length === 0 &&
+  type.getConstructSignatures().length === 0
+
+const typeMayHaveGiven = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): boolean => {
+  if (type.flags & env.flags.empty) return false
+  if (type.flags & env.flags.opaque) return true
+  if (type.isUnion()) return type.types.some((m) => typeMayHaveGiven(env, m, seen))
+  if (type.isIntersection())
+    return Boolean(type.getProperty('given')) || type.types.some((m) => typeMayHaveGiven(env, m, seen))
+  if (type.flags & env.flags.instantiable) {
+    if (seen.has(type)) return true
+    seen.add(type)
+    const base = env.checker.getBaseConstraintOfType(type)
+    return !base || typeMayHaveGiven(env, base, seen)
+  }
+  if (type.getProperty('given')) return true
+  if (env.checker.getIndexTypeOfType(type, env.ts.IndexKind.String)) return true
+  return isEmptyObject(env, type)
+}
+
 const startsEntryHasThis = (env: GraphEnv, expr: TS.Node, scan: StateThisScan, depth: number): boolean => {
-  const unwrapped = unwrapTransparentOrFreeze(env, unwrapAssertions(env.ts, expr))
+  if (depth > MAX_SPREAD_DEPTH || scan.budget.steps <= 0) return true
+  scan.budget.steps--
+  const { ts, checker, flags } = env
+  const unwrapped = unwrapTransparentOrFreeze(env, unwrapAssertions(ts, expr))
   if (!unwrapped) return true
-  if (env.ts.isObjectLiteralExpression(unwrapped) || env.checker.getTypeAtLocation(unwrapped).getProperty('given'))
-    return objHasThisAsTableOptions(env, unwrapped, scan, depth)
-  return false
+  if (isUndefined(env, unwrapped)) return false
+  if (ts.isConditionalExpression(unwrapped))
+    return (
+      startsEntryHasThis(env, unwrapped.whenTrue, scan, depth + 1) ||
+      startsEntryHasThis(env, unwrapped.whenFalse, scan, depth + 1)
+    )
+  if (ts.isBinaryExpression(unwrapped) && flags.logicalOps.has(unwrapped.operatorToken.kind))
+    return (
+      startsEntryHasThis(env, unwrapped.left, scan, depth + 1) ||
+      startsEntryHasThis(env, unwrapped.right, scan, depth + 1)
+    )
+  if (ts.isObjectLiteralExpression(unwrapped)) return objHasThisAsTableOptions(env, unwrapped, scan, depth)
+  return typeMayHaveGiven(env, checker.getTypeAtLocation(unwrapped))
+    ? objHasThisAsTableOptions(env, unwrapped, scan, depth)
+    : false
 }
 
 const tableBuilderHasThis = (
@@ -782,6 +1122,7 @@ const hasThisInStateDef = (env: GraphEnv, stateCall: TS.CallExpression, cache: S
   const localCycle = { hit: false }
   const subCtx: CheckCtx = { checking: ctx.checking, activeStates: ctx.activeStates, cycle: localCycle }
   const scan: StateThisScan = {
+    cache,
     spreadDecls: new Set(),
     seen: { def: new Set(), handlers: new Set(), states: new Set(), opts: new Set() },
     budget: { steps: MAX_SPREAD_STEPS },
@@ -1357,12 +1698,16 @@ const resolveSpreadObject = (
   activeObjects: ReadonlySet<TS.ObjectLiteralExpression>,
   cache: SpreadCache,
   depth: number,
+  budget: { steps: number },
   seenDecls = new Set<TS.VariableDeclaration>(),
+  seenFns = new Set<HelperFn>(),
 ): { readonly target: TS.ObjectLiteralExpression | undefined; readonly hitCycleOrLimit: boolean } => {
-  if (depth > MAX_SPREAD_DEPTH) return { target: undefined, hitCycleOrLimit: true }
+  if (depth > MAX_SPREAD_DEPTH || budget.steps <= 0) return { target: undefined, hitCycleOrLimit: true }
   const { ts } = env
   let cur: TS.Node | undefined = expr
   while (cur) {
+    if (budget.steps <= 0) return { target: undefined, hitCycleOrLimit: true }
+    budget.steps--
     cur = unwrapTransparent(ts, cur)
     if (!cur) return { target: undefined, hitCycleOrLimit: false }
     if (isObjectFreeze(env, cur)) {
@@ -1373,6 +1718,16 @@ const resolveSpreadObject = (
       if (activeObjects.has(cur)) return { target: undefined, hitCycleOrLimit: true }
       if (hasAccessor(ts, cur)) return { target: undefined, hitCycleOrLimit: false }
       return { target: cur, hitCycleOrLimit: false }
+    }
+    if (ts.isCallExpression(cur)) {
+      const fn = resolveHelperCallee(env, cur, cache)
+      if (!fn) return { target: undefined, hitCycleOrLimit: false }
+      if (seenFns.has(fn)) return { target: undefined, hitCycleOrLimit: true }
+      seenFns.add(fn)
+      const ret = resolvePureHelperReturn(env, fn, cache)
+      if (!ret) return { target: undefined, hitCycleOrLimit: false }
+      cur = ret
+      continue
     }
     const decl = constOf(env, cur)
     if (!decl?.initializer || hasOpaqueTypeAnnotation(env, decl)) return { target: undefined, hitCycleOrLimit: false }
@@ -1454,7 +1809,7 @@ export const flattenObjectLiteral = (
     try {
       for (const prop of target.properties) {
         if (ts.isSpreadAssignment(prop)) {
-          const resolved = resolveSpreadObject(env, prop.expression, active, cache, depth + 1)
+          const resolved = resolveSpreadObject(env, prop.expression, active, cache, depth + 1, budget)
           if (resolved.hitCycleOrLimit) cacheable = false
           const expanded = resolved.target ? flattenSpreadTarget(resolved.target, depth + 1) : undefined
           if (expanded) {
@@ -1480,7 +1835,7 @@ export const flattenObjectLiteral = (
   const raw: FlattenedEntry[] = []
   for (const prop of obj.properties) {
     if (ts.isSpreadAssignment(prop)) {
-      const resolved = resolveSpreadObject(env, prop.expression, active, cache, 1)
+      const resolved = resolveSpreadObject(env, prop.expression, active, cache, 1, budget)
       const expanded = resolved.target ? flattenSpreadTarget(resolved.target, 1) : undefined
       if (!expanded) raw.push({ kind: 'unread', node: prop, fromSpread: false })
       else raw.push(...expanded.entries)

@@ -4285,6 +4285,261 @@ export const sSafe = state<S>()({
       deepStrictEqual(dead(messages(direct)), [])
     },
   ],
+  [
+    'unsafe helper-returned spread templates (mutable, escaped, recursive, async, this/eval, branching, callback args) stay unread soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+declare const cond: boolean
+declare function tamper(x: unknown): void
+
+let letHelper = () => ({ GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) })
+letHelper = () => ({ GO: () => ({ at: 'b' }) })
+
+function mutFnDecl() {
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+;(mutFnDecl as any) = () => ({ GO: () => ({ at: 'b' }) })
+
+export function exportedFnDecl() {
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+
+const outerMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+outerMut.GO = () => ({ at: 'b' })
+const retOuter = () => outerMut
+
+const retEscapedLocal = () => {
+  const tpl = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+  tamper(tpl)
+  return tpl
+}
+
+const retMutLocal = () => {
+  const tpl = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+  tpl.GO = () => ({ at: 'b' })
+  return tpl
+}
+
+const recHelper = (): any => ({ ...recHelper(), GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) })
+const selfHelper = (): any => selfHelper()
+const asyncHelper = async () => ({ GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) })
+function* genHelper() {
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+function thisHelper(this: unknown) {
+  void this
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+const methodThisHelper = () => ({
+  GO() {
+    ;(this as any).GO = () => ({ at: 'b' })
+    return { at: 'a' as const }
+  },
+})
+const evalHelper = () => {
+  eval('')
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+const branchHelper = (flag: boolean) => {
+  if (flag) return { GO: (): { at?: 'a' | 'b' } => ({ at: 'b' }) }
+  return { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+}
+const cbHelper = (fn: () => void) => ({ GO: fn })
+
+export const gLet = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...letHelper() } }, b: {} } })
+export const gMutFn = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...mutFnDecl() } }, b: {} } })
+export const gExpFn = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...exportedFnDecl() } }, b: {} } })
+export const gOuter = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...retOuter() } }, b: {} } })
+export const gEsc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...retEscapedLocal() } }, b: {} } })
+export const gMutLoc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...retMutLocal() } }, b: {} } })
+export const gRec = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...recHelper() } }, b: {} } })
+export const gSelf = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...selfHelper() } }, b: {} } })
+export const gAsync = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...(asyncHelper() as any) } }, b: {} } })
+export const gGen = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...(genHelper() as any) } }, b: {} } })
+export const gThis = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...thisHelper() } }, b: {} } })
+export const gMethodThis = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...methodThisHelper() } }, b: {} } })
+export const gEval = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...evalHelper() } }, b: {} } })
+export const gBranch = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...branchHelper(cond) } }, b: {} } })
+export const gCb = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...cbHelper(() => ({ at: 'b' as const })) } }, b: {} },
+})`)
+      strictEqual(graphs.length, 15)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'templates with unfrozen nested properties or direct mutations/escapes remain unread across factories soundly',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type Shape = { data: { q: string; m: string }; states: { a: {}; b: {} } }
+declare function tamper(x: unknown): void
+const work = async () => ''
+
+const nestedFrom = { from: ['q'] as K[], done: () => ({ at: 'b' as const }) }
+export function makeNestedFromA() {
+  return state<Shape>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    states: { a: { loads: (load) => ({ got: load({ ...nestedFrom, work }) }) }, b: {} },
+  })
+}
+export function makeNestedFromB() {
+  const copy = { ...nestedFrom }
+  copy.from.push('m')
+  return state<Shape>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    states: { a: { loads: (load) => ({ got: load({ ...nestedFrom, work }) }) }, b: {} },
+  })
+}
+
+const nestedOn = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export function makeNestedOnA() {
+  return state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+    initial: 'a',
+    ...nestedOn,
+    states: { a: {}, b: {} },
+  })
+}
+export function makeNestedOnB() {
+  const copy = { ...nestedOn }
+  copy.on.GO = () => ({ at: 'b' })
+  return state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+    initial: 'a',
+    ...nestedOn,
+    states: { a: {}, b: {} },
+  })
+}
+
+const directEscaped = { done: () => ({ at: 'a' as const }) }
+tamper(directEscaped)
+export function makeDirectEscaped() {
+  return state<Shape>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    states: { a: { loads: (load) => ({ got: load({ ...directEscaped, from: ['q'] as const, work }) }) }, b: {} },
+  })
+}`)
+      strictEqual(graphs.length, 5)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'conditional, nullish, union, and opaque starts entries with given() using this reject unfrozen spreads while bare State refs stay complete',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'child.ts': `
+import { given, state } from '${stateIndex}'
+export const childState = state<{ data: { n: number }; states: { idle: {} } }>()({
+  data: { n: given },
+  initial: 'idle',
+  states: { idle: {} },
+})
+export const bareChild = state<{ states: { idle: {} } }>()({ initial: 'idle', states: { idle: {} } })
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { bareChild, childState } from './child.ts'
+declare const cond: boolean
+declare const maybeBare: typeof bareChild | undefined
+declare const anyEntry: any
+declare const unionEntry: typeof bareChild | { state: typeof childState; given(): { n: number } }
+
+type AnyStartShape = { starts: { child: typeof childState | typeof bareChild }; states: { a: {}; b: {} } }
+type BareStartShape = { starts: { child: typeof bareChild }; states: { a: {}; b: {} } }
+
+const condShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gCondThis = state<AnyStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...condShared,
+  starts: () => ({
+    child: cond
+      ? bareChild
+      : {
+          state: childState,
+          given() {
+            ;(this as any).state.def.on = { GO: () => ({ at: 'b' }) }
+            return { n: 1 }
+          },
+        },
+  }),
+  states: { a: {}, b: {} },
+})
+
+const nullishShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gNullishThis = state<AnyStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...nullishShared,
+  starts: () => ({
+    child: maybeBare ?? {
+      state: childState,
+      given() {
+        ;(this as any).state.def.on = { GO: () => ({ at: 'b' }) }
+        return { n: 1 }
+      },
+    },
+  }),
+  states: { a: {}, b: {} },
+})
+
+const anyShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gAnyStart = state<BareStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...anyShared,
+  starts: () => ({ child: anyEntry }),
+  states: { a: {}, b: {} },
+})
+
+const unionShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gUnionStart = state<AnyStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...unionShared,
+  starts: () => ({ child: unionEntry }),
+  states: { a: {}, b: {} },
+})
+
+const cleanBareShared = { on: { GO: () => ({ at: 'a' as const }) } }
+export const gBareClean = state<BareStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...cleanBareShared,
+  starts: () => ({ child: bareChild }),
+  states: { a: {}, b: {} },
+})
+
+const cleanCondShared = { on: { GO: () => ({ at: 'a' as const }) } }
+export const gCondClean = state<AnyStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...cleanCondShared,
+  starts: () => ({
+    child: cond ? bareChild : { state: childState, given: () => ({ n: 1 }) },
+  }),
+  states: { a: {}, b: {} },
+})`,
+        beside,
+      )
+      strictEqual(graphs.length, 6)
+      const [gCondThis, gNullishThis, gAnyStart, gUnionStart, gBareClean, gCondClean] = graphs
+      for (const g of [gCondThis!, gNullishThis!, gAnyStart!, gUnionStart!]) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      for (const g of [gBareClean!, gCondClean!]) {
+        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), ['b is never entered'], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
 ])
 
 function atCastSource(kType: string, handler: string, optional = false, outer = ''): string {

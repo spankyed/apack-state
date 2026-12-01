@@ -2439,6 +2439,168 @@ void bag`)
       strictEqual(gs[0]!.text.split('\n')[0], 'def')
     },
   ],
+  [
+    'follows pure helper-returned spread templates for loads, handlers, and factory closures',
+    () => {
+      const [concise, block, factory] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: [string, string]; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type Shape = { data: { q: string }; states: { a: {}; b: {} } }
+const frozenHandlers = Object.freeze({ GO: () => ({ at: 'b' as const }) })
+const makeHandlers = () => frozenHandlers
+const makeConcise = () => ({
+  from: ['q'] as const,
+  every: { ms: 1000, first: 'after' as const },
+  done: () => ({ at: 'b' as const }),
+})
+function makeBlock(tag: string) {
+  const tpl = {
+    from: ['q'] as const,
+    every: { ms: 500, first: 'after' as const },
+    args: (d: { q: string }): [string, string] => [tag, d.q],
+    done: () => undefined,
+  }
+  return tpl
+}
+export const gConcise = net<Shape, { type: 'GO' }>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      on: { ...makeHandlers() },
+      loads: (load) => ({ got: load({ ...makeConcise(), work: (d) => d.q }) }),
+    },
+    b: {},
+  },
+})
+export const gBlock = net<Shape, { type: 'GO' }>()({
+  data: { q: '' },
+  initial: 'a',
+  on: { ...makeHandlers() },
+  states: {
+    a: { loads: (load) => ({ got: load('svc', 'GET', { ...makeBlock('k') }) }) },
+    b: {},
+  },
+})
+export function makeFactory(param: string) {
+  const makeTpl = () => {
+    return {
+      from: ['q'] as const,
+      every: { ms: 250, first: 'after' as const },
+      args: (d: { q: string }): [string, string] => [param, d.q],
+      done: () => ({ at: 'b' as const }),
+    }
+  }
+  return net<Shape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...makeTpl() }) }) },
+      b: {},
+    },
+  })
+}`)
+      strictEqual(concise!.complete, true, messages(concise!).join('; '))
+      deepStrictEqual(concise!.findings, [])
+      deepStrictEqual(concise!.loads, ['got in a: its own work, from q, every 1000ms, first after'])
+      deepStrictEqual(concise!.moves, [
+        { from: 'a', on: 'GO', to: ['b'] },
+        { from: 'a', on: 'got (done)', to: ['b'] },
+      ])
+      strictEqual(block!.complete, true, messages(block!).join('; '))
+      deepStrictEqual(block!.findings, [])
+      deepStrictEqual(block!.loads, ['got in a: svc GET, from q, every 500ms, first after'])
+      strictEqual(factory!.complete, true, messages(factory!).join('; '))
+      deepStrictEqual(factory!.findings, [])
+      deepStrictEqual(factory!.loads, ['got in a: svc GET, from q, every 250ms, first after'])
+      deepStrictEqual(factory!.moves, [{ from: 'a', on: 'got (done)', to: ['b'] }])
+    },
+  ],
+  [
+    'allows shallow-spread templates without unfrozen nested values and deeply frozen templates across factories',
+    () => {
+      const [gA, gB, gFrozenA, gFrozenB] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: [string]; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type Shape = { data: { q: string }; states: { a: {}; b: {} } }
+declare function tamper(x: unknown): void
+const makeShallow = () => ({ every: 1000 as const })
+const base = {
+  ...makeShallow(),
+  args: (d: { q: string }): [string] => [d.q],
+  done: () => ({ at: 'b' as const }),
+}
+const frozenTpl = Object.freeze({
+  from: Object.freeze(['q'] as const),
+  every: Object.freeze({ ms: 1000, first: 'after' as const }),
+  args: (d: { q: string }): [string] => [d.q],
+  done: () => ({ at: 'b' as const }),
+})
+export function makeA() {
+  return net<Shape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...base, from: ['q'] as const }) }) },
+      b: {},
+    },
+  })
+}
+export function makeB() {
+  const copy = { ...base }
+  copy.done = () => ({ at: 'a' as const })
+  tamper({ ...base })
+  return net<Shape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...base, from: ['q'] as const }) }) },
+      b: {},
+    },
+  })
+}
+export function makeFrozenA() {
+  return net<Shape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...frozenTpl }) }) },
+      b: {},
+    },
+  })
+}
+export function makeFrozenB() {
+  return net<Shape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...frozenTpl }) }) },
+      b: {},
+    },
+  })
+}`)
+      for (const g of [gA!, gB!]) {
+        strictEqual(g.complete, true, messages(g).join('; '))
+        deepStrictEqual(g.findings, [])
+        deepStrictEqual(g.loads, ['got in a: svc GET, from q, every 1000ms'])
+        deepStrictEqual(g.moves, [{ from: 'a', on: 'got (done)', to: ['b'] }])
+      }
+      for (const g of [gFrozenA!, gFrozenB!]) {
+        strictEqual(g.complete, true, messages(g).join('; '))
+        deepStrictEqual(g.findings, [])
+        deepStrictEqual(g.loads, ['got in a: svc GET, from q, every 1000ms, first after'])
+        deepStrictEqual(g.moves, [{ from: 'a', on: 'got (done)', to: ['b'] }])
+      }
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {
