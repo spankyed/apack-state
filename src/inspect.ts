@@ -162,8 +162,8 @@ export interface InspectorOptions {
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
-   * (reported with `from: ''` and `on: '(start)'`), once for each, a state's placement before a move it made from
-   * there. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
+   * (reported with `from: ''` and `on: '(start)'`), once for each, in the order the step made them: a placement where
+   * the log's `started[].after` puts it among the step's handled entries. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
    * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
    * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
@@ -952,54 +952,34 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // What moved a state is what it handled that says so.
       const moving = (h: Handled): h is Handled & { readonly at: string } =>
         h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
-      const lastMoveOf = new Map<string, Handled>()
-      for (const h of log.handled) if (moving(h)) lastMoveOf.set(h.ref, h)
+      const movedIn = new Set(log.handled.filter(moving).map((h) => h.ref))
       // Violations are said in the order what they are of happened. A state first seen here, neither started nor
       // moved in the step, was where it is before the step began.
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (!change.started && !wasRunning && !lastMoveOf.has(ref)) checkInitial(ref, change.at)
+        if (!change.started && !wasRunning && !movedIn.has(ref)) checkInitial(ref, change.at)
       }
-      // Where each state started in the step was placed, in the order it was, and not yet said.
-      const unplaced = new Map<string, string[]>()
-      for (const [ref, change] of Object.entries(log.changed))
-        if (change.started?.length) unplaced.set(ref, [...change.started])
-      // Where each state is, as far as what has been said of the step goes.
-      const placedAt = new Map<string, string>()
-      /**
-       * Says where a state started in the step was placed, as far as it was before a move that left from `from`. One
-       * that was not running before the step was placed before anything moved it. One that was is said to be placed
-       * again before a move when that move leaves from a queued placement and either left from somewhere else or is
-       * the step's last move and the final state proves the restart came first.
-       */
-      const placeBefore = (ref: string, from: string | undefined, isLast: boolean): void => {
-        const queue = unplaced.get(ref)
-        const stateKey = `${systemName}\0${ref}`
-        const flush = (count: number): void => {
-          for (let i = 0; i < count; i++) {
-            const at = queue!.shift()!
-            placedAt.set(ref, at)
-            visit(ref, at)
-            checkInitial(ref, at)
-          }
-        }
-        while (queue?.length) {
-          const idx = queue.findIndex((at) => at === from)
-          if (idx < 0) return
-          const was = placedAt.get(ref) ?? lastAt.get(stateKey)
-          const endAt = log.changed[ref]!.at
-          if (from === was && (!isLast || !endAt || endAt === queue.at(-1))) return
-          flush(idx + 1)
+      // Each start in the step, where it falls among what the step handled: the log says how many came before it.
+      const starts = Object.entries(log.changed)
+        .flatMap(([ref, change]) => (change.started ?? []).map((start) => ({ ref, ...start })))
+        .sort((one, other) => one.after - other.after)
+      let placed = 0
+      /** Says where each state started before the handled entry at `index` was placed. */
+      const placeBefore = (index: number): void => {
+        for (; placed < starts.length && starts[placed]!.after <= index; placed++) {
+          const { ref, at } = starts[placed]!
+          lastAt.set(`${systemName}\0${ref}`, at)
+          visit(ref, at)
+          checkInitial(ref, at)
         }
       }
       // A step may handle several things, and each that moved its state says where from and where to:
       // a move to the state it was in is a move: it left, and entered again.
-      for (const h of log.handled) {
+      for (const [index, h] of log.handled.entries()) {
+        placeBefore(index)
         if (!moving(h)) continue
         const stateKey = `${systemName}\0${h.ref}`
-        placeBefore(h.ref, h.from, h === lastMoveOf.get(h.ref))
-        placedAt.set(h.ref, h.at)
         const from =
           h.from ?? lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
@@ -1019,14 +999,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
+      placeBefore(Infinity)
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
         lastAt.delete(stateKey)
-        // Placed after every move it made in the step, or in a step it made none in.
-        for (const initAt of unplaced.get(ref) ?? []) {
-          visit(ref, initAt)
-          checkInitial(ref, initAt)
-        }
         if (!change.at) {
           knownRunning.delete(stateKey)
           continue

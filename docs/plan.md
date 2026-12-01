@@ -1406,6 +1406,11 @@ The design is the smaller half of the value. In the order they would pay:
      state took and the event it raised in taking it are one step: `changed` says the state moved, and only the
      handled thing can say which of them moved it. Read off the first thing handled, a move was given to an event
      that made none.
+   - Where a state was started in a step says when, among what the step handled (`changed[ref].started[].after`,
+     how many handled entries came before it). The kernel starts states only between two handled entries, so the
+     count is exact. Without it the inspector ordered a step's placements against its moves by where each move left
+     from, and a state started again before two moves, or moved before it was started again where the inspector did
+     not know where it had been, was said in an order the step did not take.
    - What an earlier step led to says which (`handled.since`), where no `id` does: a timer's expiry, what a state's
      work came to, and what work or a listener sent after its step was over. It is the number of the step, kept as
      the timer is armed, the work begun, the scope made. Without it a chain of causes ended at every timer and at

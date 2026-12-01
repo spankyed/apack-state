@@ -517,8 +517,12 @@ export interface StepLog {
         readonly at: string
         readonly pending: boolean
         readonly armed: boolean
-        /** Initial state paths entered when this ref was started (or restarted) in this step, in start order. */
-        readonly started?: readonly string[]
+        /**
+         * Each time this ref was started (or started again) in this step, in order: the state path it was placed in,
+         * and how many of the step's `handled` entries came before it. A state is only ever started between two
+         * handled entries, so that count is where the start falls among them.
+         */
+        readonly started?: readonly { readonly at: string; readonly after: number }[]
       }
     >
   >
@@ -757,8 +761,8 @@ export function system<N extends Net = Net>(host: {
   const changed = new Set<string>()
   /** Running states that were committed before this step and started afresh within it, so commit diffs them against their prior snapshot. */
   const restarted = new Set<string>()
-  /** Initial state paths entered by each `begin(ref)` in this step, in start order. */
-  const started = new Map<string, string[]>()
+  /** Where each `begin(ref)` in this step placed it, and how many handled entries came before, in start order. */
+  const started = new Map<string, Array<{ at: string; after: number }>>()
   /** For each running state that changed in this step, the fields of its data that did. */
   const fields = new Map<string, Set<string>>()
   /**
@@ -2513,10 +2517,11 @@ export function system<N extends Net = Net>(host: {
     running.set(ref, top)
     descend(enter(top, def, '', undefined, entering, initials), initials, {})
     const initAt = innermost(top).path
-    if (initAt) {
+    if (initAt && logging) {
+      const start = { at: initAt, after: logging.handled.length }
       const list = started.get(ref)
-      if (list) list.push(initAt)
-      else started.set(ref, [initAt])
+      if (list) list.push(start)
+      else started.set(ref, [start])
     }
   }
 
