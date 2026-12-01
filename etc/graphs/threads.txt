@@ -1,10 +1,10 @@
 # Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.
 
-{}
+library
   answers: GET_DOCUMENT
   findings: none
 
-{ data: { fired: string[] } }
+brain
   changes data only: TRIGGER_BRAIN_EVENT
   answers: COUNT_FIRED
   findings: none
@@ -25,7 +25,7 @@ Threads
   reaches: broadcast 'threads', ask 'library', ask its 'thread'
   findings: none
 
-{ data: { text: string } }
+draft
   changes data only: DRAFT_CHANGED
   findings: none
 
