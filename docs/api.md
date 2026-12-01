@@ -476,7 +476,7 @@ interface StateGraph {
 
 - `initials`: maps each compound state path (`''` for root) to its statically resolved initial child state name(s), or `'any'` when a data-dependent `initial(data)` cannot be statically narrowed (setting `complete: false` with an `uncertain` finding).
 - `complete`: `true` when every handler, move target, table (including immutable `const` object-literal spreads), arm target, and `initial` was statically read without uncertainty or relying on an unfollowed call/`new` type alone.
-- `text`: canonical formatted graph, including data-dependent `initial(data)` lines (`(initial) → a | b`, `outer (initial) → outer.a | outer.b`, or `→ ?` when `'any'`) and polling `loads` intervals (`every <ms>ms[, first after]`).
+- `text`: canonical formatted graph, an outline nested as the states are. Under each state, one to a line: its `initial → …` (every compound state; `→ a | b` when `initial(data)` may pick either, `→ ?` when `'any'`), its handlers (`on EVENT → …`, `internal EVENT → …`, `run ends → …`, `run fails → …`, or `: data only`), and what it `answers`, `starts`, `follows`, `loads`, `calls` and `arms`, each followed by what it hears (`done`, `progress`, `updated`, `expired`, `answering`) indented under it. Targets are full paths. Polling `loads` show their interval (`every <ms>ms[, first after]`). `reaches` and `findings` close it.
 
 #### `apack-state-graph` CLI
 

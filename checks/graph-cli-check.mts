@@ -23,7 +23,7 @@ await run([
       const { out, err, status } = graph('checks/graphs/written-short.mts')
       strictEqual(status, 0, err)
       ok(out.includes('reaches: tell where()'), out)
-      ok(out.includes('loads   lookup: library LOOKUP, from query'), out)
+      ok(out.includes('loads lookup: library LOOKUP, from query'), out)
     },
   ],
   [
@@ -31,7 +31,7 @@ await run([
     () => {
       const { out, err, status } = graph('checks/graphs/keyed-from.mts')
       strictEqual(status, 0, err)
-      ok(out.includes('loads   diff: repo DIFF, one for each key of open, each from rev, depth'), out)
+      ok(out.includes('loads diff: repo DIFF, one for each key of open, each from rev, depth'), out)
       ok(out.includes('once: repo DIFF, one for each key of open\n'), out)
       ok(out.includes('follows blame: repo blame, one for each key of open, each from rev'), out)
       ok(out.includes('findings: none'), out)
@@ -70,7 +70,7 @@ const net = forNet()
 export const half = net<{ states: { a: {}; b: {} } }>()({ initial: '', states: { a: {}, b: {} } })
 `)
       strictEqual(halfWritten.status, 0, halfWritten.err)
-      ok(halfWritten.out.includes('states: a, b\n'), halfWritten.out)
+      ok(halfWritten.out.includes("  initial → ''\n  a\n  b\n"), halfWritten.out)
       // `box` is first live as the state around `box.second`, and is entered itself after: `box.first` and what that starts at are entered then.
       const entered = (moves: string): string[] =>
         findingsIn(`

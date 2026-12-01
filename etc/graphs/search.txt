@@ -1,17 +1,22 @@
 # Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.
 
 SearchSystem
-  changes data only: UPDATE_BASE_DIRECTORY
-  answers: SEARCH_FILES
+  on UPDATE_BASE_DIRECTORY: data only
+  answers SEARCH_FILES
   findings: none
 
 SearchSurface
-  states: idle, searching
-    anywhere         START              → searching
-    anywhere         CANCEL             → idle
-    anywhere         CLEAR              → idle
-    searching        (its work ends)    → idle
-    searching        (its work fails)   → idle
-  changes data only: UPDATE_OPTIONS, CLEAR_ERROR, DIRECTORY_CHANGED, FOUND in searching
+  initial → idle
+  on START → searching
+  on CANCEL → idle
+  on CLEAR → idle
+  on UPDATE_OPTIONS: data only
+  on CLEAR_ERROR: data only
+  on DIRECTORY_CHANGED: data only
+  idle
+  searching
+    internal FOUND: data only
+    run ends → idle
+    run fails → idle
   reaches: ask 'code/search'
   findings: none

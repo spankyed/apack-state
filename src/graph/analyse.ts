@@ -43,13 +43,14 @@ import {
   where,
   type GraphEnv,
 } from './types.ts'
+import { graphText, type PlacedEntry, WORK_ENDS } from './text.ts'
 import { waitsOf, type UnownedFinding } from './waits.ts'
 
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
 /** What a state's work is listed under, where it goes by what it returns. */
-const WORK = '(its work ends)'
+const WORK = WORK_ENDS
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
@@ -345,6 +346,8 @@ const analyseState = (
   const loads: string[] = []
   const calls: string[] = []
   const arms: string[] = []
+  /** Each entry by name, with the state it is written in, for the outline. */
+  const placed: PlacedEntry[] = []
   const reachesSet = new Set<string>()
   const uncertain = new Map<string, TS.Node | undefined>()
   let reliedOnCallType = false
@@ -377,9 +380,9 @@ const analyseState = (
     const started = of.getProperty('starts')
     if (started) {
       for (const each of typeOf(env, started).getProperties()) {
-        startsStates.push(
-          `${each.name}${typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''}${within ? ` in ${within}` : ''}`,
-        )
+        const forEach = typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''
+        startsStates.push(`${each.name}${forEach}${within ? ` in ${within}` : ''}`)
+        placed.push({ path: within, kind: 'starts', name: `${each.name}${forEach}`, detail: '' })
       }
     }
     const armed = of.getProperty('arms')
@@ -707,6 +710,7 @@ const analyseState = (
           askNames.push(h.name)
           takes.add(h.name)
           answers.push(where(path, h.name))
+          placed.push({ path, kind: 'answers', name: h.name, detail: '' })
           const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
           const label = `${h.name} (answering)`
           if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
@@ -1031,9 +1035,9 @@ const analyseState = (
         if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
       }
     }
-    arms.push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
-    )
+    const armed = `${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`
+    arms.push(`${entryName}${path ? ` in ${path}` : ''}: ${armed}`)
+    placed.push({ path, kind: 'arms', name: entryName, detail: armed })
   }
 
   const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
@@ -1161,9 +1165,11 @@ const analyseState = (
           : named
             ? `${named}${interval ? `, ${interval}` : ''}`
             : (interval ?? 'from nothing: once')
+    const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
+      `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,
     )
+    placed.push({ path, kind: name, name: entryName, detail })
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
@@ -1379,30 +1385,6 @@ const analyseState = (
   const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
   const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial && !reliedOnCallType
 
-  const lines: string[] = [title]
-  if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
-  for (const [path, choices] of initialOf) {
-    if (!functionInitials.has(path) && choices !== 'any' && choices.length <= 1) continue
-    const label = path ? `${path} (initial)` : '(initial)'
-    const targets = choices === 'any' || !choices.length ? ['?'] : choices.map((child) => joinPath(path, child))
-    lines.push(`  ${label} → ${targets.join(' | ')}`)
-  }
-  for (const each of handled) {
-    if (!each.to.size && !each.unknown) continue
-    const from = each.path || 'anywhere'
-    const targets = [...each.to, ...(each.unknown ? ['?'] : [])]
-    lines.push(`    ${from.padEnd(16)} ${each.on.padEnd(18)} → ${targets.join(' | ')}`)
-  }
-  if (stays.length) lines.push(`  changes data only: ${stays.join(', ')}`)
-  if (answers.length) lines.push(`  answers: ${answers.join(', ')}`)
-  if (startsStates.length) lines.push(`  starts: ${startsStates.join(', ')}`)
-  for (const followed of follows) lines.push(`  follows ${followed}`)
-  for (const loaded of loads) lines.push(`  loads   ${loaded}`)
-  for (const called of calls) lines.push(`  calls   ${called}`)
-  for (const armed of arms) lines.push(`  arms    ${armed}`)
-  if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
-  lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
-
   return {
     title,
     states: declared,
@@ -1419,7 +1401,15 @@ const analyseState = (
     reaches,
     findings,
     complete,
-    text: lines.join('\n').replaceAll('\r\n', '\n'),
+    text: graphText({
+      title,
+      childrenOf,
+      initialOf,
+      handled,
+      placed,
+      reaches,
+      findings: findings.map((entry) => entry.message),
+    }),
   }
 }
 

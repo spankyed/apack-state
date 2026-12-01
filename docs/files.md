@@ -76,7 +76,8 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `src/graph/returns.ts` | Return-value move reader (`ReturnReader`) and helper-function / generic-type-argument follower |
 | `src/graph/waits.ts` | Static checker for `run()` unowned awaits and swallowed `Cancelled` rejections |
 | `src/graph/spread.ts` | Sound, cycle-safe, memoized right-wins object-literal spread flattening for unmutated local `const`s and deeply frozen `Object.freeze(...)` exports |
-| `src/graph/analyse.ts` | State discovery, declaration scanning, reachability, causal dead-state reporting, and canonical text formatting |
+| `src/graph/analyse.ts` | State discovery, declaration scanning, reachability, and causal dead-state reporting |
+| `src/graph/text.ts` | Canonical graph text: an outline nested as the states are, with each state's initial, handlers and entries under it |
 | `src/inspect.ts` | `@apackdev/state/inspect`: zero-dependency, browser- and Node-compatible unified causal inspector (`createInspector`, `formatCausalTrace`) over `StepLog`, `Defect`, and `StateGraph`, with live runtime enforcement (`graphs` / `onUndeclared`) and coverage overlays. An edge within a system is exact; one between systems is given only when one message could be the one a step took |
 | `checks/inspect-check.mts` | The causal inspector held to what it says of a run: its trace line for line, `explain()`, what is under way and when it stops being, `whyIgnored()`, `coverage()`, live graph enforcement (`graphs` / `onUndeclared`), what the limit bounds, snapshots, and an export that carries no payload |
 | `checks/inspect-edges-check.mts` | Which edge between systems the inspector gives and when it gives none, with each message delivered by hand: one window's in order, two windows' not told apart, an ask given up, a broadcast a window has not caught up with |

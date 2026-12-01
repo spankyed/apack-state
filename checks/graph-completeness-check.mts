@@ -978,11 +978,11 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
       )
       // What a table is handed is told by the name it has there, however the table takes it and calls it.
       const made = [
-        'calls   c: svc X, many at once',
-        'calls   d: svc X, for each key it is told',
-        'calls   e: svc X, one at a time',
-        'arms    t: 100ms, for each key it is told',
-        'arms    s: 100ms, one at a time',
+        'calls c: svc X, many at once',
+        'calls d: svc X, for each key it is told',
+        'calls e: svc X, one at a time',
+        'arms t: 100ms, for each key it is told',
+        'arms s: 100ms, one at a time',
       ]
       for (const text of [
         `arms: ({ each, single }) => ({ t: each({ after: 100 }), s: single({ after: 100 }) }), calls: ({ many, each, single }) => ({ c: many('svc', 'X', { done: () => {} }), d: each('svc', 'X', { done: () => {} }), e: single('svc', 'X', { done: () => {} }) })`,
@@ -1013,7 +1013,7 @@ export const s = state<Shape, { type: 'GO' }>()({
 })`)[0]!
       strictEqual(anyGraph.complete, false)
       deepStrictEqual(anyGraph.unknown, [{ from: 'idle', on: 'GO' }])
-      ok(anyGraph.text.includes('idle             GO                 → ?'), anyGraph.text)
+      ok(anyGraph.text.split('\n').includes('    on GO → ?'), anyGraph.text)
       deepStrictEqual(messages(anyGraph), ['could not statically read moves of GO in idle (returns any)'])
       deepStrictEqual(
         anyGraph.findings.map((f) => f.kind),
@@ -1030,7 +1030,7 @@ export const s = state<Shape, { type: 'GO' }>()({
 })`)[0]!
       strictEqual(mixed.complete, false)
       deepStrictEqual(mixed.unknown, [{ from: 'idle', on: 'GO' }])
-      ok(mixed.text.includes('idle             GO                 → done | ?'), mixed.text)
+      ok(mixed.text.split('\n').includes('    on GO → done | ?'), mixed.text)
       deepStrictEqual(messages(mixed), ['could not statically read moves of GO in idle (value is declared elsewhere)'])
       deepStrictEqual(
         mixed.findings.map((f) => f.kind),

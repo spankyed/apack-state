@@ -317,7 +317,7 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         ])
         // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
         deepStrictEqual(messages(g), ['nothing arms unused'])
-        ok(g.text.includes('  arms    pulse: 300ms, one at a time'), g.text)
+        ok(g.text.split('\n').includes('  arms pulse: 300ms, one at a time'), g.text)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -2177,11 +2177,12 @@ export const dyn = state<UnknownInit>()({
   states: { a: {}, b: {} },
 })`)
       const lines = nested!.text.split('\n')
-      ok(lines.includes('  (initial) → outer | idle'), nested!.text)
-      ok(lines.includes('  outer (initial) → outer.a | outer.b'), nested!.text)
-      ok(lines.includes('  outer.a (initial) → outer.a.one | outer.a.two'), nested!.text)
-      ok(!nested!.text.includes('outer.b (initial)'), nested!.text)
-      ok(unknownInit!.text.split('\n').includes('  (initial) → ?'), unknownInit!.text)
+      // Each compound state's initial is written first under it, a static one as well as one worked out from data.
+      ok(lines.includes('  initial → outer | idle'), nested!.text)
+      ok(lines.includes('    initial → outer.a | outer.b'), nested!.text)
+      ok(lines.includes('      initial → outer.a.one | outer.a.two'), nested!.text)
+      ok(lines.includes('      initial → outer.b.x'), nested!.text)
+      ok(unknownInit!.text.split('\n').includes('  initial → ?'), unknownInit!.text)
     },
   ],
   [
@@ -2437,6 +2438,62 @@ void bag`)
         ['def', '{ states: { a: {} } }', '{ states: { a: {} } }'],
       )
       strictEqual(gs[0]!.text.split('\n')[0], 'def')
+    },
+  ],
+  [
+    'graph.text is an outline: each state nested in its parent, with all it holds written under it',
+    () => {
+      const [graph] = graphsIn(`
+declare const read: (id: string) => Promise<string>
+type Shape = {
+  data: { id: string }
+  states: { idle: {}; busy: { arms: { late: 'single' }; states: { fetching: {}; saving: {} } }; failed: {} }
+}
+export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE' }>()({
+  data: { id: '' },
+  initial: 'idle',
+  on: { BACK: () => ({ at: 'idle' }), NOTE: () => {} },
+  states: {
+    idle: { on: { GO: () => ({ at: 'busy' }) } },
+    busy: {
+      initial: 'fetching',
+      arms: ({ single }) => ({ late: single({ after: 100, expired: () => ({ at: 'failed' }) }) }),
+      on: { BACK: () => ({ at: 'busy.fetching' }) },
+      states: {
+        fetching: {
+          loads: (load) => ({ got: load({ from: ['id'], args: ({ id }) => id, work: read, done: (_, { arm }) => { arm('late'); return { at: 'busy.saving' } } }) }),
+        },
+        saving: { run: () => ({ at: 'idle' }), failed: () => ({ at: 'failed' }) },
+      },
+    },
+    failed: {},
+  },
+})`)
+      strictEqual(
+        graph!.text,
+        [
+          'Shape',
+          '  initial → idle',
+          '  on BACK → idle',
+          '  on NOTE: data only',
+          '  idle',
+          '    on GO → busy',
+          '  busy',
+          '    initial → busy.fetching',
+          '    on BACK → busy.fetching',
+          '    arms late: 100ms, one at a time',
+          '      expired → failed',
+          '    fetching',
+          '      loads got: its own work, from id',
+          '        done → busy.saving',
+          '    saving',
+          '      run ends → idle',
+          '      run fails → failed',
+          '  failed',
+          "  reaches: arm 'late'",
+          '  findings: none',
+        ].join('\n'),
+      )
     },
   ],
 ])

@@ -1,11 +1,16 @@
 # Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.
 
 ThreadsSurface
-  states: list, detail
-    anywhere         SHOW_LIST          → list
-    anywhere         VIEW_THREAD        → detail
-  changes data only: TABS_CHANGED, list (updated), tab (updated), detail (updated) in detail
+  initial → list
+  on SHOW_LIST → list
+  on VIEW_THREAD → detail
+  on TABS_CHANGED: data only
   follows list: threads list, from nothing: once
+    updated: data only
   follows tab: threads tab, one for each key of openTabs
-  follows detail in detail: threads detail, from id
+    updated: data only
+  list
+  detail
+    follows detail: threads detail, from id
+      updated: data only
   findings: none
