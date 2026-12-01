@@ -846,6 +846,101 @@ export const isBindingEscaped = (
   return escaped
 }
 
+/** Whether a use of a name is the binding, or a property along it, written: what is written there is not held. */
+const isWrittenAlong = (env: GraphEnv, ref: TS.Node): boolean => {
+  const { ts } = env
+  let cur: TS.Node = ref
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
+    ) {
+      cur = p
+      continue
+    }
+    break
+  }
+  return isWriteTarget(env, cur)
+}
+
+/**
+ * Whether a use of a name returns what it holds, or an object along it, from the function it is in, to whoever called
+ * that function, which may keep it or write into it.
+ */
+const returnsObject = (env: GraphEnv, ref: TS.Node): boolean => {
+  const { ts, checker, flags } = env
+  let cur: TS.Node = ref
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isAwaitExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur) ||
+      (ts.isConditionalExpression(p) && p.condition !== cur) ||
+      (ts.isBinaryExpression(p) &&
+        (flags.logicalOps.has(p.operatorToken.kind) ||
+          (p.operatorToken.kind === ts.SyntaxKind.CommaToken && p.right === cur)))
+    ) {
+      cur = p
+      continue
+    }
+    break
+  }
+  const p = cur.parent as TS.Node | undefined
+  if (!p || !((ts.isReturnStatement(p) && p.expression === cur) || (ts.isArrowFunction(p) && p.body === cur)))
+    return false
+  return !isPrimitiveOnlyType(env, checker.getTypeAtLocation(cur))
+}
+
+/**
+ * Whether what `symbol` holds may also be held under another name in `scope`: any use of it but a read of it or along
+ * it (as `isBindingEscaped` reads one) or a write of it or along it (which `isWrittenThrough` and `isWrittenUnread`
+ * say), unless `copied` says the use gives what it holds to nothing that keeps or writes into it.
+ */
+export const isHeldElsewhere = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  scope: TS.Node | undefined,
+  copied: (ref: TS.Node) => boolean,
+): boolean => {
+  const { ts } = env
+  const root = scopeRoot(scope)
+  if (!root) return true
+  let held = false
+  const walk = (node: TS.Node): void => {
+    if (held || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      held = true
+      return
+    }
+    if (
+      ts.isIdentifier(node) &&
+      !isDeclName(ts, node) &&
+      !((ts.isClassLike(node.parent) || ts.isEnumDeclaration(node.parent)) && node.parent.name === node) &&
+      !ts.isImportSpecifier(node.parent) &&
+      !ts.isExportSpecifier(node.parent) &&
+      !ts.isImportClause(node.parent) &&
+      resolveAlias(env, symbolOfExpr(env, node)) === symbol
+    ) {
+      const kept = returnsObject(env, node) || (!isSafeLocalRef(env, node, undefined, []) && !isWrittenAlong(env, node))
+      if (kept && !copied(node)) held = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return held
+}
+
 /**
  * Whether what `symbol` names is written into through it in `scope`: a property of it, at any depth, assigned, updated
  * or deleted, or anything a direct `eval` there may write.
@@ -885,6 +980,102 @@ export const isWrittenThrough = (env: GraphEnv, symbol: TS.Symbol, scope: TS.Nod
         break
       }
       if (depth && isWriteTarget(env, cur)) written = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return written
+}
+
+/**
+ * Whether what `symbol` names is written into through it in `scope` other than by an assignment whose value
+ * `propWritesAlong` reads (`=`, `||=`, `??=` or `&&=` with it, or a property along it, on the left): updated in place,
+ * deleted, or the target of a destructuring assignment or a `for..of`/`for..in` loop.
+ */
+export const isWrittenUnread = (env: GraphEnv, symbol: TS.Symbol, scope: TS.Node | undefined): boolean => {
+  const { ts, flags } = env
+  const root = scopeRoot(scope)
+  if (!root) return true
+  let written = false
+  const walk = (node: TS.Node): void => {
+    if (written || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
+      return
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      let cur: TS.Node = node
+      let depth = 0
+      while (cur.parent) {
+        const p = cur.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur) {
+          depth++
+          cur = p
+          continue
+        }
+        break
+      }
+      if (!depth || !isWriteTarget(env, cur)) return
+      const p = cur.parent as TS.Node | undefined
+      if (!p || !ts.isBinaryExpression(p) || p.left !== cur || !flags.assignOps.has(p.operatorToken.kind))
+        written = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return written
+}
+
+/** Whether anything is written through `symbol` in `scope` past `props`, along it: into what is held there. */
+export const isWrittenPast = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  props: readonly (string | undefined)[],
+  scope: TS.Node | undefined,
+): boolean => {
+  const { ts } = env
+  const root = scopeRoot(scope)
+  if (!root) return true
+  let written = false
+  const walk = (node: TS.Node): void => {
+    if (written || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
+      return
+    if (isDirectEvalCall(ts, node)) {
+      written = true
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      let cur: TS.Node = node
+      const segs: (string | undefined)[] = []
+      while (cur.parent) {
+        const p = cur.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        if (ts.isPropertyAccessExpression(p) && p.expression === cur) segs.push(p.name.text)
+        else if (ts.isElementAccessExpression(p) && p.expression === cur)
+          segs.push(staticElementKey(env, p.argumentExpression))
+        else break
+        cur = p
+      }
+      const along = props.every((s, i) => i >= segs.length || s === undefined || segs[i] === undefined || s === segs[i])
+      if (along && segs.length > props.length && isWriteTarget(env, cur)) written = true
       return
     }
     ts.forEachChild(node, walk)

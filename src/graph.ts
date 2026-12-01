@@ -55,7 +55,7 @@ export interface StateGraph {
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
-  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on an unfollowed call or `new` expression's declared type alone. */
+  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on the declared type alone of an unfollowed call, `new` expression or tagged template, or of a `const` declared without its value (`declare const`, a loop's binding). */
   readonly complete: boolean
   readonly text: string
 }
