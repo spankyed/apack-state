@@ -244,6 +244,91 @@ const gotMs = { get ms() { return 500 }, first: 'after' } as const`
     },
   ],
   [
+    'an every read down a path of a const nothing writes is what is written there',
+    () => {
+      const prelude = `
+const cfg = { poll: { ms: 500 } } as const
+const plain = { poll: { ms: 300, first: 'after' } }
+const deep = { a: { b: { ms: 700 } } } as const
+const keyed = { 'poll-fast': { ms: 100 } } as const
+const read = { poll: { ms: 900 } } as const
+export const usesMs: number = read.poll.ms
+const frozen = { poll: { ms: 400 } } as const`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('nested', 'cfg.poll'),
+            polling('plain', 'plain.poll'),
+            polling('deep', 'deep.a.b'),
+            polling('keyed', `keyed['poll-fast']`),
+            polling('read', 'read.poll'),
+            polling('frozen', 'Object.freeze(frozen.poll)'),
+          ].join('\n'),
+        ),
+        [
+          'nested: svc PING, every 500ms',
+          'plain: svc PING, every 300ms, first after',
+          'deep: svc PING, every 700ms',
+          'keyed: svc PING, every 100ms',
+          'read: svc PING, every 900ms',
+          'frozen: svc PING, every 400ms',
+        ],
+      )
+    },
+  ],
+  [
+    'an every read down a path of a const something may write is shown as written',
+    () => {
+      const prelude = `
+const assigned = { poll: { ms: 500 } } as const
+Object.assign(assigned.poll, { ms: 9000 })
+const replaced = { poll: { ms: 500 } } as const
+Object.assign(replaced, { poll: { ms: 9000 } })
+const copied = { poll: { ms: 500 } }
+const copy = { ...copied }
+copy.poll.ms = 9000
+const aliased = { poll: { ms: 500 } }
+const inner = aliased.poll
+inner.ms = 9000
+export const exported = { poll: { ms: 500 } } as const
+const getter = { get poll() { return { ms: 500 } } }
+const viaConst = { poll: { ms: 500 } } as const
+const shared = { poll: viaConst.poll }
+declare const anything: object
+const spreadOver = { poll: { ms: 500 }, ...anything }
+const written = { poll: { ms: 500 } }
+written.poll.ms++`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('assigned', 'assigned.poll'),
+            polling('replaced', 'replaced.poll'),
+            polling('copied', 'copied.poll'),
+            polling('aliased', 'aliased.poll'),
+            polling('exported', 'exported.poll'),
+            polling('getter', 'getter.poll'),
+            polling('shared', 'shared.poll'),
+            polling('spreadOver', 'spreadOver.poll'),
+            polling('written', 'written.poll'),
+          ].join('\n'),
+        ),
+        [
+          'assigned: svc PING, every assigned.poll',
+          'replaced: svc PING, every replaced.poll',
+          'copied: svc PING, every copied.poll',
+          'aliased: svc PING, every aliased.poll',
+          'exported: svc PING, every exported.poll',
+          'getter: svc PING, every getter.poll',
+          'shared: svc PING, every shared.poll',
+          'spreadOver: svc PING, every spreadOver.poll',
+          'written: svc PING, every written.poll',
+        ],
+      )
+    },
+  ],
+  [
     'inline states bound to nothing that share a title are numbered in source order, and named shapes keep their name',
     () => {
       deepStrictEqual(
