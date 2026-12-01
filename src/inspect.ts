@@ -462,17 +462,19 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
     )
   }
   // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
+  // Each is read once, so the value checked is the value kept, whatever reading it again would give.
   const given: Readonly<Record<string, unknown>> = graphs
   if (isJsonEnvelope(given)) {
     throw new TypeError(
       "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
     )
   }
-  for (const [key, value] of Object.entries(given)) {
+  const read = Object.entries(given)
+  for (const [key, value] of read) {
     const why = notAGraph(value)
     if (why) throw new TypeError(`graphs.${key} is not a StateGraph: ${why}`)
   }
-  const byRef = new Map<string, StateGraph>(Object.entries(graphs))
+  const byRef = new Map(read as Array<[string, StateGraph]>)
   return {
     resolve: (ref) => byRef.get(ref),
     entries: [...byRef],
@@ -929,12 +931,18 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         undeclaredDefects.push(entry)
         undeclared.push(violation)
       }
+      // Each state's graph is asked for once in a step, so a resolver's value that is not one is one error.
+      const graphsOf = new Map<string, StateGraph | undefined>()
       const resolveGraph = (ref: string): StateGraph | undefined => {
+        if (graphsOf.has(ref)) return graphsOf.get(ref)
+        let graph: StateGraph | undefined
         try {
-          return configuredGraphs?.resolve(ref, systemName)
+          graph = configuredGraphs?.resolve(ref, systemName)
         } catch (error) {
           errors.push(error)
         }
+        graphsOf.set(ref, graph)
+        return graph
       }
       const checkInitial = (ref: string, at: string): void => {
         const { initials } = seenOf(ref)

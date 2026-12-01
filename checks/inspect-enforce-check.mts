@@ -288,6 +288,47 @@ await run([
     },
   ],
   [
+    "a resolver's value that is not a graph is one error naming the resolver, the ref and why, however often a step asks",
+    () => {
+      const inspector = createInspector({ graphs: () => ({ title: 'Jumpy' }) as never })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      // Placed at `a` and moved on to `b` in one step: the step asks for its graph for each.
+      sys.start('jumpy', jumpy)
+      sys.stop()
+      deepStrictEqual(
+        inspector.defects.map((defect) => defect.message),
+        ['the step log threw: graphs(jumpy, one) is not a StateGraph: its states are not a list of names'],
+      )
+      strictEqual(inspector.steps.length, 2)
+    },
+  ],
+  [
+    'a graphs record is read once, so the graph checked is the graph kept',
+    () => {
+      let reads = 0
+      const graphs = {
+        get mover() {
+          return reads++ === 0 ? moverGraph : { title: 'Mover' }
+        },
+      }
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: graphs as never,
+        onUndeclared: (move) => said.push(`${move.from} -> ${move.to} on ${move.on}`),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('mover', mover)
+      sys.send(handle, { type: 'GO' })
+      sys.send(handle, { type: 'GO' })
+      sys.stop()
+      deepStrictEqual(
+        inspector.defects.map((defect) => defect.message),
+        ['Undeclared move on mover (Mover): busy -> busy on GO'],
+      )
+      deepStrictEqual(said, ['busy -> busy on GO'])
+    },
+  ],
+  [
     'a resolver for graphs is still taken as one',
     () => {
       const said: string[] = []
