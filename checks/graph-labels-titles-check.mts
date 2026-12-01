@@ -1,0 +1,286 @@
+// What a graph says of a load's polling, and what it titles a state whose shape is written inline: a label says only
+// what the runtime may do, and two states are never given one title.
+//
+//   npx vitest run checks/graph-labels-titles-check.mts
+import { deepStrictEqual } from 'node:assert'
+import { run } from './checks.mts'
+import { graphsIn } from './graph-helpers.mts'
+
+/** The label of each load a state makes, its loads written after `prelude`, which names what they read. */
+const pollingOf = (prelude: string, loads: string): readonly string[] => {
+  const [g] = graphsIn(`
+type Net = { systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; surfaces: {}; views: {} }
+const net = forNet<Net>()
+${prelude}
+export const s = net<{}, never>()({
+  loads: (load) => ({
+${loads}
+  }),
+})`)
+  deepStrictEqual(g!.findings, [])
+  return g!.loads
+}
+/** A load of `PING` polling as `every` says. */
+const polling = (name: string, every: string): string =>
+  `    ${name}: load('svc', 'PING', { every: ${every}, done: () => {} }),`
+
+/** A state whose shape is written inline, so it is titled by where it is bound. */
+const S = `state<{ states: { a: {} } }>()({ initial: 'a', states: { a: {} } })`
+/** What the tool titles a state whose shape it is not titled by a binding for. */
+const SHAPE = '{ states: { a: {} } }'
+const titlesOf = (source: string): readonly string[] => graphsIn(source).map((g) => g.title)
+/** A second state bound as `d`, in a function: what makes a state bound as `d` elsewhere qualify its title. */
+const ALSO_D = `export function f() { const d = ${S}; return d }`
+
+await run([
+  [
+    'a first that may be after or immediately is shown as written, whether chosen, declared, optional or reassigned',
+    () => {
+      const prelude = `
+declare const cond: boolean
+declare const either: 'after' | 'immediately'
+declare const maybe: 'after' | 'immediately' | undefined
+let later: 'after' | 'immediately' = 'immediately'
+export function late() { later = 'after' }`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('chosen', `{ ms: 500, first: cond ? 'after' : 'immediately' }`),
+            polling('declared', '{ ms: 500, first: either }'),
+            polling('optional', '{ ms: 500, first: maybe }'),
+            polling('reassigned', '{ ms: 500, first: later }'),
+          ].join('\n'),
+        ),
+        [
+          "chosen: svc PING, every { ms: 500, first: cond ? 'after' : 'immediately' }",
+          'declared: svc PING, every { ms: 500, first: either }',
+          'optional: svc PING, every { ms: 500, first: maybe }',
+          'reassigned: svc PING, every { ms: 500, first: later }',
+        ],
+      )
+    },
+  ],
+  [
+    'a value whose type may hold another first, or none it says, is shown as written',
+    () => {
+      const prelude = `
+declare const unsure: { ms: 1000; first?: 'after' | 'immediately' }
+declare const maybeAfter: { ms: 1000; first?: 'after' }
+declare const silent: { ms: 1000 }
+const waits = { ms: 1000, first: 'after' } as const
+const narrowed: { ms: 1000 } = waits`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('unsure', 'unsure'),
+            polling('maybeAfter', 'maybeAfter'),
+            polling('silent', 'silent'),
+            polling('narrowed', 'narrowed'),
+          ].join('\n'),
+        ),
+        [
+          'unsure: svc PING, every unsure',
+          'maybeAfter: svc PING, every maybeAfter',
+          'silent: svc PING, every silent',
+          'narrowed: svc PING, every narrowed',
+        ],
+      )
+    },
+  ],
+  [
+    'a const whose literal spreads what could not be read, or that names itself, is shown as written',
+    () => {
+      const prelude = `
+declare const anything: object
+const spread = { ...anything, ms: 1000 } as const
+const p: { ms: 1000 } = q
+const q: { ms: 1000 } = p`
+      deepStrictEqual(pollingOf(prelude, [polling('spread', 'spread'), polling('cycle', 'p')].join('\n')), [
+        'spread: svc PING, every spread',
+        'cycle: svc PING, every p',
+      ])
+    },
+  ],
+  [
+    'a first that may come from what is spread, or be written over by it, is shown as written',
+    () => {
+      const prelude = `
+declare const anything: object
+const waits = { ms: 1000, first: 'after' } as const`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('spreadUnread', '{ ...anything, ms: 500 }'),
+            polling('overwritten', `{ first: 'immediately', ...anything, ms: 500 }`),
+            polling('getter', `{ ms: 500, get first() { return 'after' as const } }`),
+            polling('spreadRead', '{ ...waits, ms: 500 }'),
+          ].join('\n'),
+        ),
+        [
+          'spreadUnread: svc PING, every { ...anything, ms: 500 }',
+          "overwritten: svc PING, every { first: 'immediately', ...anything, ms: 500 }",
+          "getter: svc PING, every { ms: 500, get first() { return 'after' as const } }",
+          'spreadRead: svc PING, every 500ms, first after',
+        ],
+      )
+    },
+  ],
+  [
+    'ms and first spread in are what the label says, and a later spread wins',
+    () => {
+      const prelude = `
+const base = { first: 'after' } as const
+const over = { ms: 9000 } as const`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [polling('first', '{ ms: 500, ...base }'), polling('ms', '{ ms: 500, ...over }')].join('\n'),
+        ),
+        ['first: svc PING, every 500ms, first after', 'ms: svc PING, every 9000ms'],
+      )
+    },
+  ],
+  [
+    'a first or ms that is certain is said, however it is written',
+    () => {
+      const prelude = `
+const after = 'after'
+const POLL = 1_000
+const quiet = { ms: 2000 } as const
+const firstOnly: { ms: number; first: 'after' } = { ms: 1, first: 'after' }`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('literal', `{ ms: 500, first: 'after' }`),
+            polling('immediately', `{ ms: 500, first: 'immediately' }`),
+            polling('undefinedFirst', '{ ms: 500, first: undefined }'),
+            polling('named', '{ ms: POLL, first: after }'),
+            polling('asConst', `{ ms: 500, first: 'after' } as const`),
+            polling('parens', `({ ms: (500), first: ('after') })`),
+            polling('stringKeys', `{ 'ms': 500, 'first': 'after' }`),
+            polling('hex', '0x10'),
+            polling('constWithout', 'quiet'),
+            polling('typedFirst', 'firstOnly'),
+          ].join('\n'),
+        ),
+        [
+          'literal: svc PING, every 500ms, first after',
+          'immediately: svc PING, every 500ms',
+          'undefinedFirst: svc PING, every 500ms',
+          'named: svc PING, every 1000ms, first after',
+          'asConst: svc PING, every 500ms, first after',
+          'parens: svc PING, every 500ms, first after',
+          'stringKeys: svc PING, every 500ms, first after',
+          'hex: svc PING, every 16ms',
+          'constWithout: svc PING, every 2000ms',
+          'typedFirst: svc PING, every firstOnly, first after',
+        ],
+      )
+    },
+  ],
+  [
+    'a numbered title is never one a state already has',
+    () => {
+      deepStrictEqual(
+        titlesOf(`export const o = { 'def (1)': ${S} }
+{ const def = ${S}; void def }
+{ const def = ${S}; void def }`),
+        ['def (1)', 'def (2)', 'def (3)'],
+      )
+    },
+  ],
+  [
+    'a title qualified into one another state has is qualified again',
+    () => {
+      deepStrictEqual(
+        titlesOf(`export function a() { const b = ${S}; return b }
+export const o = { 'a.b': ${S} }
+export const b = ${S}`),
+        ['a.b', 'o.a.b', 'b'],
+      )
+    },
+  ],
+  [
+    'a state bound through a non-null or angle-bracket assertion is titled by its binding',
+    () => {
+      deepStrictEqual(titlesOf(`export const nn = ${S}!`), ['nn'])
+      deepStrictEqual(titlesOf(`export const ta = <ReturnType<typeof mk>>${S}\nconst mk = () => ${S}`), ['ta', 'mk'])
+    },
+  ],
+  [
+    'a shape taken from an object literal by typeof is inline, read through a builder bound by let',
+    () => {
+      deepStrictEqual(
+        titlesOf(`const o = { states: { a: {} } }
+let b = state<typeof o>()
+export const viaLet = b({ initial: 'a', states: { a: {} } })`),
+        ['viaLet'],
+      )
+    },
+  ],
+  [
+    'a mapped shape is titled by its type through a builder bound by let, as when written in place',
+    () => {
+      deepStrictEqual(
+        titlesOf(`let b = state<{ [K in 'states']: { a: {} } }>()
+export const viaLet = b({ initial: 'a', states: { a: {} } })`),
+        ['{ states: { a: {}; }; }'],
+      )
+    },
+  ],
+  [
+    'a shape inferred through a mapped type has no declaration, and is inline through a builder bound by let',
+    () => {
+      deepStrictEqual(
+        titlesOf(`type Boxed<T> = { [K in keyof T]: { value: T[K] } }
+declare function unbox<T>(boxed: Boxed<T>): T
+const shape = unbox({ states: { value: { a: {} } } })
+let b = state<typeof shape>()
+export const inferred = b({ initial: 'a', states: { a: {} } })`),
+        ['inferred'],
+      )
+    },
+  ],
+  [
+    'a property key with a line break in it is not a title',
+    () => {
+      deepStrictEqual(titlesOf(`export const o = { 'bad\\rkey': ${S} }`), [SHAPE])
+    },
+  ],
+  [
+    'export = is not a default export, and titles nothing',
+    () => {
+      deepStrictEqual(titlesOf(`export = ${S}`), [SHAPE])
+    },
+  ],
+  [
+    'a namespace, a default export and a default class are each a part of a qualified title',
+    () => {
+      deepStrictEqual(titlesOf(`export namespace N { export function m() { const d = ${S}; return d } }\n${ALSO_D}`), [
+        'N.m.d',
+        'f.d',
+      ])
+      deepStrictEqual(titlesOf(`export default { d: ${S} }\n${ALSO_D}`), ['default.d', 'f.d'])
+      deepStrictEqual(titlesOf(`export default class { m() { const d = ${S}; return d } }\n${ALSO_D}`), [
+        'default.m.d',
+        'f.d',
+      ])
+    },
+  ],
+  [
+    'a class property and a named class expression bound to nothing are each a part of a qualified title',
+    () => {
+      deepStrictEqual(titlesOf(`export class C { p = { d: ${S} } }\n${ALSO_D}`), ['C.p.d', 'f.d'])
+      deepStrictEqual(
+        titlesOf(`declare function keep(made: unknown): void
+keep(class Named { m() { const d = ${S}; return d } })
+${ALSO_D}`),
+        ['Named.m.d', 'f.d'],
+      )
+    },
+  ],
+])
