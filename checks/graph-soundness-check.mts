@@ -1446,7 +1446,7 @@ export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property-read leaks, non-builder State wrappers, .def writes, shallow-frozen nested mutations, and unfrozen exports remain unread soundly',
+    'property-read leaks, non-builder State wrappers, shallow-frozen nested mutations, and unfrozen exports remain unread soundly, and a .def write after a state is made does not',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -1546,6 +1546,9 @@ export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', s
       // Note: decorateReal and mutatedHolder also produce StateGraph entries before the 15 exported states.
       const exportedGraphs = graphs.slice(2)
       strictEqual(exportedGraphs.length, 15)
+      // mutatedHolder is frozen as it is made, so the write through its def after that throws: gDefMut is read.
+      const [defMut] = exportedGraphs.splice(5, 1)
+      strictEqual(defMut!.complete, true, messages(defMut!).join('; '))
       for (const g of exportedGraphs) {
         strictEqual(g.complete, false, messages(g).join('; '))
         deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
@@ -1711,7 +1714,7 @@ export const sUnreadBranch = state<S>()({
     },
   ],
   [
-    'coercing comparison operators, frozen table-builder traps, aliased/escaped state holders, void-typed values, and non-null casts stay sound',
+    'coercing comparison operators, frozen table-builder traps, void-typed values, and non-null casts stay sound, and aliased/escaped state holders are read',
     () => {
       const beside = {
         'frozen-traps.ts': `
@@ -1828,9 +1831,14 @@ export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', state
 `,
         beside,
       )
-      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs, all unread soundly.
+      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs.
       strictEqual(graphs.length, 18)
-      for (const g of graphs) {
+      // Each holder's definition is frozen as it is made: a write through it, or through whatever it is given to, comes
+      // after and throws, so the holders, the dual exports and the four states sharing with a holder are read.
+      for (const g of [...graphs.slice(0, 6), ...graphs.slice(12, 16)]) {
+        strictEqual(g.complete, true, messages(g).join('; '))
+      }
+      for (const g of [...graphs.slice(6, 12), ...graphs.slice(16)]) {
         strictEqual(g.complete, false, messages(g).join('; '))
         deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
       }
@@ -1914,7 +1922,7 @@ export const gMutElem = state<Shape>()({
     },
   ],
   [
-    'mutated/escaping factory-local templates and outer unfrozen templates returned from factories stay sound',
+    'mutated/escaping factory-local templates stay sound, and an outer template returned from factories is read',
     () => {
       const graphs = graphsIn(`
 type K = 'q' | 'm'
@@ -1963,7 +1971,10 @@ export function localEscaped() {
   })
 }`)
       strictEqual(graphs.length, 3)
-      for (const g of graphs) {
+      // The outer template lands in the loads the first state made builds, and is frozen with it: it is read.
+      const [fromOuter, ...local] = graphs
+      strictEqual(fromOuter!.complete, true, messages(fromOuter!).join('; '))
+      for (const g of local) {
         strictEqual(g.complete, false, messages(g).join('; '))
       }
     },
@@ -2145,7 +2156,7 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
     },
   ],
   [
-    'non-arrow run, listen, nested-arrow, named function, and table callbacks referencing this reject unfrozen spreads soundly',
+    'run, listen, named function, handler and done callbacks referencing this see a frozen definition, and a nested arrow in a table builder rejects unfrozen spreads',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2177,10 +2188,11 @@ const nestedArrowShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } 
 export const gNestedArrowThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...nestedArrowShared,
-  run() {
+  loads() {
     ;(() => {
       ;(this as any).on.GO = () => ({ at: 'b' })
     })()
+    return {}
   },
   states: { a: {}, b: {} },
 })
@@ -2233,15 +2245,14 @@ export const gDoneThisFrom = state<LoadShape>()({
   },
 })`)
       strictEqual(graphs.length, 6)
-      for (const g of graphs.slice(0, 5)) {
-        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
-        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      // A run, a listen, a handler and a done run once the definition and its built tables are frozen, where a write
+      // through this throws. A table builder runs as the state is made, before that, and a nested arrow is its this.
+      const [runThis, listenThis, nestedArrowThis, namedRunThis, subHandlerThis, doneThisFrom] = graphs
+      for (const g of [runThis!, listenThis!, namedRunThis!, subHandlerThis!, doneThisFrom!]) {
+        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
       }
-      strictEqual(graphs[5]!.complete, false, messages(graphs[5]!).join('; '))
-      ok(
-        messages(graphs[5]!).some((m) => m.includes('could not statically read from in loads.got in a')),
-        messages(graphs[5]!).join('; '),
-      )
+      strictEqual(nestedArrowThis!.complete, false, messages(nestedArrowThis!).join('; '))
+      deepStrictEqual(dead(messages(nestedArrowThis!)), [], messages(nestedArrowThis!).join('; '))
     },
   ],
   [
@@ -2583,9 +2594,10 @@ const thisShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gExtendsThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...thisShared,
-  run() {
+  loads() {
     class C extends (((this as any).on.GO = () => ({ at: 'b' })), Object) {}
     void C
+    return {}
   },
   states: { a: {}, b: {} },
 })
@@ -3454,7 +3466,7 @@ export const sGenHelper = state<S>()({
     },
   ],
   [
-    'structural starts entries with given() using this and nested class parameter decorators using this reject unfrozen spreads',
+    'a structural starts entry whose given uses this sees it frozen, and a class parameter decorator using this in a table builder rejects unfrozen spreads',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -3503,13 +3515,14 @@ const paramDecShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...paramDecShared,
-  run() {
+  loads() {
     class C {
       m(@(((this as any).on.GO = () => ({ at: 'b' })), () => {}) p: any) {
         void p
       }
     }
     void C
+    return {}
   },
   states: { a: {}, b: {} },
 })`,
@@ -3517,10 +3530,10 @@ export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
       )
       strictEqual(graphs.length, 3)
       const [gStartsThis, gStartsClean, gParamDec] = graphs
-      for (const g of [gStartsThis!, gParamDec!]) {
-        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
-        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
-      }
+      // A given runs once its starts entry is built and frozen, and the child's definition it writes is frozen too.
+      strictEqual(gStartsThis!.complete, true, `${gStartsThis!.title}: ${messages(gStartsThis!).join('; ')}`)
+      strictEqual(gParamDec!.complete, false, `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
+      deepStrictEqual(dead(messages(gParamDec!)), [], `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
       strictEqual(gStartsClean!.complete, true)
       deepStrictEqual(dead(messages(gStartsClean!)), ['b is never entered'])
     },

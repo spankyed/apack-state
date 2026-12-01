@@ -1049,7 +1049,7 @@ const analyseState = (
     let ignoredWhileArmed = false
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
       scan(entry.initializer.expression, expired)
-      const entries = flattenObjectLiteral(env, armOpts, spreadCache, 'table-options')
+      const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
       for (const item of entries) {
         if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
@@ -1196,7 +1196,7 @@ const analyseState = (
     scan(entry.initializer.expression, here)
     if (first) scan(first, here)
     if (second) scan(second, here)
-    const entries = flattenObjectLiteral(env, opts, spreadCache, 'table-options')
+    const entries = flattenObjectLiteral(env, opts, spreadCache)
     const heardKeys = name === 'follows' ? ['updated'] : ['done', 'progress']
     let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
