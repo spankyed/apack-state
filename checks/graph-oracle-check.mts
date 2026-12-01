@@ -40,39 +40,11 @@ const first = Number(process.env.GRAPH_ORACLE_FIRST ?? 1)
 
 /**
  * The classes known to fail: the finding each tracks, a seed it was found at, and the program that seed shrank to.
- * F7–F13 are the review's findings, each a construct whose value the analyser reads by its type: F7 an unfollowed call
- * (a: an array of functions, b: `new`, c: `.call`, e: a factory's closure, f: a Proxy), F8 a tagged template, F10 a
- * write through another name (b: a wider type), F12 `__proto__` in a literal, F13 a field of a literal written outside
- * it and read through `this`. The others were found by this check:
- * - F7, through `.bind` (`F7 bind`) and `Object.assign` (`F7 assign`), two more unfollowed calls read by their type;
- * - F10, through `Object.assign` (`F10 assign`), one more write the reading does not see;
+ * Each was found by this check, a construct whose value the analyser reads by its type:
  * - N1: an `initial` given as a value, not a function, is read by its type: `initial: 'c' as string as 'a'`;
- * - N2: what `arm` is given is read by its type: `arm('v' as string as 'u')`;
- * - N3: a binding destructured from an object is read by its type: `const { x } = o`, where `o.x` is a cast;
- * - N4: what `Object.freeze` is given is read by its type;
- * - N5: an object passed inside a literal argument under another name (`f({ inner: same })`, `const same = o`).
+ * - N2: what `arm` is given is read by its type: `arm('v' as string as 'u')`.
  */
 const KNOWN: ReadonlyArray<readonly [finding: string, seed: number, program: string]> = [
-  ['F7a', 28, 'move root y0 resultHelper.3(at(lie{c>b}))'],
-  ['F7b', 95, 'move root x0 resultClass.0(lie{c>a})'],
-  ['F7c', 290, 'move root y1 resultHelper.1(at(lie{c>a}))'],
-  ['F7e', 1901, 'move root y1 resultHelper.4(at(lie{c>b}))'],
-  ['F7f', 181, 'move root y0 at(destructureO.0(objectProxy{b}(object.0(lit{c}, lit{c}))))'],
-  ['F7f', 1091, 'move root x1 resultClass.0(proxy{c}(lit{a}))'],
-  ['F7f', 596, 'move root x0 resultProxy{c}(at(lie{c>b}))'],
-  ['F7f', 112, 'move root y1 resultProxy{c}(at(lit{b}))'],
-  ['F7 bind', 1427, 'move root x0 resultHelper.2(at(lie{c>b}))'],
-  ['F7 assign', 572, 'move root y1 resultSpread.1(at(lie{c>a}))'],
-  ['F7 assign', 714, 'move root x0 resultSpread.1(at(thisRead.2{c}(lit{a})))'],
-  ['F8', 758, 'move root y1 at(tagged(lie{b>c}))'],
-  ['F8', 588, 'move root y1 at(tagged(thisRead.2{c}(lit{a})))'],
-  ['F10b', 22, 'move root x1 resultLyingWrite.0{c}(at(lit{b}))'],
-  ['F10 assign', 971, 'move root y0 resultWrite.1(at(lit{a}), lie{b>a})'],
-  ['F12', 445, 'move root x1 resultProto(lie{b>a})'],
-  ['F13', 34, 'move root x1 resultThis.1{c}(lie{c>a})'],
-  ['F13', 825, 'move root x1 resultThis.1{b}(lit{c})'],
-  ['F13', 26, 'move root y1 resultThis.2{c}(lie{c>b})'],
-  ['F13', 455, 'move root y0 resultThis.2{b}(lit{c})'],
   ['N1', 7, 'initial name y0 lie{c>a}'],
   ['N1', 94, 'initial name y0 evalWrite.0{b}(lit{a})'],
   ['N1', 518, 'initial name x1 proxy{a}(lit{c})'],
@@ -89,14 +61,6 @@ const KNOWN: ReadonlyArray<readonly [finding: string, seed: number, program: str
   ['N2', 493, 'arm root x1 read.0(lyingWrite.0{v}(object.0(lit{u}, lit{u})))'],
   ['N2', 300, 'arm root y0 destructureO.0(objectProxy{v}(object.0(lit{u}, lit{u})))'],
   ['N2', 891, 'arm root y1 destructureO.1(objectProxy{u}(object.0(lit{u}, lit{v})))'],
-  ['N3', 219, 'move root x1 at(destructureO.0(object.0(lie{b>c}, lit{b})))'],
-  ['N3', 163, 'move root x0 at(destructureO.1(object.0(lit{b}, lie{b>a})))'],
-  ['N3', 1395, 'move root x1 at(destructureO.0(write.0(object.0(lit{b}, lit{c}), lie{c>b})))'],
-  ['N3', 1863, 'move root y1 at(destructureO.1(lyingWrite.1{c}(object.0(lit{a}, lit{a}))))'],
-  ['N3', 1465, 'move root y0 at(destructureO.1(lyingWrite.3{b}(object.0(lit{c}, lit{a}))))'],
-  ['N4', 37, 'move root x0 at(passed.0(object.2(lie{b>a}, lit{c})))'],
-  ['N4', 155, 'move root y0 at(read.1(object.2(lit{c}, lie{b>c})))'],
-  ['N5', 1203, 'move root x1 at(passed.2(alias.0(object.0(lit{b}, lie{b>c}))))'],
 ]
 const known = new Map(KNOWN.map(([finding, , program]) => [classOf(decode(program)), finding]))
 
