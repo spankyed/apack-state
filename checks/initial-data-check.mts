@@ -1,7 +1,7 @@
 // What a synchronous `run`'s change is checked against when it moves to a state whose `initial` is a function of the
 // data, and what that `initial` is given. Each check drives a running state and reads what came of it.
 //
-//   npx vitest run kernel-initial-review
+//   npx vitest run checks/initial-data-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
 import { memory } from './store.mts'

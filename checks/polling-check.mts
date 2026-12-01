@@ -1,7 +1,7 @@
 // What a polling load does once `args` has thrown for its values and they are let go again, and what it asks of the
 // clock it polls on. Each check drives a running state on a clock it fires by hand and reads what came of it.
 //
-//   npx vitest run loads-poll-review
+//   npx vitest run checks/polling-check.mts
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { run as runChecks, system } from './checks.mts'
 import { forNet, type Clock, type StepLog } from '../src/index.ts'

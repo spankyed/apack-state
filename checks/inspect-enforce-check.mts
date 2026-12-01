@@ -1,7 +1,7 @@
 // The inspector's live graph enforcement: what it is given to check against, where a state is after `clear()`, and
 // the order a step's violations are said in.
 //
-//   npx vitest run inspect-review
+//   npx vitest run checks/inspect-enforce-check.mts
 import { deepStrictEqual, strictEqual, throws } from 'node:assert'
 import { run, system } from './checks.mts'
 import { state, type StepLog } from '../src/index.ts'

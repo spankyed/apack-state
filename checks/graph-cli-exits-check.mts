@@ -2,7 +2,7 @@
 // writing no JSON, and `graph:check` failing on a recorded graph that is not what its source says. Needs Node: the
 // tool reads files, and `tools/graph.mts` is run as a process of its own.
 //
-//   npx vitest run graph-cli-review
+//   npx vitest run checks/graph-cli-exits-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
