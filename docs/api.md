@@ -4,13 +4,25 @@ Terse reference for every public entry point and its exports, every `Def` key an
 `apack-state-graph` CLI flag. For conceptual design and rationale see [design.md](design.md); for runtime invariants and
 failure contracts see [guarantees.md](guarantees.md).
 
-`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source: each entry
-point has a row in the table below and a section of its own, which names every export its report lists; each object
-type a `ts` block declares, and each members table the script lists (`System`, `system`'s host options, the scopes and
-which scopes have each member, `Inspector`, `GraphOptions`, `ManualClock`, `DefectGuard`), has exactly the members its
-report gives; the `Def` keys and `load` options are those of `Def` and `Load`; and the CLI table names every flag
-spelling `runGraphCli` accepts, while every long flag written in the graph section is one it accepts. Descriptions are
-not checked.
+`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source:
+
+- Each entry point has a row in the table below and a section of its own, which names every export its report lists.
+- Each type a `ts` block in an entry's section declares, where that entry exports it, has exactly the members its
+  report gives: properties, methods, accessors and index signatures, read through intersections, unions, `Pick`,
+  `Omit`, `Readonly`, `Partial`, `Required`, what an interface extends and the branches of a conditional type. What has
+  no members to read that way (a function or mapped type, a literal, a type parameter) is held to the report's text
+  instead, as the TypeScript printer writes both, and so is what a conditional type tests.
+- Each members table the script lists (`System`, `system`'s host options, the scopes, `Inspector`, `GraphOptions`,
+  `ManualClock`, `DefectGuard`) has exactly the members its report gives, and each row of the scopes table says
+  exactly which scopes have that member: `All scopes`, or the scopes named once each, in any order.
+- The `Def` keys and `load` options are those of `Def` and `Load`.
+- The CLI table names every flag spelling `runGraphCli` accepts, and every long flag written in the graph section is
+  one it accepts. What it accepts is read from its `if` chains and `switch` on each argument; its unknown-option
+  branch must refuse, a test an earlier one already takes is refused as never reached, and so is any other use of its
+  arguments, any flag-shaped string in `src/graph.ts` or a module under `src/` it imports that it does not test, and
+  any regex in `src/graph.ts` that could match a `-`.
+
+What the script cannot read is a failure that names it, never a pass. Descriptions are not checked.
 
 ## Entry points
 
