@@ -187,6 +187,11 @@ class Queue<T> {
     this.head = 0
     return out
   }
+  /** Whether anything still waiting is what `test` looks for. */
+  some(test: (item: T) => boolean): boolean {
+    for (let at = this.head; at < this.items.length; at++) if (test(this.items[at]!)) return true
+    return false
+  }
   mark(): number {
     return this.items.length
   }
@@ -1609,19 +1614,26 @@ export function system<N extends Net = Net>(host: {
           return
         }
         // A move is made when its turn comes, after the entering it is part of and what the run raised: against the
-        // data then, as an async run's is.
-        if (rest.length === 0) {
-          // Nothing is entered after this state, so what the change is worked out against now is what the entering
-          // leaves. Refused, it is the run's own, and takes everything the run wrote and said with it. Made, it is
-          // made as it is unless something before its turn moves the data, when it is worked out again.
+        // data then, as an async run's is. Its turn is when the step reaches it in the queue it joins as the run
+        // returns, so everything already waiting there is handled first, and what waits there for this state can
+        // change its data. What waits for another cannot: a handler changes its own state's data alone.
+        if (
+          rest.length === 0 &&
+          !inside.some((item) => ('of' in item ? item.of.top.ref : (item as { ref?: string }).ref) === top.ref)
+        ) {
+          // Nothing is entered after this state and nothing waits to be handled for it before the move, so its data
+          // does not change between now and its turn: what the move is worked out against now is what its turn sees.
+          // Refused, it is the run's own, and takes everything the run wrote and said with it. Made, it is made as it
+          // is.
           const change = workOut(top, made, false)
           if (!change) throw UNDONE
           deferred = made
           deferredDraft = change
           return
         }
-        // States are entered after this one, and what they do can change the data the move is made against. What no
-        // data decides is checked now; the edit and every function `initial` wait for its turn.
+        // States are entered after this one, or something waits to be handled for this state before the move, and
+        // either can change the data the move is made against. What no data decides is checked now; the edit and
+        // every function `initial` wait for its turn.
         const entering = typeof data === 'function' || data === undefined ? {} : data
         if (!isPlainObject(entering)) {
           defect(`${top.ref} cannot change data with a non-object value`, top.ref)
@@ -2261,10 +2273,12 @@ export function system<N extends Net = Net>(host: {
 
   /**
    * The data an `initial` is given: the data as the state will hold it, copied so that a start or move it refuses leaves
-   * what it was given unfrozen. What `freeze` freezes is copied and frozen here, its class, holes and every key kept: a
-   * plain object, an array, and what either holds where `freeze` looks, an object's enumerable keys and an array's
-   * items. Everything else is the value itself, as `freeze` leaves it: an instance of a class, what is frozen already,
-   * and what is held under a symbol, a key that is not enumerated, or a key of an array's that is not an item.
+   * what it was given unfrozen. What `freeze` freezes is copied and frozen here, its class and holes kept: a plain
+   * object, an array, and what either holds where `freeze` looks, read as `freeze` reads it — an object's enumerable
+   * keys and an array's items, through a getter as much as not, so that what a getter returns is copied and frozen
+   * like any other value there and the copy holds it as a value. Everything else is the value itself, under the same
+   * key, as `freeze` leaves it: an instance of a class, what is frozen already, and what is held under a symbol, a key
+   * that is not enumerated, or a key of an array's that is not an item.
    */
   const frozenCopy = (value: unknown): unknown => {
     const seen = new WeakMap<object, object>()
@@ -2275,16 +2289,28 @@ export function system<N extends Net = Net>(host: {
       if (!array && proto !== Object.prototype && proto !== null) return current
       const hit = seen.get(current as object)
       if (hit) return hit
-      const out: object = array ? Object.setPrototypeOf([], proto) : Object.create(proto)
-      seen.set(current as object, out)
-      const descriptors = Object.getOwnPropertyDescriptors(current) as Record<PropertyKey, PropertyDescriptor>
-      const look = (key: PropertyKey): void => {
-        const descriptor = descriptors[key]
-        if (descriptor && 'value' in descriptor) descriptor.value = copy(descriptor.value)
+      const from = current as Plain & unknown[]
+      const keys = Reflect.ownKeys(from)
+      if (!array) {
+        const out = Object.create(proto) as Plain
+        seen.set(from, out)
+        for (const key of keys) {
+          if (typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(from, key))
+            put(out, key, copy(from[key]))
+          else Object.defineProperty(out, key, Reflect.getOwnPropertyDescriptor(from, key)!)
+        }
+        return Object.freeze(out)
       }
-      if (array) for (const index of Array.prototype.keys.call(current)) look(index)
-      else for (const key of Object.keys(current as object)) look(key)
-      return Object.freeze(Object.defineProperties(out, descriptors))
+      const out = Object.setPrototypeOf([], proto) as unknown[]
+      out.length = from.length
+      seen.set(from, out)
+      // An array's own keys are listed as its items in order, then `length`, which it is made with, then the rest. An
+      // item is copied, so a hole is left a hole, and the rest are kept as they are.
+      let at = 0
+      for (; keys[at] !== 'length'; at++) out[keys[at] as never] = copy(from[keys[at] as never])
+      for (at++; at < keys.length; at++)
+        Object.defineProperty(out, keys[at]!, Reflect.getOwnPropertyDescriptor(from, keys[at]!)!)
+      return Object.freeze(out)
     }
     return copy(value)
   }
@@ -2609,7 +2635,10 @@ export function system<N extends Net = Net>(host: {
   /**
    * Makes a change, leaving what the state holds frozen all the way down. One worked out earlier is made as it was
    * while the state still holds the data it was worked out against, and is worked out again against the data now if
-   * not.
+   * not. The one change worked out earlier, a synchronous run's as it returns, is worked out only where its data
+   * cannot change before its turn (`enter`), so today the state always still holds that data; the second test fires
+   * only if that rule is loosened, and then makes it against the data its turn sees rather than data it no longer
+   * holds.
    */
   const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => {
     if (next === undefined || next === null || active.controller.signal.aborted) return MADE
