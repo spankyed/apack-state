@@ -2156,7 +2156,7 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
     },
   ],
   [
-    'run, listen, named function, handler and done callbacks referencing this see a frozen definition, and a nested arrow in a table builder rejects unfrozen spreads',
+    'run, listen, nested-arrow, named function, handler and done callbacks referencing this see a frozen definition, and leave unfrozen spreads read',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2188,11 +2188,10 @@ const nestedArrowShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } 
 export const gNestedArrowThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...nestedArrowShared,
-  loads() {
+  run() {
     ;(() => {
       ;(this as any).on.GO = () => ({ at: 'b' })
     })()
-    return {}
   },
   states: { a: {}, b: {} },
 })
@@ -2245,14 +2244,8 @@ export const gDoneThisFrom = state<LoadShape>()({
   },
 })`)
       strictEqual(graphs.length, 6)
-      // A run, a listen, a handler and a done run once the definition and its built tables are frozen, where a write
-      // through this throws. A table builder runs as the state is made, before that, and a nested arrow is its this.
-      const [runThis, listenThis, nestedArrowThis, namedRunThis, subHandlerThis, doneThisFrom] = graphs
-      for (const g of [runThis!, listenThis!, namedRunThis!, subHandlerThis!, doneThisFrom!]) {
-        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
-      }
-      strictEqual(nestedArrowThis!.complete, false, messages(nestedArrowThis!).join('; '))
-      deepStrictEqual(dead(messages(nestedArrowThis!)), [], messages(nestedArrowThis!).join('; '))
+      // Each runs once the definition and its built tables are frozen, where a write through this throws.
+      for (const g of graphs) strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
     },
   ],
   [
@@ -2582,7 +2575,7 @@ export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'runtime class extends clauses are walked by fnUsesOwnThis, checkScopeRefs, and isHelperParamSafe without false positives',
+    'runtime class extends clauses are walked by checkScopeRefs and isHelperParamSafe without false positives, and one using this in a run sees the frozen definition',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2594,10 +2587,9 @@ const thisShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gExtendsThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...thisShared,
-  loads() {
+  run() {
     class C extends (((this as any).on.GO = () => ({ at: 'b' })), Object) {}
     void C
-    return {}
   },
   states: { a: {}, b: {} },
 })
@@ -2643,7 +2635,9 @@ export const gExtendsClean = state<Shape, { type: 'GO' }>()({
 })`)
       strictEqual(graphs.length, 5)
       const [extThis, extSpread, extFrom, extHelper, extClean] = graphs
-      for (const g of [extThis!, extSpread!, extHelper!]) {
+      // extThis's run writes the frozen definition, and throws.
+      strictEqual(extThis!.complete, true, `${extThis!.title}: ${messages(extThis!).join('; ')}`)
+      for (const g of [extSpread!, extHelper!]) {
         strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
         deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
       }
@@ -3466,7 +3460,7 @@ export const sGenHelper = state<S>()({
     },
   ],
   [
-    'a structural starts entry whose given uses this sees it frozen, and a class parameter decorator using this in a table builder rejects unfrozen spreads',
+    'a structural starts entry whose given uses this, and a class parameter decorator using this in a run, see what they write frozen',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -3515,14 +3509,13 @@ const paramDecShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...paramDecShared,
-  loads() {
+  run() {
     class C {
       m(@(((this as any).on.GO = () => ({ at: 'b' })), () => {}) p: any) {
         void p
       }
     }
     void C
-    return {}
   },
   states: { a: {}, b: {} },
 })`,
@@ -3532,8 +3525,7 @@ export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
       const [gStartsThis, gStartsClean, gParamDec] = graphs
       // A given runs once its starts entry is built and frozen, and the child's definition it writes is frozen too.
       strictEqual(gStartsThis!.complete, true, `${gStartsThis!.title}: ${messages(gStartsThis!).join('; ')}`)
-      strictEqual(gParamDec!.complete, false, `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
-      deepStrictEqual(dead(messages(gParamDec!)), [], `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
+      strictEqual(gParamDec!.complete, true, `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
       strictEqual(gStartsClean!.complete, true)
       deepStrictEqual(dead(messages(gStartsClean!)), ['b is never entered'])
     },

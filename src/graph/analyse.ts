@@ -1011,16 +1011,29 @@ const analyseState = (
     if (type.isNumberLiteral()) return `every ${type.value}ms`
     return `every ${ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)}`
   }
-  const readEveryLabel = (everyFound: ReturnType<typeof findFlattenedOption>): string | undefined => {
+  /**
+   * What `every` polls as, where it is read as written: not where a getter beside it in the options (`besideGetter`) runs
+   * as the entry is frozen, before the state starts, and may write what is under it.
+   */
+  const readEveryLabel = (
+    everyFound: ReturnType<typeof findFlattenedOption>,
+    besideGetter = false,
+  ): string | undefined => {
     if (!everyFound) return undefined
     const item = everyFound.entry
     if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node)))
       return `every ${nodeText(ts, item.node.name)}`
     const raw = unwrapTransparentOrFreeze(env, propValue(item.node))
-    return raw && !isUndefined(env, raw) ? formatEvery(raw) : undefined
+    if (!raw || isUndefined(env, raw)) return undefined
+    return besideGetter ? `every ${shown(raw)}` : formatEvery(raw)
   }
 
-  const readFromLabel = (fromFound: ReturnType<typeof findFlattenedOption>, ownerLabel: string): string | undefined => {
+  /** What `from` names, where it is read as written: not where a getter beside it may write it (`readEveryLabel`). */
+  const readFromLabel = (
+    fromFound: ReturnType<typeof findFlattenedOption>,
+    ownerLabel: string,
+    besideGetter = false,
+  ): string | undefined => {
     if (!fromFound) return undefined
     const item = fromFound.entry
     if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node))) {
@@ -1029,7 +1042,9 @@ const analyseState = (
     }
     const raw = propValue(item.node)
     if (!raw || isUndefined(env, raw)) return undefined
-    const resolved = resolveStaticFrom(env, raw, spreadCache)
+    const resolved: ReturnType<typeof resolveStaticFrom> = besideGetter
+      ? { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, raw) ?? raw }
+      : resolveStaticFrom(env, raw, spreadCache)
     if (resolved.kind === 'static') return resolved.keys.length ? `from ${resolved.keys.join(', ')}` : undefined
     noteUncertain(`could not statically read from in ${ownerLabel}`, raw)
     return `from what ${nodeText(ts, resolved.display)} names`
@@ -1218,8 +1233,8 @@ const analyseState = (
     const named =
       name === 'calls'
         ? undefined
-        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`))
-    const interval = name === 'loads' ? readEveryLabel(findFlattenedOption(entries, 'every')) : undefined
+        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`), hasAccessor)
+    const interval = name === 'loads' ? readEveryLabel(findFlattenedOption(entries, 'every'), hasAccessor) : undefined
     const depends =
       name === 'calls'
         ? helper === 'each'
@@ -1258,7 +1273,7 @@ const analyseState = (
 
   const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
     const here = handlersIn(path)
-    for (const item of flattenObjectLiteral(env, object, spreadCache, 'state-def')) {
+    for (const item of flattenObjectLiteral(env, object, spreadCache)) {
       if (item.kind === 'unread') {
         if (ts.isSpreadAssignment(item.node)) {
           noteUncertain(`spread in ${path || 'definition'} could not be statically read`, item.node)

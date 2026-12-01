@@ -329,6 +329,40 @@ written.poll.ms++`
     },
   ],
   [
+    "a getter in a load's options or its table runs as they are frozen, so what is under it is shown as written",
+    () => {
+      const [g] = graphsIn(`
+type Shape = { data: { q: string }; states: { a: {} } }
+const FROM: 'q'[] = ['q']
+const poll = { ms: 500 }
+const TABLE_FROM: 'q'[] = ['q']
+const tablePoll = { ms: 500 }
+export const s = state<Shape>()({
+  data: { q: '' },
+  initial: 'a',
+  loads: (load) => ({
+    named: load({ from: FROM, every: poll, work: async () => '', done: () => {}, get g() { return 1 } }),
+    written: load({ from: ['q'], every: { ms: 500 }, work: async () => '', done: () => {}, get g() { return 1 } }),
+  }),
+  states: {
+    a: {
+      loads: (load) => ({
+        get g() {
+          return load({ work: async () => '', done: () => {} })
+        },
+        inTable: load({ from: TABLE_FROM, every: tablePoll, work: async () => '', done: () => {} }),
+      }),
+    },
+  },
+})`)
+      deepStrictEqual(g!.loads, [
+        'named: its own work, from what FROM names, every poll',
+        "written: its own work, from what ['q'] names, every { ms: 500 }",
+        'inTable in a: its own work, from what TABLE_FROM names, every tablePoll',
+      ])
+    },
+  ],
+  [
     'inline states bound to nothing that share a title are numbered in source order, and named shapes keep their name',
     () => {
       deepStrictEqual(
