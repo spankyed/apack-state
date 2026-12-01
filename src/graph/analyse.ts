@@ -15,6 +15,7 @@ import {
   type SpreadCache,
 } from './spread.ts'
 import {
+  constOf,
   enclosingFunction,
   getTypeArguments,
   hasStaticTarget,
@@ -916,6 +917,41 @@ const analyseState = (
     if (type.isNumberLiteral()) return `${type.value}ms`
     return ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)
   }
+  /** What a `first` that may be any of `type` does, when all of them do the same: one not given asks at once. */
+  const firstOfType = (type: TS.Type): 'after' | 'immediately' | undefined => {
+    const does = new Set<string>()
+    for (const m of members(type)) {
+      if (m.flags & ts.TypeFlags.Undefined) does.add('immediately')
+      else if (m.isStringLiteral() && (m.value === 'after' || m.value === 'immediately')) does.add(m.value)
+      else return undefined
+    }
+    return does.size === 1 ? (does.has('after') ? 'after' : 'immediately') : undefined
+  }
+  /** What a written `first` does, when it is certain: one read through a getter may be anything. */
+  const firstOfEntry = (entry: FlattenedEntry): 'after' | 'immediately' | undefined => {
+    if (entry.kind !== 'prop') return undefined
+    const raw = propValue(entry.node)!
+    return firstOfType(exprType(unwrapTransparentOrFreeze(env, raw) ?? raw))
+  }
+  /**
+   * Whether `expr` is, through the consts it names, an object literal read whole that writes no `first`. A type that
+   * has no `first` says nothing of whether the value has one, but a literal says what the value is.
+   */
+  const writesNoFirst = (expr: TS.Node): boolean => {
+    const seen = new Set<TS.Node>()
+    let at: TS.Node | undefined = expr
+    while (at && !seen.has(at)) {
+      seen.add(at)
+      at = unwrapTransparentOrFreeze(env, at) ?? at
+      if (ts.isObjectLiteralExpression(at)) {
+        const entries = flattenObjectLiteral(env, at, spreadCache)
+        return !findFlattenedOption(entries, 'first') && !entries.some((item) => item.kind === 'unread')
+      }
+      at = constOf(env, at)?.initializer
+    }
+    return false
+  }
+  /** What `every` polls as: its `ms` and `first` where each is certain, and the expression where either is not. */
   const formatEvery = (expr: TS.Node): string => {
     const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
     if (ts.isObjectLiteralExpression(inner)) {
@@ -923,34 +959,32 @@ const analyseState = (
       const msFound = findFlattenedOption(everyEntries, 'ms')
       const firstFound = findFlattenedOption(everyEntries, 'first')
       const msEntry = msFound && !msFound.overwrittenByUnread ? msFound.entry : undefined
-      const firstEntry = firstFound && !firstFound.overwrittenByUnread ? firstFound.entry : undefined
+      // A `first` not written may be in what could not be read, and one written may be written over by it.
+      const first = !firstFound
+        ? everyEntries.some((item) => item.kind === 'unread')
+          ? undefined
+          : 'immediately'
+        : firstFound.overwrittenByUnread
+          ? undefined
+          : firstOfEntry(firstFound.entry)
+      if (!first) return `every ${shown(inner)}`
       const msLabel = !msEntry
         ? shown(inner)
         : msEntry.kind === 'accessor' || (msEntry.kind === 'prop' && ts.isMethodDeclaration(msEntry.node))
           ? nodeText(ts, msEntry.node.name)
           : formatMs(propValue(msEntry.node)!)
-      const firstRaw =
-        firstEntry && firstEntry.kind === 'prop' && !ts.isMethodDeclaration(firstEntry.node)
-          ? propValue(firstEntry.node)
-          : undefined
-      const firstNode = firstRaw && (unwrapTransparentOrFreeze(env, firstRaw) ?? firstRaw)
-      const firstType = firstNode && exprType(firstNode)
-      const firstAfter = Boolean(
-        (firstType?.isStringLiteral() && firstType.value === 'after') ||
-        (firstNode && ts.isStringLiteralLike(firstNode) && firstNode.text === 'after'),
-      )
-      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
+      return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
     }
     const type = exprType(inner)
     if (type.isNumberLiteral()) return `every ${type.value}ms`
     const msProp = type.getProperty('ms')
     if (msProp) {
-      const msType = typeOf(env, msProp)
       const firstProp = type.getProperty('first')
-      const firstType = firstProp && typeOf(env, firstProp)
-      const firstAfter = Boolean(firstType?.isStringLiteral() && firstType.value === 'after')
+      const first = firstProp ? firstOfType(typeOf(env, firstProp)) : writesNoFirst(inner) ? 'immediately' : undefined
+      if (!first) return `every ${shown(inner)}`
+      const msType = typeOf(env, msProp)
       const msLabel = msType.isNumberLiteral() ? `${msType.value}ms` : shown(inner)
-      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
+      return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
     }
     return `every ${ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)}`
   }
