@@ -3,10 +3,11 @@
 //
 //   npx vitest run checks/graph-initial-soundness-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import { system } from '../src/index.ts'
 import { analyseGraphs } from './analyser.mts'
@@ -29,15 +30,23 @@ const wentTo = (def: unknown, send: boolean): string => {
   }
 }
 
-/** The state `g` a source exports, as the analyser reads it (strictly) and as the kernel runs it. */
-const readAndRun = async (source: string, send: boolean, beside: Record<string, string> = {}): Promise<Read> => {
+/**
+ * The state `g` a source exports, as the analyser reads it (strictly, under the tsconfig `tsconfig` writes in the
+ * directory it is read in) and as the kernel runs it.
+ */
+const readAndRun = async (
+  source: string,
+  send: boolean,
+  beside: Record<string, string> = {},
+  tsconfig: (work: string) => string = () => join(root, 'tsconfig.json'),
+): Promise<Read> => {
   const work = mkdtempSync(join(tmpdir(), 'apack-graph-initial-'))
   try {
     const file = join(work, 'states.ts')
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
     const kernel = join(root, 'src', 'index.ts').replaceAll('\\', '/')
     writeFileSync(file, `import { state } from '${kernel}'\n${source}`)
-    const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json'), strict: true }).get(file) ?? []
+    const graphs = analyseGraphs([file], { tsconfig: tsconfig(work), strict: true }).get(file) ?? []
     strictEqual(graphs.length, 1, 'the source declares one state')
     const { g } = (await import(pathToFileURL(file).href)) as { g: unknown }
     return { graph: graphs[0]!, went: wentTo(g, send) }
@@ -80,7 +89,134 @@ const movesWhereRead = async (handler: string, before = ''): Promise<void> => {
   if (graph.complete) ok(to.includes(went), `complete, reads moves to ${to.join(', ')}, went to ${went}`)
 }
 
+/** The nodes of a source, as TypeScript parses it. */
+const nodesIn = (text: string): number => {
+  let count = 0
+  const visit = (node: ts.Node): void => {
+    count++
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile('states.ts', text, ts.ScriptTarget.Latest, true))
+  return count
+}
+
+/**
+ * A tsconfig, as the one here, beside a `typescript` that counts what it is asked, and throws past `budget`: each
+ * node whose children are walked, and each question put to the checker of a program it makes. The analyser loads the
+ * `typescript` of its tsconfig's directory, and reads a file with nothing else.
+ */
+const askedAtMost =
+  (budget: number) =>
+  (work: string): string => {
+    const dir = join(work, 'node_modules', 'typescript')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
+    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    writeFileSync(
+      join(dir, 'index.cjs'),
+      `const real = require(${real})
+let asked = 0
+const ask = () => {
+  if (++asked > ${budget}) throw new Error('asked more than ${budget} times')
+}
+const forEachChild = (...args) => {
+  ask()
+  return real.forEachChild(...args)
+}
+const counted = (checker) =>
+  new Proxy(checker, {
+    get: (target, key) => {
+      const value = target[key]
+      return typeof value === 'function' ? (...args) => (ask(), value.apply(target, args)) : value
+    },
+  })
+const createProgram = (...args) => {
+  const program = real.createProgram(...args)
+  const checker = counted(program.getTypeChecker())
+  program.getTypeChecker = () => checker
+  return program
+}
+const mine = { forEachChild, createProgram }
+module.exports = new Proxy(real, { get: (target, key) => (key in mine ? mine[key] : target[key]) })
+`,
+    )
+    const types = join(root, 'node_modules', '@types')
+    writeFileSync(
+      join(work, 'tsconfig.json'),
+      JSON.stringify({ extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }),
+    )
+    return join(work, 'tsconfig.json')
+  }
+/**
+ * How many times over the analyser may ask of each node of a file: a reading that asks again of a helper for each way
+ * that leads to it is far past it, one that reads each once well within it.
+ */
+const ASKS_PER_NODE = 10
+/** Deep enough that a reading that goes down each way twice asks of more than a million. */
+const DEEP = 24
+
+/**
+ * A state that goes where `handler` says when sent `GO`, with `before` written above it: the kernel goes to `went`, and
+ * the graph is complete and names it.
+ */
+const movesReadAs = async (
+  handler: string,
+  before: string,
+  went: string,
+  tsconfig?: (work: string) => string,
+): Promise<void> => {
+  const read = await readAndRun(handlerOf(handler, before), true, {}, tsconfig)
+  strictEqual(read.went, went)
+  strictEqual(read.graph.complete, true, read.graph.findings.map((f) => f.message).join('; '))
+  ok(
+    read.graph.moves.some((m) => m.on === 'GO' && m.to.includes(went)),
+    `reads moves to ${read.graph.moves.flatMap((m) => m.to).join(', ')}`,
+  )
+}
+/** As `movesReadAs`, read in work that grows with the source. */
+const movesReadInWork = (handler: string, before: string, went: string): Promise<void> =>
+  movesReadAs(handler, before, went, askedAtMost(ASKS_PER_NODE * nodesIn(handlerOf(handler, before))))
+
+/** Helpers each calling the next twice, `DEEP` of them, the last giving what `last` is: two ways to each, from `name0`. */
+const twiceDown = (name: string, returns: string, last: string): string =>
+  Array.from(
+    { length: DEEP },
+    (_, i) => `const ${name}${i} = (b: boolean): ${returns} => (b ? ${name}${i + 1}(b) : ${name}${i + 1}(!b))`,
+  ).join('\n') + `\nconst ${name}${DEEP} = (_b: boolean): ${returns} => ${last}`
+
 await run([
+  [
+    'a helper two calls in another reach is read once, whether at is it, a property of it or of what it is passed',
+    async () => {
+      await movesReadInWork(`(_, { data }) => ({ at: g0(data.f) })`, twiceDown('g', `'a'`, `'a'`), 'a')
+      const objects = twiceDown('o', `{ to: 'a' }`, `({ to: 'a' })`)
+      await movesReadInWork(`(_, { data }) => ({ at: o0(data.f).to })`, objects, 'a')
+      await movesReadInWork(
+        `(_, { data }) => go(o0(data.f))`,
+        `${objects}\nconst go = (p: { to: 'a' }) => ({ at: p.to })`,
+        'a',
+      )
+    },
+  ],
+  [
+    'a generic helper read once is read again where a call gives its type parameter another type',
+    async () => {
+      const PICK = `const pick = <T extends string>(t: T): T => t`
+      await movesWhereRead(`(_, { data }) => ({ at: data.f ? pick('a') : (pick('c') as string as 'a') })`, PICK)
+      await movesWhereRead(
+        `(_, { data }) => ({ at: data.f ? pick('a') : w() })`,
+        `${PICK}\nconst w = (): 'a' => pick('c') as string as 'a'`,
+      )
+    },
+  ],
+  [
+    'a const two names in another reach is read once',
+    async () => {
+      const consts = Array.from({ length: DEEP }, (_, i) => `const x${i + 1} = f ? x${i} : x${i}`).join('\n')
+      const before = `const f = Math.random() > 2\nconst x0 = 'c' as string as 'a'\n${consts}`
+      await movesReadInWork(`() => ({ at: x${DEEP} })`, before, 'c')
+    },
+  ],
   [
     'a direct eval may write any binding it can see, at the top of the module',
     async () => {
@@ -91,6 +227,13 @@ await run([
       await movesWhereRead(`() => ({ at: v as 'a' })`, `let v: any = 'a'\neval('v = "c"')`)
       await movesWhereRead(`() => ({ at: v })`, `let v: 'a' = 'a'\neval('v = "c"')`)
       await movesWhereRead(`() => r`, `let r: { at: 'a' } = { at: 'a' }\neval('r = { at: "c" }')`)
+    },
+  ],
+  [
+    'an eval called optionally is an indirect one, which writes no binding it can see',
+    async () => {
+      await movesReadAs(`() => ({ at: v })`, `let v: 'a' | 'c' = 'c'\neval?.('1')`, 'c')
+      await movesReadAs(`() => ({ at: v })`, `let v: 'a' | 'c' = 'c'\n;(eval)?.('1')`, 'c')
     },
   ],
   [
@@ -378,6 +521,38 @@ export const g = state<S, { type: 'GO' }>()({
       await assertSoundIncomplete(
         `() => goAt({ to: 'a', ...badAt })`,
         `${BAD_AT}\nconst goAt = (p: { to: 'a' }) => ({ at: p.to })`,
+      )
+    },
+  ],
+  [
+    'a table made by spreading consts is read by what they were made with',
+    async () => {
+      await movesReadAs(
+        `() => ({ at: T.x })`,
+        `const BASE = { x: 'c' } as const\nconst T = { ...BASE, y: 'b' } as const`,
+        'c',
+      )
+      const AB = `const A = { x: 'c' } as const\nconst B = { y: 'b' } as const\nconst T = { ...A, ...B } as const`
+      await movesReadAs(`(_, { data }) => ({ at: T[data.k] })`, AB, 'c')
+      const WHOLE = `const A = { x: { at: 'c' } } as const\nconst T = { ...A, y: { at: 'b' } } as const`
+      await movesReadAs(`(_, { data }) => T[data.k]`, WHOLE, 'c')
+    },
+  ],
+  [
+    'an object a const holds, written into after it is made, holds what was written',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      const O = `const o: { v: 'a' } = { v: 'a' }`
+      const GO = `const go = (p: { v: 'a' }) => ({ at: p.v })`
+      await movesWhereRead(`() => go(o)`, `${O}\no.v = ${CAST}\n${GO}`)
+      await movesWhereRead(`() => { o.v = ${CAST}; return go(o) }`, `${O}\n${GO}`)
+      await movesWhereRead(
+        `() => go({ inner: o })`,
+        `${O}\no.v = ${CAST}\nconst go = (p: { inner: { v: 'a' } }) => ({ at: p.inner.v })`,
+      )
+      await movesWhereRead(
+        `(_, { data }) => ({ at: T[data.k] })`,
+        `const A: { x: 'a' } = { x: 'a' }\nA.x = ${CAST}\nconst T = { ...A, y: 'a' } as const`,
       )
     },
   ],

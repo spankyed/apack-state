@@ -330,8 +330,9 @@ export const unwrapAssertions = (ts: TsModule, node: TS.Node | undefined): TS.No
   return cur
 }
 
+/** A call of `eval` itself, which runs in the scope it is written in. One made optionally (`eval?.()`) is indirect. */
 export const isDirectEvalCall = (ts: TsModule, node: TS.Node): boolean => {
-  if (!ts.isCallExpression(node)) return false
+  if (!ts.isCallExpression(node) || node.questionDotToken) return false
   const callee = unwrapAssertions(ts, node.expression)
   return Boolean(callee && ts.isIdentifier(callee) && callee.text === 'eval')
 }

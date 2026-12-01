@@ -17,6 +17,7 @@ import {
   isReceiverPropMutated,
   isSafeParamArg,
   isUnescapedLocalObject,
+  isWrittenThrough,
   literalPropsAt,
   literalPropsAtAny,
   localAssignments,
@@ -239,6 +240,8 @@ abstract class BodyReader<M extends number> {
   /** Maps each followed generic helper's own type parameters to the concrete call-site type arguments (TS 5.9+); unmapped params fall back to unknown/any. */
   protected readonly substitutedParams = new Map<TS.Type, TS.Type[]>()
   protected readonly unmappedParams = new Set<TS.Type>()
+  /** Grows each time a type parameter is given a type it had not been given, or is found unmapped. */
+  protected substitutions = 0
   protected readonly unwrapAwait: boolean = false
 
   constructor(env: GraphEnv, fn: TS.FunctionLikeDeclaration, rootMode: M) {
@@ -281,14 +284,20 @@ abstract class BodyReader<M extends number> {
     const resolvedSig = checker.getResolvedSignature(callExpr)
     const typeArgs = resolvedSig && checker.getTypeArgumentsForResolvedSignature?.(resolvedSig)
     if (resolvedSig?.declaration !== helper || !typeArgs || typeArgs.length !== ownParams.length) {
-      for (const tp of ownParams) this.unmappedParams.add(tp)
+      for (const tp of ownParams) {
+        if (this.unmappedParams.has(tp)) continue
+        this.unmappedParams.add(tp)
+        this.substitutions++
+      }
       return
     }
     for (let i = 0; i < ownParams.length; i++) {
       const tp = ownParams[i]!
       const list = this.substitutedParams.get(tp) ?? []
+      if (list.includes(typeArgs[i]!)) continue
       list.push(typeArgs[i]!)
       this.substitutedParams.set(tp, list)
+      this.substitutions++
     }
   }
 
@@ -531,10 +540,25 @@ const mayDifferFromType = (env: GraphEnv, node: TS.Node, seen = new Set<TS.Node>
   if (ts.isIdentifier(node)) {
     if (node.text === 'undefined' && !symbolOfExpr(env, node)?.valueDeclaration) return false
     const kept = constOf(env, node)
-    return !kept?.initializer || isAmbientDecl(env, kept) || mayDifferFromType(env, kept.initializer, seen)
+    if (!kept?.initializer || isAmbientDecl(env, kept) || mayDifferFromType(env, kept.initializer, seen)) return true
+    // What a `const` holds is what it was made with only where nothing is written into it after.
+    const symbol = resolveAlias(env, symbolOfExpr(env, node))
+    return Boolean(
+      symbol &&
+      !isPrimitiveOnlyType(env, checker.getTypeOfSymbolAtLocation(symbol, kept)) &&
+      isWrittenThrough(env, symbol, enclosingFunction(ts, kept) ?? kept.getSourceFile()),
+    )
   }
   return true
 }
+
+/** `literalPropsAtAny`, where a spread of a value that is what its type says is read by the type it is spread into. */
+const literalPropsAtAnyTyped = (
+  env: GraphEnv,
+  expr: TS.Node,
+  props: readonly (string | undefined)[],
+): ReturnType<typeof literalPropsAtAny> =>
+  literalPropsAtAny(env, expr, props, (spread) => !mayDifferFromType(env, spread))
 
 /** A value `at` is read from by where it was written, not only by what type it is said to have. */
 type AtAccess = {
@@ -588,12 +612,48 @@ class ReturnReader extends BodyReader<ReturnMode> {
   /** Each helper followed and the calls it was followed from, where what its parameters hold is written. */
   readonly #helperCalls = new Map<TS.FunctionLikeDeclaration, HelperSite[]>()
   readonly #paramReads = new Map<TS.FunctionLikeDeclaration, Map<string, ParamRead>>()
+  /**
+   * Each reading of `at` made, by what it was made from. Made again from the same, it reads what it read the first
+   * time, so it is made once, however many ways lead to it: a helper two calls in another reach is read once, not once
+   * for each. What a generic helper's type parameters are given is read in it too, and a type one is newly given makes
+   * each reading again.
+   */
+  readonly #atReads = new Set<string>()
+  #atReadsWith = 0
+  readonly #nodeIds = new Map<TS.Node, number>()
   protected override readonly unwrapAwait = true
 
   constructor(fn: TS.FunctionLikeDeclaration, host: ReadWrittenHost) {
     super(host.env, fn, RETURN_NORMAL)
     this.#host = host
     this.#answering = host.table === 'answers'
+  }
+
+  #nodeId(node: TS.Node | undefined): number {
+    if (!node) return -1
+    let id = this.#nodeIds.get(node)
+    if (id === undefined) {
+      id = this.#nodeIds.size
+      this.#nodeIds.set(node, id)
+    }
+    return id
+  }
+
+  /** Whether this reading of `at` is one not made before. */
+  #firstAtRead(
+    kind: string,
+    nodes: readonly (TS.Node | undefined)[],
+    props: readonly (string | undefined)[],
+    awaited: boolean,
+  ): boolean {
+    if (this.#atReadsWith !== this.substitutions) {
+      this.#atReads.clear()
+      this.#atReadsWith = this.substitutions
+    }
+    const key = `${kind}:${nodes.map((n) => this.#nodeId(n)).join(',')}:${awaited ? 1 : 0}:${JSON.stringify(props)}`
+    if (this.#atReads.has(key)) return false
+    this.#atReads.add(key)
+    return true
   }
 
   #fail(reason: string, node: TS.Node): void {
@@ -803,6 +863,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     const cur = unwrapAssertions(ts, base)
     if (!cur || seen.has(cur)) return
+    if (!this.#firstAtRead('path', [base, report, scopeFn], props, awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(cur)
     if (ts.isConditionalExpression(cur)) {
@@ -1208,13 +1269,13 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const pInfo = ownerFn ? undefined : paramBindingPath(this.env, decl)
     if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, props, expression, { at: false, mode })
     const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
-    if (initSource && literalPropsAtAny(this.env, initSource, props).opaque)
+    if (initSource && literalPropsAtAnyTyped(this.env, initSource, props).opaque)
       this.#fail('property on non-literal container could not be read', expression)
     if (isMutableDecl(this.env, decl) && isTsSymbol(symbol) && !ownerFn && !pInfo) {
       const assignScope = owner ?? decl.getSourceFile()
       const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
       if (unchecked) this.#fail('binding written by a direct eval', expression)
-      if (values.some((v) => literalPropsAtAny(this.env, v, props).opaque))
+      if (values.some((v) => literalPropsAtAnyTyped(this.env, v, props).opaque))
         this.#fail('property on non-literal container could not be read', expression)
     }
     const initValues = staticProps && initSource ? literalPropsAt(this.env, initSource, staticProps) : []
@@ -1245,7 +1306,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       // Looked up by a key not known until it runs: any value the object is written with may be the one.
       if (initSource)
         this.visitAssigned(
-          literalPropsAtAny(this.env, initSource, props).nodes.filter(mayDiffer),
+          literalPropsAtAnyTyped(this.env, initSource, props).nodes.filter(mayDiffer),
           owner ?? scopeFn,
           mode,
         )
@@ -1307,6 +1368,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
   #gatherAtFrom(targetFn: TS.FunctionLikeDeclaration, seen: Set<TS.Node>, awaited = false): void {
     const { ts } = this.env
     if (!targetFn.body || seen.has(targetFn)) return
+    if (!this.#firstAtRead('gather', [targetFn], [], awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(targetFn)
     const walk = (node: TS.Node): void => {
@@ -1393,7 +1455,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const rootInit = info.rootDecl.initializer
     const staticProps = !info.isRest ? asStaticProps(info.props) : undefined
     if (rootInit && staticProps) {
-      const walked = literalPropsAtAny(this.env, rootInit, staticProps)
+      const walked = literalPropsAtAnyTyped(this.env, rootInit, staticProps)
       if (walked.opaque) {
         this.#fail('property on non-literal container could not be read', expr)
         return
@@ -1485,6 +1547,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
   ): void {
     const { ts } = this.env
     if (!targetFn.body || seen.has(targetFn)) return
+    if (!this.#firstAtRead('gatherPath', [targetFn, report], props, awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(targetFn)
     const walk = (node: TS.Node): void => {
@@ -1535,14 +1598,16 @@ class ReturnReader extends BodyReader<ReturnMode> {
       }
       if (ts.isCallExpression(base) || ts.isNewExpression(base)) {
         if (this.#recordAtCallRoot(base, access, scopeFn, seen, awaited || rootAwaited)) return
-      } else {
-        const walked = literalPropsAtAny(this.env, base, access.segs)
+      } else if (access.segs.length) {
+        // A step at a time: what one step finds may be no literal, and is then read as what it is.
+        const [head, ...rest] = access.segs
+        const walked = literalPropsAtAnyTyped(this.env, base, [head])
         if (walked.opaque) {
           this.#fail('property on non-literal container could not be read', access.report)
           return
         }
         if (walked.complete && walked.nodes.length) {
-          for (const node of walked.nodes) this.#recordAtExpr(node, scopeFn, seen, awaited)
+          for (const node of walked.nodes) this.#recordAtPath(node, rest, access.report, scopeFn, seen, awaited)
           return
         }
       }
@@ -1596,7 +1661,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
     if (unchecked) this.#fail('binding written by a direct eval', report)
     for (const v of values) {
-      if (literalPropsAtAny(this.env, v, props).opaque) {
+      if (literalPropsAtAnyTyped(this.env, v, props).opaque) {
         this.#fail('property on non-literal container could not be read', report)
         continue
       }
@@ -1645,7 +1710,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
         ? decl
         : (owner ?? decl.getSourceFile())
     if (initSource) {
-      const walked = literalPropsAtAny(this.env, initSource, props)
+      const walked = literalPropsAtAnyTyped(this.env, initSource, props)
       if (walked.opaque) {
         this.#fail('property on non-literal container could not be read', report)
         return
@@ -1704,7 +1769,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       : checker.getTypeOfSymbolAtLocation(symbol as TS.Symbol, decl)
     this.#recordAtDeclaredProps([rootType], props, report, awaited)
     // What was written there is read too, where the type says less than it.
-    const initNodes = initSource ? literalPropsAtAny(this.env, initSource, props).nodes : []
+    const initNodes = initSource ? literalPropsAtAnyTyped(this.env, initSource, props).nodes : []
     const writes = propStatic ? directPropWrites(this.env, symbol, propStatic, scanScope) : []
     for (const node of [...initNodes, ...writes])
       this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
@@ -1713,6 +1778,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
   #recordAtExpr(expr: TS.Node, scopeFn: TS.Node | undefined, seen = new Set<TS.Node>(), awaited = false): void {
     const { ts, checker } = this.env
     if (seen.has(expr)) return
+    if (!this.#firstAtRead('expr', [expr, scopeFn], [], awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(expr)
     if (ts.isAwaitExpression(expr)) {
