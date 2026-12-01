@@ -40,28 +40,9 @@ const first = Number(process.env.GRAPH_ORACLE_FIRST ?? 1)
 
 /**
  * The classes known to fail: the finding each tracks, a seed it was found at, and the program that seed shrank to.
- * Each was found by this check, a construct whose value the analyser reads by its type:
- * - N1: an `initial` given as a value, not a function, is read by its type: `initial: 'c' as string as 'a'`;
- * - N2: what `arm` is given is read by its type: `arm('v' as string as 'u')`.
+ * None is listed: each class this check has found reads as the kernel runs it.
  */
-const KNOWN: ReadonlyArray<readonly [finding: string, seed: number, program: string]> = [
-  ['N1', 7, 'initial name y0 lie{c>a}'],
-  ['N1', 94, 'initial name y0 evalWrite.0{b}(lit{a})'],
-  ['N1', 518, 'initial name x1 proxy{a}(lit{c})'],
-  ['N1', 571, 'initial name y0 thisRead.1{b}(lit{a})'],
-  ['N1', 426, 'initial name x1 thisRead.2{a}(lit{c})'],
-  ['N1', 1350, 'initial name y0 passed.0(lyingWrite.0{b}(object.0(lit{a}, lit{a})))'],
-  ['N1', 1373, 'initial name y1 destructureO.0(lyingWrite.0{b}(object.0(lit{a}, lit{b})))'],
-  ['N2', 3, 'arm root x1 lie{v>u}'],
-  ['N2', 1902, 'arm root y0 evalWrite.0{u}(lit{v})'],
-  ['N2', 1061, 'arm root y1 proxy{v}(lit{u})'],
-  ['N2', 1052, 'arm root y1 thisRead.1{v}(lit{u})'],
-  ['N2', 833, 'arm root x0 thisRead.2{v}(lit{u})'],
-  ['N2', 268, 'arm root y0 read.0(objectProxy{v}(object.0(lit{u}, lit{u})))'],
-  ['N2', 493, 'arm root x1 read.0(lyingWrite.0{v}(object.0(lit{u}, lit{u})))'],
-  ['N2', 300, 'arm root y0 destructureO.0(objectProxy{v}(object.0(lit{u}, lit{u})))'],
-  ['N2', 891, 'arm root y1 destructureO.1(objectProxy{u}(object.0(lit{u}, lit{v})))'],
-]
+const KNOWN: ReadonlyArray<readonly [finding: string, seed: number, program: string]> = []
 const known = new Map(KNOWN.map(([finding, , program]) => [classOf(decode(program)), finding]))
 
 /** What a failure says of a program: why it failed, and the program as a reader would write it. */

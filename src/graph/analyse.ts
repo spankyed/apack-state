@@ -4,7 +4,7 @@ import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
 import { madeByHelper } from './escape.ts'
-import { readInitialWritten, readWritten } from './returns.ts'
+import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './returns.ts'
 import {
   constPathOf,
   createSpreadCache,
@@ -490,21 +490,6 @@ const analyseState = (
     return values
   }
 
-  const recordArmedTargets = (target: TS.Node, resolvedTarget: TS.Node, at: Site): void => {
-    const names: string[] = []
-    if (ts.isStringLiteralLike(resolvedTarget)) {
-      names.push(resolvedTarget.text)
-    } else {
-      for (const m of real(env, checker.getTypeAtLocation(target))) {
-        if (m.isStringLiteral()) names.push(m.value)
-      }
-    }
-    for (const armedName of names) {
-      const targetKey = resolveTimer(at.state, armedName)
-      if (targetKey) at.arms.add(targetKey)
-    }
-  }
-
   const nearestNonArrowFn = (node: TS.Node): TS.Node | undefined => {
     let cur = node.parent as TS.Node | undefined
     while (cur) {
@@ -592,7 +577,24 @@ const analyseState = (
           noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
           if (verb === 'arm') at.armsAround = true
         } else if (verb === 'arm') {
-          recordArmedTargets(target, resolvedTarget, at)
+          // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
+          readValueNames(target, {
+            env,
+            strict: Boolean(options?.strict),
+            path: at.state,
+            what: 'arm',
+            addInitial: (name) => {
+              const targetKey = resolveTimer(at.state, name)
+              if (targetKey) at.arms.add(targetKey)
+            },
+            markAny: (reason, node) => {
+              at.armsAround = true
+              noteUncertain(reason, node)
+            },
+            markReliedOnCallType: () => {
+              reliedOnCallType = true
+            },
+          })
         }
       }
     }
@@ -1315,6 +1317,37 @@ const analyseState = (
           ts.isMethodDeclaration(property) ||
           Boolean(made && isInlineFn(ts, made)) ||
           real(env, propType).some((k) => k.getCallSignatures().length > 0)
+        const initialHost: ReadInitialHost = {
+          env,
+          strict: Boolean(options?.strict),
+          path,
+          addInitial: (target, literalNode) => {
+            const kids = childrenOf.get(path)
+            if (literalNode && kids && kids.size > 0 && !kids.has(target)) {
+              if (initialOf.get(path) === 'any') return
+              initialOf.set(path, 'any')
+              noteUncertain(
+                `could not statically read ${where(path, 'initial')} (undeclared state '${target}')`,
+                literalNode,
+              )
+              return
+            }
+            const cur = initialOf.get(path)
+            if (cur === 'any') return
+            if (!cur) initialOf.set(path, [target])
+            else if (!cur.includes(target)) initialOf.set(path, [...cur, target])
+          },
+          markAny: (reason, node) => {
+            if (initialOf.get(path) === 'any') return
+            initialOf.set(path, 'any')
+            noteUncertain(reason, node)
+          },
+          markReliedOnCallType: () => {
+            reliedOnCallType = true
+          },
+        }
+        // An `initial` given as a value is read where it is written, as one a function returns is.
+        if (!isFnInitial && made && ts.isExpression(made)) readValueNames(made, initialHost)
         if (isFnInitial) {
           functionInitials.add(path)
           const fn = ts.isMethodDeclaration(property)
@@ -1335,35 +1368,7 @@ const analyseState = (
             initialOf.set(path, 'any')
             noteUncertain(`could not statically read ${where(path, 'initial')}`, property)
           } else {
-            readInitialWritten(fn, {
-              env,
-              strict: Boolean(options?.strict),
-              path,
-              addInitial: (target, literalNode) => {
-                const kids = childrenOf.get(path)
-                if (literalNode && kids && kids.size > 0 && !kids.has(target)) {
-                  if (initialOf.get(path) === 'any') return
-                  initialOf.set(path, 'any')
-                  noteUncertain(
-                    `could not statically read ${where(path, 'initial')} (undeclared state '${target}')`,
-                    literalNode,
-                  )
-                  return
-                }
-                const cur = initialOf.get(path)
-                if (cur === 'any') return
-                if (!cur) initialOf.set(path, [target])
-                else if (!cur.includes(target)) initialOf.set(path, [...cur, target])
-              },
-              markAny: (reason, node) => {
-                if (initialOf.get(path) === 'any') return
-                initialOf.set(path, 'any')
-                noteUncertain(reason, node)
-              },
-              markReliedOnCallType: () => {
-                reliedOnCallType = true
-              },
-            })
+            readInitialWritten(fn, initialHost)
           }
         }
         scan(property, here)

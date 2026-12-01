@@ -85,6 +85,8 @@ export interface ReadInitialHost {
   readonly env: GraphEnv
   readonly strict: boolean
   readonly path: string
+  /** What is read, in a finding: `initial` where nothing else is said. */
+  readonly what?: string
   addInitial(target: string, literalNode?: TS.Node): void
   markAny(reason: string, node: TS.Node): void
   markReliedOnCallType(): void
@@ -2888,23 +2890,29 @@ class InitialReader extends BodyReader<InitialMode> {
     mode: InitialMode
   }> = []
 
-  constructor(fn: TS.FunctionLikeDeclaration, host: ReadInitialHost) {
+  /** A value read for the names it may be, where it is given as one rather than returned by `fn`. */
+  readonly #value: TS.Expression | undefined
+
+  constructor(fn: TS.FunctionLikeDeclaration, host: ReadInitialHost, value?: TS.Expression) {
     super(host.env, fn, INITIAL_EXACT)
     this.#host = host
+    this.#value = value
   }
 
   #fail(reason: string | undefined, node: TS.Node): void {
-    const base = `could not statically read ${where(this.#host.path, 'initial')}`
+    const base = `could not statically read ${where(this.#host.path, this.#host.what ?? 'initial')}`
     this.#host.markAny(reason ? `${base} (${reason})` : base, node)
   }
 
   run(): void {
     const { ts, checker } = this.env
     // Phase 1: gather all returned expressions, calls, bindings, helper-param reads, and generic type arguments.
-    this.gatherFrom(this.fn, INITIAL_EXACT)
+    if (this.#value) this.visitValue(this.#value, enclosingFunction(ts, this.#value), INITIAL_EXACT)
+    else this.gatherFrom(this.fn, INITIAL_EXACT)
     this.#drainHelperParamReads()
     // Phase 2: resolve all collected types and control-flow checks once all `substitutedParams` and `#helperCalls` are known.
     for (const [fn, mode] of this.seenFns) {
+      if (this.#value && (fn as TS.Node) === this.#value) continue
       if (isAsyncOrGenerator(ts, fn)) this.#fail('async or generator function', fn)
       else if (!fn.body) this.#fail(undefined, fn)
       else if (mode === INITIAL_EXACT && ts.isBlock(fn.body) && stmtOutcome(ts, fn.body) !== 'terminates')
@@ -4089,4 +4097,14 @@ class InitialReader extends BodyReader<InitialMode> {
 /** Soundly reads every initial child state name a function `initial` can return from its written AST and types. */
 export const readInitialWritten = (fn: TS.FunctionLikeDeclaration, host: ReadInitialHost): void => {
   new InitialReader(fn, host).run()
+}
+
+/**
+ * Soundly reads every name a value given as one may be, as `readInitialWritten` reads what a function returns: an
+ * `initial` given as a value, and the timer `arm` is given. It is read where it is written, as what it is returned
+ * from is, and by its type only where the allowlist (`differsFromType`) says it can be nothing else.
+ */
+export const readValueNames = (value: TS.Expression, host: ReadInitialHost): void => {
+  // The value stands in for the function it would be returned from: nothing is local to it but what it holds.
+  new InitialReader(value as unknown as TS.FunctionLikeDeclaration, host, value).run()
 }

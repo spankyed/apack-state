@@ -787,4 +787,12 @@ export const g = state<S, { type: 'GO' }>()({
       await movesWhereRead(`() => ({ at: K.v })`, `class K { static v: 'a' = 'a'; static { this.v = ${CAST} } }`)
     },
   ],
+  [
+    'an initial given as a value, not a function, is read where it is written, as one a function returns is',
+    async () => {
+      await startsWhereRead(`'c' as string as 'a'`)
+      await startsWhereRead(`v`, { before: `let v: 'a' = 'a'\neval('v = "c"')` })
+      await startsWhereRead(`o.v`, { before: `const o = { v: 'a' as 'a' }\nconst w: { v: string } = o\nw.v = 'c'` })
+    },
+  ],
 ])

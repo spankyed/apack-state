@@ -13,11 +13,13 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning a non-primitive
-   * type without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
-   * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
-   * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly constrained type
-   * parameter, as unreadable rather than reading them by their declared type alone.
+   * When `true`, a value read by its declared type alone fails rather than being relied on: what a call, `new`
+   * expression or tagged template the analyser does not follow returns (an injected port, an interface method, an
+   * ambient `.d.ts` helper; `Object.freeze(...)` is read as what it is given), and a `const` declared without its value
+   * (`declare const`, a loop's binding). Either fails wherever its value is read as a change, an `initial` or a timer,
+   * whatever type it is said to have; in `answers`, an answer that cannot carry a change (one whose type is not
+   * `unknown`, `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly
+   * constrained type parameter) is not read for one. Without it, each such value still makes the graph incomplete.
    */
   readonly strict?: boolean
 }
