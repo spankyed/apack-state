@@ -8,7 +8,11 @@
 // What else it changed decides whether the parts of `src/` the workflow mutates on every pull request are run at all:
 // `KERNEL` is what holds them, or is them.
 //
-//   node scripts/mutants-changed.mjs --scope <base>              kernel=<true|false> and graph=<true|false>, a line each
+// A change to more than `MOST_GRAPH_LINES` of the analyser's lines is too large to mutate within a pull request's
+// shards: each mutant reruns the graph checks, so it would run for days. Its scope says `graph=false` and names the
+// lines it leaves unmutated (`graph_skipped`), which the workflow says on the run, so a run that skipped them says so.
+//
+//   node scripts/mutants-changed.mjs --scope <base>              kernel=, graph= and graph_skipped=, a line each
 //   node scripts/mutants-changed.mjs <base> <shard> <shards>     that shard's MUTATE, or nothing where it has none
 import { execFileSync } from 'node:child_process'
 import * as path from 'node:path'
@@ -93,6 +97,18 @@ export const deal = (parts, shards) => {
   return dealt.map((one) => one.parts)
 }
 
+/**
+ * How many of the analyser's lines a pull request may change and still have them mutated in its shards: at about a
+ * mutant a line and a minute or so a mutant on a runner, the most eight shards finish within their timeout.
+ */
+export const MOST_GRAPH_LINES = 600
+
+/** What the graph shards do with `parts`: mutate them, or leave the lines they hold unmutated, when there are too many. */
+export const graphScopeOf = (parts) => {
+  const lines = parts.reduce((sum, { first, last }) => sum + last - first + 1, 0)
+  return lines > MOST_GRAPH_LINES ? { graph: false, skipped: lines } : { graph: parts.length > 0, skipped: 0 }
+}
+
 /** Parts as Stryker's `mutate` takes them, comma-separated. */
 export const mutateOf = (parts) => parts.map(({ file, first, last }) => `${file}:${first}-${last}`).join(',')
 
@@ -106,8 +122,10 @@ if (import.meta.main) {
     const parts = partsOf(
       git('diff', '--unified=0', '--no-color', `${base}...HEAD`, '--', ...ANALYSER.map((p) => `:(glob)${p}`)),
     )
+    const { graph, skipped } = graphScopeOf(parts)
     console.log(`kernel=${files.some((file) => matches(file, KERNEL))}`)
-    console.log(`graph=${parts.length > 0}`)
+    console.log(`graph=${graph}`)
+    console.log(`graph_skipped=${skipped}`)
   } else if (args.length === 3 && !args[0].startsWith('-')) {
     const [base, shard, shards] = [args[0], Number(args[1]), Number(args[2])]
     if (!Number.isInteger(shards) || shards < 1 || !Number.isInteger(shard) || shard < 1 || shard > shards) {

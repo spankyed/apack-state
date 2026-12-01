@@ -22,9 +22,10 @@ interface Part {
   readonly last: number
 }
 /** What `scripts/mutants-changed.mjs` exports, as it says it is: the script is JavaScript, and carries no types. */
-const { deal, KERNEL, matches, mutateOf, partsOf } = (await import(pathToFileURL(changed).href)) as {
+const { deal, KERNEL, matches, MOST_GRAPH_LINES, mutateOf, partsOf } = (await import(pathToFileURL(changed).href)) as {
   deal: (parts: readonly Part[], shards: number) => Part[][]
   KERNEL: readonly string[]
+  MOST_GRAPH_LINES: number
   matches: (file: string, patterns: readonly string[]) => boolean
   mutateOf: (parts: readonly Part[]) => string
   partsOf: (diff: string) => Part[]
@@ -197,14 +198,22 @@ await run([
         writeFileSync(join(work, 'src', 'graph', 'returns.ts'), 'one\nTWO\nthree\nfour\n')
         writeFileSync(join(work, 'README.md'), 'read me again\n')
         git('commit', '-q', '-am', 'change')
-        deepStrictEqual(node('--scope', 'base').stdout, 'kernel=false\ngraph=true\n')
+        deepStrictEqual(node('--scope', 'base').stdout, 'kernel=false\ngraph=true\ngraph_skipped=0\n')
         strictEqual(node('base', '1', '2').stdout, 'src/graph/returns.ts:2-2\n')
         strictEqual(node('base', '2', '2').stdout, 'src/graph/returns.ts:4-4\n')
         strictEqual(node('base', '3', '2').status, 1)
         writeFileSync(join(work, 'src', 'kernel.ts'), 'kernel\n')
         git('add', '.')
         git('commit', '-q', '-m', 'kernel')
-        deepStrictEqual(node('--scope', 'base').stdout, 'kernel=true\ngraph=true\n')
+        deepStrictEqual(node('--scope', 'base').stdout, 'kernel=true\ngraph=true\ngraph_skipped=0\n')
+        const many = Array.from({ length: MOST_GRAPH_LINES + 1 }, (_, i) => `line ${i}`).join('\n')
+        writeFileSync(join(work, 'src', 'graph', 'spread.ts'), `${many}\n`)
+        git('add', '.')
+        git('commit', '-q', '-m', 'too much')
+        deepStrictEqual(
+          node('--scope', 'base').stdout,
+          `kernel=true\ngraph=false\ngraph_skipped=${MOST_GRAPH_LINES + 3}\n`,
+        )
       } finally {
         rmSync(work, { recursive: true, force: true })
       }

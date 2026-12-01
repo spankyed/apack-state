@@ -53,6 +53,7 @@ jobs:
     outputs:
       kernel: ${{ steps.scope.outputs.kernel }}
       graph: ${{ steps.scope.outputs.graph }}
+      graph_skipped: ${{ steps.scope.outputs.graph_skipped }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,8 +67,15 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             node scripts/mutants-changed.mjs --scope "origin/${{ github.base_ref }}" >> "$GITHUB_OUTPUT"
           else
-            printf 'kernel=true\ngraph=false\n' >> "$GITHUB_OUTPUT"
+            printf 'kernel=true\ngraph=false\ngraph_skipped=0\n' >> "$GITHUB_OUTPUT"
           fi
+      # A change to more of the analyser than the shards can mutate is said on the run, not left out in silence.
+      - name: Say what the graph shards leave unmutated
+        if: steps.scope.outputs.graph_skipped != '0'
+        run: |
+          said="This pull request changes ${{ steps.scope.outputs.graph_skipped }} of the analyser's lines, more than its graph shards can mutate (MOST_GRAPH_LINES, scripts/mutants-changed.mjs); none of them are mutated here."
+          echo "::notice title=Graph mutants not run::$said"
+          echo "$said" >> "$GITHUB_STEP_SUMMARY"
 
   mutate:
     name: mutate (${{ matrix.part }})
