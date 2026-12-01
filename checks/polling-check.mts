@@ -298,4 +298,69 @@ const clockChecks: ReadonlyArray<readonly [string, () => void | Promise<void>]> 
   ],
 ]
 
-await runChecks([...checks, ...clockChecks])
+/**
+ * `every` as the state's code can still change it after the state started: what it reads is `current`, through
+ * getters, which no freezing stops. `watch` loads `GET` for each key of `keys`, polling on that `every`.
+ */
+const changingEvery = () => {
+  const current: { ms: number; first: 'immediately' | 'after' } = { ms: 500, first: 'after' }
+  const every = {
+    get ms() {
+      return current.ms
+    },
+    get first() {
+      return current.first
+    },
+  }
+  const asked: string[] = []
+  const timers: Array<{ ms: number; run: () => void }> = []
+  const clock: Clock = { now: () => 0, after: (ms, run) => (timers.push({ ms, run }), () => {}) }
+  const sys = system<Net>({ side: 'backend', clock, onDefect: () => {} })
+  sys.start('svc', netState<{}, never, Asks>()({ answers: { GET: ({ q }) => (asked.push(q), q), OTHER: () => '' } }))
+  const h = sys.start(
+    'r',
+    netState<{ data: { keys: string[] } }, { type: 'KEYS'; keys: string[] }>()({
+      data: { keys: ['a'] },
+      on: { KEYS: ({ keys }) => ({ data: { keys } }) },
+      loads: (load) => ({
+        watch: load('svc', 'GET', { each: 'keys', every, args: (q) => ({ q }), done: () => {} }),
+      }),
+    }),
+  )
+  return { current, asked, timers, sys, h }
+}
+
+const everyChecks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
+  [
+    'a poll keeps the every its state started with when every changes later',
+    async () => {
+      const it = changingEvery()
+      it.current.ms = 9000
+      for (let polls = 0; polls < 3; polls++) {
+        const timer = it.timers.at(-1)!
+        strictEqual(timer.ms, 500)
+        timer.run()
+        await settled()
+      }
+      deepStrictEqual(it.asked, ['a', 'a', 'a'])
+    },
+  ],
+  [
+    "a key that comes after every changed waits as the state's every said when it started",
+    async () => {
+      const it = changingEvery()
+      it.current.first = 'immediately'
+      it.current.ms = 9000
+      it.sys.send(it.h, { type: 'KEYS', keys: ['a', 'b'] })
+      await settled()
+      // Neither key is asked yet: each waits out its first poll, of the 500 milliseconds the state started with.
+      deepStrictEqual(it.asked, [])
+      deepStrictEqual(
+        it.timers.map((timer) => timer.ms),
+        [500, 500],
+      )
+    },
+  ],
+]
+
+await runChecks([...checks, ...clockChecks, ...everyChecks])

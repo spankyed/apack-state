@@ -56,7 +56,10 @@ still starts or stops its own alone. `args` is given the key, and then the field
 is no `from`, and the key and an empty object where it is `from: []`. A `from` of `undefined` is no `from`, and one
 that may be `undefined` types the fields as perhaps `undefined` too. An `args` that throws is reported once for the
 values it threw for, and what it had live goes on as it was. A `load` may also pass **`every`** (finite milliseconds
-`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) for standing polling: once a read settles, the next read is
+`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`), read once, when the state starts, and polled on as it was
+then for the state's life: every key of an `each`, however late it comes, and every state inside, however late it is
+entered, waits and polls by the `ms` and `first` read then, and nothing written to `every` afterwards changes that.
+It is standing polling: once a read settles, the next read is
 scheduled after `ms` on `clock` without overlapping in-flight work, keeping `idle()` true while waiting between polls,
 and cancelling on `from` changes, removed `each` keys, state exit, or system stop. With `first: 'after'`, entering the
 state or adding a new `each` key waits `ms` before the first poll (no `args` call or request is made until then, and

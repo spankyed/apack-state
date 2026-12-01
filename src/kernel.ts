@@ -316,7 +316,14 @@ interface Live {
   /** Arms its next poll, for a load that polls. */
   again?: () => void
 }
+/** How often a load polls, and whether it waits out the first poll before it asks: its `every`, as its state started. */
+interface Poll {
+  readonly ms: number
+  readonly after: boolean
+}
 interface Running {
+  /** Each polling load its states declare, with its `every` as it was read when the state started. */
+  readonly polls: ReadonlyMap<LooseLoad, Poll>
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
   calls: Map<string, 'single' | 'each' | 'many'>
   /** Every imperative timer it can arm, whichever of its states declares it, and which kind each is. */
@@ -1840,25 +1847,23 @@ export function system<N extends Net = Net>(host: {
     return found ? ` (${found[1]}:${found[2]})` : ''
   }
 
-  const invalidEvery = (every: unknown): string | undefined => {
+  /**
+   * A load's `every`, read once: how often it polls and whether it waits out the first, or why it cannot. Its `ms` and
+   * `first` are each read here and nowhere else, so what the state polls on is what they were as it started.
+   */
+  const pollOf = (every: unknown): Poll | string | undefined => {
     if (every === undefined) return undefined
     if (isPlainObject(every)) {
       const { ms, first } = every
       if (!Number.isFinite(ms) || (ms as number) < 1) return `invalid every ${String(ms)}: must be a finite number >= 1`
       if (first !== undefined && first !== 'immediately' && first !== 'after')
         return `invalid every first ${String(first)}: must be 'immediately' or 'after'`
-      return undefined
+      return { ms: ms as number, after: first === 'after' }
     }
     if (!Number.isFinite(every) || (every as number) < 1)
       return `invalid every ${String(every)}: must be a finite number >= 1`
-    return undefined
+    return { ms: every as number, after: false }
   }
-  const pollOf = (every: LooseLoad['every']): { readonly ms: number; readonly after: boolean } | undefined =>
-    every === undefined
-      ? undefined
-      : typeof every === 'number'
-        ? { ms: every, after: false }
-        : { ms: every.ms, after: every.first === 'after' }
   const schedulePoll = (
     at: Active,
     name: string,
@@ -2070,7 +2075,7 @@ export function system<N extends Net = Net>(host: {
             return
           }
           at.started.add(ref)
-          begin(ref, def as LooseDef, check.initials, entering, { ref: top.ref, from }, resolve)
+          begin(ref, def as LooseDef, check.initials, check.polls, entering, { ref: top.ref, from }, resolve)
         }
         // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
         if (!('state' in declared)) {
@@ -2241,7 +2246,7 @@ export function system<N extends Net = Net>(host: {
         const of = declared.work ? undefined : resolveFor(top, declared.of!)
         if (!declared.work && of === undefined) continue
         const from = declared.from ?? []
-        const poll = pollOf(declared.every)
+        const poll = top.polls.get(declared)
         const awaited = (id: string, key: string | undefined, seen: readonly unknown[]): void => {
           if (poll?.after && !at.awaiting.has(id)) {
             const entry: Live = { seen, because: new Set(), stop: () => {} }
@@ -2277,6 +2282,15 @@ export function system<N extends Net = Net>(host: {
   type EntryCheck =
     | { readonly initials: readonly string[]; readonly problem?: undefined; readonly error?: undefined }
     | { readonly problem: string; readonly error?: unknown; readonly initials?: undefined }
+  /** A start's check, which also reads each polling load's `every`, once, for the state's life. */
+  type BeginCheck =
+    | {
+        readonly initials: readonly string[]
+        readonly polls: ReadonlyMap<LooseLoad, Poll>
+        readonly problem?: undefined
+        readonly error?: undefined
+      }
+    | Extract<EntryCheck, { readonly problem: string }>
 
   /**
    * The data an `initial` is given: the data as the state will hold it, copied so that a start or move it refuses leaves
@@ -2416,9 +2430,10 @@ export function system<N extends Net = Net>(host: {
   }
 
   /** Why a state cannot start with what it is given, checked before anything registers or runs. */
-  const cannotBegin = (def: LooseDef, entering: unknown): EntryCheck => {
+  const cannotBegin = (def: LooseDef, entering: unknown): BeginCheck => {
     if (entering !== undefined && !isPlainObject(entering))
       return { problem: 'cannot start with non-object given data' }
+    const polls = new Map<LooseLoad, Poll>()
     const provided: Plain = entering ?? {}
     const simData: Plain = {}
     for (const [field, initial] of Object.entries(def.data ?? {})) {
@@ -2488,8 +2503,9 @@ export function system<N extends Net = Net>(host: {
         }
       }
       for (const [name, entry] of Object.entries(declaredBy(node).loads)) {
-        const problem = invalidEvery(entry.every)
-        if (problem) return `loads ${name}${path ? ` at ${path}` : ''} with ${problem}`
+        const poll = pollOf(entry.every)
+        if (typeof poll === 'string') return `loads ${name}${path ? ` at ${path}` : ''} with ${poll}`
+        if (poll) polls.set(entry, poll)
       }
       for (const [name, inner] of Object.entries(node.states ?? {})) {
         const problem = twice(inner, path ? `${path}.${name}` : name)
@@ -2515,13 +2531,14 @@ export function system<N extends Net = Net>(host: {
       initials.push(picked.name)
       cur = inner
     }
-    return { initials }
+    return { initials, polls }
   }
 
   const begin = (
     ref: string,
     def: LooseDef,
     initials: readonly string[],
+    polls: ReadonlyMap<LooseLoad, Poll>,
     entering: Plain = {},
     starter?: Running['starter'],
     resolve?: (name: string) => string,
@@ -2543,6 +2560,7 @@ export function system<N extends Net = Net>(host: {
       starter,
       calls,
       arms,
+      polls,
       resolve,
       resolved: new Map(),
       reported: new Set(),
@@ -3132,7 +3150,7 @@ export function system<N extends Net = Net>(host: {
         // is nothing left of it to give up: stopping it later tells nobody.
         else {
           item.live.stop = () => {}
-          const poll = pollOf((declared as LooseLoad).every)
+          const poll = item.of.top.polls.get(declared as LooseLoad)
           if (poll) schedulePoll(item.of, item.name, item.id, item.key, item.live, poll.ms, activeStep)
         }
         try {
@@ -3570,7 +3588,7 @@ export function system<N extends Net = Net>(host: {
       try {
         run(() => {
           starting.delete(ref)
-          begin(ref, def, check.initials, initial, undefined, made.resolve)
+          begin(ref, def, check.initials, check.polls, initial, undefined, made.resolve)
         })
       } catch (error) {
         starting.delete(ref)

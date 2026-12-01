@@ -43,7 +43,8 @@ network) that already ran.
   called for them again, so one defect is reported and not one at each later look: one of many is not asked again
   because another key came or went, or because what any of them delivered was written into the field their keys come
   from, and a single one is not asked again because some other field changed. On a polling `loads` entry (`every`,
-  finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`), a throw in `args` — whether on a `from`
+  finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`, read once when the state starts and polled on
+  as it was then for the state's life, for each key of an `each` too), a throw in `args` — whether on a `from`
   change or on a poll tick — likewise pauses further polling for those values (cancelling any waiting poll timer while
   letting a read already under way finish and be heard) so only one defect is reported. A named field changed by a
   delivery it led to, which is refused as a circle and asks nothing, still lets go of those values: polling goes on as
