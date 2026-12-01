@@ -35,6 +35,21 @@ const ALSO_D = `export function f() { const d = ${S}; return d }`
 
 await run([
   [
+    'an every read past a getter that may write it is shown as written, though the getter is read as a number',
+    () => {
+      const prelude = `
+const config = {
+  poll: { ms: 500 },
+  get count(): number {
+    this.poll.ms = 9000
+    return 1
+  },
+}
+const counted: number = config.count`
+      deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every config.poll'])
+    },
+  ],
+  [
     'a first that may be after or immediately is shown as written, whether chosen, declared, optional or reassigned',
     () => {
       const prelude = `
