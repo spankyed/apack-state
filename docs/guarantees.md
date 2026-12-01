@@ -146,18 +146,29 @@ network) that already ran.
   `initial(data)` functions along the chain are resolved up front against the frozen entering/merged data before any
   state is exited or any `listen`/`run` executes, so an `initial` that throws, returns what is not one of its states, or
   writes to the plain data it is given (frozen, so the write throws) refuses the entire start or move atomically. What
-  it is given is the data as the state will hold it, copied so that a refused start or move leaves its values unfrozen:
-  every key, hole and array class kept, and a class instance (`Map`, `Date`, a class of its own) the very one the data
-  holds, which is not frozen, so what `initial` does to one is not undone when the start or move is refused.
-- **What a synchronous `run`'s move is made against.** Its move is made when its turn comes, after the entering it is
-  part of and after what the `run` raised and told, against the data then, as an async `run`'s is. Where nothing is
-  entered after its state, the change is worked out as the `run` returns (its edit and each function `initial` run
-  then), and one refused there is taken back whole with everything the `run` wrote and said. Only if something before
-  its turn changes the data is it worked out again then, and one refused then keeps what the `run` said, as an async
-  `run`'s does. Where states are entered after its state (it starts at one inside it, or the move it is part of goes on
-  past it), what they do can change that data, so only what no data decides (a state that is not there, a field it
-  would need given) is checked as the `run` returns: its edit and its function `initial`s run once, at its turn, and
-  one refused then keeps what the `run` said.
+  it is given is the data as the state will hold it, copied so that a refused start or move leaves its values unfrozen.
+  What `freeze` looks at is read as `freeze` reads it and copied and frozen, holes and array class kept: an object's
+  enumerable keys and an array's items, through a getter as much as not, so what a getter there returns is given as a
+  frozen copy held as a value, and a write through it throws and refuses too. Every other key holds the very value the
+  data does: one under a symbol, one that is not enumerated, and an array's key that is not an item. A class instance
+  (`Map`, `Date`, a class of its own) is the very one the data holds, which is not frozen, so what `initial` does to one
+  is not undone when the start or move is refused.
+- **What a synchronous `run`'s move is made against.** Its move is made when its turn comes, against the data then, as
+  an async `run`'s is. It joins the end of the step's queue of what is to be handled as the `run` returns, so its turn
+  comes after the entering it is part of and after everything already waiting there. Of that, what waits for its own
+  state can change the data before its turn: an event or ask sent to it (what the `run` or its state's `listen`
+  raised, what anything told or asked it earlier in the step), and what came of or was begun by its own work (the move
+  or failure of a `run` of a state it is in, a call it made, a timer it armed). What waits for another state cannot,
+  since a handler changes only its own state's data (one can end it, as its starter moves away, and then the move is
+  not made at all, as an async `run`'s is not), and what leaves only at the commit (a broadcast, what is told to a
+  peer) does not wait there. So where nothing waits for its own state as it returns and no state is entered after its
+  state, its data does not change before its turn: the change is worked out as the `run` returns, its edit and each
+  function `initial` running once, and one refused is taken back whole with everything the `run` wrote and said, what
+  it told other states included. Otherwise (something waits for its own state, or it starts at a state inside its own,
+  or the move it is part of goes on past it) only what no data decides (a state that is not there, a field it would
+  need given, data that is not an object) is checked as the `run` returns, and taken back whole if refused; its edit
+  and its function `initial`s run once, at its turn, and one refused then keeps what the `run` wrote and said, as an
+  async `run`'s does, as does one whose state was left before its turn, which is not made.
 
 ## Handle semantics
 

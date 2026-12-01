@@ -460,11 +460,6 @@
     "why": "Where a DEFECT says what threw: it names the place in its report and nothing else, so its words are wording"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred, draft: deferredDraft }) | true",
-    "original": "deferred !== undefined",
-    "why": "Work that returns no deferred move pushes a result of undefined, which apply takes as no change, the same as pushing nothing"
-  },
-  {
     "key": "src/kernel.ts | StringLiteral | safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED))) | \"\"",
     "original": "'answering an ask that will not be taken'",
     "why": "The label passed to safely is traced only if Question.end throws; Question.end only resolves a promise and never throws"
