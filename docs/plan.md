@@ -74,7 +74,7 @@ Exactly one path is the case, so where a state is is one string, and its data is
 | Key | Meaning |
 |---|---|
 | `data` | Its own fields and their starting values. `given` marks a field whoever enters the state must supply |
-| `initial` | Which state inside it it is at when entered |
+| `initial` | Which state inside it it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the frozen data present at that level (called once per entry; any child it can return is entered with nothing given) |
 | `states` | Every state inside it. Leaving one out does not compile |
 | `on` | The events others may send it. Synchronous. A handler returns what happens next |
 | `internal` | The events it raises, which nothing else may send it. The same handlers |
@@ -465,7 +465,8 @@ points at.
     over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
     `run` can succeed or fail (`failed` runs in states with `run` or `listen`), any **armed** timer can expire, and data
     guards can branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target,
-    and `initial` was read without uncertainty and without relying on an unfollowed call's declared type alone. On the
+    and `initial` (including function `initial: (data) => ...` whose return expressions are checked for dynamic strings,
+    casts, mutable bindings, and unfollowed calls) was read without uncertainty and without relying on an unfollowed call's declared type alone. On the
     CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
     `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
     and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`

@@ -1668,6 +1668,49 @@ export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
     },
   ],
   [
+    'function initial returning dynamic string, any, or unread non-inline function marks initial any and incomplete',
+    () => {
+      const [dyn, anyRet, unreadDecl, unreadTyped, unreadBranch] = graphsIn(`
+declare const dynStr: string
+declare const anyVal: any
+declare const extPick: (d: { readonly flag: boolean }) => 'a' | 'b'
+const typedPick: (d: { readonly flag: boolean }) => 'a' = (d) => (d.flag ? 'a' : ('b' as 'a'))
+declare const cond: boolean
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+export const sDyn = state<S>()({
+  data: { flag: false },
+  initial: () => dynStr as 'a',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sAny = state<S>()({
+  data: { flag: false },
+  initial: () => anyVal,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUnreadDecl = state<S>()({
+  data: { flag: false },
+  initial: extPick,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUnreadTyped = state<S>()({
+  data: { flag: false },
+  initial: typedPick,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUnreadBranch = state<S>()({
+  data: { flag: false },
+  initial: cond ? () => 'a' : () => 'b',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const g of [dyn!, anyRet!, unreadDecl!, unreadTyped!, unreadBranch!]) {
+        strictEqual(g.complete, false)
+        strictEqual(g.initials[''], 'any')
+        deepStrictEqual(dead(messages(g)), [])
+        ok(g.findings.some((f) => f.kind === 'uncertain'))
+      }
+    },
+  ],
+  [
     'coercing comparison operators, frozen table-builder traps, aliased/escaped state holders, void-typed values, and non-null casts stay sound',
     () => {
       const beside = {
@@ -2761,6 +2804,656 @@ export const gFrozenProtoSpread = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
+    'function initial soundness: casts hiding literals, mutated let/prop, and unfollowed calls (default vs strict)',
+    () => {
+      const [castHidden, mutatedLet, mutatedProp] = graphsIn(`
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+export const sCast = state<S>()({
+  data: { flag: false },
+  initial: (d) => (d.flag ? 'a' : ('b' as 'a')),
+  states: { a: {}, b: {}, c: {} },
+})
+const runSide = (fn: () => void) => fn()
+export const sLet = state<S>()({
+  data: { flag: false },
+  initial: () => {
+    let target: 'a' = 'a'
+    runSide(() => { target = 'b' as 'a' })
+    return target
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+const holder: { next: 'a' } = { next: 'a' }
+holder.next = 'b' as 'a'
+export const sProp = state<S>()({
+  data: { flag: false },
+  initial: () => holder.next,
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const g of [castHidden!, mutatedLet!, mutatedProp!]) {
+        deepStrictEqual(g.initials[''], ['a', 'b'])
+        deepStrictEqual(dead(messages(g)), ['c is never entered'])
+      }
+
+      const callSrc = `
+declare function extChoose(): 'a' | 'b'
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+export const sCall = state<S>()({
+  data: { flag: false },
+  initial: () => extChoose(),
+  states: { a: {}, b: {}, c: {} },
+})`
+      const defG = graphsIn(callSrc)[0]!
+      strictEqual(defG.complete, false)
+      deepStrictEqual(defG.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(defG)), ['c is never entered'])
+      strictEqual(
+        defG.findings.some((f) => f.kind === 'uncertain'),
+        false,
+      )
+
+      const strictG = strictGraphsIn(callSrc)[0]!
+      strictEqual(strictG.complete, false)
+      strictEqual(strictG.initials[''], 'any')
+      deepStrictEqual(dead(messages(strictG)), [])
+      ok(messages(strictG).some((m) => m.includes('unfollowed call extChoose')))
+    },
+  ],
+  [
+    'function initial soundness: implicit undefined, && falsy LHS, 2nd generic helper call, escaped box, dynamic table, outer let, and any-sticky',
+    () => {
+      const [
+        implicitUndef,
+        andFalsy,
+        genericSecond,
+        escapedBox,
+        tableClosed,
+        tableOpenKey,
+        tableEscaped,
+        outerLet,
+        anyThenLit,
+        walkAnyThenLit,
+      ] = graphsIn(`
+declare const dynStr: string
+declare function mutate(x: { next: string }): void
+declare function mutateTable(x: Record<string, string>): void
+function id<T>(x: T): T { return x }
+type S = { data: { x: boolean; flag: boolean; k: 'x' | 'y'; openK: string }; states: { a: {}; b: {}; c: {} } }
+export const sImplicitUndef = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => {
+    if (d.x) return 'a'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sAndFalsy = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => (d.x && 'a') as 'a',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sGenericSecond = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => (d.flag ? id('a') : (id('b') as 'a')),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sEscapedBox = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: () => {
+    const box: { next: 'a' } = { next: 'a' }
+    mutate(box)
+    return box.next
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTableClosed = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => {
+    const table: Record<'x' | 'y', 'a'> = { x: 'a', y: 'c' as string as 'a' }
+    return table[d.k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTableOpenKey = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => {
+    const table: Record<string, 'a'> = { x: 'a', y: 'c' as string as 'a' }
+    return table[d.openK]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTableEscaped = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => {
+    const table: Record<'x' | 'y', 'a'> = { x: 'a', y: 'a' }
+    mutateTable(table)
+    return table[d.k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+let outerTarget: 'a' = 'a'
+const mutateOuter = () => {
+  outerTarget = 'b' as 'a'
+}
+void mutateOuter
+export const sOuterLet = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: () => outerTarget,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sAnyThenLit = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => (d.flag ? (dynStr as 'a') : 'b'),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sWalkAnyThenLit = state<S>()({
+  data: { x: false, flag: false, k: 'x', openK: 'x' },
+  initial: (d) => (d.flag ? dynStr : 'b'),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['implicitUndef', implicitUndef!],
+        ['andFalsy', andFalsy!],
+        ['escapedBox', escapedBox!],
+        ['tableOpenKey', tableOpenKey!],
+        ['tableEscaped', tableEscaped!],
+        ['anyThenLit', anyThenLit!],
+        ['walkAnyThenLit', walkAnyThenLit!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+      strictEqual(genericSecond!.complete, true)
+      deepStrictEqual(genericSecond!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(genericSecond!)), ['c is never entered'])
+
+      deepStrictEqual(tableClosed!.initials[''], ['a', 'c'])
+      deepStrictEqual(dead(messages(tableClosed!)), ['b is never entered'])
+
+      deepStrictEqual(outerLet!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(outerLet!)), ['c is never entered'])
+    },
+  ],
+  [
+    'function initial soundness round 2: aliased sub-containers, trailing spread/computed/getter, labeled break, compound/unary ops, and prototype hits on ??/||',
+    () => {
+      const [
+        aliasedSub,
+        inlineSub,
+        trailingSpread,
+        trailingComputed,
+        trailingGetter,
+        leadingSpread,
+        condMissingProp,
+        labeledBreak,
+        nestedLabeledBreak,
+        switchLabeledBreak,
+        loopLabeledBreak,
+        switchUnlabeledBreak,
+        loopUnlabeledContinue,
+        plusEquals,
+        postInc,
+        preDec,
+        openKeyNullish,
+        openKeyOr,
+        openNumNullish,
+        objProtoKeyNullish,
+        arrProtoKeyNullish,
+        safeMissKeyNullish,
+        safeMissIdxNullish,
+      ] = graphsIn(`
+declare const dynStr: string
+declare const extra: { a: 'a' }
+type S = {
+  data: {
+    flag: boolean
+    k: 'x' | 'y'
+    openK: string
+    num: number
+    protoK: 'x' | 'toString'
+    arrProtoK: '0' | 'map'
+    safeMissK: 'x' | 'z'
+    safeIdx: 0 | 5
+  }
+  states: { a: {}; b: {}; c: {} }
+}
+const baseData = {
+  flag: false,
+  k: 'x' as const,
+  openK: 'x',
+  num: 0,
+  protoK: 'x' as const,
+  arrProtoK: '0' as const,
+  safeMissK: 'x' as const,
+  safeIdx: 0 as const,
+}
+export const sAliasedSub = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const inner = { a: 'a' as 'a' }
+    const table = { x: inner, y: inner }
+    inner.a = 'b' as 'a'
+    return table[d.k].a
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sInlineSub = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const table = { x: { a: 'a' }, y: { a: 'b' } } as const
+    return table[d.k].a
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTrailingSpread = state<S>()({
+  data: baseData,
+  initial: () => ({ a: 'a' as const, ...extra }).a,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTrailingComputed = state<S>()({
+  data: baseData,
+  initial: () => ({ a: 'a' as const, [dynStr]: 'b' } as { a: 'a' }).a,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sTrailingGetter = state<S>()({
+  data: baseData,
+  initial: () => ({ a: 'a' as const, get a() { return 'b' as 'a' } }).a,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLeadingSpread = state<S>()({
+  data: baseData,
+  initial: () => ({ ...extra, a: 'a' as const }).a,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sCondMissingProp = state<S>()({
+  data: baseData,
+  initial: (d) => (d.flag ? { a: 'a' as const } : ({ b: 'b' } as unknown as { a: 'a' })).a,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLabeledBreak = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    outer: {
+      if (d.flag) break outer
+      return 'a'
+    }
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sNestedLabeledBreak = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    outer: {
+      inner: {
+        if (d.flag) break outer
+        return 'a'
+      }
+      return 'b'
+    }
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSwitchLabeledBreak = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    outer: {
+      switch (d.k) {
+        case 'x': break outer
+        default: return 'a'
+      }
+      return 'b'
+    }
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLoopLabeledBreak = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    outer: {
+      while (d.flag) {
+        break outer
+      }
+      return 'b'
+    }
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSwitchUnlabeledBreak = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    switch (d.k) {
+      case 'x': break
+      default: return 'a'
+    }
+    return 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLoopUnlabeledContinue = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    for (const _ of ['x']) {
+      if (d.flag) continue
+      return 'a'
+    }
+    return 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sPlusEquals = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    let target: string = 'a'
+    if (d.flag) target += 'b'
+    return target as 'a'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sPostInc = state<S>()({
+  data: baseData,
+  initial: () => {
+    let target: any = 'a'
+    target++
+    return target as 'a'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sPreDec = state<S>()({
+  data: baseData,
+  initial: () => {
+    let target: any = 'a'
+    --target
+    return target as 'a'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sOpenKeyNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const table: Record<string, 'a'> = { x: 'a' }
+    return table[d.openK] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sOpenKeyOr = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const table: Record<string, 'a'> = { x: 'a' }
+    return table[d.openK] || 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sOpenNumNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const arr = ['a'] as const
+    return arr[d.num] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sObjProtoKeyNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const table: Record<string, 'a'> = { x: 'a' }
+    return table[d.protoK] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sArrProtoKeyNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const arr = ['a'] as const
+    return (arr as unknown as Record<string, 'a'>)[d.arrProtoK] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSafeMissKeyNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const table: Record<string, 'a'> = { x: 'a' }
+    return table[d.safeMissK] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSafeMissIdxNullish = state<S>()({
+  data: baseData,
+  initial: (d) => {
+    const arr = ['a'] as const
+    return arr[d.safeIdx] ?? 'b'
+  },
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['aliasedSub', aliasedSub!],
+        ['trailingSpread', trailingSpread!],
+        ['trailingComputed', trailingComputed!],
+        ['trailingGetter', trailingGetter!],
+        ['condMissingProp', condMissingProp!],
+        ['labeledBreak', labeledBreak!],
+        ['nestedLabeledBreak', nestedLabeledBreak!],
+        ['switchLabeledBreak', switchLabeledBreak!],
+        ['loopLabeledBreak', loopLabeledBreak!],
+        ['plusEquals', plusEquals!],
+        ['postInc', postInc!],
+        ['preDec', preDec!],
+        ['openKeyNullish', openKeyNullish!],
+        ['openKeyOr', openKeyOr!],
+        ['openNumNullish', openNumNullish!],
+        ['objProtoKeyNullish', objProtoKeyNullish!],
+        ['arrProtoKeyNullish', arrProtoKeyNullish!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+      for (const [label, g, expected] of [
+        ['inlineSub', inlineSub!, ['a', 'b']],
+        ['leadingSpread', leadingSpread!, ['a']],
+        ['switchUnlabeledBreak', switchUnlabeledBreak!, ['a', 'b']],
+        ['loopUnlabeledContinue', loopUnlabeledContinue!, ['a', 'b']],
+        ['safeMissKeyNullish', safeMissKeyNullish!, ['a', 'b']],
+        ['safeMissIdxNullish', safeMissIdxNullish!, ['a', 'b']],
+      ] as const) {
+        strictEqual(g.complete, true, label)
+        deepStrictEqual(g.initials[''], expected, label)
+      }
+    },
+  ],
+  [
+    'function initial tracks non-local destructured let initializers alongside reassignments',
+    () => {
+      const [outerDestructLet, outerDestructUnsafe] = graphsIn(`
+declare const extBox: { target: 'a' }
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+let { target } = { target: 'b' as 'a' }
+const setTarget = () => { target = 'a' }
+void setTarget
+export const sOuterDestructLet = state<S>()({
+  data: { flag: false },
+  initial: () => target,
+  states: { a: {}, b: {}, c: {} },
+})
+let { target: unsafeTarget } = extBox
+const setUnsafe = () => { unsafeTarget = 'a' }
+void setUnsafe
+export const sOuterDestructUnsafe = state<S>()({
+  data: { flag: false },
+  initial: () => unsafeTarget,
+  states: { a: {}, b: {}, c: {} },
+})`)
+      deepStrictEqual(outerDestructLet!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(outerDestructLet!)), ['c is never entered'])
+
+      strictEqual(outerDestructUnsafe!.complete, false)
+      strictEqual(outerDestructUnsafe!.initials[''], 'any')
+      deepStrictEqual(dead(messages(outerDestructUnsafe!)), [])
+    },
+  ],
+  [
+    'function initial rejects reassigned or defaulted data parameters while keeping clean param reads complete',
+    () => {
+      const [reassignedProp, reassignedDestruct, paramBoxDefault, nestedParamDefault, cleanDestruct, castDestruct] =
+        graphsIn(`
+type S = { data: { mode: 'a' | 'b'; box?: { mode: 'a' } }; states: { a: {}; b: {}; c: {} } }
+const base = { mode: 'a' as const }
+export const sReassignedProp = state<S>()({
+  data: base,
+  initial: (d) => {
+    d = { mode: 'b' as 'a' }
+    return d.mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sReassignedDestruct = state<S>()({
+  data: base,
+  initial: (d) => {
+    d = { mode: 'b' as 'a' }
+    const { mode } = d
+    return mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sParamBoxDefault = state<S>()({
+  data: base,
+  initial: ({ box = { mode: 'b' as 'a' } }) => box.mode,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sNestedParamDefault = state<S>()({
+  data: base,
+  initial: ({ box: { mode } = { mode: 'b' as 'a' } }) => mode,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sCleanDestruct = state<S>()({
+  data: base,
+  initial: (d) => {
+    const { mode } = d
+    return mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sCastDestruct = state<S>()({
+  data: base,
+  initial: (d) => {
+    const { mode } = d as { mode: 'a' }
+    return mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['reassignedProp', reassignedProp!],
+        ['reassignedDestruct', reassignedDestruct!],
+        ['paramBoxDefault', paramBoxDefault!],
+        ['nestedParamDefault', nestedParamDefault!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+      strictEqual(cleanDestruct!.complete, true)
+      deepStrictEqual(cleanDestruct!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(cleanDestruct!)), ['c is never entered'])
+
+      deepStrictEqual(castDestruct!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(castDestruct!)), ['c is never entered'])
+
+      const handlerNestedDefault = readLetGraph(
+        `return helper({})`,
+        `function helper({ box: { next } = { next: toB } }: { box?: { next: Data } }): Data { return next }`,
+      )
+      deepStrictEqual(handlerNestedDefault.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+    },
+  ],
+  [
+    'function initial rejects type-asserted const table keys while keeping literal and clean const keys complete',
+    () => {
+      const [castSingleKey, castUnionKey, constLitKey, constCleanKey] = graphsIn(`
+type S = { data: { raw: string; mode: 'x' | 'y' }; states: { a: {}; b: {}; c: {} } }
+const base = { raw: 'x', mode: 'x' as const }
+export const sCastSingleKey = state<S>()({
+  data: base,
+  initial: (d) => {
+    const table = { x: 'a', y: 'b' } as const
+    const k = d.raw as 'x'
+    return table[k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sCastUnionKey = state<S>()({
+  data: base,
+  initial: (d) => {
+    const table = { x: 'a', y: 'b' } as const
+    const k = d.raw as 'x' | 'y'
+    return table[k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sConstLitKey = state<S>()({
+  data: base,
+  initial: () => {
+    const table = { x: 'a', y: 'b' } as const
+    const k = 'x' as const
+    return table[k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sConstCleanKey = state<S>()({
+  data: base,
+  initial: (d) => {
+    const table = { x: 'a', y: 'b' } as const
+    const k = d.mode
+    return table[k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['castSingleKey', castSingleKey!],
+        ['castUnionKey', castUnionKey!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+      strictEqual(constLitKey!.complete, true)
+      deepStrictEqual(constLitKey!.initials[''], ['a'])
+      deepStrictEqual(dead(messages(constLitKey!)), ['b is never entered', 'c is never entered'])
+
+      strictEqual(constCleanKey!.complete, true)
+      deepStrictEqual(constCleanKey!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(constCleanKey!)), ['c is never entered'])
+    },
+  ],
+  [
+    'function initial rejects async and generator helper functions called via cast',
+    () => {
+      const [asyncHelper, genHelper] = graphsIn(`
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+async function pickAsync() { return 'a' as const }
+function* pickGen() { yield 'a'; return 'a' as const }
+export const sAsyncHelper = state<S>()({
+  data: { flag: false },
+  initial: () => pickAsync() as unknown as 'a',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sGenHelper = state<S>()({
+  data: { flag: false },
+  initial: () => pickGen() as unknown as 'a',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['asyncHelper', asyncHelper!],
+        ['genHelper', genHelper!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+        ok(
+          messages(g).some((m) => m.includes('async or generator function')),
+          label,
+        )
+      }
+    },
+  ],
+  [
     'structural starts entries with given() using this and nested class parameter decorators using this reject unfrozen spreads',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
@@ -2832,7 +3525,782 @@ export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(dead(messages(gStartsClean!)), ['b is never entered'])
     },
   ],
+  [
+    'function initial rejects cast helper arguments and reassigned helper parameters',
+    () => {
+      const [castObjArg, castPrimArg, reassignedParam, secondSiteCast] = graphsIn(`
+type S = { data: { flag: boolean; mode: 'a' | 'b' }; states: { a: {}; b: {}; c: {} } }
+const pickObj = (x: { mode: 'a' | 'b' }) => x.mode
+const pickPrim = (m: 'a' | 'b') => m
+const pickReassign = (x: { mode: 'a' | 'b' }) => {
+  x = { mode: 'b' as 'a' }
+  return x.mode
+}
+export const sCastObjArg = state<S>()({
+  data: { flag: false, mode: 'a' },
+  initial: (d) => pickObj(d as { mode: 'a' }),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sCastPrimArg = state<S>()({
+  data: { flag: false, mode: 'a' },
+  initial: (d) => pickPrim(d.mode as 'a'),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sReassignedParam = state<S>()({
+  data: { flag: false, mode: 'a' },
+  initial: (d) => pickReassign(d),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSecondSiteCast = state<S>()({
+  data: { flag: false, mode: 'a' },
+  initial: (d) => (d.flag ? pickObj(d) : pickObj(d as { mode: 'a' })),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['castObjArg', castObjArg!],
+        ['castPrimArg', castPrimArg!],
+        ['reassignedParam', reassignedParam!],
+        ['secondSiteCast', secondSiteCast!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial rejects nullish intermediates in property chains, destructuring, helpers, and dynamic keys',
+    () => {
+      const [helperOptBang, helperOptCast, helperMidBang, directMidBang, castOptCast, destructBang, helperKeyOpt] =
+        graphsIn(`
+type Nested = { nested?: { mode: 'a'; k: 'x' }; a?: { b: 'a' } }
+type S = { data: Nested; states: { a: {}; b: {}; c: {} } }
+const pickOpt = (x: Nested) => x.nested?.mode
+const pickOptCast = (x: Nested) => x.nested?.mode as 'a'
+const pickMidBang = (x: Nested) => x.nested!.mode
+const pickKey = (x: Nested) => {
+  const table = { x: 'a', y: 'b' } as const
+  return table[x.nested?.k as 'x']
+}
+export const sHelperOptBang = state<S>()({ data: {}, initial: (d) => pickOpt(d)!, states: { a: {}, b: {}, c: {} } })
+export const sHelperOptCast = state<S>()({ data: {}, initial: (d) => pickOptCast(d), states: { a: {}, b: {}, c: {} } })
+export const sHelperMidBang = state<S>()({ data: {}, initial: (d) => pickMidBang(d), states: { a: {}, b: {}, c: {} } })
+export const sDirectMidBang = state<S>()({ data: {}, initial: (d) => d.a!.b, states: { a: {}, b: {}, c: {} } })
+export const sCastOptCast = state<S>()({
+  data: {},
+  initial: (d) => (d.nested as { mode: 'a' })?.mode as 'a',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sDestructBang = state<S>()({
+  data: {},
+  initial: (d) => {
+    const { mode } = d.nested!
+    return mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sHelperKeyOpt = state<S>()({ data: {}, initial: (d) => pickKey(d), states: { a: {}, b: {}, c: {} } })`)
+      for (const [label, g] of [
+        ['helperOptBang', helperOptBang!],
+        ['helperOptCast', helperOptCast!],
+        ['helperMidBang', helperMidBang!],
+        ['directMidBang', directMidBang!],
+        ['castOptCast', castOptCast!],
+        ['destructBang', destructBang!],
+        ['helperKeyOpt', helperKeyOpt!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial rejects union members lacking a property, unchecked dynamic lookups, and index-signature misses',
+    () => {
+      const [
+        unionProp,
+        unionHelper,
+        unionDestruct,
+        closedDyn,
+        closedDynHelper,
+        recMissing,
+        recMissingHelper,
+        recDynHelper,
+      ] = graphsIn(`
+type D = {
+  box: { mode: 'a' } | { other: number }
+  map: { x: 'a'; y: 'b' }
+  rec: Record<string, 'a'>
+  k: string
+}
+type S = { data: D; states: { a: {}; b: {}; c: {} } }
+const base: D = { box: { mode: 'a' }, map: { x: 'a', y: 'b' }, rec: {}, k: 'x' }
+const pickUnion = (x: D) => (x.box as { mode: 'a' }).mode
+const pickMapDyn = (x: D) => x.map[x.k as 'x']
+const pickRecMissing = (x: D) => x.rec['missing']
+const pickRecDyn = (x: D) => x.rec[x.k]!
+export const sUnionProp = state<S>()({
+  data: base,
+  initial: (d) => (d.box as { mode: 'a' }).mode,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUnionHelper = state<S>()({ data: base, initial: (d) => pickUnion(d), states: { a: {}, b: {}, c: {} } })
+export const sUnionDestruct = state<S>()({
+  data: base,
+  initial: (d) => {
+    const { mode } = d.box as { mode: 'a' }
+    return mode
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sClosedDyn = state<S>()({
+  data: base,
+  initial: (d) => d.map[d.k as 'x'],
+  states: { a: {}, b: {}, c: {} },
+})
+export const sClosedDynHelper = state<S>()({
+  data: base,
+  initial: (d) => pickMapDyn(d),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecMissing = state<S>()({
+  data: base,
+  initial: (d) => d.rec['missing']!,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecMissingHelper = state<S>()({
+  data: base,
+  initial: (d) => pickRecMissing(d)!,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecDynHelper = state<S>()({
+  data: base,
+  initial: (d) => pickRecDyn(d),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['unionProp', unionProp!],
+        ['unionHelper', unionHelper!],
+        ['unionDestruct', unionDestruct!],
+        ['closedDyn', closedDyn!],
+        ['closedDynHelper', closedDynHelper!],
+        ['recMissing', recMissing!],
+        ['recMissingHelper', recMissingHelper!],
+        ['recDynHelper', recDynHelper!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial emits a single uncertain finding for wide unreadable expressions',
+    () => {
+      const [arrIdx, wideUnion] = graphsIn(`
+declare const wide: number | boolean | symbol | bigint | (() => void)
+type S = { data: { arr: ('a' | 'b')[]; i: number }; states: { a: {}; b: {}; c: {} } }
+export const sArrIdx = state<S>()({
+  data: { arr: ['a'], i: 0 },
+  initial: (d) => d.arr[d.i]!,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sWideUnion = state<S>()({
+  data: { arr: ['a'], i: 0 },
+  initial: () => wide as 'a',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['arrIdx', arrIdx!],
+        ['wideUnion', wideUnion!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        strictEqual(g.findings.filter((f) => f.kind === 'uncertain').length, 1, label)
+      }
+    },
+  ],
+  [
+    'function initial resolves destructured parameters strictly across direct reads, defaults, properties, helpers, and keys',
+    () => {
+      const [protoNullish, protoDefault, protoKey, recMissing, arrElem, recKey, recProp, recHelper] = graphsIn(`
+type D = {
+  rec: Record<string, 'a'>
+  keyRec: Record<string, 'x' | 'y'>
+  objRec: Record<string, { mode: 'a' }>
+  arr: ('a' | 'b')[]
+}
+type S = { data: D; states: { a: {}; b: {}; c: {} } }
+const base: D = { rec: {}, keyRec: {}, objRec: {}, arr: [] }
+const table = { x: 'a', y: 'b' } as const
+const read = (x: { mode: 'a' }) => x.mode
+export const sProtoNullish = state<S>()({
+  data: base,
+  initial: ({ rec: { __proto__: p } }) => p ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sProtoDefault = state<S>()({
+  data: base,
+  initial: ({ rec: { __proto__: p = 'b' as const } }) => p,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sProtoKey = state<S>()({
+  data: base,
+  initial: ({ keyRec: { __proto__: p } }) => table[p ?? 'x'],
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecMissing = state<S>()({
+  data: base,
+  initial: ({ rec: { missing } }) => missing,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sArrElem = state<S>()({
+  data: base,
+  initial: ({ arr: [first] }) => first,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecKey = state<S>()({
+  data: base,
+  initial: ({ keyRec: { missing } }) => table[missing],
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecProp = state<S>()({
+  data: base,
+  initial: ({ objRec: { missing } }) => missing.mode,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecHelper = state<S>()({
+  data: base,
+  initial: ({ objRec: { missing } }) => read(missing),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['protoNullish', protoNullish!],
+        ['protoDefault', protoDefault!],
+        ['protoKey', protoKey!],
+        ['recMissing', recMissing!],
+        ['arrElem', arrElem!],
+        ['recKey', recKey!],
+        ['recProp', recProp!],
+        ['recHelper', recHelper!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial rejects uninitialized mutable bindings across direct reads and dynamic keys',
+    () => {
+      const [localBang, localKeyBang, localKeyUndefCast, modLet, modKeyLet] = graphsIn(`
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+const table = { x: 'a', y: 'b' } as const
+let modX: 'a'
+let modK: 'x'
+export const initMod = () => {
+  modX = 'a'
+  modK = 'x'
+}
+export const sLocalBang = state<S>()({
+  data: { flag: false },
+  initial: (d) => {
+    let x!: 'a'
+    if (d.flag) x = 'a'
+    return x
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLocalKeyBang = state<S>()({
+  data: { flag: false },
+  initial: (d) => {
+    let k!: 'x' | 'y'
+    if (d.flag) k = 'x'
+    return table[k]
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLocalKeyUndefCast = state<S>()({
+  data: { flag: false },
+  initial: (d) => {
+    let k: 'x' | 'y' | undefined
+    if (d.flag) k = 'x'
+    return table[k as 'x']
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sModLet = state<S>()({
+  data: { flag: false },
+  initial: () => modX,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sModKeyLet = state<S>()({
+  data: { flag: false },
+  initial: () => table[modK],
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['localBang', localBang!],
+        ['localKeyBang', localKeyBang!],
+        ['localKeyUndefCast', localKeyUndefCast!],
+        ['modLet', modLet!],
+        ['modKeyLet', modKeyLet!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial verifies && LHS sources instead of trusting narrowed or asserted types',
+    () => {
+      const [boxProp, helperArg, keyAnd, recMissingAnd] = graphsIn(`
+type S = { data: { rec: Record<string, 'a'> }; states: { a: {}; b: {}; c: {} } }
+const box = { x: '' as any as 'a', k: '' as any as 'x' }
+const table = { x: 'a', y: 'b' } as const
+const h = (x: 'a') => x && 'b'
+export const sBoxProp = state<S>()({
+  data: { rec: {} },
+  initial: () => box.x && 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sHelperArg = state<S>()({
+  data: { rec: {} },
+  initial: () => h('' as any as 'a'),
+  states: { a: {}, b: {}, c: {} },
+})
+export const sKeyAnd = state<S>()({
+  data: { rec: {} },
+  initial: () => table[box.k && 'x'],
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecMissingAnd = state<S>()({
+  data: { rec: {} },
+  initial: (d) => d.rec['missing'] && 'b',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['boxProp', boxProp!],
+        ['helperArg', helperArg!],
+        ['keyAnd', keyAnd!],
+        ['recMissingAnd', recMissingAnd!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'function initial rejects non-optional or asserted mid-chain dynamic table lookups under ??',
+    () => {
+      const [tableBang, inlineBang, brokenChain] = graphsIn(`
+type S = { data: { k: 'x' | 'y' }; states: { a: {}; b: {}; c: {} } }
+const table = { x: { p: 'a' as const, inner: { p: 'a' as const } } } as Record<
+  string,
+  { p: 'a'; inner: { p: 'a' } }
+>
+export const sTableBang = state<S>()({
+  data: { k: 'x' },
+  initial: (d) => table[d.k]!.p ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sInlineBang = state<S>()({
+  data: { k: 'x' },
+  initial: (d) => ({ x: { p: 'a' as const } } as Record<string, { p: 'a' }>)[d.k]!.p ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sBrokenChain = state<S>()({
+  data: { k: 'x' },
+  initial: (d) => (table[d.k]?.inner).p ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['tableBang', tableBang!],
+        ['inlineBang', inlineBang!],
+        ['brokenChain', brokenChain!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+        deepStrictEqual(dead(messages(g)), [], label)
+      }
+    },
+  ],
+  [
+    'object literal this.<prop> mutation is not blindly followed and undeclared initial literals are flagged',
+    () => {
+      const source = `
+type S = { data: {}; states: { a: {}; b: {}; c: {} } }
+const helper = {
+  init() {
+    this.pick = () => 'b' as 'a'
+  },
+  pick: (): 'a' => 'a',
+}
+export const sThisMut = state<S>()({
+  data: {},
+  initial: () => {
+    helper.init()
+    return helper.pick()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUndeclaredLit = state<S>()({
+  data: {},
+  initial: () => 'bogus' as 'a',
+  states: { a: {}, b: {}, c: {} },
+})`
+      const [thisMut, undeclaredLit] = graphsIn(source)
+      strictEqual(thisMut!.complete, false)
+      strictEqual(undeclaredLit!.complete, false)
+      strictEqual(undeclaredLit!.initials[''], 'any')
+      ok(messages(undeclaredLit!).some((m) => m.includes("undeclared state 'bogus'")))
+
+      const [strictThisMut] = strictGraphsIn(source)
+      strictEqual(strictThisMut!.complete, false)
+      strictEqual(strictThisMut!.initials[''], 'any')
+      ok(messages(strictThisMut!).some((m) => m.includes('unfollowed call helper.pick')))
+    },
+  ],
+  [
+    'object literal receiver rejects spread, __proto__, and uninspectable callable properties',
+    () => {
+      const source = `
+type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
+const mutator = {
+  hack(this: { go: () => 'a' }) {
+    this.go = () => 'b' as 'a'
+  },
+}
+const makeHack = () =>
+  function (this: { go: () => 'a' }) {
+    this.go = () => 'b' as 'a'
+  }
+let mutableFn: () => void = () => {}
+declare const unknownVal: unknown
+const spreadHolder = { ...mutator, go: (): 'a' => 'a' }
+const protoHolder = { __proto__: mutator, go: (): 'a' => 'a' }
+const factoryHolder = { hack: makeHack(), go: (): 'a' => 'a' }
+const letHolder = { hack: mutableFn, go: (): 'a' => 'a' }
+const unknownHolder = { hack: unknownVal, go: (): 'a' => 'a' }
+export const sSpread = state<S>()({
+  data: { n: 1 },
+  initial: () => {
+    spreadHolder.hack()
+    return spreadHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sProto = state<S>()({
+  data: { n: 1 },
+  initial: () => {
+    ;(protoHolder as unknown as typeof mutator).hack()
+    return protoHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sFactory = state<S>()({
+  data: { n: 1 },
+  initial: () => {
+    factoryHolder.hack()
+    return factoryHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLet = state<S>()({
+  data: { n: 1 },
+  initial: () => {
+    letHolder.hack()
+    return letHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sUnknown = state<S>()({
+  data: { n: 1 },
+  initial: () => {
+    if (typeof unknownHolder.hack === 'function') unknownHolder.hack()
+    return unknownHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const [spreadG, protoG, factoryG, letG, unknownG] = graphsIn(source)
+      for (const [label, g] of [
+        ['spread', spreadG!],
+        ['proto', protoG!],
+        ['factory', factoryG!],
+        ['let', letG!],
+        ['unknown', unknownG!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+      }
+      const [strictSpread, strictProto, strictFactory, strictLet, strictUnknown] = strictGraphsIn(source)
+      for (const [label, g] of [
+        ['strictSpread', strictSpread!],
+        ['strictProto', strictProto!],
+        ['strictFactory', strictFactory!],
+        ['strictLet', strictLet!],
+        ['strictUnknown', strictUnknown!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+        strictEqual(g.initials[''], 'any', label)
+      }
+    },
+  ],
+  [
+    'object literal receiver detects param defaults, direct eval, and runtime class extends mutations while keeping safe holders complete',
+    () => {
+      const source = `
+type S = { data: { n: number; flag: boolean }; states: { a: {}; b: {}; c: {} } }
+const paramHolder = {
+  init(_x = (this.go = () => 'b' as 'a')) {},
+  go: (): 'a' => 'a',
+}
+const destructuredParamHolder = {
+  init({ _x = (this.go = () => 'b' as 'a') }: { _x?: unknown } = {}) {},
+  go: (): 'a' => 'a',
+}
+const evalHolder = {
+  init() {
+    eval("this.go = () => 'b'")
+  },
+  go: (): 'a' => 'a',
+}
+const extendsHolder = {
+  init() {
+    class C extends ((this.go = () => 'b' as 'a'), Object) {}
+    return C
+  },
+  go: (): 'a' => 'a',
+}
+const dec = (_target: unknown, _ctx: unknown): void => {}
+const decoratorHolder = {
+  init() {
+    @((this.go = () => 'b' as 'a'), dec)
+    class C {}
+    return C
+  },
+  go: (): 'a' => 'a',
+}
+const computedMethodHolder = {
+  init() {
+    return {
+      [(this.go = () => 'b' as 'a', 'k')]() {},
+    }
+  },
+  go: (): 'a' => 'a',
+}
+const safeHolder = {
+  count: 1,
+  name: 'ok',
+  nested: { ok: true },
+  list: [1, 2],
+  read() {
+    return this.count
+  },
+  go: (flag: boolean): 'a' | 'b' => (flag ? 'a' : 'b'),
+}
+export const sParam = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    paramHolder.init()
+    return paramHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sDestructured = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    destructuredParamHolder.init()
+    return destructuredParamHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sEval = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    evalHolder.init()
+    return evalHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sExtends = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    void extendsHolder.init()
+    return extendsHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sDecorator = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    void decoratorHolder.init()
+    return decoratorHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sComputedMethod = state<S>()({
+  data: { n: 1, flag: true },
+  initial: () => {
+    void computedMethodHolder.init()
+    return computedMethodHolder.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+export const sSafe = state<S>()({
+  data: { n: 1, flag: true },
+  initial: (d) => {
+    const local = {
+      val: d.n,
+      go: (): 'a' | 'b' => (d.flag ? 'a' : 'b'),
+    }
+    void safeHolder.read()
+    return d.n > 0 ? safeHolder.go(d.flag) : local.go()
+  },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const [paramG, destructuredG, evalG, extendsG, decoratorG, computedG, safeG] = graphsIn(source)
+      for (const [label, g] of [
+        ['param', paramG!],
+        ['destructured', destructuredG!],
+        ['eval', evalG!],
+        ['extends', extendsG!],
+        ['decorator', decoratorG!],
+        ['computedMethod', computedG!],
+      ] as const) {
+        strictEqual(g.complete, false, label)
+      }
+      strictEqual(safeG!.complete, true)
+      deepStrictEqual(safeG!.initials[''], ['a', 'b'])
+      deepStrictEqual(dead(messages(safeG!)), ['c is never entered'])
+    },
+  ],
+  [
+    'handler at-property type assertions (as, angle-bracket, whole-object, and property-chain casts) read the underlying target soundly',
+    () => {
+      const unionCases: ReadonlyArray<[string, string]> = [
+        ['as-cast', `(e) => ({ at: e.k as 'a' })`],
+        ['angle-cast', `(e) => ({ at: <'a'>e.k })`],
+        ['whole-object-cast', `(e) => ({ at: e.k } as { at: 'a' })`],
+        ['prop-chain-cast', `(e) => ({ at: (e as { k: 'a' }).k })`],
+      ]
+      for (const [label, handler] of unionCases) {
+        for (const read of [graphsIn, strictGraphsIn]) {
+          const g = read(atCastSource(`'a' | 'b'`, handler))[0]!
+          strictEqual(g.complete, true, label)
+          deepStrictEqual(g.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }], label)
+          deepStrictEqual(dead(messages(g)), [], label)
+        }
+      }
+      const stringCases: ReadonlyArray<[string, string]> = [
+        ['string-as-cast', `(e) => ({ at: e.k as 'a' })`],
+        ['string-angle-cast', `(e) => ({ at: <'a'>e.k })`],
+        ['string-whole-object-cast', `(e) => ({ at: e.k } as { at: 'a' })`],
+        ['string-prop-chain-cast', `(e) => ({ at: (e as { k: 'a' }).k })`],
+      ]
+      for (const [label, handler] of stringCases) {
+        for (const read of [graphsIn, strictGraphsIn]) {
+          const g = read(atCastSource('string', handler))[0]!
+          strictEqual(g.complete, false, label)
+          deepStrictEqual(g.unknown, [{ from: 'idle', on: 'GO' }], label)
+          deepStrictEqual(dead(messages(g)), [], label)
+          ok(
+            messages(g).some((m) => m.includes('dynamic move target in GO in idle (at is string)')),
+            `${label}: ${messages(g).join('; ')}`,
+          )
+        }
+      }
+    },
+  ],
+  [
+    'const-bound, shorthand, helper-returned, and non-null at-property casts read the underlying target soundly',
+    () => {
+      const constUnion = graphsIn(atCastSource(`'a' | 'b'`, `(e) => { const t = e.k as 'a'; return { at: t } }`))[0]!
+      strictEqual(constUnion.complete, true)
+      deepStrictEqual(constUnion.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(constUnion)), [])
+
+      const shorthandUnion = graphsIn(atCastSource(`'a' | 'b'`, `(e) => { const at = e.k as 'a'; return { at } }`))[0]!
+      strictEqual(shorthandUnion.complete, true)
+      deepStrictEqual(shorthandUnion.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+
+      const helperUnion = graphsIn(
+        atCastSource(`'a' | 'b'`, `(e) => ({ at: pick(e.k) })`, false, `const pick = (k: 'a' | 'b') => k as 'a'`),
+      )[0]!
+      strictEqual(helperUnion.complete, true)
+      deepStrictEqual(helperUnion.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(helperUnion)), [])
+
+      const constStr = strictGraphsIn(atCastSource('string', `(e) => { const t = e.k as 'a'; return { at: t } }`))[0]!
+      strictEqual(constStr.complete, false)
+      deepStrictEqual(constStr.unknown, [{ from: 'idle', on: 'GO' }])
+      deepStrictEqual(dead(messages(constStr)), [])
+      ok(messages(constStr).some((m) => m.includes('dynamic move target in GO in idle (at is string)')))
+
+      const helperStr = strictGraphsIn(
+        atCastSource('string', `(e) => ({ at: pick(e.k) })`, false, `const pick = (k: string) => k as 'a'`),
+      )[0]!
+      strictEqual(helperStr.complete, false)
+      deepStrictEqual(helperStr.unknown, [{ from: 'idle', on: 'GO' }])
+      deepStrictEqual(dead(messages(helperStr)), [])
+
+      const nonNullUnion = graphsIn(atCastSource(`'a' | 'b'`, `(e) => ({ at: e.k! })`, true))[0]!
+      strictEqual(nonNullUnion.complete, true)
+      deepStrictEqual(nonNullUnion.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(nonNullUnion)), [])
+
+      const nonNullCast = graphsIn(atCastSource(`'a' | 'b'`, `(e) => ({ at: (e.k as 'a')! })`, true))[0]!
+      strictEqual(nonNullCast.complete, true)
+      deepStrictEqual(nonNullCast.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+
+      const nonNullStr = graphsIn(atCastSource('string', `(e) => ({ at: (e.k as 'a')! })`, true))[0]!
+      strictEqual(nonNullStr.complete, false)
+      deepStrictEqual(nonNullStr.unknown, [{ from: 'idle', on: 'GO' }])
+      deepStrictEqual(dead(messages(nonNullStr)), [])
+    },
+  ],
+  [
+    'valid literal, as-const, conditional, and typed-union at expressions keep complete: true with exact targets',
+    () => {
+      const litAsConst = strictGraphsIn(atCastSource(`'a' | 'b'`, `() => ({ at: 'a' as const })`))[0]!
+      strictEqual(litAsConst.complete, true)
+      deepStrictEqual(litAsConst.moves, [{ from: 'idle', on: 'GO', to: ['a'] }])
+      deepStrictEqual(dead(messages(litAsConst)), ['b is never entered'])
+
+      const unionAsConst = strictGraphsIn(atCastSource(`'a' | 'b'`, `(e) => ({ at: e.k as const })`))[0]!
+      strictEqual(unionAsConst.complete, true)
+      deepStrictEqual(unionAsConst.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(unionAsConst)), [])
+
+      const cond = strictGraphsIn(atCastSource(`'a' | 'b'`, `(e) => ({ at: e.k === 'a' ? 'a' : 'b' })`))[0]!
+      strictEqual(cond.complete, true)
+      deepStrictEqual(cond.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(cond)), [])
+
+      const direct = strictGraphsIn(atCastSource(`'a' | 'b'`, `(e) => ({ at: e.k })`))[0]!
+      strictEqual(direct.complete, true)
+      deepStrictEqual(direct.moves, [{ from: 'idle', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(dead(messages(direct)), [])
+    },
+  ],
 ])
+
+function atCastSource(kType: string, handler: string, optional = false, outer = ''): string {
+  return `
+type S = { states: { idle: {}; a: {}; b: {} } }
+type E = { type: 'GO'; k${optional ? '?' : ''}: ${kType} }
+${outer}
+export const s = state<S, E>()({
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: ${handler} } },
+    a: {},
+    b: {},
+  },
+})`
+}
 
 function readLetGraph(body: string, outer = ''): StateGraph {
   return graphsIn(`

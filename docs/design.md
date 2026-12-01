@@ -22,7 +22,7 @@ Its shape is a type. Its definition has the same keys at every depth.
 | Key | What it says |
 |---|---|
 | `data` | Its own fields and their starting values. `given` marks one that whoever enters it has to give |
-| `initial`, `states` | The states inside it, and which it is at when entered |
+| `initial`, `states` | The states inside it, and which it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the entering/merged data at that level. `initial(data)` receives deeply frozen plain objects and arrays, while class instances (`Date`, `Map`, `Set`, custom classes) stored in `data` are not cloned or frozen (same rule as `data` across the kernel, so mutating them is the caller's responsibility). When entering a compound state chain (`outer` → `inner`), every `initial(data)` along the chain is resolved up front against the entering data before any state is exited or any `listen`/`run` executes, so a throwing or invalid nested `initial` rolls back the entire start or move atomically. `initial(data)` is not called when a move names a child state directly (e.g. `{ at: 'outer.b' }`), and any child state it can pick cannot declare `given` fields — because `initial(data)` returns only a child name and cannot supply `given` values, those fields must be defaulted in `data` or belong to an ancestor |
 | `on` | The events others may send it. A handler is synchronous and returns what happens next: `{ at, data }` |
 | `internal` | The events it raises, which nothing else may send it |
 | `answers` | The asks it answers. A handler returns the answer, or `answered(answer, next)` to change something as it answers |

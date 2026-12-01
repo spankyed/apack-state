@@ -1758,6 +1758,73 @@ export const makeArrow = (param: string) => {
     },
   ],
   [
+    'function initial marks all returned branches live, keeps unreachable siblings dead, and stays complete',
+    () => {
+      const [g] = graphsIn(`
+type Feed = {
+  data: { id: string | null; mode: 'x' | 'y' }
+  states: {
+    around: { states: { x: {}; y: {}; z: {} } }
+    live: {}
+    orphan: {}
+  }
+}
+export const feed = state<Feed>()({
+  data: { id: null, mode: 'x' },
+  initial: (d) => (d.id ? 'around' : 'live'),
+  states: {
+    around: {
+      initial: ({ mode }) => mode,
+      states: { x: {}, y: {}, z: {} },
+    },
+    live: {},
+    orphan: {},
+  },
+})`)
+      strictEqual(g!.complete, true)
+      deepStrictEqual(g!.initials, { '': ['around', 'live'], around: ['x', 'y'] })
+      deepStrictEqual(
+        g!.findings.map((f) => [f.kind, f.message]),
+        [
+          ['defect', 'around.z is never entered'],
+          ['defect', 'orphan is never entered'],
+        ],
+      )
+    },
+  ],
+  [
+    'function initial written as method, const arrow, or calling a local helper is statically read',
+    () => {
+      const graphs = graphsIn(`
+type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
+const pickConst = (d: { readonly flag: boolean }) => (d.flag ? 'a' : 'b')
+function pickHelper(flag: boolean) { return flag ? 'a' : 'b' }
+export const byMethod = state<S>()({
+  data: { flag: false },
+  initial(d) { return d.flag ? 'a' : 'b' },
+  states: { a: {}, b: {}, c: {} },
+})
+export const byConst = state<S>()({
+  data: { flag: false },
+  initial: pickConst,
+  states: { a: {}, b: {}, c: {} },
+})
+export const byHelper = state<S>()({
+  data: { flag: false },
+  initial: (d) => pickHelper(d.flag),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const g of graphs) {
+        strictEqual(g.complete, true, g.title)
+        deepStrictEqual(g.initials, { '': ['a', 'b'] })
+        deepStrictEqual(
+          g.findings.map((f) => f.message),
+          ['c is never entered'],
+        )
+      }
+    },
+  ],
+  [
     'loads with every resolve literal constants, keep non-literal expressions, format object options, and omit undefined',
     () => {
       const [g] = graphsIn(`
@@ -1949,6 +2016,239 @@ export const s = net<Shape, never>()({
         'ownSpread: its own work, from q, every 1000ms, first after',
         'cleared: its own work, from q',
       ])
+    },
+  ],
+  [
+    'function initial passing data to a helper that reads properties stays complete',
+    () => {
+      const graphs = graphsIn(`
+type S = { data: { mode: 'a' | 'b' }; states: { a: {}; b: {}; c: {} } }
+const pick = (x: { mode: 'a' | 'b' }) => x.mode
+const wrap = (y: { mode: 'a' | 'b' }) => pick(y)
+const pickDestruct = ({ mode }: { mode: 'a' | 'b' }) => mode
+export const directHelper = state<S>()({
+  data: { mode: 'a' },
+  initial: (d) => pick(d),
+  states: { a: {}, b: {}, c: {} },
+})
+export const chainedHelper = state<S>()({
+  data: { mode: 'a' },
+  initial: (d) => wrap(d),
+  states: { a: {}, b: {}, c: {} },
+})
+export const destructuredHelper = state<S>()({
+  data: { mode: 'a' },
+  initial: (d) => pickDestruct(d),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const g of graphs) {
+        strictEqual(g.complete, true, g.title)
+        deepStrictEqual(g.initials, { '': ['a', 'b'] }, g.title)
+        deepStrictEqual(
+          g.findings.map((f) => f.message),
+          ['c is never entered'],
+          g.title,
+        )
+      }
+    },
+  ],
+  [
+    'function initial with nullish coalescing or logical OR fallback stays complete and marks both branches live',
+    () => {
+      const [byNullish, byOr] = graphsIn(`
+type Feed = {
+  data: { id: 'around' | null; alt: 'around' | '' | null }
+  states: { around: {}; live: {}; orphan: {} }
+}
+export const feedNullish = state<Feed>()({
+  data: { id: null, alt: null },
+  initial: (d) => d.id ?? 'live',
+  states: { around: {}, live: {}, orphan: {} },
+})
+export const feedOr = state<Feed>()({
+  data: { id: null, alt: null },
+  initial: (d) => d.alt || 'live',
+  states: { around: {}, live: {}, orphan: {} },
+})`)
+      for (const g of [byNullish!, byOr!]) {
+        strictEqual(g.complete, true, g.title)
+        deepStrictEqual(g.initials, { '': ['around', 'live'] })
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'orphan is never entered']],
+        )
+      }
+    },
+  ],
+  [
+    'function initial with optional-chain or record nullish fallback and reused alias in helper branches stays complete',
+    () => {
+      const [optNullish, recNullish, helperOptNullish, aliasBranches] = graphsIn(`
+type D = {
+  flag: boolean
+  mode: 'a' | 'b'
+  nested?: { mode: 'a' }
+  rec: Record<string, 'a'>
+}
+type S = { data: D; states: { a: {}; b: {}; c: {} } }
+const base: D = { flag: false, mode: 'a', rec: {} }
+const pick = (x: D) => x.mode
+const pickOpt = (x: D) => x.nested?.mode
+export const sOptNullish = state<S>()({
+  data: base,
+  initial: (d) => d.nested?.mode ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sRecNullish = state<S>()({
+  data: base,
+  initial: (d) => d.rec['missing'] ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sHelperOptNullish = state<S>()({
+  data: base,
+  initial: (d) => pickOpt(d) ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sAliasBranches = state<S>()({
+  data: base,
+  initial: (d) => {
+    const alias = d
+    return pick(d.flag ? alias : alias)
+  },
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['optNullish', optNullish!],
+        ['recNullish', recNullish!],
+        ['helperOptNullish', helperOptNullish!],
+        ['aliasBranches', aliasBranches!],
+      ] as const) {
+        strictEqual(g.complete, true, label)
+        deepStrictEqual(g.initials, { '': ['a', 'b'] }, label)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'c is never entered']],
+          label,
+        )
+      }
+    },
+  ],
+  [
+    'graph.text prints data-dependent initial choices for root, compound, nested compound, and unknown initials',
+    () => {
+      const [nested, unknownInit] = graphsIn(`
+declare const openChoice: string
+type Flow = {
+  data: { id: string | null; flag: boolean; step: 'one' | 'two' }
+  states: {
+    idle: {}
+    outer: {
+      states: {
+        a: { states: { one: {}; two: {} } }
+        b: { states: { x: {} } }
+      }
+    }
+  }
+}
+export const flow = state<Flow>()({
+  data: { id: null, flag: false, step: 'one' },
+  initial: (d) => (d.id ? 'outer' : 'idle'),
+  states: {
+    idle: {},
+    outer: {
+      initial: (d) => (d.flag ? 'a' : 'b'),
+      states: {
+        a: {
+          initial: ({ step }) => step,
+          states: { one: {}, two: {} },
+        },
+        b: {
+          initial: 'x',
+          states: { x: {} },
+        },
+      },
+    },
+  },
+})
+type UnknownInit = { data: {}; states: { a: {}; b: {} } }
+export const dyn = state<UnknownInit>()({
+  data: {},
+  initial: () => openChoice as 'a',
+  states: { a: {}, b: {} },
+})`)
+      const lines = nested!.text.split('\n')
+      ok(lines.includes('  (initial) → outer | idle'), nested!.text)
+      ok(lines.includes('  outer (initial) → outer.a | outer.b'), nested!.text)
+      ok(lines.includes('  outer.a (initial) → outer.a.one | outer.a.two'), nested!.text)
+      ok(!nested!.text.includes('outer.b (initial)'), nested!.text)
+      ok(unknownInit!.text.split('\n').includes('  (initial) → ?'), unknownInit!.text)
+    },
+  ],
+  [
+    'function initial keeps destructured params, provably truthy && LHS, and optional mid-chain dynamic lookups complete',
+    () => {
+      const [destrMode, destrOpt, litAnd, paramAnd, optMidTable] = graphsIn(`
+type D = {
+  mode: 'a' | 'b'
+  nested?: { mode: 'a' }
+  k: 'x' | 'y'
+}
+type S = { data: D; states: { a: {}; b: {}; c: {} } }
+const base: D = { mode: 'a', k: 'x' }
+const table: Record<string, { p: 'a' } | undefined> = { x: { p: 'a' } }
+export const sDestrMode = state<S>()({
+  data: base,
+  initial: ({ mode }) => mode,
+  states: { a: {}, b: {}, c: {} },
+})
+export const sDestrOpt = state<S>()({
+  data: base,
+  initial: ({ nested }) => nested?.mode ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sLitAnd = state<S>()({
+  data: base,
+  initial: () => 'nonempty' && 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sParamAnd = state<S>()({
+  data: base,
+  initial: (d) => d.mode && 'b',
+  states: { a: {}, b: {}, c: {} },
+})
+export const sOptMidTable = state<S>()({
+  data: base,
+  initial: (d) => table[d.k]?.p ?? 'b',
+  states: { a: {}, b: {}, c: {} },
+})`)
+      for (const [label, g] of [
+        ['destrMode', destrMode!],
+        ['destrOpt', destrOpt!],
+        ['optMidTable', optMidTable!],
+      ] as const) {
+        strictEqual(g.complete, true, label)
+        deepStrictEqual(g.initials, { '': ['a', 'b'] }, label)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'c is never entered']],
+          label,
+        )
+      }
+      for (const [label, g] of [
+        ['litAnd', litAnd!],
+        ['paramAnd', paramAnd!],
+      ] as const) {
+        strictEqual(g.complete, true, label)
+        deepStrictEqual(g.initials, { '': ['b'] }, label)
+        deepStrictEqual(
+          g.findings.map((f) => [f.kind, f.message]),
+          [
+            ['defect', 'a is never entered'],
+            ['defect', 'c is never entered'],
+          ],
+          label,
+        )
+      }
     },
   ],
 ])

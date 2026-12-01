@@ -350,7 +350,7 @@
     "why": "A call taken for a state already exited runs with that state's aborted signal, which ends the ask with Cancelled before it is sent, kept on a record no value reads; and a call is only ever invoked for a name the state declares (types), so the state is always found"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | const apply = (active: Active, next: unknown, mayRefuse = false): boolean => { | true",
+    "key": "src/kernel.ts | BooleanLiteral | const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => { | true",
     "original": "false",
     "why": "A refusal can only be thrown in an ask's handler, which already calls apply with mayRefuse; an event handler or a work's result never has one to throw, so the default is never what decides"
   },
@@ -465,7 +465,7 @@
     "why": "Where a DEFECT says what threw: it names the place in its report and nothing else, so its words are wording"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred }) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred, draft: deferredDraft }) | true",
     "original": "deferred !== undefined",
     "why": "Work that returns no deferred move pushes a result of undefined, which apply takes as no change, the same as pushing nothing"
   },
@@ -495,7 +495,7 @@
     "why": "Skipping the shallow copy when a state declares no data fields only avoids an allocation; copying produces an identical data object"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | made = produce(before, data, { fixed: true, topLevel: true, freeze: true }) | false",
+    "key": "src/kernel.ts | BooleanLiteral | const { value, touched } = produce(before, data, { fixed: true, topLevel: true, freeze: true }) | false",
     "original": "true",
     "why": "topLevel only skips deep path construction and JSON.stringify; the kernel only reads path[0], so touched fields are identical either way"
   },

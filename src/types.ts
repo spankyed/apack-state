@@ -665,10 +665,12 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
     ? { initial?: never; states?: never }
     : {
         /**
-         * The state inside it that it enters first when whoever enters it does not say. It is entered with nothing given,
+         * The state inside it that it enters first when whoever enters it does not say: a child state name, or a pure
+         * synchronous function `(data) => name` choosing from the data present here (plain objects and arrays are
+         * deeply frozen; class instances are passed as-is and not cloned or frozen). It is entered with nothing given,
          * so no field of its data may be `given`, which `NoInitialGiven` holds the definition to, field by field.
          */
-        initial: { [K in Names<S>]: K }[Names<S>]
+        initial: { [K in Names<S>]: K }[Names<S>] | ((data: Read<DataAt<R, H>>) => { [K in Names<S>]: K }[Names<S>])
         /** Every state inside it. */
         states: { [K in Names<S>]: Def<R, StatesOf<S>[K], Join<H, K>, E, A, N> }
       })
@@ -1264,10 +1266,11 @@ type Refused<Why extends string> = { readonly [refused]: Why }
  * two cannot be told apart here, and what either holds is found where the state starts.
  */
 type GivenIn_<X> = { [F in keyof X]: 0 extends 1 & X[F] ? never : [X[F]] extends [Given] ? F : never }[keyof X]
-type NoInitialGiven<D> = D extends { initial: infer K extends string; states: infer T extends Record<string, unknown> }
+type InitialKeys<I> = I extends string ? I : I extends (...args: never[]) => infer K ? K & string : never
+type NoInitialGiven<D> = D extends { initial: infer I; states: infer T extends Record<string, unknown> }
   ? {
       states: {
-        [P in keyof T]: P extends K
+        [P in keyof T]: P extends InitialKeys<I>
           ? (T[P] extends { data: infer X }
               ? [GivenIn_<X>] extends [never]
                 ? unknown
