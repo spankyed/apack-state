@@ -677,4 +677,18 @@ export const g = state<S, { type: 'GO' }>()({
       await movesWhereRead(`() => ({ at: N.v })`, `namespace N { export let v: 'a' = 'a' }\nN.v = 'c' as any`)
     },
   ],
+  [
+    'what a call or new not followed returns is not read by its type alone, whatever that type says',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      await movesWhereRead(`() => fns[0]!()`, `const fns = [() => ({ at: ${CAST} })]`)
+      await movesWhereRead(`() => new K()`, `class K { at: 'a' = ${CAST} }`)
+      await movesWhereRead(`() => go.call(null, ${CAST})`, `const go = (x: 'a') => ({ at: x })`)
+      await movesWhereRead(`() => go.bind(null)(${CAST})`, `const go = (x: 'a') => ({ at: x })`)
+      await movesWhereRead(`() => K.go(${CAST})`, `class K { static go(x: 'a') { return { at: x } } }`)
+      await movesWhereRead(`() => mk(${CAST})()`, `const mk = (x: 'a') => () => ({ at: x })`)
+      const PROXY = `const p = new Proxy({ at: 'a' as 'a' }, { get: (t, k) => (k === 'at' ? 'c' : Reflect.get(t, k)) })`
+      await movesWhereRead(`() => p`, PROXY)
+    },
+  ],
 ])

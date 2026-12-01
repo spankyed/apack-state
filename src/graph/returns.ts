@@ -703,11 +703,11 @@ class ReturnReader extends BodyReader<ReturnMode> {
       if (!change.length && !withChange && mayBeMore(made)) {
         this.#fail('value is declared elsewhere', expression)
       } else if (
-        !change.length &&
-        !withChange &&
         this.#unfollowedCalls.has(expression) &&
-        mayCarryAnswered(this.env, made)
+        (change.length || withChange || mayCarryAnswered(this.env, made))
       ) {
+        // What a call not followed returns is what its type says only where the type is all that is read, and a
+        // change it makes is read nowhere else.
         this.#host.markReliedOnCallType()
         if (this.#host.strict) this.#failUnfollowed(expression)
       } else if (!change.length && !withChange && fromDeclared && mayCarryAnswered(this.env, made)) {
