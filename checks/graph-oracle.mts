@@ -90,6 +90,7 @@ export const GRAMMAR: Readonly<Record<string, Construct>> = {
   // A name, carried.
   const: { sort: 'S', kids: ['S'], variants: 2, local: true, weight: 1 },
   let: { sort: 'S', kids: ['S', 'S'], variants: 2, local: true, weight: 1 },
+  unpack: { sort: 'S', kids: ['S', 'S'], variants: 4, local: true, weight: 1 },
   cast: { sort: 'S', kids: ['S'], variants: 2, weight: 1 },
   bang: { sort: 'S', kids: ['S'], variants: 3, local: true, weight: 1 },
   template: { sort: 'S', kids: ['S'], variants: 1, weight: 1 },
@@ -287,6 +288,21 @@ const nameOf = (w: Writer, n: Node, place: 0 | 1): Written => {
       const name = w.fresh('changing')
       into.push(`let ${name}: ${typed(type)} = ${a.expr}`)
       ;(n.v === 1 ? w.at(place) : into).push(`${name} = ${b.expr}`)
+      return { expr: name, type }
+    }
+    case 'unpack': {
+      // A destructured `let`, given its second name by a destructuring assignment: an object pattern (even) or an
+      // array pattern (odd), written where it is declared (below 2) or where it is read (2 and up).
+      const a = kid(0)
+      const b = kid(1)
+      const type = union(a.type, b.type)
+      const name = w.fresh('unpacked')
+      const t = typed(type)
+      const object = n.v % 2 === 0
+      into.push(object ? `let { v: ${name} }: { v: ${t} } = { v: ${a.expr} }` : `let [${name}]: [${t}] = [${a.expr}]`)
+      ;(n.v >= 2 ? w.at(place) : into).push(
+        object ? `;({ v: ${name} } = { v: ${b.expr} })` : `;[${name}] = [${b.expr}] as [${t}]`,
+      )
       return { expr: name, type }
     }
     case 'cast': {
