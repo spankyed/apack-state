@@ -279,6 +279,8 @@ abstract class BodyReader<M extends number> {
   /** Grows each time a type parameter is given a type it had not been given, or is found unmapped. */
   protected substitutions = 0
   protected readonly unwrapAwait: boolean = false
+  /** Each helper followed, and the calls it was followed from, where what its parameters hold is passed. */
+  protected readonly helperCalls = new Map<TS.FunctionLikeDeclaration, HelperSite[]>()
 
   constructor(env: GraphEnv, fn: TS.FunctionLikeDeclaration, rootMode: M) {
     this.env = env
@@ -360,6 +362,23 @@ abstract class BodyReader<M extends number> {
     if (recordArgs) this.recordTypeArgs(callExpr, helper)
     if (this.markSeen(this.seenFns, helper, mode)) this.gatherFrom(helper, mode)
     return true
+  }
+
+  /** Records a call a helper is followed from: the site, where it was not recorded before. */
+  protected recordHelperCall(
+    helper: TS.FunctionLikeDeclaration,
+    call: TS.CallExpression,
+    scopeFn: TS.Node | undefined,
+  ): HelperSite | undefined {
+    let sites = this.helperCalls.get(helper)
+    if (!sites) {
+      sites = []
+      this.helperCalls.set(helper, sites)
+    }
+    if (sites.some((site) => site.call === call)) return undefined
+    const site = { call, scopeFn }
+    sites.push(site)
+    return site
   }
 
   protected visitAssigned(nodes: readonly TS.Node[], fallbackScope: TS.Node | undefined, mode: M): void {
@@ -1191,8 +1210,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
    */
   readonly #read = new Set<TS.Node>()
   readonly #pendingBindings = new Set<TS.Node>()
-  /** Each helper followed and the calls it was followed from, where what its parameters hold is written. */
-  readonly #helperCalls = new Map<TS.FunctionLikeDeclaration, HelperSite[]>()
   readonly #paramReads = new Map<TS.FunctionLikeDeclaration, Map<string, ParamRead>>()
   /** Whether all a helper returns along a path was read, by the path, once it has been read. */
   readonly #helperPropsRead = new Map<TS.FunctionLikeDeclaration, Map<string, boolean>>()
@@ -1317,7 +1334,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       }
     }
     for (const [owner, reads] of this.#paramReads) {
-      if (this.#helperCalls.get(owner)?.length) continue
+      if (this.helperCalls.get(owner)?.length) continue
       for (const read of reads.values()) this.#fail('uncalled helper parameter', read.report)
     }
     const { ts } = this.env
@@ -1340,15 +1357,8 @@ class ReturnReader extends BodyReader<ReturnMode> {
   }
 
   #recordHelperCall(helper: TS.FunctionLikeDeclaration, call: TS.CallExpression, scopeFn: TS.Node | undefined): void {
-    let sites = this.#helperCalls.get(helper)
-    if (!sites) {
-      sites = []
-      this.#helperCalls.set(helper, sites)
-    }
-    if (sites.some((site) => site.call === call)) return
-    const site = { call, scopeFn }
-    sites.push(site)
-    for (const read of this.#paramReads.get(helper)?.values() ?? []) this.#readParamAtCall(read, site)
+    const site = this.recordHelperCall(helper, call, scopeFn)
+    if (site) for (const read of this.#paramReads.get(helper)?.values() ?? []) this.#readParamAtCall(read, site)
   }
 
   /**
@@ -1391,7 +1401,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (reads.has(key)) return
     const read: ParamRead = { argIndex: pInfo.argIndex, props: full, report, reading, done: new Set() }
     reads.set(key, read)
-    for (const site of this.#helperCalls.get(pInfo.owner) ?? []) this.#readParamAtCall(read, site)
+    for (const site of this.helperCalls.get(pInfo.owner) ?? []) this.#readParamAtCall(read, site)
   }
 
   #tryReadSafeHandlerParamArg(arg: TS.Node, read: ParamRead): boolean {
@@ -2845,10 +2855,6 @@ class InitialReader extends BodyReader<InitialMode> {
   readonly #emptyReturns = new Map<TS.Node, InitialMode>()
   readonly #falsyChecks = new Map<TS.Node, InitialMode>()
   readonly #toResolve = new Map<TS.Node, { mode: InitialMode; types?: TS.Type[] }>()
-  readonly #helperCalls = new Map<
-    TS.FunctionLikeDeclaration,
-    Array<{ readonly call: TS.CallExpression; readonly scopeFn: TS.Node | undefined }>
-  >()
   readonly #helperParamReads: HelperParamRead[] = []
   readonly #seenHelperParamReads = new Map<TS.FunctionLikeDeclaration, Map<string, InitialMode>>()
   readonly #resolvedParamSites = new Map<HelperParamRead, Set<TS.CallExpression>>()
@@ -2880,7 +2886,7 @@ class InitialReader extends BodyReader<InitialMode> {
     if (this.#value) this.visitValue(this.#value, enclosingFunction(ts, this.#value), INITIAL_EXACT)
     else this.gatherFrom(this.fn, INITIAL_EXACT)
     this.#drainHelperParamReads()
-    // Phase 2: resolve all collected types and control-flow checks once all `substitutedParams` and `#helperCalls` are known.
+    // Phase 2: resolve all collected types and control-flow checks once all `substitutedParams` and `helperCalls` are known.
     for (const [fn, mode] of this.seenFns) {
       if (this.#value && (fn as TS.Node) === this.#value) continue
       if (isAsyncOrGenerator(ts, fn)) this.#fail('async or generator function', fn)
@@ -2939,7 +2945,7 @@ class InitialReader extends BodyReader<InitialMode> {
         this.#noteUnfollowedOrQueue(expression, expression, mode)
         return
       }
-      this.#recordHelperCall(helper, expression, scopeFn)
+      this.recordHelperCall(helper, expression, scopeFn)
       this.followHelperCall(expression, mode)
       return
     }
@@ -3068,7 +3074,7 @@ class InitialReader extends BodyReader<InitialMode> {
   /** Whether what each call of a helper passes along a parameter's path passes `check`. */
   #helperParamHolds(info: KeyHelperParam, check: ValueCheck, seen: Set<TS.Node>): boolean {
     const { ts } = this.env
-    const calls = this.#helperCalls.get(info.owner)
+    const calls = this.helperCalls.get(info.owner)
     if (!calls?.length) return false
     for (const { call } of calls) {
       if (hasSpreadUpTo(ts, call, info.argIndex)) return false
@@ -3159,15 +3165,6 @@ class InitialReader extends BodyReader<InitialMode> {
     if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))
       return !this.#propHolds(cur, this.#notFalsy(mode), nextSeen)
     return true
-  }
-
-  #recordHelperCall(helper: TS.FunctionLikeDeclaration, call: TS.CallExpression, scopeFn: TS.Node | undefined): void {
-    let list = this.#helperCalls.get(helper)
-    if (!list) {
-      list = []
-      this.#helperCalls.set(helper, list)
-    }
-    if (!list.some((site) => site.call === call)) list.push({ call, scopeFn })
   }
 
   #recordHelperParamRead(read: HelperParamRead): void {
@@ -3347,7 +3344,7 @@ class InitialReader extends BodyReader<InitialMode> {
     while (progressed) {
       progressed = false
       for (const read of [...this.#helperParamReads]) {
-        const calls = this.#helperCalls.get(read.owner)
+        const calls = this.helperCalls.get(read.owner)
         let done = this.#resolvedParamSites.get(read)
         if (!done) {
           done = new Set()
