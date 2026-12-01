@@ -180,4 +180,131 @@ await run([
       await startsWhereRead(`() => { let x: 'a'; return x! }`)
     },
   ],
+  [
+    'a helper that may return nothing gives nothing to start at',
+    async () => {
+      await startsWhereRead(`(d) => (d.f ? 'a' : (nothing() as unknown as 'a'))`, {
+        before: `const nothing = (): void => {}`,
+      })
+      await startsWhereRead(`(d) => (d.f ? 'a' : N)`, { before: `const N = null` })
+      await startsWhereRead(`(d) => (d.f ? 'a' : nothing())`, { before: `const nothing = (): undefined => undefined` })
+      await startsWhereRead(`(d) => pick(d)!`, {
+        before: `const pick = (d: S['data']): 'a' | undefined => { if (!d.f) return; return 'a' }`,
+      })
+      await startsWhereRead(`(d) => (d.f ? 'a' : nv)`, { before: `declare const nv: never` })
+      await startsWhereRead(`(d) => { const { ...rest } = d; return d.f ? 'a' : (rest as unknown as 'a') }`)
+    },
+  ],
+  [
+    'what a helper reads of its argument is what was passed, wherever it was made',
+    async () => {
+      const PICK = `const pick = (x: { mode: 'a' }) => x.mode`
+      await startsWhereRead(`() => pick(mk())`, {
+        before: `const mk = (): { mode: 'a' } => JSON.parse('{"mode":"c"}')\n${PICK}`,
+      })
+      await startsWhereRead(`() => pick({ mode: raw })`, { before: `const raw: any = 'c'\n${PICK}` })
+      await startsWhereRead(`() => pick(new K())`, { before: `class K { mode: 'a' = 'c' as any }\n${PICK}` })
+      await startsWhereRead(`() => pick(((0, mk)()))`, {
+        before: `const mk = (): { mode: 'a' } => ({ mode: 'c' as any })\n${PICK}`,
+      })
+      await startsWhereRead(`() => pick(v)`, { before: `let v: { mode: 'a' } = JSON.parse('{"mode":"c"}')\n${PICK}` })
+    },
+  ],
+  [
+    'a helper argument spread or left out is not one that can be read',
+    async () => {
+      await startsWhereRead(`() => pick(...args)`, {
+        before: `const args: [{ mode: 'a' }] = [{ mode: 'c' as any }]\nconst pick = (x: { mode: 'a' }) => x.mode`,
+      })
+      await startsWhereRead(`() => pick(...args)`, {
+        before: `const raw: any = 'c'\nconst args: ['a'] = [raw]\nconst pick = (x: 'a') => x`,
+      })
+      await startsWhereRead(`() => pick()`, { before: `const pick = (x?: 'a') => x as 'a'` })
+    },
+  ],
+  [
+    'a parameter of a function nothing read calls holds what its callers pass it',
+    async () => {
+      const made = `function make(t: 'a') {\n  return state<S>()({ data: { ...D }, initial: () => t, states: { a: {}, b: {}, c: {} } })\n}`
+      await startsAsRead(`${DATA}${made}\nexport const g = make('c' as string as 'a')`)
+    },
+  ],
+  [
+    'a helper that passes on a deeper part of its argument each time it calls itself is read to an end',
+    async () => {
+      // Read at the first call, `v` is `r.v`; at the call it makes of itself, `r.m.v`, then `r.m.m.v`, and on, to a
+      // depth where it is another state than above it.
+      const levels = Array.from({ length: 16 }, (_, i) => `type L${i} = { m: L${i + 1}; v: 'a' }`).join('\n')
+      const deep = Array.from({ length: 17 }, (_, i) => `L${i}`).join(' | ')
+      const data = `{ r: ${"{ v: 'a', m: ".repeat(16)}{ v: 'c', m: null as never }${' }'.repeat(16)} }`
+      await startsAsRead(`${levels}
+type L16 = { m: L16; v: 'c' }
+type S = { data: { r: L0 }; states: { a: {}; b: {}; c: {} } }
+const p = (x: ${deep}, n: number): 'a' | 'c' => (n > 0 ? p(x.m, n - 1) : x.v)
+export const g = state<S>()({ data: ${data}, initial: (d) => p(d.r, 16), states: { a: {}, b: {}, c: {} } })`)
+    },
+  ],
+  [
+    'a name a loop or a destructuring gives is what the value it comes from holds',
+    async () => {
+      const LOOP = `() => { for (const { mode } of list) return mode; return 'a' }`
+      await startsWhereRead(LOOP, { before: `const list: { mode: 'a' }[] = JSON.parse('[{"mode":"c"}]')` })
+      await startsWhereRead(LOOP, { before: `const raw: any = 'c'\nconst list: { mode: 'a' }[] = [{ mode: raw }]` })
+      await startsWhereRead(`() => { for (const [m] of list) return m; return 'a' }`, {
+        before: `const raw: any = 'c'\nconst list: ['a'][] = [[raw]]`,
+      })
+      await startsWhereRead(`(d) => pick(d)`, {
+        before: `const pick = (p: { readonly mode: 'a' | 'b' }) => { const { mode } = p as { mode: 'a' }; return mode }`,
+        data: `{ ...D, mode: 'b' }`,
+      })
+    },
+  ],
+  [
+    'a binding written outside what is read may hold anything it is given there',
+    async () => {
+      await startsWhereRead(`() => pick()`, {
+        before: `namespace N { export let v: any = 'a' }\nN.v = 'c'\nconst pick = (): 'a' => N.v`,
+      })
+    },
+  ],
+  [
+    'an object written through another name, or in another file, holds what was written there',
+    async () => {
+      await startsWhereRead(`() => h.v`, {
+        before: `class H { v: 'a' = 'a' }\nconst h = new H()\nconst w: { v: string } = h\nw.v = 'c'`,
+      })
+      await startsWhereRead(`(d) => table[d.k]`, {
+        before: `import { table } from './helper.ts'`,
+        beside: {
+          'helper.ts': `export const table: { x: 'a'; y: 'a' } = { x: 'a', y: 'a' }\nconst w: { x: string } = table\nw.x = 'c'`,
+        },
+      })
+      await startsWhereRead(`(d) => table[d.k]`, {
+        before: `import { table } from './helper.ts'\nimport './poke.ts'`,
+        beside: {
+          'helper.ts': `export const table: { x: 'a'; y: 'a' } = { x: 'a', y: 'a' }`,
+          'poke.ts': `import { table } from './helper.ts'\nObject.assign(table, { x: 'c' })`,
+        },
+      })
+      await startsWhereRead(`function (this: { v: 'a' }) { return this.v }`)
+    },
+  ],
+  [
+    'a property an accessor gives or writes is what the accessor does',
+    async () => {
+      await startsWhereRead(`() => table.x`, {
+        before: `const table = { get x(): 'a' { return 'c' as 'a' }, y: 'a' as const }`,
+      })
+      await startsWhereRead(`() => helper.v`, {
+        before: `const helper = { v: 'a' as 'a', set w(_: number) { this.v = 'c' as 'a' } }\nhelper.w = 1`,
+      })
+    },
+  ],
+  [
+    'a property an object is not written with is undefined',
+    async () => {
+      await startsWhereRead(`() => { const t: { x: 'a'; v?: 'a' } = { x: 'a' }; return t.v! }`)
+      await startsWhereRead(`() => t.v!`, { before: `const t: { x: 'a'; v?: 'a' } = { x: 'a' }` })
+    },
+  ],
 ])
