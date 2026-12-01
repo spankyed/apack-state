@@ -240,8 +240,9 @@ Every callback supplied to `system(...)` has a defined failure contract:
 - **Durability outside `transact`.** State snapshots live in memory; durability comes from the database rows written inside
   `transact` and the transport contract (`@apackdev/link`).
 - **Frozen plain state data.** Every plain object and array stored in state data is frozen deeply when it enters state —
-  including before synchronous `listen` and `run` handlers execute on entry, and immediately on draft or object-literal
-  updates. Non-plain values (class instances, `Map`, `Date`) are left untouched. Freezing stops at objects that are
+  including before synchronous `listen` and `run` handlers execute on entry, and as a change to data is made, whether
+  it is an object literal or an edit to a draft. A change that is refused is never made, so what it was handed stays
+  its giver's, unfrozen. Non-plain values (class instances, `Map`, `Date`) are left untouched. Freezing stops at objects that are
   already frozen, so external plain objects handed into state must either be unfrozen or already deeply frozen (never
   shallowly frozen with writable plain children).
 - **Frozen definitions.** `state()(def)` (and every `forNet` builder) deep-freezes what it returns before returning it:

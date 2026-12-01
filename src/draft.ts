@@ -75,14 +75,16 @@ export const freeze = <T>(value: T): T => {
  * `fixed` says the outermost object's keys are not the edit's to change: its values can be edited and replaced, and
  * a key can be neither added nor removed. The write that tries is the one that throws, so the error is on its line.
  * When `freeze` is true (and `base` is already deeply frozen), only newly assigned plain values and copied containers
- * are frozen after the edit settles, avoiding re-walking untouched siblings from `base`.
+ * are frozen after the edit settles, avoiding re-walking untouched siblings from `base`. When it is `'later'`, nothing
+ * is frozen yet: `seal` freezes the same way when the value is taken, so that an edit whose change is refused leaves
+ * what it was handed as it was.
  * @internal
  */
 export function produce<T extends object>(
   base: T,
   edit: (draft: T) => void,
-  options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean } = {},
-): { value: T; touched: Path[] } {
+  options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean | 'later' } = {},
+): { value: T; touched: Path[]; seal?: () => void } {
   const touched = new Map<string, Path>()
   const touchedTop = new Set<string>()
   /**
@@ -284,9 +286,10 @@ export function produce<T extends object>(
   if (returned !== undefined)
     fail('An edit changes its draft and returns nothing. To replace a field, give the field', produce)
   const value = settle((draft as { [NODE]: Node })[NODE]) as T
-  if (copies) freezeInner(value, copies)
+  if (copies && options.freeze === true) freezeInner(value, copies)
   return {
     value,
     touched: options.topLevel ? [...touchedTop].map((field) => [field]) : [...touched.values()],
+    ...(copies && options.freeze === 'later' ? { seal: () => freezeInner(value, copies) } : {}),
   }
 }

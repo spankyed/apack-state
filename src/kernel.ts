@@ -371,6 +371,11 @@ type PreDraft = {
   /** The data it leaves before any move. */
   readonly value: Plain
   readonly touched: readonly (readonly string[])[]
+  /**
+   * Freezes `value` once the change is made, and not before: a change that is refused leaves what it was handed as it
+   * was. An edit to a draft freezes only what it wrote and the containers it copied.
+   */
+  readonly seal: () => void
   /** Where it moves: what the states it enters are given, and the states it then starts at. */
   readonly move?: { readonly at: string; readonly entering: Plain; readonly initials: readonly string[] }
 }
@@ -2573,8 +2578,9 @@ export function system<N extends Net = Net>(host: {
     // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
     // The write that tries throws there and then, and an edit that throws has changed nothing.
     try {
-      const { value, touched } = produce(before, data, { fixed: true, topLevel: true, freeze: true })
-      return { before, value, touched }
+      const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' })
+      // A draft frozen later has its seal: `'later'` is what makes `produce` keep one.
+      return { before, value, touched, seal: seal! }
     } catch (error) {
       // A change that came with an answer may refuse, with one of the refusals its ask declares.
       if (mayRefuse && error instanceof Refusal) throw error
@@ -2630,7 +2636,8 @@ export function system<N extends Net = Net>(host: {
       ;(nextData ??= { ...before })[field] = to
     }
     // Frozen as it is made, so that a change refused before then leaves what it was given as it was.
-    return { before, value: nextData ?? before, touched, move }
+    const made = nextData ?? before
+    return { before, value: made, touched, move, seal: () => void freeze(made) }
   }
 
   /**
@@ -2648,7 +2655,8 @@ export function system<N extends Net = Net>(host: {
     if (!change) return NOT_MADE
     // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
     for (const path of change.touched) touch(top.ref, path[0]!)
-    top.data = freeze(change.value)
+    change.seal()
+    top.data = change.value
     for (const field of fields.get(top.ref) ?? []) large(top, field)
     if (change.move) move(top, change.move.at, change.move.entering, change.move.initials)
     return MADE
