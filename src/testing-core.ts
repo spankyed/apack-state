@@ -98,18 +98,48 @@ export function manualClock(start = 0): ManualClock {
 
 /** Options for `waitFor`: a timeout (in ms, using `clock.after` when given) and/or an `AbortSignal`. */
 export interface WaitForOptions {
-  /** Reject if the predicate has not matched within this many milliseconds. */
+  /**
+   * Reject if the predicate has not matched within this many milliseconds: a finite number, 0 or more. Any other value
+   * is refused with a `RangeError` before anything is waited on, whichever clock is used.
+   */
   readonly timeout?: number
-  /** Clock whose `after` schedules `timeout` (defaults to `setTimeout`). */
+  /**
+   * Clock whose `after` schedules `timeout`. Without one it is `setTimeout`, and a timeout longer than a timer can hold
+   * (2^31 - 1 ms) is waited out in full rather than firing at once.
+   */
   readonly clock?: Pick<Clock, 'after'>
   /** Reject early if aborted before the predicate matches. */
   readonly signal?: AbortSignal
 }
 
+/** The longest delay `setTimeout` holds; a longer one fires at once. */
+const LONGEST_TIMER = 2 ** 31 - 1
+
+/** `setTimeout` for any finite delay: one longer than a timer holds is waited out in parts. */
+const afterOnTimers = (ms: number, run: () => void): (() => void) => {
+  let id: ReturnType<typeof setTimeout>
+  const wait = (left: number): void => {
+    const part = Math.min(left, LONGEST_TIMER)
+    id = setTimeout(
+      part < left
+        ? () => {
+            wait(left - part)
+          }
+        : run,
+      part,
+    )
+  }
+  wait(ms)
+  return () => {
+    clearTimeout(id)
+  }
+}
+
 /**
  * Waits until a running state's value matches `predicate`, resolving with that value. Checks the current value first;
  * rejects if `predicate` throws, the state is not running (or stops before matching), `timeout` elapses, or `signal`
- * aborts. Always unsubscribes and clears any timer or abort listener on settlement.
+ * aborts, and at once with a `RangeError` if `timeout` is not a finite number 0 or more. Always unsubscribes and clears
+ * any timer or abort listener on settlement, including one settled while its timer was being set.
  */
 export function waitFor<V, S extends V>(
   sys: System,
@@ -129,6 +159,11 @@ export function waitFor<V>(
   predicate: (value: V) => boolean,
   options: WaitForOptions = {},
 ): Promise<V> {
+  const { timeout } = options
+  if (timeout !== undefined && !(Number.isFinite(timeout) && timeout >= 0))
+    return Promise.reject(
+      new RangeError(`waitFor timeout must be a finite non-negative number of ms, got ${String(timeout)}`),
+    )
   if (options.signal?.aborted) return Promise.reject(options.signal.reason)
   const current = sys.read(handle) as V | undefined
   if (current === undefined) return Promise.reject(new Error(`${handle.ref} is not running`))
@@ -139,11 +174,13 @@ export function waitFor<V>(
   }
   return new Promise<V>((resolve, reject) => {
     let cancelTimer: (() => void) | undefined
+    let settled = false
     const onAbort = (): void => {
       cleanup()
       reject(options.signal!.reason)
     }
     const cleanup = (): void => {
+      settled = true
       unsubscribe()
       cancelTimer?.()
       options.signal?.removeEventListener('abort', onAbort)
@@ -167,19 +204,15 @@ export function waitFor<V>(
       }
     })
     options.signal?.addEventListener('abort', onAbort)
-    if (options.timeout !== undefined) {
+    if (timeout !== undefined) {
       const onTimeout = (): void => {
         cleanup()
-        reject(new Error(`waitFor(${handle.ref}) timed out after ${options.timeout}ms`))
+        reject(new Error(`waitFor(${handle.ref}) timed out after ${timeout}ms`))
       }
       try {
-        if (options.clock) cancelTimer = options.clock.after(options.timeout, onTimeout)
-        else {
-          const id = setTimeout(onTimeout, options.timeout)
-          cancelTimer = () => {
-            clearTimeout(id)
-          }
-        }
+        cancelTimer = options.clock ? options.clock.after(timeout, onTimeout) : afterOnTimers(timeout, onTimeout)
+        // Settled while the timer was being set (the signal aborted, say): cleanup ran before there was one to cancel.
+        if (settled) cancelTimer()
       } catch (error) {
         cleanup()
         reject(error)
@@ -194,7 +227,10 @@ export interface DefectGuard {
   readonly onDefect: (defect: Defect) => void
   /** Every structured defect recorded so far (in order). */
   readonly defects: readonly Defect[]
-  /** Subscribes to an `Inspector`'s defect stream until the returned function or `[Symbol.dispose]()` is called. */
+  /**
+   * Subscribes to an `Inspector`'s defect stream until the returned function or `[Symbol.dispose]()` is called.
+   * Watching an inspector already watched changes nothing and returns the same function.
+   */
   watch(inspector: Pick<Inspector, 'subscribe'>): () => void
   /** Allows defects matching `pattern` (substring or regex on `defect.message`, or a predicate on `Defect`). */
   allow(pattern: string | RegExp | ((defect: Defect) => boolean)): void
@@ -244,13 +280,18 @@ const describeError = (error: unknown): string | undefined => {
  *   using guard = defectGuard(inspector)
  *   using sys = system({ side: 'backend', ...inspector.hooks('backend') })
  *
+ * The deduplication holds where `guard.onDefect` is the hook's forward, `inspector.hooks(name, { onDefect:
+ * guard.onDefect })`, which hears a defect after the inspector has recorded it. A `guard.onDefect` called before the
+ * inspector's own hook records the defect twice: matching in that order would mistake another system's identical
+ * defect, reported directly just before, for the inspected one, and drop the inspected one.
+ *
  * Disposing stops `sys` first (capturing any teardown defects), then runs `guard.assertNone()` and unsubscribes all
  * watched inspectors.
  */
 export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspector, 'subscribe'>): DefectGuard {
   const defects: Defect[] = []
   const allowed = new Set<string | RegExp | ((defect: Defect) => boolean)>()
-  const unwatchers = new Set<() => void>()
+  const watching = new Map<Pick<Inspector, 'subscribe'>, () => void>()
   const sink = typeof forward === 'function' ? forward : undefined
   let pendingWatch: PendingWatch | undefined
   const record = (defect: Defect): void => {
@@ -273,6 +314,8 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
     record(defect)
   }
   const watch = (inspector: Pick<Inspector, 'subscribe'>): (() => void) => {
+    const already = watching.get(inspector)
+    if (already) return already
     const unsubscribe = inspector.subscribe((update) => {
       if (update.kind !== 'defect') {
         pendingWatch = undefined
@@ -293,10 +336,11 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
       record(entry)
     })
     const stop = (): void => {
-      if (!unwatchers.delete(stop)) return
+      if (watching.get(inspector) !== stop) return
+      watching.delete(inspector)
       unsubscribe()
     }
-    unwatchers.add(stop)
+    watching.set(inspector, stop)
     return stop
   }
   if (forward && typeof forward !== 'function') watch(forward)
@@ -329,7 +373,7 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
       try {
         assertNone()
       } finally {
-        for (const stop of unwatchers) stop()
+        for (const stop of watching.values()) stop()
       }
     },
   }

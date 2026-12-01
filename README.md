@@ -40,6 +40,9 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 ## Checking a pack's states
 
 `@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
+`waitFor`'s `timeout` is a finite number of milliseconds, 0 or more, and any other is refused with a `RangeError`
+whichever clock schedules it; without a `clock` it is `setTimeout`, and a timeout longer than a timer holds is waited out
+in full.
 
 `@apackdev/state/testing` re-exports those helpers and adds what a pack's checks are written with, over the schedule of
 [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) and the in-memory link of
