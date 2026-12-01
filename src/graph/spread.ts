@@ -684,8 +684,16 @@ const computeStateCallReach = (env: GraphEnv, callExpr: TS.CallExpression, cache
   }
   if (ts.isArrowFunction(p) && p.body === cur)
     return { states: new Set([callExpr]), exported: new Set([callExpr]), returnedFrom: new Set([p]) }
-  if (ts.isExportAssignment(p) && p.expression === cur)
+  if (ts.isExportAssignment(p) && p.expression === cur) {
+    // What a module exports by default is named where it is imported, the module itself among them. `export =`
+    // exports no `default`, and what it exports is not followed.
+    const file = p.getSourceFile()
+    const exported = checker.getSymbolAtLocation(file)?.exports?.get(ts.InternalSymbolName.Default)
+    if (!exported) return false
+    const refs = refsWithin(env, file, exported, cache)
+    if (!refs?.every((node) => isSafeStateHolderRef(env, node))) return false
     return { states: new Set([callExpr]), exported: new Set([callExpr]), returnedFrom: new Set() }
+  }
   if (
     !ts.isVariableDeclaration(p) ||
     p.initializer !== cur ||

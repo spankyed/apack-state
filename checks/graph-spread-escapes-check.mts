@@ -753,6 +753,37 @@ ${SUB}${stateWith('{ ...sub }')}void [self]
     },
   ],
   [
+    'a self-import of the state a module exports by default reaches its definition',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+;(self.default${ARMED_THROUGH}
+`
+      const result = await seen(source, { pick: (m) => m.default as G })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a default import of the module itself is the state it exports by default',
+    async () => {
+      const source = `import made from './states.ts'
+${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+;(made${ARMED_THROUGH}
+`
+      const result = await seen(source, { pick: (m) => m.default as G })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a state a module exports by default, which nothing else names, is read',
+    async () => {
+      const source = `${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })\n`
+      read(await seen(source, { pick: (m) => m.default as G }))
+    },
+  ],
+  [
     'a follows updated that replaces itself through this is what hears the next update',
     async () => {
       const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
