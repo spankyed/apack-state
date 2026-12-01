@@ -493,16 +493,44 @@ export const isDeclName = (ts: TsModule, node: TS.Node): boolean => {
   )
 }
 
+/**
+ * The key `expr` is where it is written as one: a literal, or a `const` given one, in brackets, `satisfies` or `as
+ * const`. A key's type is not enough: a property typed as a literal holds whatever a name of the same object under a
+ * wider type was given, and so does an exported `const` of a namespace, which is a property of the namespace's object.
+ */
+export const writtenKey = (env: GraphEnv, expr: TS.Expression): string | undefined => {
+  const { ts } = env
+  const seen = new Set<TS.Node>()
+  let cur: TS.Node = expr
+  while (!seen.has(cur)) {
+    seen.add(cur)
+    if (ts.isStringLiteralLike(cur) || ts.isNumericLiteral(cur)) return cur.text
+    if (
+      ts.isParenthesizedExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      (ts.isAsExpression(cur) && ts.isTypeReferenceNode(cur.type) && cur.type.typeName.getText() === 'const')
+    ) {
+      cur = cur.expression
+      continue
+    }
+    if (!ts.isIdentifier(cur)) return undefined
+    const decl = constOf(env, cur)
+    if (!decl?.initializer) return undefined
+    const statement = decl.parent.parent
+    const exported =
+      ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+    if (exported && ts.isModuleBlock(statement.parent)) return undefined
+    cur = decl.initializer
+  }
+  return undefined
+}
+
+/** The name a property is written under, where it is written as one: a computed name not written as a key is not known. */
 export const propName = (env: GraphEnv, nameNode: TS.PropertyName): string | undefined => {
-  const { ts, checker } = env
+  const { ts } = env
   if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode) || ts.isNumericLiteral(nameNode))
     return nameNode.text
-  if (ts.isComputedPropertyName(nameNode)) {
-    const resolvedExpr = unwrapConst(env, nameNode.expression)
-    if (ts.isStringLiteralLike(resolvedExpr) || ts.isNumericLiteral(resolvedExpr)) return resolvedExpr.text
-    const lits = literalsOf(checker.getTypeAtLocation(nameNode.expression))
-    if (lits.length === 1) return lits[0]
-  }
+  if (ts.isComputedPropertyName(nameNode)) return writtenKey(env, nameNode.expression)
   return undefined
 }
 

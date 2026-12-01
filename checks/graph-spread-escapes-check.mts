@@ -12,9 +12,9 @@ import { pathToFileURL } from 'node:url'
 import { runInThisContext } from 'node:vm'
 import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
-import type { State } from '../src/index.ts'
+import type { State, ViewHost, ViewUpdate } from '../src/index.ts'
 import { analyseGraphs } from './analyser.mts'
-import { run, system } from './checks.mts'
+import { rest, run, system } from './checks.mts'
 import { messages, root } from './graph-helpers.mts'
 
 const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
@@ -90,6 +90,20 @@ export const g = state<Starting, { type: 'GO' }>()({
 `
 /** A state the other name is spread into, so that it is read first or last. */
 const ALIAS_STATE = `export const other = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...alias } } })\n`
+/** What, written after `g`'s definition is read as `g.def`, puts `armsU` in place of the `GO` of its state `a`. */
+const ARMED_THROUGH = `.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU`
+/** `g` written in a namespace, spreading `sub`, which is written outside it. */
+const IN_NAMESPACE = `export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })`
+/** A key that says it is `other` and is `to`: changed through a name of a wider type, which TypeScript allows. */
+const lyingKey = (to: string, says = 'other'): string => `const keys: { k: '${says}' } = { k: '${says}' }
+const wider: { k: string } = keys
+wider.k = '${to}'
+`
+/** A net with a view to follow and a system that answers `X` with progress, for the table options that hear them. */
+const OPTIONS_NET = `import { forNet } from '${INDEX}'
+type Heard = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: number } } } }
+type Arming = { arm: (k: 'u') => void }
+`
 
 type G = State<{ arms: { u: 'single' }; states: { a: {} } }, { type: 'GO' }, {}>
 
@@ -116,6 +130,10 @@ interface Reading {
   readonly pick?: (mod: Record<string, unknown>) => G
   /** Whether to transpile `states.ts` to `.mjs` before importing (for non-erasable TypeScript syntax like `namespace`). */
   readonly transpile?: boolean
+  /** How many updates each view `g` follows is delivered, one after another, before its events are sent. */
+  readonly updates?: number
+  /** An export started, under its own name, before `g`, whose work is waited for before `g`'s events are sent. */
+  readonly alongside?: string
 }
 
 /**
@@ -124,7 +142,7 @@ interface Reading {
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
   const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
-  const { events = ['GO'], expire = false, pick, transpile = false } = reading
+  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0, alongside } = reading
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
@@ -145,14 +163,24 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       writeFileSync(entry, outputText)
     }
     const mod = (await import(pathToFileURL(entry).href)) as Record<string, unknown>
+    // What a module does once it has run, such as importing itself, it says it has done by `ready`.
+    await mod.ready
     const g = pick ? pick(mod) : (mod.g as G)
     const due: Array<() => void> = []
     const after = (_ms: number, fire: () => void): (() => void) => {
       due.push(fire)
       return () => {}
     }
-    const sys = system({ side: 'backend', clock: { now: () => 0, after } })
+    const heard: Array<(update: ViewUpdate<unknown>) => void> = []
+    const views: ViewHost = (_feature, _view, _args, hear) => {
+      heard.push(hear)
+      return () => {}
+    }
+    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views })
+    if (alongside) sys.start(alongside, mod[alongside] as G)
     const at = sys.start('g', g)
+    for (let i = 0; i < updates; i++) for (const hear of heard) hear({ ok: true, value: i })
+    if (alongside) await rest()
     const rounds = expire === true ? 1 : expire || 0
     for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
@@ -188,8 +216,9 @@ const nodesIn = (text: string): number => {
 }
 
 /**
- * A tsconfig, as the one here, beside a `typescript` whose `forEachChild` counts the nodes it is asked for and throws
- * past `budget`: the analyser loads the `typescript` of its tsconfig's directory, and walks a file with it.
+ * A tsconfig, as the one here, beside a `typescript` that counts the work it is asked for and throws past `budget`: each
+ * node `forEachChild` is asked for, and each item of a list its checker hands back, as the exports of a module are. The
+ * analyser loads the `typescript` of its tsconfig's directory, walks a file with it, and asks its checker.
  */
 const walkedAtMost =
   (budget: number) =>
@@ -201,12 +230,34 @@ const walkedAtMost =
     writeFileSync(
       join(dir, 'index.cjs'),
       `const real = require(${real})
-let walked = 0
+let done = 0
+const work = (amount) => {
+  done += amount
+  if (done > ${budget}) throw new Error('did more than ${budget} steps of work')
+}
 const forEachChild = (...args) => {
-  if (++walked > ${budget}) throw new Error('walked more than ${budget} nodes')
+  work(1)
   return real.forEachChild(...args)
 }
-module.exports = new Proxy(real, { get: (target, key) => (key === 'forEachChild' ? forEachChild : target[key]) })
+const counted = (checker) =>
+  new Proxy(checker, {
+    get: (target, key) => {
+      const value = target[key]
+      if (typeof value !== 'function') return value
+      return (...args) => {
+        const result = value.apply(target, args)
+        if (Array.isArray(result)) work(result.length)
+        return result
+      }
+    },
+  })
+const createProgram = (...args) => {
+  const program = real.createProgram(...args)
+  const checker = counted(program.getTypeChecker())
+  return new Proxy(program, { get: (target, key) => (key === 'getTypeChecker' ? () => checker : target[key]) })
+}
+const replaced = { forEachChild, createProgram }
+module.exports = new Proxy(real, { get: (target, key) => (key in replaced ? replaced[key] : target[key]) })
 `,
     )
     const types = join(root, 'node_modules', '@types')
@@ -216,7 +267,8 @@ module.exports = new Proxy(real, { get: (target, key) => (key === 'forEachChild'
   }
 /**
  * How many times over the analyser may walk each node of a file: once to read the states in it, once to find what
- * refers to what, and room beside. A reading that walks the file again for each spread is far past it.
+ * refers to what, and room beside. A reading that walks the file again for each spread, or lists what a module exports
+ * again for each use of it, is far past it.
  */
 const WALKS_PER_NODE = 10
 /**
@@ -577,10 +629,10 @@ ${SUB}${stateWith('{ ...sub }')}const { g: h } = self
   [
     'a parenthesized namespace mutating N.g.def is not read as written',
     async () => {
-      const source = `export namespace N {
-  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+      const source = `${SUB}export namespace N {
+  ${IN_NAMESPACE}
 }
-;((N).g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+;((N).g${ARMED_THROUGH}
 `
       const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
       notDenied(result)
@@ -590,15 +642,264 @@ ${SUB}${stateWith('{ ...sub }')}const { g: h } = self
   [
     'an aliased namespace mutating m.g.def is not read as written',
     async () => {
-      const source = `export namespace N {
-  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+      const source = `${SUB}export namespace N {
+  ${IN_NAMESPACE}
 }
 const m = N
-;(m.g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+;(m.g${ARMED_THROUGH}
 `
       const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
       notDenied(result)
       strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a namespace in a namespace, named under another name, reaches the definitions in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const m = N.M
+;(m.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a namespace under another name reaches the definitions of the namespaces in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const m = N
+;(m.M.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'the rest of a self-import destructured holds every export',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}const { ...rest } = self
+;(rest.g${ARMED_THROUGH}
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module that imports itself as it runs reaches the definitions it exports',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}export const ready = import('./states.ts').then((m) => {
+  ;(m.g${ARMED_THROUGH}
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module imported by a name not written may be the module itself',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}const here: string = import.meta.url
+export const ready = import(here).then((m: { g: { def: unknown } }) => {
+  ;(m.g${ARMED_THROUGH}
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module imported as it runs, which is another module, does not hold what this one exports',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}export const ready = import('./other.ts')\n`
+      read(await seen(source, { beside: { 'other.ts': 'export const other = 1\n' } }))
+    },
+  ],
+  [
+    'a namespace in a namespace, destructured from it, reaches the definitions in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const { M } = N
+;(M.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module that exports itself, used as a value, is read to an end',
+    async () => {
+      const source = `export * as again from './states.ts'
+import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}void [self]
+`
+      const { graph, armed } = await seen(source)
+      ok(!armed, 'the kernel does not arm u')
+      strictEqual(graph.complete, false, 'g is held where it is spread into, and so not read')
+    },
+  ],
+  [
+    'a self-import of the state a module exports by default reaches its definition',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+;(self.default${ARMED_THROUGH}
+`
+      const result = await seen(source, { pick: (m) => m.default as G })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a default import of the module itself is the state it exports by default',
+    async () => {
+      const source = `import made from './states.ts'
+${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+;(made${ARMED_THROUGH}
+`
+      const result = await seen(source, { pick: (m) => m.default as G })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a state a module exports by default, which nothing else names, is read',
+    async () => {
+      const source = `${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })\n`
+      read(await seen(source, { pick: (m) => m.default as G }))
+    },
+  ],
+  [
+    'a table read by a key whose type says another property is the table, and leaves',
+    async () => {
+      const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }
+${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
+;(leaked as On).GO = armsU
+`
+      notDenied(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a table read by a key written as a literal, of a property that is a number, is read',
+    async () => {
+      const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }\nconst count: number = sub['n']\nvoid count\n`
+      read(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a method under a computed name whose type says another is the listen it is, and changes the table',
+    async () => {
+      const a = `{ on: { GO: ${QUIET} }, [keys.k](this: Tabled) { this.on.GO = armsU } }`
+      notDenied(await seen(lyingKey('listen') + stateWith(a)))
+    },
+  ],
+  [
+    'a method under the name of a const exported from a namespace is under the name the namespace then holds',
+    async () => {
+      const a = `{ on: { GO: ${QUIET} }, [k](this: Tabled) { this.on.GO = armsU } }`
+      const source = `export namespace N {
+  export const k = 'other'
+}
+const wider: { k: string } = N
+wider.k = 'listen'
+export namespace N {
+  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: ${a} } })
+}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a listen under a computed name written as a const of its name is read',
+    async () => {
+      const source = `const LISTEN = 'listen' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
+      read(await seen(source))
+    },
+  ],
+  [
+    'a follows updated that replaces itself through this is what hears the next update',
+    async () => {
+      const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
+  initial: 'a',
+  ${ARMS}
+  follows: (follow) => ({
+    docs: follow('docs', 'all', {
+      updated(this: { updated: unknown }) {
+        this.updated = (_update: unknown, { arm }: Arming) => {
+          arm('u')
+        }
+      },
+    }),
+  }),
+  states: { a: {} },
+})
+`
+      notDenied(await seen(source, { updates: 2, events: [] }))
+    },
+  ],
+  [
+    'a load progress that replaces itself through this is what hears the next progress',
+    async () => {
+      const source = `${OPTIONS_NET}import { nextTurn } from '${join(root, 'src', 'turn.ts').replaceAll('\\', '/')}'
+export const svc = forNet<Heard>()<{}, never, { X: { args: {}; answer: void; progress: number } }>()({
+  answers: {
+    X: async (_args, { progress }) => {
+      progress(1)
+      await new Promise<void>((resolve) => nextTurn(resolve))
+      progress(2)
+    },
+  },
+})
+export const g = forNet<Heard>()<Shape, never>()({
+  initial: 'a',
+  ${ARMS}
+  loads: (load) => ({
+    x: load('svc', 'X', {
+      done: () => {},
+      progress(this: { progress: unknown }) {
+        this.progress = (_updates: unknown, { arm }: Arming) => {
+          arm('u')
+        }
+      },
+    }),
+  }),
+  states: { a: {} },
+})
+`
+      notDenied(await seen(source, { alongside: 'svc', events: [] }))
+    },
+  ],
+  [
+    'a namespace used as a value again and again is read in work that grows with the file',
+    async () => {
+      const many = Array.from({ length: 300 }, (_, i) => i)
+      const exported = many.map((i) => `export const x${i} = ${i}\n`).join('')
+      const uses = many.map(() => 'void [self]\n').join('')
+      const source = `import * as self from './states.ts'\n${exported}${uses}${SUB}${stateWith('{ ...sub }')}`
+      const { graph, armed } = await seen(source, { tsconfig: walkedAtMost(WALKS_PER_NODE * nodesIn(HEAD + source)) })
+      ok(!armed, 'the kernel does not arm u')
+      strictEqual(graph.complete, false, 'g is held where it is spread into, and so not read')
     },
   ],
   [
