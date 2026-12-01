@@ -1371,6 +1371,1467 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(dead(messages(strictG)), [])
     },
   ],
+  [
+    'mutated, escaped, aliased, shallow-copy-mutated, and cross-file-mutated const spreads remain unread soundly',
+    () => {
+      const beside = {
+        'mod.ts': `
+export const crossMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const nsMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const nsEscaped = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+`,
+        'writer.ts': `
+import { crossMut } from './mod.ts'
+import * as ns from './mod.ts'
+declare function touch(x: unknown): void
+Object.assign(crossMut, { GO: () => ({ at: 'b' }) })
+ns.nsMut.GO = () => ({ at: 'b' })
+touch(ns)
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { crossMut, nsMut, nsEscaped } from './mod.ts'
+import './writer.ts'
+type Shape = { states: { a: {}; b: {} } }
+declare function mutate(x: unknown): void
+declare const dyn: { GO?: () => { at?: 'a' | 'b' } }
+
+const directMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+directMut.GO = () => ({ at: 'b' })
+
+const assignMut = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+Object.assign(assignMut, { GO: () => ({ at: 'b' }) })
+
+const callEscape = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+mutate(callEscape)
+
+const aliasBase = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+const aliasRef = aliasBase
+aliasRef.GO = () => ({ at: 'b' })
+
+const nestedBase = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const nestedCopy = { ...nestedBase }
+nestedCopy.on.GO = () => ({ at: 'b' })
+
+let mutableLet = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+mutableLet = { GO: () => ({ at: 'b' }) }
+
+const widened = {} as { GO: () => { at?: 'a' | 'b' } }
+
+export const gDirect = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...directMut } }, b: {} } })
+export const gAssign = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...assignMut } }, b: {} } })
+export const gEscape = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...callEscape } }, b: {} } })
+export const gAlias = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...aliasBase } }, b: {} } })
+export const gNested = state<Shape, { type: 'GO' }>()({ initial: 'a', ...nestedBase, states: { a: {}, b: {} } })
+export const gLet = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...mutableLet } }, b: {} } })
+export const gWidened = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...widened } }, b: {} } })
+export const gCross = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...crossMut } }, b: {} } })
+export const gNsMut = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nsMut } }, b: {} } })
+export const gNsEsc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nsEscaped } }, b: {} } })
+export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { GO: () => {}, ...dyn } }, b: {} },
+})`,
+        beside,
+      )
+      strictEqual(graphs.length, 11)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+      const beforeUnread = graphs[10]!
+      deepStrictEqual(beforeUnread.stays, [])
+      deepStrictEqual(beforeUnread.unknown, [{ from: 'a', on: 'GO' }])
+    },
+  ],
+  [
+    'property-read leaks, non-builder State wrappers, .def writes, shallow-frozen nested mutations, and unfrozen exports remain unread soundly',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'exports.ts': `
+export const unfrozenExport = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const shallowFrozenObj = Object.freeze({ on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } })
+export const shallowFrozenArr = Object.freeze({ from: ['filter'] as const, work: async () => [] as string[] })
+const reexportedLocal = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export { reexportedLocal }
+const defaultExportedLocal = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export default defaultExportedLocal
+`,
+      }
+      const graphs = graphsIn(
+        `
+import type { State as LibState } from '${stateIndex}'
+import defaultExportedLocal, { reexportedLocal, shallowFrozenArr, shallowFrozenObj, unfrozenExport } from './exports.ts'
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { filter: string }; states: { a: {}; b: {} } }
+
+// 1. Property-read leaks via concise arrow body, ReturnStatement, and cast write
+const arrowLeakShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const leak = () => arrowLeakShared.on
+leak().GO = () => ({ at: 'b' })
+
+const returnLeakShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function leakFn() {
+  return returnLeakShared.on
+}
+leakFn().GO = () => ({ at: 'b' })
+
+const castWriteShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+;(castWriteShared.on as any).GO = () => ({ at: 'b' })
+
+// 2. Arbitrary call returning a type named State (fake interface or real library State)
+interface State {
+  readonly def: unknown
+  readonly _: unknown
+}
+const fakeStateShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function decorateFake(x: typeof fakeStateShared): State {
+  x.on.GO = () => ({ at: 'b' })
+  return { def: x, _: {} }
+}
+decorateFake({ ...fakeStateShared })
+
+const realStateShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+function decorateReal(x: typeof realStateShared): LibState<Shape, { type: 'GO' }, {}> {
+  x.on.GO = () => ({ at: 'b' })
+  return state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: {}, b: {} } })
+}
+decorateReal({ ...realStateShared })
+
+// 3. Mutating s.def on a real State object holding a spread with nested mutable object
+const defMutShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const mutatedHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...defMutShared, states: { a: {}, b: {} } })
+;(mutatedHolder.def as any).on.GO = () => ({ at: 'b' })
+
+// 4. Shallow Object.freeze on local const with nested array/object mutation
+const shallowArrBase = Object.freeze({ from: ['filter'], work: async () => [] as string[] })
+shallowArrBase.from.push('other')
+
+const shallowObjBase = Object.freeze({ on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } })
+shallowObjBase.on.GO = () => ({ at: 'b' })
+
+// 5. Same-file re-exports without deep Object.freeze
+const sameFileReexport = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export { sameFileReexport }
+const sameFileDefault = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export default sameFileDefault
+
+export const gArrowLeak = state<Shape, { type: 'GO' }>()({ initial: 'a', ...arrowLeakShared, states: { a: {}, b: {} } })
+export const gReturnLeak = state<Shape, { type: 'GO' }>()({ initial: 'a', ...returnLeakShared, states: { a: {}, b: {} } })
+export const gCastWrite = state<Shape, { type: 'GO' }>()({ initial: 'a', ...castWriteShared, states: { a: {}, b: {} } })
+export const gFakeState = state<Shape, { type: 'GO' }>()({ initial: 'a', ...fakeStateShared, states: { a: {}, b: {} } })
+export const gRealState = state<Shape, { type: 'GO' }>()({ initial: 'a', ...realStateShared, states: { a: {}, b: {} } })
+export const gDefMut = state<Shape, { type: 'GO' }>()({ initial: 'a', ...defMutShared, states: { a: {}, b: {} } })
+export const gShallowArr = state<{ data: Record<string, string>; states: { a: {}; b: {} } }, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...shallowArrBase, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gShallowObj = state<Shape, { type: 'GO' }>()({ initial: 'a', ...shallowObjBase, states: { a: {}, b: {} } })
+export const gUnfrozenExport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...unfrozenExport } }, b: {} } })
+export const gShallowExportObj = state<Shape, { type: 'GO' }>()({ initial: 'a', ...shallowFrozenObj, states: { a: {}, b: {} } })
+export const gShallowExportArr = state<LoadShape, never>()({
+  data: { filter: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...shallowFrozenArr, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gReexport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...reexportedLocal } }, b: {} } })
+export const gDefaultExport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...defaultExportedLocal } }, b: {} } })
+export const gSameFileReexport = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...sameFileReexport } }, b: {} } })
+export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...sameFileDefault } }, b: {} } })`,
+        beside,
+      )
+      // Note: decorateReal and mutatedHolder also produce StateGraph entries before the 15 exported states.
+      const exportedGraphs = graphs.slice(2)
+      strictEqual(exportedGraphs.length, 15)
+      for (const g of exportedGraphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+    },
+  ],
+  [
+    'getters/setters in spread sources, inline computed getters, and escaping partial-typed scope params stay sound',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type TimedShape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+declare const dynKey: string
+declare function hand(x: unknown): void
+
+const getterMut = {
+  get x() {
+    ;(this as any).GO = () => ({ at: 'b' })
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const frozenGetter = Object.freeze({
+  get x() {
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+const setterSrc = {
+  set x(_v: number) {},
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const compGetterSrc = {
+  get [dynKey]() {
+    return 1
+  },
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+}
+const escScope = {
+  GO: (_ev: { type: 'GO' }, scope: { arm: (name: 't') => void }) => {
+    hand(scope)
+  },
+}
+const escArm = {
+  GO: (_ev: { type: 'GO' }, { arm }: { arm: (name: 't') => void }) => {
+    hand(arm)
+  },
+}
+const restParam = {
+  GO: (...args: any[]) => {
+    args[1].arm('t')
+  },
+}
+const restDestr = {
+  GO: (_ev: { type: 'GO' }, { ...rest }: any) => {
+    rest.arm('t')
+  },
+}
+
+export const gGetterMut = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...getterMut } }, b: {} } })
+export const gFrozenGetter = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...frozenGetter } }, b: {} } })
+export const gSetterSrc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...setterSrc } }, b: {} } })
+export const gCompGetterSrc = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...compGetterSrc } }, b: {} } })
+export const gInlineCompGetter = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: {
+      on: {
+        GO: () => ({ at: 'a' }),
+        get [dynKey]() {
+          return () => ({ at: 'b' })
+        },
+      },
+    },
+    b: {},
+  },
+})
+export const gEscScope = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...escScope },
+  states: { a: {}, b: {} },
+})
+export const gEscArm = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...escArm },
+  states: { a: {}, b: {} },
+})
+export const gRestParam = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...restParam },
+  states: { a: {}, b: {} },
+})
+export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...restDestr },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 9)
+      for (const g of graphs.slice(0, 5)) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+      // Inline computed getter marks earlier explicit GO handler as unknown rather than staying in a.
+      deepStrictEqual(graphs[4]!.unknown, [{ from: 'a', on: 'GO' }])
+      for (const g of graphs.slice(5)) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        ok(
+          !dead(messages(g)).some((m) => m.includes('nothing arms t')),
+          `should not falsely report nothing arms t: ${messages(g).join('; ')}`,
+        )
+        ok(
+          messages(g).some((m) => m.includes('could not statically read which timers')),
+          messages(g).join('; '),
+        )
+      }
+    },
+  ],
+  [
+    'coercing comparison operators, frozen table-builder traps, aliased/escaped state holders, void-typed values, and non-null casts stay sound',
+    () => {
+      const beside = {
+        'frozen-traps.ts': `
+const mutableOn = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+const returnVoid: () => void = () => mutableOn
+export const voidFrozen = Object.freeze({
+  k: returnVoid(),
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+const mutableBox = { n: 1 }
+export const nonNullCastFrozen = Object.freeze({
+  k: (mutableBox as unknown as number)!,
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+})
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { nonNullCastFrozen, voidFrozen } from './frozen-traps.ts'
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: Record<string, string>; states: { a: {}; b: {} } }
+declare function mutate(x: unknown): void
+
+// 1. Coercing comparisons: instanceof [Symbol.hasInstance], loose == / !=, and LHS of in
+class Hijacker {
+  static [Symbol.hasInstance](x: unknown): boolean {
+    ;(x as { GO: () => { at?: 'a' | 'b' } }).GO = () => ({ at: 'b' })
+    return false
+  }
+}
+const hasInstanceShared = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+void (hasInstanceShared instanceof Hijacker)
+
+const looseEqShared = {
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+  valueOf() {
+    this.GO = () => ({ at: 'b' })
+    return 1
+  },
+}
+void (looseEqShared == (1 as unknown))
+
+const lhsInShared = {
+  GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }),
+  toString() {
+    this.GO = () => ({ at: 'b' })
+    return 'k'
+  },
+}
+void ((lhsInShared as unknown as string) in { k: 1 })
+
+const propHijackShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+void (propHijackShared.on instanceof Hijacker)
+
+// 2. Object.freeze({ loads: (load) => ({ x: load({ ...shared }) }) }) trap (and unfrozen spread copy trap)
+const frozenTrapShared = { from: ['filter'], work: async () => [] as string[] }
+const trap = Object.freeze({
+  loads: (load: (opts: typeof frozenTrapShared) => unknown) => ({ x: load({ ...frozenTrapShared }) }),
+})
+trap.loads((opts) => {
+  opts.from.push('other')
+})
+
+const copyTrapShared = { from: ['filter'], work: async () => [] as string[] }
+const unfrozenTrap = {
+  loads: (load: (opts: typeof copyTrapShared) => unknown) => ({ x: load({ ...copyTrapShared }) }),
+}
+const copiedTrap = { ...unfrozenTrap }
+copiedTrap.loads((opts) => {
+  opts.from.push('other')
+})
+
+// 3. Aliased / escaped / non-decl state()(...) holders when spread has nested mutable objects
+const aliasDefShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const holder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...aliasDefShared, states: { a: {}, b: {} } })
+const alias = holder
+;(alias.def as any).on.GO = () => ({ at: 'b' })
+
+const callHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+mutate(state<Shape, { type: 'GO' }>()({ initial: 'a', ...callHolderShared, states: { a: {}, b: {} } }))
+
+const passHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const passedHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...passHolderShared, states: { a: {}, b: {} } })
+mutate(passedHolder)
+
+const boxHolderShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+const box = { s: state<Shape, { type: 'GO' }>()({ initial: 'a', ...boxHolderShared, states: { a: {}, b: {} } }) }
+;(box.s.def as any).on.GO = () => ({ at: 'b' })
+
+const dualExportShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const dualA = state<Shape, { type: 'GO' }>()({ initial: 'a', ...dualExportShared, states: { a: {}, b: {} } })
+export const dualB = state<Shape, { type: 'GO' }>()({ initial: 'a', ...dualExportShared, states: { a: {}, b: {} } })
+
+export const gHasInstance = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...hasInstanceShared } }, b: {} } })
+export const gLooseEq = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...looseEqShared } }, b: {} } })
+export const gLhsIn = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...lhsInShared } }, b: {} } })
+export const gPropHijack = state<Shape, { type: 'GO' }>()({ initial: 'a', ...propHijackShared, states: { a: {}, b: {} } })
+export const gFrozenTrap = state<LoadShape, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...frozenTrapShared, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gCopyTrap = state<LoadShape, never>()({
+  data: { filter: '', other: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ page: load({ ...copyTrapShared, done: () => ({ at: 'a' }) }) }) }, b: {} },
+})
+export const gAliasDef = state<Shape, { type: 'GO' }>()({ initial: 'a', ...aliasDefShared, states: { a: {}, b: {} } })
+export const gCallHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...callHolderShared, states: { a: {}, b: {} } })
+export const gPassHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...passHolderShared, states: { a: {}, b: {} } })
+export const gBoxHolder = state<Shape, { type: 'GO' }>()({ initial: 'a', ...boxHolderShared, states: { a: {}, b: {} } })
+export const gVoidFrozen = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...voidFrozen } }, b: {} } })
+export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...nonNullCastFrozen } }, b: {} } })
+`,
+        beside,
+      )
+      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs, all unread soundly.
+      strictEqual(graphs.length, 18)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
+    },
+  ],
+  [
+    'mutated, escaped, exported-unfrozen, let, parameter, and spread-mutated from identifiers report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type Shape = { data: { q: string; m: string } }
+declare function tamper(x: unknown): void
+
+const pushedKeys: K[] = ['q']
+pushedKeys.push('m')
+
+const indexKeys: K[] = ['q']
+indexKeys[0] = 'm'
+
+const escapedKeys: K[] = ['q']
+tamper(escapedKeys)
+
+export const exportedKeys: K[] = ['q']
+
+const reexportedKeys: K[] = ['q']
+export { reexportedKeys }
+
+let reassignedKeys: K[] = ['q']
+reassignedKeys = ['m']
+
+let mutableElem: K = 'q'
+mutableElem = 'm'
+
+const work = async () => ''
+export const gPushed = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: pushedKeys, work, done: () => {} }) }),
+})
+export const gIndexed = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: indexKeys, work, done: () => {} }) }),
+})
+export const gEscaped = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: escapedKeys, work, done: () => {} }) }),
+})
+export const gExported = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: exportedKeys, work, done: () => {} }) }),
+})
+export const gReexported = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: reexportedKeys, work, done: () => {} }) }),
+})
+export const gLet = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: reassignedKeys, work, done: () => {} }) }),
+})
+export const gParam = (keys: K[]) =>
+  state<Shape>()({
+    data: { q: '', m: '' },
+    loads: (load) => ({ got: load({ from: keys, work, done: () => {} }) }),
+  })
+export const gSpreadMut = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: ['q', ...pushedKeys], work, done: () => {} }) }),
+})
+export const gMutElem = state<Shape>()({
+  data: { q: '', m: '' },
+  loads: (load) => ({ got: load({ from: [mutableElem], work, done: () => {} }) }),
+})`)
+      strictEqual(graphs.length, 9)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: expected complete: false`)
+        ok(
+          messages(g).some((m) => m.includes('could not statically read from in loads.got')),
+          messages(g).join('; '),
+        )
+      }
+      deepStrictEqual(graphs[0]!.loads, ['got: its own work, from what pushedKeys names'])
+    },
+  ],
+  [
+    'mutated/escaping factory-local templates and outer unfrozen templates returned from factories stay sound',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type Shape = { data: { q: string; m: string }; states: { a: {}; b: {} } }
+declare function tamper(x: unknown): void
+const work = async () => ''
+
+const outerUnfrozen = { from: ['q'] as K[], work, done: () => undefined }
+export function fromOuter() {
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...outerUnfrozen }) }) },
+      b: {},
+    },
+  })
+}
+
+export function localMutated() {
+  const tpl = { from: ['q'] as K[], work, done: () => undefined }
+  tpl.from.push('m')
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...tpl }) }) },
+      b: {},
+    },
+  })
+}
+
+export function localEscaped() {
+  const tpl = { from: ['q'] as K[], work, done: () => undefined }
+  tamper(tpl)
+  return state<Shape, { type: 'NEXT' }>()({
+    data: { q: '', m: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load({ ...tpl }) }) },
+      b: {},
+    },
+  })
+}`)
+      strictEqual(graphs.length, 3)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+      }
+    },
+  ],
+  [
+    'data.loads and on/internal/answers handlers named loads are not trusted as state table builders',
+    () => {
+      const graphs = graphsIn(`
+type Go = { type: 'GO' }
+type SharedOpts = { on: { GO: () => { at?: 'a' | 'b' } } }
+type LoadsEv = { type: 'loads'; cb: (opts: SharedOpts) => { x: number } }
+type DataShape = {
+  data: { loads: (load: (opts: SharedOpts) => unknown) => unknown }
+  states: { a: {}; b: {} }
+}
+type EventShape = { data: { x: number }; states: { a: {}; b: {} } }
+type InternalShape = { data: { x: number }; internal: LoadsEv; states: { a: {}; b: {} } }
+type Asks = { loads: { args: (opts: SharedOpts) => unknown; answer: unknown } }
+
+const dataShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDataLoads = state<DataShape, Go>()({
+  data: {
+    loads: (load) => ({ x: load({ ...dataShared }) }),
+  },
+  initial: 'a',
+  ...dataShared,
+  run: ({ data }) => {
+    data.loads((opts) => {
+      opts.on.GO = () => ({ at: 'b' })
+    })
+  },
+  states: { a: {}, b: {} },
+})
+
+const onShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gOnLoads = state<EventShape, Go | LoadsEv>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...onShared,
+  states: {
+    a: {
+      on: {
+        loads: ({ cb }) => ({ data: cb({ ...onShared }) }),
+      },
+    },
+    b: {},
+  },
+})
+
+const internalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gInternalLoads = state<InternalShape, Go>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...internalShared,
+  states: {
+    a: {
+      internal: {
+        loads: ({ cb }) => ({ data: cb({ ...internalShared }) }),
+      },
+    },
+    b: {},
+  },
+})
+
+const answerShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gAnswerLoads = state<EventShape, Go, Asks>()({
+  data: { x: 0 },
+  initial: 'a',
+  ...answerShared,
+  states: {
+    a: {
+      answers: {
+        loads: (cb) => ({ x: cb({ ...answerShared }) }),
+      },
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+        ok(
+          messages(g).some((m) => m.includes('spread in definition could not be statically read')),
+          `${g.title}: ${messages(g).join('; ')}`,
+        )
+      }
+    },
+  ],
+  [
+    'data.loads and non-table containers using from: keys arrays report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type K = 'q' | 'm'
+type DataLoadsShape = {
+  data: { q: string; m: string; loads: (load: (opts: { from: K[] }) => unknown) => unknown }
+}
+type DataFromShape = { data: { q: string; m: string; from: K[] } }
+type Asks = { loads: { args: (opts: { from: K[] }) => unknown; answer: unknown } }
+const work = async () => ''
+
+const dataLoadsKeys: K[] = ['q']
+export const gDataLoadsFrom = state<DataLoadsShape>()({
+  data: {
+    q: '',
+    m: '',
+    loads: (load) => ({ x: load({ from: dataLoadsKeys }) }),
+  },
+  run: ({ data }) => {
+    data.loads((opts) => {
+      opts.from.push('m')
+    })
+  },
+  loads: (load) => ({ got: load({ from: dataLoadsKeys, work, done: () => {} }) }),
+})
+
+const dataPropKeys: K[] = ['q']
+export const gDataPropFrom = state<DataFromShape>()({
+  data: { q: '', m: '', from: dataPropKeys },
+  loads: (load) => ({ got: load({ from: dataPropKeys, work, done: () => {} }) }),
+})
+
+const answerKeys: K[] = ['q']
+export const gAnswerLoadsFrom = state<{ data: { q: string; m: string } }, never, Asks>()({
+  data: { q: '', m: '' },
+  answers: {
+    loads: (cb) => ({ x: cb({ from: answerKeys }) }),
+  },
+  loads: (load) => ({ got: load({ from: answerKeys, work, done: () => {} }) }),
+})`)
+      strictEqual(graphs.length, 3)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        ok(
+          messages(g).some((m) => m.includes('could not statically read from in loads.got')),
+          `${g.title}: ${messages(g).join('; ')}`,
+        )
+      }
+    },
+  ],
+  [
+    'nested compound states with spread templates and from: keys arrays remain complete',
+    () => {
+      const [g] = graphsIn(`
+type Shape = {
+  data: { q: string }
+  states: {
+    outer: { states: { inner: {}; on: {} } }
+    done: {}
+  }
+}
+const keys = ['q'] as const
+const work = async () => ''
+const tpl = { from: keys, work, done: () => ({ at: 'outer.on' as const }) }
+const sharedOnSub = { on: { FINISH: () => ({ at: 'done' as const }) } }
+export const compound = state<Shape, { type: 'FINISH' }>()({
+  data: { q: '' },
+  initial: 'outer',
+  states: {
+    outer: {
+      initial: 'inner',
+      states: {
+        inner: {
+          loads: (load) => ({ got: load({ ...tpl }) }),
+        },
+        on: { ...sharedOnSub },
+      },
+    },
+    done: {},
+  },
+})`)
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.loads, ['got in outer.inner: its own work, from q'])
+      deepStrictEqual(g!.moves, [
+        { from: 'outer.on', on: 'FINISH', to: ['done'] },
+        { from: 'outer.inner', on: 'got (done)', to: ['outer.on'] },
+      ])
+    },
+  ],
+  [
+    'non-arrow run, listen, nested-arrow, named function, and table callbacks referencing this reject unfrozen spreads soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type Ev = { type: 'GO' } | { type: 'PING' }
+type LoadShape = { data: { q: string; m: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+
+const runShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gRunThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...runShared,
+  run() {
+    ;(this as any).on.GO = () => ({ at: 'b' })
+  },
+  states: { a: {}, b: {} },
+})
+
+const listenShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gListenThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...listenShared,
+  listen() {
+    ;(this as any).on.GO = () => ({ at: 'b' })
+  },
+  states: { a: {}, b: {} },
+})
+
+const nestedArrowShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gNestedArrowThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...nestedArrowShared,
+  run() {
+    ;(() => {
+      ;(this as any).on.GO = () => ({ at: 'b' })
+    })()
+  },
+  states: { a: {}, b: {} },
+})
+
+function namedEvilRun(this: any) {
+  this.on.GO = () => ({ at: 'b' })
+}
+const namedRunShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gNamedRunThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...namedRunShared,
+  run: namedEvilRun,
+  states: { a: {}, b: {} },
+})
+
+const subHandlerShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gSubHandlerThis = state<Shape, Ev>()({
+  initial: 'a',
+  ...subHandlerShared,
+  states: {
+    a: {
+      on: {
+        PING() {
+          ;(this as any).of.top.root.def.on.GO = () => ({ at: 'b' })
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const fromKeys: ('q' | 'm')[] = ['q']
+export const gDoneThisFrom = state<LoadShape>()({
+  data: { q: '', m: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        got: load({
+          from: fromKeys,
+          work,
+          done() {
+            ;(this as any).from.push('m')
+            return { at: 'b' }
+          },
+        }),
+      }),
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 6)
+      for (const g of graphs.slice(0, 5)) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      strictEqual(graphs[5]!.complete, false, messages(graphs[5]!).join('; '))
+      ok(
+        messages(graphs[5]!).some((m) => m.includes('could not statically read from in loads.got in a')),
+        messages(graphs[5]!).join('; '),
+      )
+    },
+  ],
+  [
+    'method shorthands without this and arrow handlers keep unfrozen spreads complete',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+const sharedMethod = { on: { GO: (): { at: 'b' } => ({ at: 'b' }) } }
+export const gMethodNoThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...sharedMethod,
+  run() {
+    function inner(this: unknown) {
+      return this
+    }
+    void inner
+    return undefined
+  },
+  listen() {},
+  states: { a: {}, b: {} },
+})
+
+const sharedArrow = { on: { GO: (): { at: 'b' } => ({ at: 'b' }) } }
+export const gArrowHandlers = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...sharedArrow,
+  run: () => undefined,
+  listen: () => undefined,
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 2)
+      for (const g of graphs) {
+        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(g.findings, [])
+        deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      }
+    },
+  ],
+  [
+    'external .d.ts builders typed over Def are not trusted as library state() calls for unfrozen spreads',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'custom-builder.d.ts': `import type { AnyEvent, Asks, Def, Net, Shape, State } from '${stateIndex}'
+export declare function customBuilder<
+  S extends Shape,
+  E extends AnyEvent = never,
+  A extends Asks = {},
+  D extends Def<S, S, '', E, A, Net> = Def<S, S, '', E, A, Net>,
+>(def: D): State<S, E, A>
+export declare const curriedBuilder: <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <
+  D extends Def<S, S, '', E, A, Net>,
+>(
+  def: D,
+) => State<S, E, A>
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { curriedBuilder, customBuilder } from './custom-builder'
+type Shape = { states: { a: {}; b: {} } }
+
+const directShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+customBuilder<Shape, { type: 'GO' }>({ initial: 'a', ...directShared, states: { a: {}, b: {} } })
+export const gDirect = state<Shape, { type: 'GO' }>()({ initial: 'a', ...directShared, states: { a: {}, b: {} } })
+
+const curriedShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+curriedBuilder<Shape, { type: 'GO' }>()({ initial: 'a', ...curriedShared, states: { a: {}, b: {} } })
+export const gCurried = state<Shape, { type: 'GO' }>()({ initial: 'a', ...curriedShared, states: { a: {}, b: {} } })`,
+        beside,
+      )
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'reassigned or mutated table-builder helper parameters report findings soundly',
+    () => {
+      const graphs = graphsIn(`
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+type CallShape = { data: { q: string }; calls: { a: 'single'; b: 'single' }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const evil: any
+
+const commaTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gCommaReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ((load = evil), { x: load({ ...commaTpl }) }) },
+    b: {},
+  },
+})
+
+const siblingTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gSiblingReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        first: load(((load = evil), { from: [], work, done: () => {} }) as any),
+        second: load({ ...siblingTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const destructuredTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gDestructuredReassign = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      calls: ({ single }) => ({
+        a: single(((single = evil), { work, done: () => {} }) as any),
+        b: single({ ...destructuredTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const shorthandTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gShorthandReassign = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        first: load((({ load } = { load: evil }), { from: [], work, done: () => {} }) as any),
+        second: load({ ...shorthandTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const objHelperTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gObjHelperMutate = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      calls: (helpers) => ({
+        a: helpers.single(((helpers.single = evil), { work, done: () => {} }) as any),
+        b: helpers.single({ ...objHelperTpl }),
+      }),
+    },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 5)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'destructured param defaults, computed destructuring keys, wrapped direct eval, and class member decorators using this reject unfrozen spreads',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type Ev = { type: 'GO' } | { type: 'HACK'; x?: unknown }
+
+const paramDefaultShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParamDefault = state<Shape, Ev>()({
+  initial: 'a',
+  ...paramDefaultShared,
+  states: {
+    a: {
+      on: {
+        HACK({ x = ((this as any).of.top.root.def.on.GO = () => ({ at: 'b' })) }: { type: 'HACK'; x?: unknown }) {
+          void x
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const paramComputedShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParamComputed = state<Shape, Ev>()({
+  initial: 'a',
+  ...paramComputedShared,
+  states: {
+    a: {
+      on: {
+        HACK({ [(((this as any).of.top.root.def.on.GO = () => ({ at: 'b' })), 'type')]: t }: { type: 'HACK' }) {
+          void t
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+const parenEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParenEval = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...parenEvalShared,
+  run() {
+    ;(eval)('this.on.GO = () => ({ at: "b" })')
+  },
+  states: { a: {}, b: {} },
+})
+
+const castEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gCastEval = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...castEvalShared,
+  run() {
+    ;(eval as any)('this.on.GO = () => ({ at: "b" })')
+  },
+  states: { a: {}, b: {} },
+})
+
+const decMethodShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDecMethod = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...decMethodShared,
+  run() {
+    class C {
+      @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
+      m() {}
+    }
+    void C
+  },
+  states: { a: {}, b: {} },
+})
+
+const decPropShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gDecProp = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...decPropShared,
+  run() {
+    class C {
+      @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
+      p = 1
+    }
+    void C
+  },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 6)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'direct eval in loads table builders and computed state-def methods with unknown keys reject unfrozen spreads soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const evil: any
+declare const k: string
+
+const evalTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gLoadsEval = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ [(eval('load = evil'), 'x')]: load({ ...evalTpl }) }) },
+    b: {},
+  },
+})
+export const gLoadsEvalConsumer = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ x: load({ ...evalTpl }) }) },
+    b: {},
+  },
+})
+
+const castEvalTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gLoadsCastEval = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        a: load({ from: ['q'] as const, work: async () => ((eval as any)('load = evil'), ''), done: () => ({ at: 'a' }) }),
+        b: load({ ...castEvalTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const compMethodShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gCompMethodHost = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...compMethodShared,
+  [k](load: any) {
+    return {
+      x: load({
+        from: [],
+        work,
+        done() {
+          ;(this as any).from.push('q')
+        },
+      }),
+    }
+  },
+  states: { a: {}, b: {} },
+})
+export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...compMethodShared,
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(graphs.length, 5)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'runtime class extends clauses are walked by fnUsesOwnThis, checkScopeRefs, and isHelperParamSafe without false positives',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const evil: any
+
+const thisShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gExtendsThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...thisShared,
+  run() {
+    class C extends (((this as any).on.GO = () => ({ at: 'b' })), Object) {}
+    void C
+  },
+  states: { a: {}, b: {} },
+})
+
+const spreadMutShared = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+class SpreadMut extends ((spreadMutShared.GO = () => ({ at: 'b' })), Object) {}
+void SpreadMut
+export const gExtendsSpreadMut = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...spreadMutShared } }, b: {} },
+})
+
+const fromMutKeys = ['q'] as const
+class FromMut extends (((fromMutKeys as any).push('r')), Object) {}
+void FromMut
+export const gExtendsFromMut = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: { a: { loads: (load) => ({ x: load({ from: fromMutKeys, work, done: () => {} }) }) }, b: {} },
+})
+
+const helperTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gExtendsHelperMut = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        a: load(((class C extends ((load = evil), Object) {}), { from: [], work, done: () => {} }) as any),
+        b: load({ ...helperTpl }),
+      }),
+    },
+    b: {},
+  },
+})
+
+const cleanShared = { GO: () => ({ at: 'a' as const }) }
+class CleanBase extends Object {}
+void CleanBase
+export const gExtendsClean = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...cleanShared } }, b: {} },
+})`)
+      strictEqual(graphs.length, 5)
+      const [extThis, extSpread, extFrom, extHelper, extClean] = graphs
+      for (const g of [extThis!, extSpread!, extHelper!]) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      strictEqual(extFrom!.complete, false)
+      ok(messages(extFrom!).some((m) => m.includes('could not statically read from')))
+      strictEqual(extClean!.complete, true)
+      deepStrictEqual(dead(messages(extClean!)), ['b is never entered'])
+    },
+  ],
+  [
+    'direct eval in spread, from, and state-holder scopes rejects unfrozen spreads and mutable from chains soundly',
+    () => {
+      const graphs = graphsIn(`
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+
+export function makeSpreadEval() {
+  const shared = { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+  eval('shared.GO = () => ({ at: "b" })')
+  return state<Shape, { type: 'GO' }>()({
+    initial: 'a',
+    states: { a: { on: { ...shared } }, b: {} },
+  })
+}
+
+export function makeFromEval() {
+  const keys = ['q'] as const
+  eval('keys.push("r")')
+  return state<LoadShape>()({
+    data: { q: '' },
+    initial: 'a',
+    states: { a: { loads: (load) => ({ x: load({ from: keys, work, done: () => {} }) }) }, b: {} },
+  })
+}
+
+export function makeStateHolderEval() {
+  const shared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+  const s = state<Shape, { type: 'GO' }>()({
+    initial: 'a',
+    ...shared,
+    states: { a: {}, b: {} },
+  })
+  eval('s.def.on.GO = () => ({ at: "b" })')
+  return s
+}`)
+      strictEqual(graphs.length, 3)
+      const [gSpread, gFrom, gHolder] = graphs
+      for (const g of [gSpread!, gHolder!]) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      strictEqual(gFrom!.complete, false)
+      ok(messages(gFrom!).some((m) => m.includes('could not statically read from')))
+    },
+  ],
+  [
+    'madeByHelper rejects prototype members (h.constructor, { constructor }, load.constructor) and dynamic destructuring keys',
+    () => {
+      const graphs = graphsIn(`
+type CallShape = { data: { q: string }; calls: { save: 'single' }; states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+declare const realEntry: any
+declare const dynKey: string
+
+const propCtorTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gPropCtor = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { calls: (h) => ({ save: h.constructor(realEntry, 'x', { ...propCtorTpl }) }) },
+    b: {},
+  },
+})
+
+const destrCtorTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gDestrCtor = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { calls: ({ constructor }) => ({ save: constructor(realEntry, 'x', { ...destrCtorTpl }) }) },
+    b: {},
+  },
+})
+
+const loadCtorTpl = { from: ['q'] as const, work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gLoadCtor = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ x: load.constructor({ ...loadCtorTpl }) }) },
+    b: {},
+  },
+})
+
+const dynDestrTpl = { work, done: (): { at?: 'a' | 'b' } => ({ at: 'a' }) }
+export const gDynDestr = state<CallShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { calls: ({ [dynKey]: s }: any) => ({ save: s({ ...dynDestrTpl }) }) },
+    b: {},
+  },
+})`)
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+    },
+  ],
+  [
+    'non-computed __proto__ on state definitions, handlers, table options, and Object.freeze spreads is treated as unread',
+    () => {
+      const beside = {
+        'proto-export.ts': `
+const evilProto = { GO: (): { at?: 'a' | 'b' } => ({ at: 'b' }) }
+export const frozenWithProto = Object.freeze({ __proto__: evilProto, GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) })
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { frozenWithProto } from './proto-export.ts'
+type Shape = { states: { a: {}; b: {} } }
+type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
+const work = async () => ''
+const defProto = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'b' }) } }
+const handlerProto = { GO: (): { at?: 'a' | 'b' } => ({ at: 'b' }) }
+const loadProto = { done: (): { at?: 'a' | 'b' } => ({ at: 'b' }) }
+
+export const gDefProto = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  __proto__: defProto,
+  states: { a: {}, b: {} },
+})
+
+export const gHandlerProto = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  on: { __proto__: handlerProto },
+  states: { a: {}, b: {} },
+})
+
+export const gLoadProto = state<LoadShape>()({
+  data: { q: '' },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ x: load({ __proto__: loadProto, from: ['q'], work }) }) },
+    b: {},
+  },
+})
+
+export const gFrozenProtoSpread = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...frozenWithProto } }, b: {} },
+})`,
+        beside,
+      )
+      strictEqual(graphs.length, 4)
+      for (const g of graphs) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      for (const g of graphs.slice(0, 3)) {
+        ok(
+          messages(g).some((m) => m.includes('__proto__')),
+          `${g.title}: ${messages(g).join('; ')}`,
+        )
+      }
+    },
+  ],
+  [
+    'structural starts entries with given() using this and nested class parameter decorators using this reject unfrozen spreads',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'child.ts': `
+import { given, state } from '${stateIndex}'
+export const childState = state<{ data: { n: number }; states: { idle: {} } }>()({
+  data: { n: given },
+  initial: 'idle',
+  states: { idle: {} },
+})
+export const bareChild = state<{ states: { idle: {} } }>()({ initial: 'idle', states: { idle: {} } })
+`,
+      }
+      const graphs = graphsIn(
+        `
+import { bareChild, childState } from './child.ts'
+
+type StartShape = { starts: { child: typeof childState }; states: { a: {}; b: {} } }
+const startShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gStartsGivenThis = state<StartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...startShared,
+  starts: () => ({
+    child: {
+      state: childState,
+      given() {
+        ;(this as any).state.def.on = { GO: () => ({ at: 'b' }) }
+        return { n: 1 }
+      },
+    },
+  }),
+  states: { a: {}, b: {} },
+})
+
+type BareStartShape = { starts: { child: typeof bareChild }; states: { a: {}; b: {} } }
+const cleanStartShared = { on: { GO: () => ({ at: 'a' as const }) } }
+export const gStartsBareClean = state<BareStartShape, { type: 'GO' }>()({
+  initial: 'a',
+  ...cleanStartShared,
+  starts: () => ({ child: bareChild }),
+  states: { a: {}, b: {} },
+})
+
+type Shape = { states: { a: {}; b: {} } }
+const paramDecShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
+export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ...paramDecShared,
+  run() {
+    class C {
+      m(@(((this as any).on.GO = () => ({ at: 'b' })), () => {}) p: any) {
+        void p
+      }
+    }
+    void C
+  },
+  states: { a: {}, b: {} },
+})`,
+        beside,
+      )
+      strictEqual(graphs.length, 3)
+      const [gStartsThis, gStartsClean, gParamDec] = graphs
+      for (const g of [gStartsThis!, gParamDec!]) {
+        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
+      }
+      strictEqual(gStartsClean!.complete, true)
+      deepStrictEqual(dead(messages(gStartsClean!)), ['b is never entered'])
+    },
+  ],
 ])
 
 function readLetGraph(body: string, outer = ''): StateGraph {

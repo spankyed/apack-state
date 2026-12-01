@@ -3,14 +3,27 @@ import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
+import { madeByHelper } from './escape.ts'
 import { readWritten } from './returns.ts'
+import {
+  createSpreadCache,
+  findFlattenedOption,
+  flattenObjectLiteral,
+  resolveStaticFrom,
+  unwrapTransparentOrFreeze,
+  type FlattenedEntry,
+  type SpreadCache,
+} from './spread.ts'
 import {
   getTypeArguments,
   hasStaticTarget,
   isChildCall,
   isDeclName,
   isInlineFn,
+  isNonComputedProtoProp,
+  isPureTypeNode,
   isScopeReceiver,
+  isStateBuilderCall,
   isUndefined,
   joinPath,
   literalsOf,
@@ -21,6 +34,7 @@ import {
   propName,
   real,
   shown,
+  symbolOfExpr,
   typeOf,
   unwrap,
   unwrapConst,
@@ -247,9 +261,54 @@ const analyseState = (
   file: string,
   source: TS.SourceFile,
   callNode: TS.CallExpression,
+  spreadCache: SpreadCache,
 ): StateGraph => {
   const { ts, checker } = env
-  const verbOf = (expr: TS.Node): string | undefined => memberOf(env, expr, VERBS)
+  type ScopeContext = {
+    readonly syms: Set<TS.Symbol>
+    readonly patterns: Set<TS.ObjectBindingPattern>
+    readonly nonArrowOwner: TS.FunctionExpression | TS.MethodDeclaration | undefined
+  }
+  const isScopeNode = (expr: TS.Node, scopeCtx?: ScopeContext): boolean => {
+    if (isScopeReceiver(env, expr)) return true
+    if (!scopeCtx) return false
+    if (ts.isObjectBindingPattern(expr)) return scopeCtx.patterns.has(expr)
+    if (ts.isIdentifier(expr)) {
+      const sym = symbolOfExpr(env, expr)
+      return Boolean(sym && scopeCtx.syms.has(sym))
+    }
+    return false
+  }
+  const verbOf = (expr: TS.Node, scopeCtx?: ScopeContext): string | undefined => {
+    const byType = memberOf(env, expr, VERBS)
+    if (byType) return byType
+    if (!scopeCtx) return undefined
+    if (ts.isIdentifier(expr)) {
+      const decl = symbolOfExpr(env, expr)?.valueDeclaration
+      if (
+        decl &&
+        ts.isBindingElement(decl) &&
+        ts.isObjectBindingPattern(decl.parent) &&
+        scopeCtx.patterns.has(decl.parent)
+      ) {
+        const key = decl.propertyName ? propName(env, decl.propertyName) : expr.text
+        if (key !== undefined && VERBS.has(key)) return key
+      }
+    }
+    if (ts.isPropertyAccessExpression(expr) && VERBS.has(expr.name.text)) {
+      const recv = unwrapParens(ts, expr.expression)
+      if (recv && isScopeNode(recv, scopeCtx)) return expr.name.text
+    }
+    return undefined
+  }
+  const isScopeChildCall = (expr: TS.Node, scopeCtx?: ScopeContext): expr is TS.CallExpression => {
+    if (isChildCall(env, expr)) return true
+    if (!scopeCtx || !ts.isCallExpression(expr) || !expr.arguments.length) return false
+    const callee = unwrapParens(ts, expr.expression)
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== 'child') return false
+    const recv = unwrapParens(ts, callee.expression)
+    return Boolean(recv && isScopeNode(recv, scopeCtx))
+  }
 
   const atNode = (
     node: TS.Node | undefined,
@@ -436,39 +495,90 @@ const analyseState = (
     }
   }
 
-  const scan = (inner: TS.Node, at: Site): void => {
-    if (ts.isTypeNode(inner)) return
-    if (!isDeclName(ts, inner)) {
-      const p = inner.parent as TS.Node | undefined
-      if (verbOf(inner) === 'arm' && !(p && ts.isCallExpression(p) && p.expression === inner)) {
-        noteUnreadArms(at, siteLabel(at), inner)
-      } else if (
-        ts.isBindingElement(inner) &&
-        inner.dotDotDotToken &&
-        p &&
-        ts.isObjectBindingPattern(p) &&
-        isScopeReceiver(env, p)
-      ) {
-        // The rest of a scope taken apart holds whatever of it was not named, `arm` among it.
-        noteUnreadArms(at, siteLabel(at), inner)
-      } else if (
-        ts.isIdentifier(inner) &&
-        isScopeReceiver(env, inner) &&
-        !(p && ts.isPropertyAccessExpression(p) && p.expression === inner) &&
-        !(p && ts.isVariableDeclaration(p) && p.initializer === inner && ts.isObjectBindingPattern(p.name))
-      ) {
+  const nearestNonArrowFn = (node: TS.Node): TS.Node | undefined => {
+    let cur = node.parent as TS.Node | undefined
+    while (cur) {
+      if (
+        ts.isFunctionDeclaration(cur) ||
+        ts.isFunctionExpression(cur) ||
+        ts.isMethodDeclaration(cur) ||
+        ts.isGetAccessorDeclaration(cur) ||
+        ts.isSetAccessorDeclaration(cur) ||
+        ts.isConstructorDeclaration(cur)
+      )
+        return cur
+      cur = cur.parent as TS.Node | undefined
+    }
+    return undefined
+  }
+
+  const walkUpParens = (node: TS.Node): TS.Node => {
+    let cur = node
+    while (cur.parent && ts.isParenthesizedExpression(cur.parent)) cur = cur.parent
+    return cur
+  }
+
+  const scanScopeEscape = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext): void => {
+    if (isDeclName(ts, inner)) return
+    const up = walkUpParens(inner)
+    const upParent = up.parent as TS.Node | undefined
+    const p = inner.parent as TS.Node | undefined
+    if (
+      verbOf(inner, scopeCtx) === 'arm' &&
+      !(upParent && ts.isCallExpression(upParent) && upParent.expression === up)
+    ) {
+      noteUnreadArms(at, siteLabel(at), inner)
+    } else if (ts.isBindingElement(inner) && p && ts.isObjectBindingPattern(p) && isScopeNode(p, scopeCtx)) {
+      const dynamicComputed =
+        inner.propertyName &&
+        ts.isComputedPropertyName(inner.propertyName) &&
+        propName(env, inner.propertyName) === undefined
+      if (inner.dotDotDotToken || dynamicComputed) {
+        // The rest (or a dynamic key) of a scope taken apart holds whatever of it was not named, `arm` among it.
         noteUnreadArms(at, siteLabel(at), inner)
       }
+    } else if (
+      ts.isIdentifier(inner) &&
+      isScopeNode(inner, scopeCtx) &&
+      !(upParent && ts.isPropertyAccessExpression(upParent) && upParent.expression === up) &&
+      !(
+        upParent &&
+        ts.isVariableDeclaration(upParent) &&
+        upParent.initializer === up &&
+        ts.isObjectBindingPattern(upParent.name)
+      )
+    ) {
+      noteUnreadArms(at, siteLabel(at), inner)
+    } else if (
+      scopeCtx?.nonArrowOwner &&
+      ts.isIdentifier(inner) &&
+      inner.text === 'arguments' &&
+      !symbolOfExpr(env, inner)?.valueDeclaration &&
+      nearestNonArrowFn(inner) === scopeCtx.nonArrowOwner
+    ) {
+      noteUnreadArms(at, siteLabel(at), inner)
     }
+  }
+
+  const scan = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext): void => {
+    if (isPureTypeNode(ts, inner)) return
+    if (scopeCtx && ts.isVariableDeclaration(inner) && ts.isObjectBindingPattern(inner.name) && inner.initializer) {
+      const init = unwrapParens(ts, inner.initializer)
+      if (init && isScopeNode(init, scopeCtx)) scopeCtx.patterns.add(inner.name)
+    }
+    scanScopeEscape(inner, at, scopeCtx)
     if (ts.isCallExpression(inner) && inner.arguments[0]) {
-      const verb = verbOf(inner.expression)
+      const callee = unwrapParens(ts, inner.expression) ?? inner.expression
+      const verb = verbOf(callee, scopeCtx)
       if (verb) {
         const target = inner.arguments[0]
         const resolvedTarget = unwrapConst(env, target)
-        reachesSet.add(
-          `${verb} ${isChildCall(env, resolvedTarget) ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`,
-        )
-        if (!hasStaticTarget(env, target)) {
+        const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
+        reachesSet.add(`${verb} ${childCall ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`)
+        const staticTarget = childCall
+          ? hasStaticTarget(env, resolvedTarget.arguments[0]!)
+          : hasStaticTarget(env, target)
+        if (!staticTarget) {
           noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
           if (verb === 'arm') at.armsAround = true
         } else if (verb === 'arm') {
@@ -476,7 +586,52 @@ const analyseState = (
         }
       }
     }
-    ts.forEachChild(inner, (child) => scan(child, at))
+    ts.forEachChild(inner, (child) => scan(child, at, scopeCtx))
+  }
+
+  const inlineHandlerFn = (written: TS.Node): TS.FunctionLikeDeclaration | undefined => {
+    if (ts.isMethodDeclaration(written) && written.body) return written
+    if (ts.isPropertyAssignment(written)) {
+      const value = unwrapParens(ts, written.initializer)
+      if (isInlineFn(ts, value)) return value
+    }
+    return undefined
+  }
+
+  /** Scans a handler node, recognizing its positional scope parameter even when contextual `EventScope` typing is absent. */
+  const scanHandler = (written: TS.Node, at: Site, scopeIndex: number): void => {
+    const fn = inlineHandlerFn(written)
+    if (!fn) {
+      scan(written, at)
+      return
+    }
+    const first = fn.parameters[0]
+    const params =
+      first && ts.isIdentifier(first.name) && first.name.text === 'this' ? fn.parameters.slice(1) : fn.parameters
+    for (let i = 0; i <= scopeIndex && i < params.length; i++) {
+      if (params[i]!.dotDotDotToken) {
+        noteUnreadArms(at, siteLabel(at), params[i]!)
+        scan(written, at)
+        return
+      }
+    }
+    const scopeCtx: ScopeContext = {
+      syms: new Set(),
+      patterns: new Set(),
+      nonArrowOwner: ts.isFunctionExpression(fn) || ts.isMethodDeclaration(fn) ? fn : undefined,
+    }
+    const param = params[scopeIndex]
+    if (param) {
+      if (ts.isIdentifier(param.name)) {
+        const sym = checker.getSymbolAtLocation(param.name)
+        if (sym) scopeCtx.syms.add(sym)
+      } else if (ts.isObjectBindingPattern(param.name)) {
+        scopeCtx.patterns.add(param.name)
+      } else {
+        noteUnreadArms(at, siteLabel(at), param)
+      }
+    }
+    scan(written, at, scopeCtx)
   }
 
   const read = (returned: readonly TS.Type[], path: string, on: string, at: Site, table = '', node?: TS.Node): void => {
@@ -649,31 +804,12 @@ const analyseState = (
     return decl && ts.isBindingElement(decl) && decl.propertyName ? propName(env, decl.propertyName) : named.getText()
   }
 
-  /**
-   * Whether an entry of a table of declarations is made by what the table is handed: `single(...)` or `helpers.single(...)`
-   * of the table's own parameter. One made by anything else holds what that made of it, which is not read.
-   */
-  const madeByHelper = (callee: TS.Node, table: TS.ArrowFunction): boolean => {
-    const named = unwrapParens(ts, callee)
-    if (!named) return false
-    const from = ts.isPropertyAccessExpression(named) ? unwrapParens(ts, named.expression) : named
-    if (!from || !ts.isIdentifier(from)) return false
-    let decl: TS.Node | undefined = checker.getSymbolAtLocation(from)?.valueDeclaration
-    if (
-      decl &&
-      ts.isBindingElement(decl) &&
-      !decl.dotDotDotToken &&
-      ts.isObjectBindingPattern(decl.parent) &&
-      !ts.isPropertyAccessExpression(named)
-    )
-      decl = decl.parent.parent
-    return Boolean(decl && ts.isParameter(decl) && decl.parent === table)
-  }
-
   const unreadPropNote = (prop: TS.ObjectLiteralElementLike, container: string): string =>
     ts.isSpreadAssignment(prop)
       ? `spread in ${container} could not be statically read`
-      : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
+      : isNonComputedProtoProp(env, prop)
+        ? `__proto__ in ${container} could not be statically read`
+        : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
 
   const markUnreadTable = (name: string): void => {
     if (name === 'on') unreadEvents = true
@@ -701,23 +837,25 @@ const analyseState = (
       markUnreadTable(name)
       for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
       if (name === 'answers') markUnreadAnswers(path)
+      if (property) scan(property, here)
       return
     }
     const known = new Set<string>()
     let hasUnread = false
-    for (const entry of made.properties) {
-      const taken = entry.name ? propName(env, entry.name) : undefined
-      if (taken === undefined) {
+    for (const item of flattenObjectLiteral(env, made, spreadCache)) {
+      if (item.kind === 'prop') scanHandler(item.node, here, 1)
+      else scan(item.node, here)
+      if (item.kind === 'unread') {
         hasUnread = true
         known.clear()
         markUnreadTable(name)
-        noteUncertain(unreadPropNote(entry, where(path, name)), entry)
-        unreadBy(entry, here)
+        noteUncertain(unreadPropNote(item.node, where(path, name)), item.node)
+        unreadBy(item.node, here)
         here.anywhere = true
       } else {
-        const label = name === 'answers' ? `${taken} (answering)` : taken
+        const label = name === 'answers' ? `${item.name} (answering)` : item.name
         known.add(label)
-        handler(entry, here, path, label, name)
+        handler(item.node, here, path, label, name)
       }
     }
     if (hasUnread) {
@@ -731,36 +869,52 @@ const analyseState = (
   const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
     !prop || ts.isSpreadAssignment(prop) ? undefined : ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
 
+  const readFromLabel = (fromFound: ReturnType<typeof findFlattenedOption>, ownerLabel: string): string | undefined => {
+    if (!fromFound) return undefined
+    const item = fromFound.entry
+    if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node))) {
+      noteUncertain(`could not statically read from in ${ownerLabel}`, item.node)
+      return `from what ${nodeText(ts, item.node.name)} names`
+    }
+    const raw = propValue(item.node)
+    if (!raw || isUndefined(env, raw)) return undefined
+    const resolved = resolveStaticFrom(env, raw, spreadCache)
+    if (resolved.kind === 'static') return resolved.keys.length ? `from ${resolved.keys.join(', ')}` : undefined
+    noteUncertain(`could not statically read from in ${ownerLabel}`, raw)
+    return `from what ${nodeText(ts, resolved.display)} names`
+  }
+
   const readArmEntry = (
     entry: TS.PropertyAssignment & { initializer: TS.CallExpression },
     entryName: string,
     path: string,
   ): void => {
     const expired = expiredOf(timerKey(path, entryName))
-    scan(entry.initializer, expired)
-    const given = unwrapParens(ts, entry.initializer.arguments[0])
+    const given = unwrapTransparentOrFreeze(env, entry.initializer.arguments[0])
     // No options, written as `undefined`, are no options written at all.
     const armOpts = given && isUndefined(env, given) ? undefined : given
     const helper = helperOf(entry.initializer.expression)
     let msLabel = 'ms at arm'
     let ignoredWhileArmed = false
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
-      const unreadOption = armOpts.properties.find(
-        (p) => ts.isSpreadAssignment(p) || (p.name !== undefined && propName(env, p.name) === undefined),
-      )
-      if (unreadOption) {
-        noteUncertain(unreadPropNote(unreadOption, where(path, `arms.${entryName}`)), unreadOption)
-        unreadHandler(expired)
+      scan(entry.initializer.expression, expired)
+      const entries = flattenObjectLiteral(env, armOpts, spreadCache)
+      for (const item of entries) {
+        if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
+        else scan(item.node, expired)
+        if (item.kind === 'unread') {
+          noteUncertain(unreadPropNote(item.node, where(path, `arms.${entryName}`)), item.node)
+          unreadHandler(expired)
+        }
       }
-      const named = (key: string): TS.ObjectLiteralElementLike | undefined =>
-        armOpts.properties.find((each) => each.name !== undefined && propName(env, each.name) === key)
-      const after = propValue(named('after'))
+      const after = unwrapTransparentOrFreeze(env, propValue(findFlattenedOption(entries, 'after')?.entry.node))
       if (after && !isUndefined(env, after))
         msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after)
-      const whenArmed = propValue(named('whenArmed'))
+      const whenArmed = unwrapTransparentOrFreeze(env, propValue(findFlattenedOption(entries, 'whenArmed')?.entry.node))
       const whenArmedType = whenArmed && checker.getTypeAtLocation(whenArmed)
       if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
-      const expiredProp = named('expired')
+      const expiredFound = findFlattenedOption(entries, 'expired')
+      const expiredProp = expiredFound?.entry.node
       if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
@@ -768,57 +922,57 @@ const analyseState = (
         ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each, expired) ?? [])
         : []
       if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
-    } else if (armOpts) {
-      // Options written elsewhere: what is read of them is what their type says, for the moves listed.
-      unreadHandler(expired)
-      noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
-      const optionsType = checker.getTypeAtLocation(armOpts)
-      if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
-      const expiredProp = optionsType.getProperty('expired')
-      const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
-      if (returned) read(returned, path, `${entryName} (expired)`, expired, '', armOpts)
-      if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+    } else {
+      scan(entry.initializer, expired)
+      if (armOpts) {
+        // Options written elsewhere: what is read of them is what their type says, for the moves listed.
+        unreadHandler(expired)
+        noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
+        const optionsType = checker.getTypeAtLocation(armOpts)
+        if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
+        const expiredProp = optionsType.getProperty('expired')
+        const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
+        if (returned) read(returned, path, `${entryName} (expired)`, expired, '', armOpts)
+        if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      }
     }
     arms.push(
       `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
     )
   }
 
-  const readSubstateEntry = (inner: TS.ObjectLiteralElementLike, path: string, here: Site): void => {
-    if (ts.isSpreadAssignment(inner)) {
-      noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
+  const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
+    const inner = item.node
+    if (item.kind === 'unread') {
+      if (ts.isSpreadAssignment(inner))
+        noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
+      else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
       hideTable(path)
       scan(inner, here)
       return
     }
-    if (ts.isPropertyAssignment(inner)) {
-      const subName = propName(env, inner.name)
-      const subInit = unwrapParens(ts, inner.initializer)
-      if (subName === undefined) {
-        noteUncertain(`could not statically read ${where(path, inner.name.getText())}`, inner.name)
-        hideTable(path)
-        scan(inner, here)
-      } else if (subInit && ts.isObjectLiteralExpression(subInit)) {
-        stateNodes.set(joinPath(path, subName), inner.name)
+    if (item.kind === 'prop' && ts.isPropertyAssignment(inner)) {
+      const subName = item.name
+      const subInit = unwrapTransparentOrFreeze(env, inner.initializer)
+      stateNodes.set(joinPath(path, subName), inner.name)
+      if (subInit && ts.isObjectLiteralExpression(subInit)) {
         declarations(subInit, joinPath(path, subName))
       } else {
-        stateNodes.set(joinPath(path, subName), inner.name)
         noteUncertain(`could not statically read ${joinPath(path, subName)}`, inner)
         hideTable(joinPath(path, subName))
         scan(inner, handlersIn(joinPath(path, subName)))
       }
       return
     }
-    if (ts.isShorthandPropertyAssignment(inner)) {
+    if (item.kind === 'prop' && ts.isShorthandPropertyAssignment(inner)) {
       stateNodes.set(joinPath(path, inner.name.text), inner.name)
       noteUncertain(`could not statically read ${joinPath(path, inner.name.text)}`, inner)
       hideTable(joinPath(path, inner.name.text))
       scan(inner, handlersIn(joinPath(path, inner.name.text)))
       return
     }
-    const subName = inner.name ? propName(env, inner.name) : undefined
-    const subLabel =
-      subName !== undefined ? joinPath(path, subName) : where(path, inner.name ? shown(inner.name) : 'states')
+    const subLabel = joinPath(path, item.name)
     noteUncertain(`could not statically read state ${subLabel}`, inner)
     hideTable(path)
     scan(inner, here)
@@ -842,10 +996,11 @@ const analyseState = (
     const entryName = entry.name ? propName(env, entry.name) : undefined
     if (name === 'arms' && entryName !== undefined) timerNodes.set(timerKey(path, entryName), entry.name!)
     if (
+      isNonComputedProtoProp(env, entry) ||
       !ts.isPropertyAssignment(entry) ||
       !ts.isCallExpression(entry.initializer) ||
       entryName === undefined ||
-      !madeByHelper(entry.initializer.expression, made)
+      !madeByHelper(env, entry.initializer.expression, made, name)
     ) {
       noteUncertain(
         `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
@@ -865,40 +1020,40 @@ const analyseState = (
       readArmEntry(entry as TS.PropertyAssignment & { initializer: TS.CallExpression }, entryName, path)
       return
     }
-    scan(entry.initializer, here)
     const given = entry.initializer.arguments
     // A read or a write of the state's own is given as a single options object holding `work`.
-    const firstArg = unwrapParens(ts, given[0])
+    const firstArg = unwrapTransparentOrFreeze(env, given[0])
     const own = name !== 'follows' && given.length === 1 && Boolean(firstArg && ts.isObjectLiteralExpression(firstArg))
     const first = own ? undefined : given[0]
     const second = own ? undefined : given[1]
-    const opts = own ? firstArg : given[2]
+    const opts = own ? firstArg : unwrapTransparentOrFreeze(env, given[2])
     if ((!own && (!first || !second)) || !opts || !ts.isObjectLiteralExpression(opts)) {
+      scan(entry.initializer, here)
       noteUncertain(`could not statically read ${where(path, `${name}.${entryName}`)}`, entry)
       unreadHandler(here)
       return
     }
+    scan(entry.initializer.expression, here)
+    if (first) scan(first, here)
+    if (second) scan(second, here)
+    const entries = flattenObjectLiteral(env, opts, spreadCache)
+    const heardKeys = name === 'follows' ? ['updated'] : ['done', 'progress']
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
-    const unreadOpt = opts.properties.find(
-      (each) => ts.isSpreadAssignment(each) || (each.name !== undefined && propName(env, each.name) === undefined),
-    )
-    if (unreadOpt) {
-      noteUncertain(unreadPropNote(unreadOpt, where(path, `${name}.${entryName}`)), unreadOpt)
-      unreadHandler(here)
+    for (const item of entries) {
+      if (item.kind === 'prop' && heardKeys.includes(item.name)) scanHandler(item.node, here, 1)
+      else scan(item.node, here)
+      if (item.kind === 'unread') {
+        noteUncertain(unreadPropNote(item.node, where(path, `${name}.${entryName}`)), item.node)
+        unreadHandler(here)
+      }
     }
-    const option = (key: string): TS.ObjectLiteralElementLike | undefined =>
-      opts.properties.find((each) => each.name !== undefined && propName(env, each.name) === key)
-    const each = propValue(option('each'))
-    const from = propValue(option('from'))
+    const each = unwrapTransparentOrFreeze(env, propValue(findFlattenedOption(entries, 'each')?.entry.node))
     const helper = helperOf(entry.initializer.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const named =
-      from &&
-      (!ts.isArrayLiteralExpression(from)
-        ? `from what ${nodeText(ts, from)} names`
-        : from.elements.length
-          ? `from ${from.elements.map((el) => nodeText(ts, el)).join(', ')}`
-          : undefined)
+      name === 'calls'
+        ? undefined
+        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`))
     const depends =
       name === 'calls'
         ? helper === 'each'
@@ -912,8 +1067,9 @@ const analyseState = (
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
       `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
     )
-    for (const hears of name === 'follows' ? ['updated'] : ['done', 'progress']) {
-      const heard = option(hears)
+    for (const hears of heardKeys) {
+      const found = findFlattenedOption(entries, hears)
+      const heard = found?.entry.node
       if (heard) handler(heard, here, path, `${entryName} (${hears})`)
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
@@ -924,45 +1080,38 @@ const analyseState = (
           })
         : []
       if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, '', heard)
+      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, '').unknown = true
     }
   }
 
   const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
     const here = handlersIn(path)
-    for (const property of object.properties) {
-      if (ts.isSpreadAssignment(property)) {
-        noteUncertain(`spread in ${path || 'definition'} could not be statically read`, property)
-        hideTable(path)
-        scan(property.expression, here)
+    for (const item of flattenObjectLiteral(env, object, spreadCache)) {
+      if (item.kind === 'unread') {
+        if (ts.isSpreadAssignment(item.node)) {
+          noteUncertain(`spread in ${path || 'definition'} could not be statically read`, item.node)
+          hideTable(path)
+          scan(item.node.expression, here)
+        } else {
+          noteUncertain(unreadPropNote(item.node, path || 'definition'), item.node.name!)
+          hideTable(path)
+          scan(item.node, here)
+        }
         continue
       }
-      if (
-        !ts.isPropertyAssignment(property) &&
-        !ts.isShorthandPropertyAssignment(property) &&
-        !ts.isMethodDeclaration(property)
-      ) {
-        const propLabel = property.name ? (propName(env, property.name) ?? shown(property.name)) : 'property'
-        noteUncertain(`could not statically read ${where(path, propLabel)}`, property)
+      if (item.kind === 'accessor') {
+        noteUncertain(`could not statically read ${where(path, item.name)}`, item.node)
         hideTable(path)
-        scan(property, here)
+        scan(item.node, here)
         continue
       }
-      const name = propName(env, property.name)
-      if (name === undefined) {
-        noteUncertain(
-          `computed property ${property.name.getText()} in ${path || 'definition'} could not be statically read`,
-          property.name,
-        )
-        hideTable(path)
-        scan(property, here)
-        continue
-      }
-      const made = ts.isPropertyAssignment(property) ? unwrapParens(ts, property.initializer) : undefined
+      const property = item.node
+      const name = item.name
+      const made = ts.isPropertyAssignment(property) ? unwrapTransparentOrFreeze(env, property.initializer) : undefined
       // `undefined` written under a name is nothing written there.
       if (made && isUndefined(env, made)) continue
       if (name === 'on' || name === 'internal' || name === 'answers') {
         readHandlerTable(made, here, path, name, property)
-        scan(property, here)
         continue
       }
       if (name === 'listen' || name === 'run' || name === 'failed') {
@@ -970,7 +1119,7 @@ const analyseState = (
         if (name === 'listen') unreadBy(property, here, false, where(path, 'listen'))
         else if (name === 'run') handler(property, here, path, WORK)
         else handler(property, failedIn(path), path, '(its work fails)')
-        scan(property, name === 'failed' ? failedIn(path) : here)
+        scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
         continue
       }
       if (name === 'states') {
@@ -980,7 +1129,7 @@ const analyseState = (
           scan(property, here)
           continue
         }
-        for (const inner of made.properties) readSubstateEntry(inner, path, here)
+        for (const inner of flattenObjectLiteral(env, made, spreadCache)) readSubstateEntry(inner, path, here)
         continue
       }
       if (name !== 'follows' && name !== 'loads' && name !== 'calls' && name !== 'arms') {
@@ -1111,29 +1260,6 @@ const analyseState = (
   }
 }
 
-/** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
-const isStateBuilderCall = (env: GraphEnv, node: TS.CallExpression, stateFile: TS.SourceFile | undefined): boolean => {
-  const { ts, checker } = env
-  if (!stateFile) return ts.isCallExpression(node.expression)
-  const sig = checker.getResolvedSignature(node)
-  const sigDecl = sig?.declaration
-  const sigFile = sigDecl?.getSourceFile()
-  if (!sig || !sigDecl || !sigFile) return false
-  if (sigFile === stateFile) return true
-  if (!sigFile.isDeclarationFile) return false
-  const refsDef = (t: TS.Type | undefined): boolean => {
-    if (!t) return false
-    if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
-    if (t.isIntersection()) return t.types.some((part) => refsDef(part))
-    const base = checker.getBaseConstraintOfType(t)
-    return Boolean(base && base !== t && refsDef(base))
-  }
-  const tpConstraint = 'typeParameters' in sigDecl ? sigDecl.typeParameters?.[0]?.constraint : undefined
-  if (tpConstraint && refsDef(checker.getTypeFromTypeNode(tpConstraint))) return true
-  const param = sig.parameters[0]
-  return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
-}
-
 /** Discovers and analyses every state definition in a single `SourceFile`. */
 export const analyseFile = (
   env: GraphEnv,
@@ -1143,6 +1269,15 @@ export const analyseFile = (
 ): readonly StateGraph[] => {
   const { ts, checker } = env
   const graphs: StateGraph[] = []
+  const spreadCaches = new Map<TS.SourceFile | undefined, SpreadCache>()
+  const spreadCacheFor = (stateFile: TS.SourceFile | undefined): SpreadCache => {
+    let cache = spreadCaches.get(stateFile)
+    if (!cache) {
+      cache = createSpreadCache(stateFile)
+      spreadCaches.set(stateFile, cache)
+    }
+    return cache
+  }
   const visitCall = (node: TS.CallExpression): boolean => {
     const returned = checker.getTypeAtLocation(node)
     const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
@@ -1193,6 +1328,7 @@ export const analyseFile = (
         file,
         source,
         node,
+        spreadCacheFor(stateFile),
       ),
     )
     return false

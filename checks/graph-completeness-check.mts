@@ -1526,4 +1526,336 @@ export const genericS = <T extends string | object>() =>
       ok(strictGeneric!.findings.every((f) => f.kind === 'uncertain'))
     },
   ],
+  [
+    'follows const object-literal spreads in load, call, follow, and arm options across wrappers and imports',
+    () => {
+      const beside = {
+        'templates.ts': `
+export type PageData = { filter: string; items: string[] }
+const fetchRecent = (_args: { filter: string }, _signal: AbortSignal): Promise<string[]> => Promise.resolve([])
+export const recentPage = Object.freeze({
+  from: Object.freeze(['filter'] as const),
+  args: (d: PageData) => ({ filter: d.filter }),
+  work: (args: { filter: string }, signal: AbortSignal) => fetchRecent(args, signal),
+})
+export const armBase = Object.freeze({ after: 250, whenArmed: 'ignore' as const })
+`,
+      }
+      const [g] = graphsIn(
+        `
+import { recentPage, type PageData } from './templates.ts'
+import * as tpl from './templates.ts'
+type Net = {
+  systems: { svc: { events: never; asks: { SAVE: { args: { filter: string }; answer: void } } } }
+  surfaces: {}
+  views: { docs: { list: { args: { filter: string }; result: string[] } } }
+}
+type Shape = {
+  data: PageData
+  calls: { save: 'single' }
+  arms: { retry: 'single' }
+  states: { loading: {}; ready: {}; saved: {}; retried: {} }
+}
+const callBase = { args: (d: PageData) => ({ filter: d.filter }) } satisfies { args: (d: PageData) => { filter: string } }
+const callAlias = callBase
+const followBase = { from: ['filter'] as const, args: (d: PageData) => ({ filter: d.filter }) } as const
+if (typeof followBase.from === 'object') {
+  void followBase.from
+}
+export const s = forNet<Net>()<Shape, { type: 'SAVE' }>()({
+  data: { filter: '', items: [] },
+  initial: 'loading',
+  calls: ({ single }) => ({
+    save: single('svc', 'SAVE', { ...callAlias, done: () => ({ at: 'saved' }) }),
+  }),
+  arms: ({ single }) => ({
+    retry: single({ ...tpl.armBase, expired: () => ({ at: 'retried' }) }),
+  }),
+  states: {
+    loading: {
+      loads: (load) => ({
+        page: load({ ...recentPage, done: (res) => ({ data: { filter: '', items: res }, at: 'ready' }) }),
+      }),
+    },
+    ready: {
+      follows: (follow) => ({
+        docs: follow('docs', 'list', { ...followBase, updated: (res) => ({ data: { filter: '', items: res } }) }),
+      }),
+      on: {
+        SAVE: (_, { call, arm }) => {
+          call('save')
+          arm('retry')
+        },
+      },
+    },
+    saved: {},
+    retried: {},
+  },
+})`,
+        beside,
+      )
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.loads, ['page in loading: its own work, from filter'])
+      deepStrictEqual(g!.calls, ['save: svc SAVE, one at a time'])
+      deepStrictEqual(g!.follows, ['docs in ready: docs list, from filter'])
+      deepStrictEqual(g!.arms, ['retry: 250ms, one at a time, ignored while armed'])
+      deepStrictEqual(g!.moves, [
+        { from: 'anywhere', on: 'save (done)', to: ['saved'] },
+        { from: 'anywhere', on: 'retry (expired)', to: ['retried'] },
+        { from: 'loading', on: 'page (done)', to: ['ready'] },
+      ])
+    },
+  ],
+  [
+    'follows const object-literal spreads in on, internal, answers, states, and definitions while scanning reaches and arms',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const beside = {
+        'shared.ts': `
+import type { EventScope } from '${stateIndex}'
+export type SharedNet = { systems: { svc: { events: { type: 'PONG' }; asks: {} } }; surfaces: {}; views: {} }
+export type SharedShape = {
+  internal: { type: 'TICK' }
+  arms: { t: 'single' }
+  states: { a: {}; b: {} }
+}
+export const sharedOn = Object.freeze({
+  PING: (_ev: { type: 'PING' }, { arm, tell }: EventScope<SharedShape, 'a', { type: 'TICK' }, SharedNet>) => {
+    arm('t')
+    tell('svc', { type: 'PONG' })
+  },
+})
+export const frozenDef = Object.freeze({
+  initial: 'a' as const,
+  on: Object.freeze({ GO: () => ({ at: 'b' as const }) }),
+  states: Object.freeze({ a: Object.freeze({}), b: Object.freeze({}) }),
+})
+`,
+      }
+      const [g, rootSpread, frozenExportSpread] = graphsIn(
+        `
+import { frozenDef, sharedOn, type SharedNet, type SharedShape } from './shared.ts'
+const sharedInternal = { TICK: () => ({ at: 'b' as const }) }
+const sharedAnswers = { GET: () => 42 }
+const sharedSub = { on: { ...sharedOn } }
+const sharedStates = { b: {} }
+export const s = forNet<SharedNet>()<SharedShape, { type: 'PING' } | { type: 'GO' }, { GET: { args: {}; answer: number } }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  internal: { ...sharedInternal },
+  answers: { ...sharedAnswers },
+  states: {
+    a: { ...sharedSub, on: { ...sharedOn, GO: () => ({ at: 'b' }) } },
+    ...sharedStates,
+  },
+})
+const baseDef = {
+  initial: 'a' as const,
+  on: { GO: () => ({ at: 'b' as const }) },
+  states: { a: {}, b: {} },
+}
+export const rootSpread = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ ...baseDef })
+export const frozenExportSpread = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ ...frozenDef })`,
+        beside,
+      )
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.answers, ['GET'])
+      deepStrictEqual(g!.reaches, ["arm 't'", "tell 'svc'"])
+      deepStrictEqual(g!.moves, [
+        { from: 'anywhere', on: 'TICK', to: ['b'] },
+        { from: 'a', on: 'GO', to: ['b'] },
+      ])
+      strictEqual(rootSpread!.complete, true, messages(rootSpread!).join('; '))
+      deepStrictEqual(rootSpread!.findings, [])
+      deepStrictEqual(rootSpread!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      strictEqual(frozenExportSpread!.complete, true, messages(frozenExportSpread!).join('; '))
+      deepStrictEqual(frozenExportSpread!.findings, [])
+      deepStrictEqual(frozenExportSpread!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+    },
+  ],
+  [
+    'enforces right-wins precedence, overwritten inline getters, nested/DAG spreads, diamond DAG memoization, and cycle safety',
+    () => {
+      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const diamondLines = [
+        `type GoHandler = { GO: () => { at: 'b' } }`,
+        `type DynHandler = { GO?: () => { at?: 'a' | 'b' } }`,
+        `const a0: GoHandler = { GO: () => ({ at: 'b' as const }) }`,
+        ...Array.from({ length: 30 }, (_, i) => `const a${i + 1}: GoHandler = { ...a${i}, ...a${i} }`),
+        `declare const dynSpread: DynHandler`,
+        `const u0: DynHandler = { ...dynSpread }`,
+        ...Array.from({ length: 30 }, (_, i) => `const u${i + 1}: DynHandler = { ...u${i}, ...u${i} }`),
+      ].join('\n')
+      const [rightWins, dag, cyclic, overwrittenGetter, diamond, unreadDiamond] = graphsIn(`
+import type { EventScope, Net } from '${stateIndex}'
+type Shape = { arms: { kept: 'single'; dead: 'single' }; states: { a: {}; b: {}; c: {} } }
+type Scope = EventScope<Shape, '', never, Net>
+const baseOn = {
+  GO: (_ev: { type: 'GO' }, { arm }: Scope) => {
+    arm('dead')
+    return { at: 'c' as const }
+  },
+}
+const overrideOn = {
+  GO: (_ev: { type: 'GO' }, { arm }: Scope) => {
+    arm('kept')
+    return { at: 'b' as const }
+  },
+}
+export const rightWins = state<Shape, { type: 'GO' } | { type: 'CLEAR' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ kept: single({ after: 100 }), dead: single({ after: 100 }) }),
+  on: {
+    GO: (_ev, { arm }) => {
+      arm('dead')
+      return { at: 'c' }
+    },
+    ...baseOn,
+    ...overrideOn,
+    CLEAR: () => ({ at: 'c' }),
+    ...{ CLEAR: undefined },
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+const leaf = { from: ['x'] as const }
+const left = { ...leaf, args: (d: { x: number }) => d.x }
+const right = { ...leaf, work: (x: number) => Promise.resolve(x) }
+export const dag = state<{ data: { x: number }; states: { a: {}; b: {} } }>()({
+  data: { x: 0 },
+  initial: 'a',
+  states: {
+    a: { loads: (load) => ({ item: load({ ...left, ...right, done: () => ({ at: 'b' }) }) }) },
+    b: {},
+  },
+})
+const cycA: { GO?: () => void } = { ...cycB }
+const cycB: { GO?: () => void } = { ...cycA }
+export const cyclic = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...cycA } }, b: {} },
+})
+export const overwrittenGetter = state<{ states: { a: {}; b: {}; c: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  on: {
+    get GO() {
+      return () => ({ at: 'c' as const })
+    },
+    GO: () => ({ at: 'b' as const }),
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+${diamondLines}
+export const diamond = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  on: { ...a30 },
+  states: { a: {}, b: {} },
+})
+export const unreadDiamond = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  on: { ...u30 },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(rightWins!.complete, true, messages(rightWins!).join('; '))
+      deepStrictEqual(rightWins!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(messages(rightWins!), ['c is never entered', 'nothing arms dead'])
+      strictEqual(dag!.complete, true, messages(dag!).join('; '))
+      deepStrictEqual(dag!.findings, [])
+      deepStrictEqual(dag!.loads, ['item in a: its own work, from x'])
+      strictEqual(cyclic!.complete, false)
+      ok(
+        messages(cyclic!).some((m) => m.includes('spread in on in a could not be statically read')),
+        messages(cyclic!).join('; '),
+      )
+      strictEqual(overwrittenGetter!.complete, true, messages(overwrittenGetter!).join('; '))
+      deepStrictEqual(overwrittenGetter!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      deepStrictEqual(messages(overwrittenGetter!), ['c is never entered'])
+      strictEqual(diamond!.complete, true, messages(diamond!).join('; '))
+      deepStrictEqual(diamond!.findings, [])
+      deepStrictEqual(diamond!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
+      strictEqual(unreadDiamond!.complete, false)
+      deepStrictEqual(dead(messages(unreadDiamond!)), [])
+    },
+  ],
+  [
+    'scans positional scope parameters in spread-in handlers even without contextual EventScope typing',
+    () => {
+      const [gOn, gScope, gRunAndExpired, gDone] = graphsIn(`
+type Net = { systems: { svc: { events: { type: 'PONG' }; asks: {} } }; surfaces: {}; views: {} }
+type TimedShape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+const sharedOn = {
+  GO: (_ev: { type: 'GO' }, { arm }: { arm: (name: 't') => void }) => {
+    arm('t')
+    return { at: 'b' as const }
+  },
+}
+export const gOn = state<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...sharedOn },
+  states: { a: {}, b: {} },
+})
+const sharedScopeOn = {
+  GO: (
+    _ev: { type: 'GO' },
+    scope: { arm: (name: 't') => void; tell: (to: 'svc', ev: { type: 'PONG' }) => void },
+  ) => {
+    scope.arm('t')
+    scope.tell('svc', { type: 'PONG' })
+    return { at: 'b' as const }
+  },
+}
+export const gScope = forNet<Net>()<TimedShape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  on: { ...sharedScopeOn },
+  states: { a: {}, b: {} },
+})
+const sharedRun = {
+  run: ({ arm }: { arm: (name: 't') => void }) => {
+    arm('t')
+  },
+}
+const sharedExpired = {
+  after: 100,
+  expired: ({ arm }: { arm: (name: 'u') => void }) => {
+    arm('u')
+    return { at: 'b' as const }
+  },
+}
+export const gRunAndExpired = state<{ arms: { t: 'single'; u: 'single' }; states: { a: {}; b: {} } }, never>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ ...sharedExpired }), u: single({ after: 100 }) }),
+  ...sharedRun,
+  states: { a: {}, b: {} },
+})
+const sharedLoad = {
+  from: ['x'] as const,
+  work: async () => 1,
+  done: (_out: unknown, scope: { arm: (name: 't') => void }) => {
+    const { arm } = scope
+    arm('t')
+    return { at: 'b' as const }
+  },
+}
+export const gDone = state<{ data: { x: number }; arms: { t: 'single' }; states: { a: {}; b: {} } }, never>()({
+  data: { x: 0 },
+  initial: 'a',
+  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  states: {
+    a: { loads: (load) => ({ item: load({ ...sharedLoad }) }) },
+    b: {},
+  },
+})`)
+      for (const g of [gOn!, gScope!, gRunAndExpired!, gDone!]) {
+        strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
+        deepStrictEqual(g.findings, [], g.title)
+      }
+      deepStrictEqual(gOn!.reaches, ["arm 't'"])
+      deepStrictEqual(gScope!.reaches, ["arm 't'", "tell 'svc'"])
+      deepStrictEqual(gRunAndExpired!.reaches, ["arm 'u'", "arm 't'"])
+      deepStrictEqual(gDone!.reaches, ["arm 't'"])
+    },
+  ],
 ])

@@ -1,10 +1,13 @@
 // Sound locality, mutability, escape, and property-access analysis for `@apackdev/state/graph`.
 import type * as TS from 'typescript'
+import type { TsModule } from './program.ts'
 import {
   bodyOf,
   enclosingFunction,
   isDeclName,
+  isDirectEvalCall,
   isPrimitiveOnlyType,
+  isPureTypeNode,
   isTsSymbol,
   propName,
   resolveAlias,
@@ -75,6 +78,7 @@ export const isAmbientDecl = (env: GraphEnv, decl: TS.Node): boolean => {
 export const isExportedDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   const { ts } = env
   for (let cur: TS.Node | undefined = decl; cur && !ts.isSourceFile(cur); cur = cur.parent as TS.Node | undefined) {
+    if (cur !== decl && (ts.isFunctionLike(cur) || ts.isClassStaticBlockDeclaration(cur))) break
     if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
       return true
   }
@@ -85,7 +89,7 @@ export const hasCallOrAwait = (env: GraphEnv, scope: TS.Node | undefined): boole
   const { ts } = env
   let found = false
   const walk = (node: TS.Node): void => {
-    if (found || ts.isFunctionLike(node) || ts.isTypeNode(node)) return
+    if (found || ts.isFunctionLike(node) || isPureTypeNode(ts, node)) return
     if (
       ts.isCallExpression(node) ||
       ts.isNewExpression(node) ||
@@ -369,7 +373,7 @@ export const isFreshContainer = (
 }
 
 /** Whether `node` is directly written to (assignment, unary update, `delete`, `for..of`/`for..in`, or destructuring LHS). */
-const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
+export const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
   const { ts } = env
   let cur: TS.Node = node
   while (cur.parent) {
@@ -391,7 +395,11 @@ const isWriteTarget = (env: GraphEnv, node: TS.Node): boolean => {
     if (
       ts.isParenthesizedExpression(p) ||
       ts.isNonNullExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
       (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === cur) ||
       ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur) ||
       ts.isObjectLiteralExpression(p) ||
       ts.isArrayLiteralExpression(p)
@@ -522,7 +530,8 @@ export const isBindingEscaped = (
   if (!root) return true
   let escaped = false
   const walk = (node: TS.Node): void => {
-    if (escaped || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (escaped || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
+      return
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (!isSafeLocalRef(env, node, requireSameFn, [])) escaped = true
       return
@@ -551,7 +560,7 @@ export const isUnescapedLocalObject = (
   if (!decl.initializer || !isFreshContainer(env, decl.initializer, props)) return false
   let safe = true
   const walk = (node: TS.Node): void => {
-    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (!isSafeLocalRef(env, node, owner, props)) safe = false
       return
@@ -706,7 +715,8 @@ export const isReceiverPropMutated = (env: GraphEnv, receiverExpr: TS.Node): boo
   if (!rootNode) return true
   let mutated = false
   const walk = (node: TS.Node): void => {
-    if (mutated || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (mutated || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
+      return
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (!isSafeReceiverObjRef(env, node, resolved.segs.length)) mutated = true
       return
@@ -738,4 +748,114 @@ export const canFollowClassMethod = (
     resolvedClassOf(env, concrete.expression) === impl.parent &&
     !isReceiverPropMutated(env, receiver),
   )
+}
+
+const isHelperParamSafe = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  table: TS.ArrowFunction,
+  isObjectHelper: boolean,
+): boolean => {
+  const { ts } = env
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      if (isWriteTarget(env, node)) {
+        safe = false
+        return
+      }
+      if (isObjectHelper) {
+        let cur: TS.Node = node
+        while (
+          cur.parent &&
+          (ts.isParenthesizedExpression(cur.parent) ||
+            ts.isAsExpression(cur.parent) ||
+            ts.isTypeAssertionExpression(cur.parent) ||
+            ts.isSatisfiesExpression(cur.parent) ||
+            ts.isNonNullExpression(cur.parent))
+        )
+          cur = cur.parent
+        const p = cur.parent as TS.Node | undefined
+        if (!p || !ts.isPropertyAccessExpression(p) || p.expression !== cur || isWriteTarget(env, p)) {
+          safe = false
+          return
+        }
+      }
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(table)
+  return safe
+}
+
+export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms'
+
+const CALL_HELPERS = new Set(['single', 'each', 'many'])
+const ARM_HELPERS = new Set(['single', 'each'])
+
+const destructuredHelperKey = (ts: TsModule, decl: TS.BindingElement): string | undefined => {
+  if (!decl.propertyName) return ts.isIdentifier(decl.name) ? decl.name.text : undefined
+  if (ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)) return decl.propertyName.text
+  if (ts.isComputedPropertyName(decl.propertyName)) {
+    const expr = unwrapParens(ts, decl.propertyName.expression)
+    return expr && ts.isStringLiteralLike(expr) ? expr.text : undefined
+  }
+  return undefined
+}
+
+const isTableParam = (ts: TsModule, decl: TS.Node | undefined, table: TS.ArrowFunction): boolean =>
+  Boolean(decl && ts.isParameter(decl) && decl === table.parameters[0] && !decl.dotDotDotToken && !decl.initializer)
+
+/**
+ * Whether an entry of a table of declarations is made by what the table is handed: `load(...)` for function helpers
+ * (`starts`, `follows`, `loads`), or `single(...)` / `helpers.single(...)` of valid helper members for object helpers
+ * (`calls`, `arms`), without reassigning or mutating that parameter anywhere in `table`.
+ */
+export const madeByHelper = (
+  env: GraphEnv,
+  callee: TS.Node,
+  table: TS.ArrowFunction,
+  tableKind: TableKind,
+): boolean => {
+  const { ts, checker } = env
+  const named = unwrapParens(ts, callee)
+  if (!named) return false
+  if (tableKind === 'starts' || tableKind === 'follows' || tableKind === 'loads') {
+    if (!ts.isIdentifier(named)) return false
+    const symbol = checker.getSymbolAtLocation(named)
+    return Boolean(
+      symbol && isTableParam(ts, symbol.valueDeclaration, table) && isHelperParamSafe(env, symbol, table, false),
+    )
+  }
+  const allowed = tableKind === 'calls' ? CALL_HELPERS : ARM_HELPERS
+  if (ts.isPropertyAccessExpression(named)) {
+    if (!allowed.has(named.name.text)) return false
+    const from = unwrapParens(ts, named.expression)
+    if (!from || !ts.isIdentifier(from)) return false
+    const symbol = checker.getSymbolAtLocation(from)
+    return Boolean(
+      symbol && isTableParam(ts, symbol.valueDeclaration, table) && isHelperParamSafe(env, symbol, table, true),
+    )
+  }
+  if (!ts.isIdentifier(named)) return false
+  const symbol = checker.getSymbolAtLocation(named)
+  const decl = symbol?.valueDeclaration
+  if (
+    !symbol ||
+    !decl ||
+    !ts.isBindingElement(decl) ||
+    decl.dotDotDotToken ||
+    decl.initializer ||
+    !ts.isObjectBindingPattern(decl.parent)
+  )
+    return false
+  const key = destructuredHelperKey(ts, decl)
+  if (!key || !allowed.has(key)) return false
+  return isTableParam(ts, decl.parent.parent, table) && isHelperParamSafe(env, symbol, table, false)
 }

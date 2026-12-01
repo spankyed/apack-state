@@ -245,6 +245,22 @@ export const unwrapAssertions = (ts: TsModule, node: TS.Node | undefined): TS.No
   return cur
 }
 
+export const isDirectEvalCall = (ts: TsModule, node: TS.Node): boolean => {
+  if (!ts.isCallExpression(node)) return false
+  const callee = unwrapAssertions(ts, node.expression)
+  return Boolean(callee && ts.isIdentifier(callee) && callee.text === 'eval')
+}
+
+/** Whether `node` is a pure type-level AST node (excluding runtime `class extends <expr>` heritage clauses). */
+export const isPureTypeNode = (ts: TsModule, node: TS.Node): boolean => {
+  if (!ts.isTypeNode(node)) return false
+  if (!ts.isExpressionWithTypeArguments(node)) return true
+  const parent = node.parent as TS.Node | undefined
+  if (!parent || !ts.isHeritageClause(parent) || parent.token !== ts.SyntaxKind.ExtendsKeyword) return true
+  const grandParent = parent.parent as TS.Node | undefined
+  return !grandParent || !ts.isClassLike(grandParent)
+}
+
 /** An expression with what is written around it and changes nothing taken off: brackets, and what it is said to be. */
 export const bare = (ts: TsModule, node: TS.Node | undefined): TS.Node | undefined => {
   let cur = node
@@ -405,6 +421,12 @@ export const propName = (env: GraphEnv, nameNode: TS.PropertyName): string | und
   return undefined
 }
 
+/** Whether `prop` is a non-computed `__proto__: expr` property assignment (which sets `[[Prototype]]` in JS). */
+export const isNonComputedProtoProp = (env: GraphEnv, prop: TS.ObjectLiteralElementLike): boolean =>
+  env.ts.isPropertyAssignment(prop) &&
+  !env.ts.isComputedPropertyName(prop.name) &&
+  propName(env, prop.name) === '__proto__'
+
 export const staticElementKey = (env: GraphEnv, arg: TS.Expression): string | undefined => {
   const { ts, checker } = env
   const cur = unwrapAssertions(ts, arg)
@@ -504,4 +526,73 @@ export const namedFunction = (
   if (!made) return undefined
   if (isInlineFn(ts, made)) return made
   return ts.isIdentifier(made) ? namedFunction(env, checker.getSymbolAtLocation(made), seen) : undefined
+}
+
+/** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
+export const isStateBuilderCall = (
+  env: GraphEnv,
+  node: TS.CallExpression,
+  stateFile: TS.SourceFile | undefined,
+): boolean => {
+  const { ts, checker } = env
+  if (!stateFile) return ts.isCallExpression(node.expression)
+  const sig = checker.getResolvedSignature(node)
+  const sigDecl = sig?.declaration
+  const sigFile = sigDecl?.getSourceFile()
+  if (!sig || !sigDecl || !sigFile) return false
+  if (sigFile === stateFile) return true
+  if (!sigFile.isDeclarationFile) return false
+  const refsDef = (t: TS.Type | undefined): boolean => {
+    if (!t) return false
+    if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
+    if (t.isIntersection()) return t.types.some((part) => refsDef(part))
+    const base = checker.getBaseConstraintOfType(t)
+    return Boolean(base && base !== t && refsDef(base))
+  }
+  const tpConstraint = 'typeParameters' in sigDecl ? sigDecl.typeParameters?.[0]?.constraint : undefined
+  if (tpConstraint && refsDef(checker.getTypeFromTypeNode(tpConstraint))) return true
+  const param = sig.parameters[0]
+  return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
+}
+
+const isLibraryStateBuilder = (
+  env: GraphEnv,
+  expr: TS.Node,
+  stateFile: TS.SourceFile,
+  callCount = 0,
+  seen = new Set<TS.Node>(),
+): boolean => {
+  const { ts, checker } = env
+  let cur = expr
+  while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+  if (seen.has(cur) || callCount > 2) return false
+  seen.add(cur)
+  if (ts.isCallExpression(cur)) {
+    if (cur.arguments.some((arg) => ts.isSpreadElement(arg))) return false
+    if (cur.arguments.length > (callCount === 1 ? 1 : 0)) return false
+    return isLibraryStateBuilder(env, cur.expression, stateFile, callCount + 1, seen)
+  }
+  if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return false
+  const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
+  const decl = sym?.valueDeclaration
+  if (!decl) return false
+  if (decl.getSourceFile() === stateFile) {
+    if (callCount === 1 && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'state')
+      return true
+    return callCount === 2 && ts.isFunctionDeclaration(decl) && decl.name?.text === 'forNet'
+  }
+  if (ts.isVariableDeclaration(decl) && Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer)
+    return isLibraryStateBuilder(env, decl.initializer, stateFile, callCount, seen)
+  return false
+}
+
+/** Whether a call expression is a verified library `state()(...)` / `forNet()(...)` state-definition call. */
+export const isStateDefinitionCall = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): boolean => {
+  if (node.arguments.length !== 1) return false
+  const returned = env.checker.getTypeAtLocation(node)
+  const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
+  if (!stateFile || (library && stateFile !== library)) return false
+  if (returned.symbol?.name !== 'State' || !returned.getProperty('def') || !returned.getProperty('_')) return false
+  const sigFile = env.checker.getResolvedSignature(node)?.declaration?.getSourceFile()
+  return sigFile === stateFile && isLibraryStateBuilder(env, node.expression, stateFile)
 }

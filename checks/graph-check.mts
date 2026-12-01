@@ -1123,7 +1123,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
             `import { state } from '${stateIndex}'`,
             `declare const dynTarget: string`,
             `declare const anyAt: any`,
-            `const extra = {}`,
+            `declare const extra: Record<string, never>`,
             `export const located = state<`,
             `  { arms: { unused: 'single' }; states: { live: {}; orphan: {} } },`,
             `  { type: 'GO' } | { type: 'UNHANDLED' }`,
@@ -1654,6 +1654,107 @@ export const s = net<Shape, never>()({
       deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
       deepStrictEqual(g!.follows, ['items: docs item, one for each key of each'])
       for (const line of [...g!.arms, ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
+    },
+  ],
+  [
+    'unwraps cast, satisfies, frozen, and immutable const array literals in from labels',
+    () => {
+      const beside = {
+        'frozen-keys.ts': `export const frozenExport = Object.freeze(['q'] as const)\n`,
+      }
+      const [g] = graphsIn(
+        `
+import { frozenExport } from './frozen-keys.ts'
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: { q: string; r?: string }; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type Shape = { data: { q: string; r: string } }
+const localKeys = ['q'] as const
+const extra = ['r'] as const
+const frozenLocal = Object.freeze(['q'] as 'q'[])
+export const s = net<Shape, never>()({
+  data: { q: '', r: '' },
+  loads: (load) => ({
+    castOne: load('svc', 'GET', { from: ['q'] as 'q'[], args: (d) => ({ q: d.q }), done: () => {} }),
+    castTwo: load('svc', 'GET', { from: ['q', 'r'] as ('q' | 'r')[], args: (d) => ({ q: d.q, r: d.r }), done: () => {} }),
+    sat: load('svc', 'GET', { from: ['q'] as const satisfies readonly ('q')[], args: (d) => ({ q: d.q }), done: () => {} }),
+    angle: load('svc', 'GET', { from: <'q'[]>['q'], args: (d) => ({ q: d.q }), done: () => {} }),
+    empty: load('svc', 'GET', { from: [] as ('q')[], args: () => ({ q: '' }), done: () => {} }),
+    viaConst: load('svc', 'GET', { from: localKeys, args: (d) => ({ q: d.q }), done: () => {} }),
+    viaFrozenExport: load('svc', 'GET', { from: frozenExport, args: (d) => ({ q: d.q }), done: () => {} }),
+    viaFrozenLocal: load('svc', 'GET', { from: frozenLocal, args: (d) => ({ q: d.q }), done: () => {} }),
+    viaSpread: load('svc', 'GET', { from: [...localKeys, ...extra], args: (d) => ({ q: d.q, r: d.r }), done: () => {} }),
+  }),
+})`,
+        beside,
+      )
+      strictEqual(g!.complete, true, messages(g!).join('; '))
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.loads, [
+        'castOne: svc GET, from q',
+        'castTwo: svc GET, from q, r',
+        'sat: svc GET, from q',
+        'angle: svc GET, from q',
+        'empty: svc GET, from nothing: once',
+        'viaConst: svc GET, from q',
+        'viaFrozenExport: svc GET, from q',
+        'viaFrozenLocal: svc GET, from q',
+        'viaSpread: svc GET, from q, r',
+      ])
+    },
+  ],
+  [
+    'follows local const load template spreads inside exported factory functions',
+    () => {
+      const [fnFactory, arrowFactory] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { GET: { args: [string, string]; answer: string } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type Shape = { data: { q: string }; states: { a: {}; b: {} } }
+export function make(param: string) {
+  const template = {
+    from: ['q'] as 'q'[],
+    args: (d: { q: string }): [string, string] => [param, d.q],
+    done: () => undefined,
+  }
+  return net<Shape, { type: 'NEXT' }>()({
+    data: { q: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+      b: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+    },
+  })
+}
+export const makeArrow = (param: string) => {
+  const template = {
+    from: ['q'] as const,
+    args: (d: { q: string }): [string, string] => [param, d.q],
+    done: () => undefined,
+  }
+  const built = net<Shape, { type: 'NEXT' }>()({
+    data: { q: '' },
+    initial: 'a',
+    on: { NEXT: () => ({ at: 'b' }) },
+    states: {
+      a: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+      b: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+    },
+  })
+  return built
+}`)
+      for (const g of [fnFactory!, arrowFactory!]) {
+        strictEqual(g.complete, true, messages(g).join('; '))
+        deepStrictEqual(g.findings, [])
+        deepStrictEqual(g.loads, ['got in a: svc GET, from q', 'got in b: svc GET, from q'])
+      }
     },
   ],
 ])
