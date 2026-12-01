@@ -6,7 +6,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 
 | File | What it is |
 |---|---|
-| `docs/api.md` | Terse API reference for every entry point, export, option, and `apack-state-graph` CLI flag |
+| `docs/api.md` | Terse API reference for every entry point and its exports, every `Def` key and `load` option, and every `apack-state-graph` CLI flag |
 | `docs/guarantees.md` | The four lifetimes, atomicity, cancellation, handle semantics, and the trusted-host boundary |
 | `docs/planned/` | Planned architectural follow-ups (`run` combinators waiting on call sites, state invariants, wire correlation IDs, local work streaming/policies, whole-app graph verification, pack fault containment/drain, and deterministic flight recorder) |
 | `docs/deferred/` | What is left out of the plan on purpose, each with what it is, what it would take, and what would make it worth starting |
@@ -22,7 +22,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `.oxlintrc.json` | oxlint's rules: its defaults (plus `max-depth` on `src/`), less those whose findings here are deliberate |
 | `.oxfmtrc.json` | oxfmt's formatter settings (`semi: false`, `singleQuote: true`, `printWidth: 120`): `npm run format` writes, `npm run format:check` (run by `npm run lint`) holds the source to it |
 | `scripts/api.mjs` | Writes or checks those reports, from declarations emitted afresh from the source |
-| `scripts/api-doc-check.mjs` | Checks `docs/api.md` against `etc/*.api.md` and source contracts (every exported symbol, `GraphOptions`/`StateGraph`/`InspectorOptions` fields, `Def` keys, `Load` options, and `runGraphCli` CLI flags): run by `npm run api:docs:check` and `npm run api:check` |
+| `scripts/api-doc-check.mjs` | Holds `docs/api.md` to `etc/*.api.md` and the source: each entry's exports named in its own section, the members of each type a `ts` block declares and of each members table it lists, the `Def` keys, the `load` options, and every flag spelling `runGraphCli` accepts (and no long flag in the graph section it does not); a type whose keys it cannot read fails by name. Run by `npm run api:docs:check` and `npm run api:check` |
 | `src/types.ts` | The types a state's code is checked against: its shape, its definition, what a handler is handed and may return, and how one state reaches another |
 | `src/kernel.ts` | The kernel: systems, steps, asks, and the port boundary between a backend and its windows |
 | `src/port.ts` | What one system offers another across a link (`Port`, `PeerPort`, `Following`, `Failure`, `PortOutcome`), a schedule's `Lane`, and a system's structural `Clock` |

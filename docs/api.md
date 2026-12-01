@@ -1,7 +1,16 @@
 # `@apackdev/state` API reference
 
-Terse reference for every public entry point, export, option, and CLI flag. For conceptual design and rationale see
-[design.md](design.md); for runtime invariants and failure contracts see [guarantees.md](guarantees.md).
+Terse reference for every public entry point and its exports, every `Def` key and `load` option, and every
+`apack-state-graph` CLI flag. For conceptual design and rationale see [design.md](design.md); for runtime invariants and
+failure contracts see [guarantees.md](guarantees.md).
+
+`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source: each entry
+point has a row in the table below and a section of its own, which names every export its report lists; each object
+type a `ts` block declares, and each members table the script lists (`System`, `system`'s host options, the scopes and
+which scopes have each member, `Inspector`, `GraphOptions`, `ManualClock`, `DefectGuard`), has exactly the members its
+report gives; the `Def` keys and `load` options are those of `Def` and `Load`; and the CLI table names every flag
+spelling `runGraphCli` accepts, while every long flag written in the graph section is one it accepts. Descriptions are
+not checked.
 
 ## Entry points
 

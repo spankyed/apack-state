@@ -1,10 +1,16 @@
-// Keeps docs/api.md in sync with the API Extractor reports under etc/*.api.md and source contracts:
-//   1. Every exported symbol in every etc/*.api.md report must appear as a documented code identifier in docs/api.md.
-//   2. Top-level fields of StateGraph and GraphOptions (etc/graph.api.md) and InspectorOptions (etc/inspect.api.md)
-//      must match the fields documented in their respective sections of docs/api.md with no missing or stale entries.
-//   3. Every Def key (etc/index.api.md + src/types.ts) must match the documented Def keys table in docs/api.md.
-//   4. Every Load option (Load / Loaded in etc/index.api.md + src/types.ts) must match the documented loads options.
-//   5. Every CLI flag accepted by runGraphCli (src/graph.ts) must match the documented CLI section in docs/api.md.
+// Holds docs/api.md to the API Extractor reports under etc/*.api.md and to the source:
+//   1. Each entry point has a row in the `## Entry points` table and a `## \`<entry>\`` section, and every symbol its
+//      report exports is named in code (a code span or a fence) in that entry's own section.
+//   2. Every type an entry's section declares in a `ts` fence, where its report declares it with readable members,
+//      has exactly the report's members.
+//   3. The members tables and blocks listed in MEMBER_CHECKS have exactly the members of their report's type (or of
+//      `system`'s `host` parameter), and the scopes table says which scopes have each member, as `EventScope`'s `Omit`
+//      and `AskScope` say.
+//   4. The `Def` keys table names every key of `Def` (etc/index.api.md + src/types.ts).
+//   5. The `load(...)` options documented are every key of the options `Load` takes (src/types.ts).
+//   6. The CLI flag table names every flag spelling `runGraphCli` accepts (src/graph.ts), `--x` and `--x=` apart, and
+//      every long flag written anywhere in the graph entry's section is one it accepts.
+// A type this check cannot read the keys of is refused by name, not passed over.
 //
 //   npm run api:docs:check
 //   node scripts/api-doc-check.mjs [directory]
@@ -21,9 +27,39 @@ const API_DOC = path.join(ROOT, 'docs', 'api.md')
 const TYPES_SRC = path.join(ROOT, 'src', 'types.ts')
 const GRAPH_SRC = path.join(ROOT, 'src', 'graph.ts')
 
-const LOADED_INTERNAL_KEYS = new Set(['of', 'ask', '_'])
-const CLI_FLAG_EXACT_RE = /^(?:--|-[A-Za-z][A-Za-z0-9-]*|--[A-Za-z][A-Za-z0-9-]*)$/
-const CLI_FLAG_PREFIX_RE = /^(--?[A-Za-z][A-Za-z0-9-]*)=$/
+/** A whole argument that is a flag: `--`, `-x`, `--x`, or the `--x=` prefix of one that takes its value after `=`. */
+const FLAG_RE = /^(?:--|-[A-Za-z][A-Za-z0-9-]*=?|--[A-Za-z][A-Za-z0-9-]*=?)$/
+/** What `startsWith` is given to take every other argument that looks like an option, to refuse it. */
+const CATCH_ALL_PREFIXES = new Set(['-', '--'])
+/** A long flag written anywhere in prose, a code span or a fence: `--x`, or `--x=` where a value follows the `=`. */
+const LONG_FLAG_IN_TEXT_RE = /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9-]*=?)/g
+/** Wrappers whose keys are their first argument's, and the two that keep or drop the keys their second names. */
+const SAME_KEYS = new Set(['Readonly', 'Partial', 'Required'])
+
+/**
+ * Each documented members table or declaration block held to a type in a report. `type` names an interface or type
+ * alias (several are one set of members); `param` names a function's parameter whose type is an object literal.
+ * `table` is the first header cell of the table to read; without it, a `ts` fence declaring `type` is read.
+ */
+const MEMBER_CHECKS = [
+  { report: 'graph.api.md', type: ['GraphOptions'], heading: /^####\s+`GraphOptions`(?:\s|$)/, table: 'Option' },
+  { report: 'graph.api.md', type: ['StateGraph'], heading: /^####\s+`StateGraph`(?:\s|$)/ },
+  { report: 'inspect.api.md', type: ['InspectorOptions'], heading: /^##\s+`@apackdev\/state\/inspect`(?:\s|$)/ },
+  { report: 'inspect.api.md', type: ['Inspector'], heading: /^####\s+`Inspector`\s+members(?:\s|$)/, table: 'Member' },
+  { report: 'inspect.api.md', type: ['StateCoverage'], heading: /^####\s+`StateCoverage`(?:\s|$)/ },
+  { report: 'index.api.md', param: ['system', 'host'], heading: /^###\s+Runtime:/, table: 'Host option' },
+  { report: 'index.api.md', type: ['System'], heading: /^####\s+`System<N>`\s+members(?:\s|$)/, table: 'Member' },
+  {
+    report: 'index.api.md',
+    type: ['Scope', 'AskScope'],
+    heading: /^###\s+Handler & work scopes(?:\s|$)/,
+    table: 'Member',
+    scopes: true,
+  },
+  { report: 'testing-core.api.md', type: ['ManualClock'], heading: /^####\s+`ManualClock`(?:\s|$)/, table: 'Member' },
+  { report: 'testing-core.api.md', type: ['WaitForOptions'], heading: /^####\s+`WaitForOptions`(?:\s|$)/ },
+  { report: 'testing-core.api.md', type: ['DefectGuard'], heading: /^####\s+`DefectGuard`(?:\s|$)/, table: 'Member' },
+]
 
 /** Recursively collect every `*.api.md` report under `dir`, sorted by relative path. */
 function findApiReports(dir) {
@@ -44,9 +80,12 @@ function extractReportTs(markdown, file) {
   return match[1]
 }
 
+function parseTs(file, code) {
+  return ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+}
+
 /** Parse top-level exported symbol names from an API Extractor TypeScript report. */
-function extractExportedSymbols(code, file) {
-  const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+function extractExportedSymbols(sf) {
   const names = new Set()
   for (const stmt of sf.statements) {
     const isExported =
@@ -75,34 +114,22 @@ function extractExportedSymbols(code, file) {
   return [...names].sort()
 }
 
-/** Add all identifier/string-literal property and method names from a TS TypeElement NodeArray to `out`. */
-function collectMemberKeys(members, out) {
-  for (const member of members) {
-    if (
-      (ts.isPropertySignature(member) || ts.isMethodSignature(member)) &&
-      member.name &&
-      (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
-    ) {
-      out.add(member.name.text)
-    }
-  }
+/** A member's name as the page writes it: `name`, or `[expression]` for a computed one such as `[Symbol.dispose]`. */
+function memberName(name) {
+  if (!name) return undefined
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isPrivateIdentifier(name)) return name.text
+  if (ts.isComputedPropertyName(name)) return `[${name.expression.getText()}]`
+  return undefined
 }
 
-/** Extract top-level property/method names of an interface or object type alias from a TS SourceFile. */
-function extractInterfaceFields(sf, targetName) {
-  for (const stmt of sf.statements) {
-    let members
-    if (ts.isInterfaceDeclaration(stmt) && stmt.name.text === targetName) {
-      members = stmt.members
-    } else if (ts.isTypeAliasDeclaration(stmt) && stmt.name.text === targetName && ts.isTypeLiteralNode(stmt.type)) {
-      members = stmt.type.members
+/** Add the property and method names of a type literal's or interface's members to `out`. */
+function collectMemberKeys(members, out) {
+  for (const member of members) {
+    if (ts.isPropertySignature(member) || ts.isMethodSignature(member)) {
+      const name = memberName(member.name)
+      if (name !== undefined) out.add(name)
     }
-    if (!members) continue
-    const fields = new Set()
-    collectMemberKeys(members, fields)
-    return fields
   }
-  return null
 }
 
 /** Index top-level `interface` and `type` declarations across SourceFiles (earlier files win on duplicate names). */
@@ -119,20 +146,40 @@ function indexTypeDecls(...sourceFiles) {
   return map
 }
 
-/** Recursively collect top-level object property/method names from a TS TypeNode, resolving referenced declarations. */
-function collectObjectKeys(typeNode, typeDecls, out, visited = new Set()) {
+/** The string literals a union of them names, or `null` where it is anything else. */
+function literalKeys(typeNode) {
+  if (ts.isParenthesizedTypeNode(typeNode)) return literalKeys(typeNode.type)
+  if (ts.isLiteralTypeNode(typeNode) && ts.isStringLiteral(typeNode.literal)) return [typeNode.literal.text]
+  if (ts.isUnionTypeNode(typeNode)) {
+    const keys = []
+    for (const part of typeNode.types) {
+      const inner = literalKeys(part)
+      if (!inner) return null
+      keys.push(...inner)
+    }
+    return keys
+  }
+  return null
+}
+
+/**
+ * Collect the top-level property and method names of an object type, resolving the aliases and interfaces `typeDecls`
+ * holds. A part whose keys cannot be read this way (a mapped type, a type parameter, a wrapper it does not know) is
+ * handed to `unreadable` with its text, so a key it hides is a failure and never a silent pass.
+ */
+function collectObjectKeys(typeNode, typeDecls, out, unreadable, visited = new Set()) {
   if (!typeNode) return
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.type, typeDecls, out, visited)
+    collectObjectKeys(typeNode.type, typeDecls, out, unreadable, visited)
     return
   }
   if (ts.isIntersectionTypeNode(typeNode) || ts.isUnionTypeNode(typeNode)) {
-    for (const part of typeNode.types) collectObjectKeys(part, typeDecls, out, visited)
+    for (const part of typeNode.types) collectObjectKeys(part, typeDecls, out, unreadable, visited)
     return
   }
   if (ts.isConditionalTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.trueType, typeDecls, out, visited)
-    collectObjectKeys(typeNode.falseType, typeDecls, out, visited)
+    collectObjectKeys(typeNode.trueType, typeDecls, out, unreadable, visited)
+    collectObjectKeys(typeNode.falseType, typeDecls, out, unreadable, visited)
     return
   }
   if (ts.isTypeLiteralNode(typeNode)) {
@@ -141,96 +188,163 @@ function collectObjectKeys(typeNode, typeDecls, out, visited = new Set()) {
   }
   if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
     const name = typeNode.typeName.text
-    if ((name === 'Readonly' || name === 'Partial' || name === 'Required') && typeNode.typeArguments?.[0]) {
-      collectObjectKeys(typeNode.typeArguments[0], typeDecls, out, visited)
+    const [first, second] = typeNode.typeArguments ?? []
+    if (SAME_KEYS.has(name) && first) {
+      collectObjectKeys(first, typeDecls, out, unreadable, visited)
+      return
+    }
+    if ((name === 'Pick' || name === 'Omit') && first && second) {
+      const named = literalKeys(second)
+      if (!named) {
+        unreadable(typeNode.getText())
+        return
+      }
+      const inner = new Set()
+      collectObjectKeys(first, typeDecls, inner, unreadable, visited)
+      for (const key of inner) if (named.includes(key) === (name === 'Pick')) out.add(key)
       return
     }
     const decl = typeDecls.get(name)
-    if (decl) collectDeclKeys(decl, typeDecls, out, visited)
+    if (decl) {
+      collectDeclKeys(decl, typeDecls, out, unreadable, visited)
+      return
+    }
   }
+  unreadable(typeNode.getText())
 }
 
-/** Collect top-level property/method names from an interface or type alias declaration. */
-function collectDeclKeys(decl, typeDecls, out, visited = new Set()) {
+/** Collect the top-level property and method names of an interface (with what it extends) or a type alias. */
+function collectDeclKeys(decl, typeDecls, out, unreadable, visited = new Set()) {
   const name = decl.name.text
   if (visited.has(name)) return
   visited.add(name)
   if (ts.isTypeAliasDeclaration(decl)) {
-    collectObjectKeys(decl.type, typeDecls, out, visited)
-  } else if (ts.isInterfaceDeclaration(decl)) {
-    collectMemberKeys(decl.members, out)
-    for (const clause of decl.heritageClauses ?? []) {
-      for (const expr of clause.types) {
-        if (ts.isIdentifier(expr.expression)) {
-          const base = typeDecls.get(expr.expression.text)
-          if (base) collectDeclKeys(base, typeDecls, out, visited)
-        }
-      }
+    collectObjectKeys(decl.type, typeDecls, out, unreadable, visited)
+    return
+  }
+  collectMemberKeys(decl.members, out)
+  for (const clause of decl.heritageClauses ?? []) {
+    for (const expr of clause.types) {
+      const base = ts.isIdentifier(expr.expression) ? typeDecls.get(expr.expression.text) : undefined
+      if (base) collectDeclKeys(base, typeDecls, out, unreadable, visited)
+      else unreadable(expr.getText())
     }
   }
 }
 
-/** Collect option keys from every `options` parameter of call/function signatures reachable from `typeNode`. */
-function collectCallOptionKeys(typeNode, typeDecls, out, visited = new Set()) {
+/** The keys of a declaration, or `null` with what made them unreadable. */
+function readDeclKeys(decl, typeDecls) {
+  const keys = new Set()
+  const hidden = []
+  collectDeclKeys(decl, typeDecls, keys, (text) => hidden.push(text))
+  return { keys, hidden }
+}
+
+/** Collect option keys from the `options` parameter (or the last) of every call signature `typeNode` resolves to. */
+function collectCallOptionKeys(typeNode, typeDecls, out, unreadable, visited = new Set()) {
   if (!typeNode) return
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    collectCallOptionKeys(typeNode.type, typeDecls, out, visited)
+    collectCallOptionKeys(typeNode.type, typeDecls, out, unreadable, visited)
     return
   }
   if (ts.isIntersectionTypeNode(typeNode) || ts.isUnionTypeNode(typeNode)) {
-    for (const part of typeNode.types) collectCallOptionKeys(part, typeDecls, out, visited)
+    for (const part of typeNode.types) collectCallOptionKeys(part, typeDecls, out, unreadable, visited)
     return
   }
   const inspectParams = (params) => {
     const optParam = params.find((p) => ts.isIdentifier(p.name) && p.name.text === 'options') ?? params.at(-1)
-    if (optParam?.type) collectObjectKeys(optParam.type, typeDecls, out)
+    if (optParam?.type) collectObjectKeys(optParam.type, typeDecls, out, unreadable)
+    else unreadable('a call signature with no typed options parameter')
   }
   if (ts.isFunctionTypeNode(typeNode)) {
     inspectParams(typeNode.parameters)
     return
   }
+  const signaturesOf = (members) => {
+    const calls = members.filter((member) => ts.isCallSignatureDeclaration(member))
+    if (!calls.length) unreadable('a type with no call signature')
+    for (const member of calls) inspectParams(member.parameters)
+  }
   if (ts.isTypeLiteralNode(typeNode)) {
-    for (const member of typeNode.members) {
-      if (ts.isCallSignatureDeclaration(member)) inspectParams(member.parameters)
-    }
+    signaturesOf(typeNode.members)
     return
   }
   if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
     const name = typeNode.typeName.text
     if (visited.has(name)) return
     const decl = typeDecls.get(name)
-    if (!decl) return
-    visited.add(name)
-    if (ts.isTypeAliasDeclaration(decl)) {
-      collectCallOptionKeys(decl.type, typeDecls, out, visited)
-    } else if (ts.isInterfaceDeclaration(decl)) {
-      for (const member of decl.members) {
-        if (ts.isCallSignatureDeclaration(member)) inspectParams(member.parameters)
-      }
+    if (decl) {
+      visited.add(name)
+      if (ts.isTypeAliasDeclaration(decl)) collectCallOptionKeys(decl.type, typeDecls, out, unreadable, visited)
+      else signaturesOf(decl.members)
+      return
     }
   }
+  unreadable(typeNode.getText())
 }
 
-/** Extract all CLI flag literals checked in `runGraphCli` from `src/graph.ts`. */
+/** Follow an expression through parentheses, `as`, `satisfies` and `!` to what it is. */
+function unwrapExpression(node) {
+  let cur = node
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur) ||
+    ts.isNonNullExpression(cur) ||
+    ts.isTypeAssertionExpression(cur)
+  ) {
+    cur = cur.expression
+  }
+  return cur
+}
+
+/** Extract every flag spelling `runGraphCli` accepts in `src/graph.ts`, and any flag-shaped literal it does not read. */
 function extractRunGraphCliFlags(sf) {
   let fnBody = null
-  for (const stmt of sf.statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === 'runGraphCli' && stmt.body) {
-      fnBody = stmt.body
-      break
+  const constants = new Map()
+  const visitDecls = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const list = node.parent
+      if (ts.isVariableDeclarationList(list) && list.flags & ts.NodeFlags.Const) constants.set(node.name.text, node)
     }
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'runGraphCli' && node.body) fnBody = node.body
+    ts.forEachChild(node, visitDecls)
   }
+  visitDecls(sf)
   if (!fnBody) return null
+  /** What an expression is, following a `const` it names to that constant's initializer. */
+  const resolve = (node, seen = new Set()) => {
+    const cur = unwrapExpression(node)
+    if (ts.isIdentifier(cur) && constants.has(cur.text) && !seen.has(cur.text)) {
+      seen.add(cur.text)
+      return resolve(constants.get(cur.text).initializer, seen)
+    }
+    return cur
+  }
+  const stringOf = (node) => {
+    const cur = resolve(node)
+    return ts.isStringLiteral(cur) || ts.isNoSubstitutionTemplateLiteral(cur) ? cur.text : undefined
+  }
   const flags = new Set()
+  const read = new Set()
   const addExact = (node) => {
-    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && CLI_FLAG_EXACT_RE.test(node.text)) {
-      flags.add(node.text)
+    const text = stringOf(node)
+    if (text !== undefined && FLAG_RE.test(text) && !text.endsWith('=')) {
+      flags.add(text)
+      read.add(text)
     }
   }
   const addPrefix = (node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      const match = CLI_FLAG_PREFIX_RE.exec(node.text)
-      if (match) flags.add(match[1])
+    const text = stringOf(node)
+    if (text === undefined || !FLAG_RE.test(text)) return
+    read.add(text)
+    if (!CATCH_ALL_PREFIXES.has(text)) flags.add(text)
+  }
+  const addElements = (node) => {
+    const cur = resolve(node)
+    if (ts.isArrayLiteralExpression(cur)) for (const el of cur.elements) addExact(el)
+    else if (ts.isNewExpression(cur) && ts.isIdentifier(cur.expression) && cur.expression.text === 'Set') {
+      if (cur.arguments?.[0]) addElements(cur.arguments[0])
     }
   }
   const visit = (node) => {
@@ -245,27 +359,30 @@ function extractRunGraphCliFlags(sf) {
       addExact(node.right)
     } else if (ts.isCaseClause(node)) {
       addExact(node.expression)
-    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.arguments[0]) {
       const method = node.expression.name.text
-      if (method === 'startsWith' && node.arguments.length >= 1) {
-        addPrefix(node.arguments[0])
-      } else if (method === 'includes' && ts.isArrayLiteralExpression(node.expression.expression)) {
-        for (const el of node.expression.expression.elements) addExact(el)
-      } else if (
-        method === 'has' &&
-        ts.isNewExpression(node.expression.expression) &&
-        ts.isIdentifier(node.expression.expression.expression) &&
-        node.expression.expression.expression.text === 'Set' &&
-        node.expression.expression.arguments?.[0] &&
-        ts.isArrayLiteralExpression(node.expression.expression.arguments[0])
-      ) {
-        for (const el of node.expression.expression.arguments[0].elements) addExact(el)
+      if (method === 'startsWith') addPrefix(node.arguments[0])
+      else if (method === 'includes' || method === 'indexOf' || method === 'has') {
+        addElements(node.expression.expression)
+        addExact(node.arguments[0])
       }
     }
     ts.forEachChild(node, visit)
   }
   visit(fnBody)
-  return flags
+  // A flag-shaped string in runGraphCli that none of the forms above read is one this check cannot see accepted.
+  const unread = new Set()
+  const scan = (node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (FLAG_RE.test(node.text) && !read.has(node.text) && !flags.has(node.text)) unread.add(node.text)
+    } else if (ts.isIdentifier(node) && constants.has(node.text)) {
+      const text = stringOf(node)
+      if (text !== undefined && FLAG_RE.test(text) && !read.has(text) && !flags.has(text)) unread.add(text)
+    }
+    ts.forEachChild(node, scan)
+  }
+  scan(fnBody)
+  return { flags, unread }
 }
 
 /** Strip JS/TS comments from a code snippet using the TypeScript scanner so prose comments never mask missing symbols. */
@@ -280,7 +397,7 @@ function stripTsComments(code) {
   return parts.join(' ')
 }
 
-/** Collect all code text (fenced blocks with comments stripped + inline backtick spans) from a markdown document. */
+/** Collect all code text (fenced blocks with comments stripped + inline backtick spans) from a markdown text. */
 function extractDocumentedCode(markdown) {
   const pieces = []
   const withoutFences = markdown.replace(/^```([^\n]*)\n([\s\S]*?)^```/gm, (_, lang, body) => {
@@ -307,20 +424,24 @@ function stepFence(line, fence) {
   return { inFence: true, fence: closeRe.test(line) ? null : fence }
 }
 
-/** Extract a markdown section starting at a heading matching `headingRe` up to the next heading of same or higher level. */
-function extractSection(markdown, headingRe, level) {
+/** The markdown section from a heading matching `headingRe` up to the next heading of the same or a higher level. */
+function extractSection(markdown, headingRe) {
   const lines = markdown.split('\n')
-  const stopRe = new RegExp(`^#{1,${level}}\\s`)
   let fence = null
   let start = -1
+  let level = 0
   let end = lines.length
   for (let i = 0; i < lines.length; i++) {
     const state = stepFence(lines[i], fence)
     fence = state.fence
     if (state.inFence) continue
+    const heading = /^(#{1,6})\s/.exec(lines[i])
     if (start === -1) {
-      if (headingRe.test(lines[i])) start = i
-    } else if (stopRe.test(lines[i])) {
+      if (heading && headingRe.test(lines[i])) {
+        start = i
+        level = heading[1].length
+      }
+    } else if (heading && heading[1].length <= level) {
       end = i
       break
     }
@@ -329,54 +450,94 @@ function extractSection(markdown, headingRe, level) {
   return lines.slice(start, end).join('\n')
 }
 
-/** Extract documented fields of `interfaceName` from a markdown section (either a TS interface block or a markdown table). */
-function extractDocumentedFields(section, interfaceName) {
-  for (const match of section.matchAll(/^```(?:ts|typescript)\n([\s\S]*?)^```/gm)) {
-    const sf = ts.createSourceFile(`${interfaceName}.ts`, match[1], ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-    const fields = extractInterfaceFields(sf, interfaceName)
-    if (fields) return fields
-  }
-  const fields = new Set()
+/**
+ * Each entry point's section: a level-2 heading whose first code span names the package or one of its subpaths, keyed
+ * by the report name `scripts/api.mjs` gives that entry (`index` for the package, the subpath with `/` as `-`).
+ */
+function extractEntrySections(markdown, packageName) {
+  const sections = new Map()
+  const lines = markdown.split('\n')
   let fence = null
-  for (const line of section.split('\n')) {
+  let current = null
+  for (const line of lines) {
     const state = stepFence(line, fence)
     fence = state.fence
-    if (state.inFence) continue
-    const match = /^\|\s*`([A-Za-z0-9_$]+)`\s*\|/.exec(line)
-    if (match) fields.add(match[1])
+    if (!state.inFence && /^#{1,2}\s/.test(line)) {
+      current = null
+      const entry = /^##\s[^`]*`([^`]+)`/.exec(line)?.[1]
+      const name = entry === undefined ? undefined : reportNameOf(entry, packageName)
+      if (name !== undefined) {
+        current = []
+        sections.set(name, current)
+      }
+    }
+    current?.push(line)
   }
-  return fields.size > 0 ? fields : null
+  return new Map([...sections].map(([name, body]) => [name, body.join('\n')]))
 }
 
-/** Extract all backticked identifiers from column 1 of the first markdown table in `section`. */
-function extractTableFirstColKeys(section) {
-  const keys = new Set()
+/** The report name of an entry point (`@apackdev/state/testing/core` is `testing-core`), or `undefined` if it is none. */
+function reportNameOf(entry, packageName) {
+  if (entry === packageName) return 'index'
+  if (!entry.startsWith(`${packageName}/`)) return undefined
+  return entry.slice(packageName.length + 1).replaceAll('/', '-')
+}
+
+/** The rows (cells, with the leading and trailing pipe dropped) of the first table whose first header cell is `header`. */
+function extractTable(section, header) {
+  const rows = []
   let fence = null
-  let inTable = false
-  let pastSeparator = false
+  let state = 'none'
   for (const line of section.split('\n')) {
-    const state = stepFence(line, fence)
-    fence = state.fence
-    if (state.inFence) continue
-    if (!inTable) {
-      if (line.startsWith('|')) inTable = true
+    const step = stepFence(line, fence)
+    fence = step.fence
+    if (step.inFence) {
+      if (state === 'rows') break
       continue
     }
-    if (!line.startsWith('|')) {
-      if (pastSeparator) break
-      inTable = false
-      continue
-    }
-    if (!pastSeparator) {
-      if (/^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(line)) pastSeparator = true
-      continue
-    }
-    const firstCell = line.split('|')[1] ?? ''
-    for (const match of firstCell.matchAll(/`([A-Za-z0-9_$]+)`/g)) {
-      keys.add(match[1])
+    const isRow = line.startsWith('|')
+    const cells = isRow ? splitRow(line) : []
+    if (state === 'none') {
+      if (isRow && cells[0]?.replaceAll('`', '').trim() === header) state = 'separator'
+    } else if (state === 'separator') {
+      if (!isRow || !/^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(line)) return null
+      state = 'rows'
+    } else if (isRow) {
+      rows.push(cells)
+    } else {
+      break
     }
   }
-  return keys.size > 0 ? keys : null
+  return state === 'rows' ? rows : null
+}
+
+/** Split a table row into cells, keeping `\|` inside a cell. */
+function splitRow(line) {
+  const cells = line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split(/(?<!\\)\|/)
+  return cells.map((cell) => cell.trim())
+}
+
+/** The member each code span in a first cell leads with: `name` of `name(args)`, or `[Symbol.dispose]`. */
+function cellMembers(cell) {
+  const names = []
+  for (const span of cell.matchAll(/`([^`\n]+)`/g)) {
+    const match = /^(\[[^\]]+\]|[A-Za-z_$][\w$]*)/.exec(span[1].trim())
+    if (match) names.push(match[1])
+  }
+  return names
+}
+
+/** The `ts` fences of a markdown section, parsed. */
+function tsFences(section, label) {
+  const files = []
+  for (const match of section.matchAll(/^```(?:ts|typescript)\n([\s\S]*?)^```/gm)) {
+    files.push(parseTs(`${label}.ts`, match[1]))
+  }
+  return files
 }
 
 /** Extract option property names from `{ ... }` object shapes inside `load(...)` code spans in `text`. */
@@ -395,14 +556,7 @@ function extractLoadCallOptionsFromText(text) {
         depth--
         if (depth === 0 && braceStart !== -1) {
           const objText = span.slice(braceStart, i + 1).replaceAll('\\|', '|')
-          const sf = ts.createSourceFile(
-            'load-opt.ts',
-            `type __O = ${objText}`,
-            ts.ScriptTarget.Latest,
-            true,
-            ts.ScriptKind.TS,
-          )
-          const stmt = sf.statements[0]
+          const stmt = parseTs('load-opt.ts', `type __O = ${objText}`).statements[0]
           if (stmt && ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
             collectMemberKeys(stmt.type.members, options)
           }
@@ -414,74 +568,31 @@ function extractLoadCallOptionsFromText(text) {
   return options
 }
 
-/** Extract documented `Load` options from a dedicated `loads` section or the `loads` row in `#### Def keys`. */
+/** Extract documented `Load` options from a dedicated `loads` section or the `loads` row of the `Def` keys table. */
 function extractDocumentedLoadOptions(markdown, defSection) {
-  const dedicated =
-    extractSection(markdown, /^###\s+`(?:loads|Load)`(?:\s|$)/, 3) ??
-    extractSection(markdown, /^####\s+`(?:loads|Load)`(?:\s|$)/, 4)
+  const dedicated = extractSection(markdown, /^#{3,4}\s+`(?:loads|Load)`(?:\s|$)/)
   if (dedicated) {
     const fromCode = extractLoadCallOptionsFromText(dedicated)
-    const fromTable = extractTableFirstColKeys(dedicated)
-    if (fromTable) for (const k of fromTable) fromCode.add(k)
+    for (const row of extractTable(dedicated, 'Option') ?? []) for (const k of cellMembers(row[0])) fromCode.add(k)
     return fromCode.size > 0 ? fromCode : null
   }
-  if (!defSection) return null
-  let fence = null
-  let loadsRow = null
-  for (const line of defSection.split('\n')) {
-    const state = stepFence(line, fence)
-    fence = state.fence
-    if (state.inFence) continue
-    if (/^\|\s*[^|]*`loads`[^|]*\|/.test(line)) {
-      loadsRow = line
-      break
-    }
-  }
-  if (!loadsRow) return null
-  const options = extractLoadCallOptionsFromText(loadsRow)
+  const row =
+    defSection && (extractTable(defSection, 'Key') ?? []).find((cells) => cellMembers(cells[0]).includes('loads'))
+  if (!row) return null
+  const options = extractLoadCallOptionsFromText(row.join(' | '))
   return options.size > 0 ? options : null
 }
 
-/** Extract documented CLI flags from the `Flag` table and all long `--...` flags in code spans/fences of `section`. */
-function extractDocumentedCliFlags(section) {
-  const tableFlags = new Set()
-  const mentionedLongFlags = new Set()
-  let fence = null
-  let inFlagTable = false
-  let pastSeparator = false
-  for (const line of section.split('\n')) {
-    const state = stepFence(line, fence)
-    fence = state.fence
-    if (state.inFence) {
-      for (const match of line.matchAll(/(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9-]*)(?![A-Za-z0-9_-])/g)) {
-        mentionedLongFlags.add(match[1])
-      }
-      continue
-    }
-    for (const span of line.matchAll(/`([^`\n]+)`/g)) {
-      for (const match of span[1].matchAll(/(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9-]*)(?![A-Za-z0-9_-])/g)) {
-        mentionedLongFlags.add(match[1])
-      }
-    }
-    if (!inFlagTable) {
-      if (/^\|\s*Flag\s*\|/i.test(line)) inFlagTable = true
-      continue
-    }
-    if (!line.startsWith('|')) {
-      if (pastSeparator) inFlagTable = false
-      continue
-    }
-    if (!pastSeparator) {
-      if (/^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(line)) pastSeparator = true
-      continue
-    }
-    const firstCell = line.split('|')[1] ?? ''
-    for (const span of firstCell.matchAll(/`([^`\n]+)`/g)) {
-      const match = /^(--|--?[A-Za-z][A-Za-z0-9-]*)(?:[=\s]|$)/.exec(span[1].trim())
-      if (match) tableFlags.add(match[1])
+/** A flag as the CLI table's first cell writes it: `--x <value>` is `--x`, `--x=<value>` is `--x=`. */
+function tableFlags(cliSection) {
+  const flags = new Set()
+  for (const row of extractTable(cliSection, 'Flag') ?? []) {
+    for (const span of row[0].matchAll(/`([^`\n]+)`/g)) {
+      const match = /^(--|--?[A-Za-z][A-Za-z0-9-]*=?)(?:\s|<|$)/.exec(span[1].trim())
+      if (match) flags.add(match[1])
     }
   }
-  return { tableFlags, mentionedLongFlags }
+  return flags
 }
 
 function escapeRegExp(text) {
@@ -499,164 +610,267 @@ if (!fs.existsSync(API_DOC)) {
   console.error(`Missing ${path.relative(ROOT, API_DOC)}`)
   process.exit(1)
 }
-const reports = findApiReports(ETC_DIR)
-if (reports.length === 0) {
+const reportPaths = findApiReports(ETC_DIR)
+if (reportPaths.length === 0) {
   console.error(`No *.api.md reports found under ${path.relative(ROOT, ETC_DIR)}`)
   process.exit(1)
 }
 
 const apiDoc = fs.readFileSync(API_DOC, 'utf8').replaceAll('\r\n', '\n')
-const documentedCode = extractDocumentedCode(apiDoc)
-
 const errors = []
-const reportSources = new Map()
-let totalExports = 0
 
-for (const reportPath of reports) {
+/** Each report by file name (`index.api.md`), parsed, with the package it reports on. */
+const reports = new Map()
+let packageName
+for (const reportPath of reportPaths) {
   const rel = path.relative(ROOT, reportPath)
-  const reportKey = path.relative(ETC_DIR, reportPath).split(path.sep).join('/')
+  const key = path.relative(ETC_DIR, reportPath).split(path.sep).join('/')
   const markdown = fs.readFileSync(reportPath, 'utf8').replaceAll('\r\n', '\n')
-  const code = extractReportTs(markdown, rel)
-  reportSources.set(reportKey, ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS))
-  const symbols = extractExportedSymbols(code, rel)
+  const pkg = /^## API Report File for "([^"]+)"/m.exec(markdown)?.[1]
+  if (!pkg) throw new Error(`${rel}: no "API Report File for" header naming the package`)
+  if (packageName !== undefined && pkg !== packageName) throw new Error(`${rel}: reports on ${pkg}, not ${packageName}`)
+  packageName = pkg
+  reports.set(key, { rel, name: key.replace(/\.api\.md$/, ''), sf: parseTs(rel, extractReportTs(markdown, rel)) })
+}
+/** Every report's declarations, the given one's first: a type one entry leaves unexported, another may export. */
+const declsFor = (reportKey) =>
+  indexTypeDecls(reports.get(reportKey)?.sf, ...[...reports].filter(([k]) => k !== reportKey).map(([, r]) => r.sf))
+
+// 1. Each entry's exports, named in its own section; each entry in the Entry points table.
+const entrySections = extractEntrySections(apiDoc, packageName)
+const entryTable = extractTable(extractSection(apiDoc, /^##\s+Entry points(?:\s|$)/) ?? '', 'Entry point') ?? []
+const tableEntries = new Set(
+  entryTable.flatMap((row) =>
+    [...row[0].matchAll(/`([^`\n]+)`/g)].map((m) => reportNameOf(m[1], packageName)).filter((n) => n !== undefined),
+  ),
+)
+let totalExports = 0
+for (const [, report] of reports) {
+  const symbols = extractExportedSymbols(report.sf)
   totalExports += symbols.length
+  if (!tableEntries.has(report.name)) errors.push(`${report.rel}: its entry point has no row in the Entry points table`)
+  const section = entrySections.get(report.name)
+  if (section === undefined) {
+    errors.push(`${report.rel}: no \`## \`${packageName}...\`\` section for its entry point in docs/api.md`)
+    continue
+  }
+  const code = extractDocumentedCode(section)
   const missing = symbols.filter(
-    (name) => !new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(name)}(?![A-Za-z0-9_$])`).test(documentedCode),
+    (name) => !new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(name)}(?![A-Za-z0-9_$])`).test(code),
   )
-  if (missing.length) {
-    errors.push(`${rel}: undocumented export(s) in docs/api.md: ${missing.join(', ')}`)
+  if (missing.length)
+    errors.push(`${report.rel}: export(s) not named in its entry's section of docs/api.md: ${missing.join(', ')}`)
+}
+const reportNames = new Set([...reports.values()].map((r) => r.name))
+for (const name of new Set([...entrySections.keys(), ...tableEntries])) {
+  if (!reportNames.has(name)) errors.push(`docs/api.md documents an entry point with no report: etc/${name}.api.md`)
+}
+
+// 2 and 3. Members of the types a section declares, and of the types MEMBER_CHECKS names.
+const checkedTypes = new Set()
+let memberChecks = 0
+for (const check of MEMBER_CHECKS) {
+  const report = reports.get(check.report)
+  const label = check.type ? check.type.join(' + ') : `${check.param[0]}'s ${check.param[1]}`
+  if (!report) {
+    errors.push(`${label}: report etc/${check.report} not found`)
+    continue
+  }
+  const decls = declsFor(check.report)
+  const expected = new Set()
+  const hidden = []
+  if (check.type) {
+    for (const name of check.type) {
+      checkedTypes.add(`${report.name}:${name}`)
+      const decl = decls.get(name)
+      if (!decl) hidden.push(`${name} (not declared in etc/${check.report})`)
+      else collectDeclKeys(decl, decls, expected, (text) => hidden.push(text))
+    }
+  } else {
+    const [fnName, paramName] = check.param
+    const fn = report.sf.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === fnName)
+    const param = fn?.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === paramName)
+    if (!param?.type) hidden.push(`${fnName}(${paramName}) (not declared in etc/${check.report})`)
+    else collectObjectKeys(param.type, decls, expected, (text) => hidden.push(text))
+  }
+  if (hidden.length) {
+    errors.push(`${label}: cannot read the members of ${hidden.join(', ')}`)
+    continue
+  }
+  const section = extractSection(apiDoc, check.heading)
+  if (!section) {
+    errors.push(`${label}: documented section ${check.heading} not found in docs/api.md`)
+    continue
+  }
+  let actual
+  if (check.table) {
+    const rows = extractTable(section, check.table)
+    if (!rows) {
+      errors.push(`${label}: no table headed \`${check.table}\` in its section of docs/api.md`)
+      continue
+    }
+    actual = new Set(rows.flatMap((row) => cellMembers(row[0])))
+    if (check.scopes) checkScopeAvailability(rows, decls, errors)
+  } else {
+    const docDecls = indexTypeDecls(...tsFences(section, label))
+    const decl = docDecls.get(check.type[0])
+    if (!decl) {
+      errors.push(`${label}: no \`ts\` fence declaring it in its section of docs/api.md`)
+      continue
+    }
+    const read = readDeclKeys(decl, docDecls)
+    if (read.hidden.length) {
+      errors.push(`${label}: cannot read the documented members of ${read.hidden.join(', ')}`)
+      continue
+    }
+    actual = read.keys
+  }
+  memberChecks++
+  compareFieldSets(label, expected, actual, errors, 'member(s)')
+}
+
+/**
+ * The scopes table's second column against what has each member: `AskScope`'s own members are on it alone, the
+ * members `EventScope` omits from `Scope` are on `Scope` and `AskScope`, and the rest are on all three.
+ */
+function checkScopeAvailability(rows, decls, errors) {
+  const eventScope = decls.get('EventScope')
+  const omit = eventScope && ts.isTypeAliasDeclaration(eventScope) ? eventScope.type : undefined
+  const omitted =
+    omit && ts.isTypeReferenceNode(omit) && omit.typeName.getText() === 'Omit' && omit.typeArguments?.[1]
+      ? literalKeys(omit.typeArguments[1])
+      : null
+  const askOwn = new Set()
+  const askScope = decls.get('AskScope')
+  if (askScope && ts.isInterfaceDeclaration(askScope)) collectMemberKeys(askScope.members, askOwn)
+  if (!omitted || !askOwn.size) {
+    errors.push('Scope members: cannot read EventScope as Omit<Scope, ...> or AskScope as an interface')
+    return
+  }
+  const all = 'EventScope, Scope, AskScope'
+  for (const row of rows) {
+    const cell = row[1] ?? ''
+    const said = /\bAll scopes\b/.test(cell) ? all : [...cell.matchAll(/`([A-Za-z]+)`/g)].map((m) => m[1]).join(', ')
+    for (const member of cellMembers(row[0])) {
+      const on = askOwn.has(member) ? 'AskScope' : omitted.includes(member) ? 'Scope, AskScope' : all
+      if (said !== on)
+        errors.push(`Scope members: ${member} is on ${on === all ? 'all scopes' : on}, not ${said || 'none'}`)
+    }
   }
 }
 
-const INTERFACE_CHECKS = [
-  { report: 'graph.api.md', name: 'GraphOptions', heading: /^####\s+`GraphOptions`(?:\s|$)/, level: 4 },
-  { report: 'graph.api.md', name: 'StateGraph', heading: /^####\s+`StateGraph`(?:\s|$)/, level: 4 },
-  {
-    report: 'inspect.api.md',
-    name: 'InspectorOptions',
-    heading: /^##\s+`@apackdev\/state\/inspect`(?:\s|$)/,
-    level: 2,
-  },
-]
-
-for (const check of INTERFACE_CHECKS) {
-  const sf = reportSources.get(check.report)
-  if (!sf) {
-    errors.push(`${check.name}: report etc/${check.report} not found`)
-    continue
+let blockChecks = 0
+for (const [, report] of reports) {
+  const section = entrySections.get(report.name)
+  if (section === undefined) continue
+  const decls = declsFor(`${report.name}.api.md`)
+  const exported = new Set(extractExportedSymbols(report.sf))
+  const docDecls = indexTypeDecls(...tsFences(section, report.name))
+  for (const [name, decl] of docDecls) {
+    if (!exported.has(name) || checkedTypes.has(`${report.name}:${name}`)) continue
+    const reportDecl = decls.get(name)
+    if (!reportDecl) continue
+    const want = readDeclKeys(reportDecl, decls)
+    const have = readDeclKeys(decl, docDecls)
+    // A type whose members are not an object's (a function, a mapped or conditional type) has no members to list.
+    if (want.hidden.length || have.hidden.length || !want.keys.size) continue
+    blockChecks++
+    compareFieldSets(`${name} (ts fence in ${report.name}'s section)`, want.keys, have.keys, errors, 'member(s)')
   }
-  const expected = extractInterfaceFields(sf, check.name)
-  if (!expected) {
-    errors.push(`${check.name}: interface not found in etc/${check.report}`)
-    continue
-  }
-  const section = extractSection(apiDoc, check.heading, check.level)
-  if (!section) {
-    errors.push(`${check.name}: documented section not found in docs/api.md`)
-    continue
-  }
-  const actual = extractDocumentedFields(section, check.name)
-  if (!actual) {
-    errors.push(`${check.name}: no fields found in documented section of docs/api.md`)
-    continue
-  }
-  compareFieldSets(check.name, expected, actual, errors)
 }
 
 const typesSrcSf = fs.existsSync(TYPES_SRC)
-  ? ts.createSourceFile(
-      path.relative(ROOT, TYPES_SRC),
-      fs.readFileSync(TYPES_SRC, 'utf8').replaceAll('\r\n', '\n'),
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    )
+  ? parseTs(path.relative(ROOT, TYPES_SRC), fs.readFileSync(TYPES_SRC, 'utf8').replaceAll('\r\n', '\n'))
   : null
 
-const indexReportSf = reportSources.get('index.api.md')
-const defSection = extractSection(apiDoc, /^####\s+`Def`\s+keys(?:\s|$)/, 4)
+const indexReportSf = reports.get('index.api.md')?.sf
+const defSection = extractSection(apiDoc, /^####\s+`Def`\s+keys(?:\s|$)/)
 
-// Def keys: union keys from etc/index.api.md and src/types.ts (resolving unexported helper types like Work).
+// 4. Def keys: union keys from etc/index.api.md and src/types.ts (resolving unexported helper types like Work).
 const expectedDefKeys = new Set()
 if (!indexReportSf) {
   errors.push('Def keys: report etc/index.api.md not found')
 } else if (!typesSrcSf) {
   errors.push('Def keys: source src/types.ts not found')
 } else {
+  const hidden = []
   for (const decls of [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]) {
     const defDecl = decls.get('Def')
-    if (defDecl) collectDeclKeys(defDecl, decls, expectedDefKeys)
+    if (defDecl) collectDeclKeys(defDecl, decls, expectedDefKeys, (text) => hidden.push(text))
   }
-  if (expectedDefKeys.size === 0) {
+  if (hidden.length) {
+    errors.push(`Def keys: cannot read the keys of ${[...new Set(hidden)].join(', ')}`)
+  } else if (expectedDefKeys.size === 0) {
     errors.push('Def keys: type Def not found in etc/index.api.md or src/types.ts')
   } else if (!defSection) {
     errors.push('Def keys: documented section `#### \\`Def\\` keys` not found in docs/api.md')
   } else {
-    const actualDefKeys = extractTableFirstColKeys(defSection)
-    if (!actualDefKeys) {
-      errors.push('Def keys: no keys found in `#### \\`Def\\` keys` table of docs/api.md')
+    const rows = extractTable(defSection, 'Key')
+    if (!rows) {
+      errors.push('Def keys: no table headed `Key` in `#### \\`Def\\` keys` of docs/api.md')
     } else {
-      compareFieldSets('Def keys', expectedDefKeys, actualDefKeys, errors, 'key(s)', 'Def type')
+      const actual = new Set(rows.flatMap((row) => cellMembers(row[0])))
+      compareFieldSets('Def keys', expectedDefKeys, actual, errors, 'key(s)', 'Def type')
     }
   }
 }
 
-// Load options: union options from Load (LoadWork & LoadAsk) and Loaded (excluding internal descriptor keys).
+// 5. Load options: the keys of the options every call signature of `Load` (LoadWork & LoadAsk) takes.
 const expectedLoadOptions = new Set()
 if (indexReportSf && typesSrcSf) {
+  const hidden = []
   for (const decls of [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]) {
     const loadDecl = decls.get('Load')
     if (loadDecl && ts.isTypeAliasDeclaration(loadDecl)) {
-      collectCallOptionKeys(loadDecl.type, decls, expectedLoadOptions)
-    }
-    const loadedDecl = decls.get('Loaded')
-    if (loadedDecl) {
-      const loadedKeys = new Set()
-      collectDeclKeys(loadedDecl, decls, loadedKeys)
-      for (const key of loadedKeys) {
-        if (!LOADED_INTERNAL_KEYS.has(key)) expectedLoadOptions.add(key)
-      }
+      collectCallOptionKeys(loadDecl.type, decls, expectedLoadOptions, (text) => hidden.push(text))
     }
   }
-  if (expectedLoadOptions.size === 0) {
-    errors.push('Load options: types Load / Loaded not found in etc/index.api.md or src/types.ts')
+  if (hidden.length) {
+    errors.push(`Load options: cannot read the keys of ${[...new Set(hidden)].join(', ')}`)
+  } else if (expectedLoadOptions.size === 0) {
+    errors.push('Load options: type Load not found in etc/index.api.md or src/types.ts')
   } else {
     const actualLoadOptions = extractDocumentedLoadOptions(apiDoc, defSection)
     if (!actualLoadOptions) {
       errors.push('Load options: no documented load(...) options found in docs/api.md')
     } else {
-      compareFieldSets('Load options', expectedLoadOptions, actualLoadOptions, errors, 'option(s)', 'Load / Loaded')
+      compareFieldSets('Load options', expectedLoadOptions, actualLoadOptions, errors, 'option(s)', 'Load')
     }
   }
 }
 
-// CLI flags accepted by runGraphCli in src/graph.ts.
+// 6. CLI flags accepted by runGraphCli in src/graph.ts.
 let expectedCliFlagCount = 0
 if (!fs.existsSync(GRAPH_SRC)) {
   errors.push('runGraphCli flags: source src/graph.ts not found')
 } else {
-  const graphSrcSf = ts.createSourceFile(
+  const graphSrcSf = parseTs(
     path.relative(ROOT, GRAPH_SRC),
     fs.readFileSync(GRAPH_SRC, 'utf8').replaceAll('\r\n', '\n'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
   )
-  const expectedCliFlags = extractRunGraphCliFlags(graphSrcSf)
-  if (!expectedCliFlags || expectedCliFlags.size === 0) {
+  const accepted = extractRunGraphCliFlags(graphSrcSf)
+  if (!accepted || accepted.flags.size === 0) {
     errors.push('runGraphCli flags: runGraphCli or its CLI flags not found in src/graph.ts')
   } else {
+    const expectedCliFlags = accepted.flags
     expectedCliFlagCount = expectedCliFlags.size
-    const cliSection = extractSection(apiDoc, /^####\s+`apack-state-graph`\s+CLI(?:\s|$)/, 4)
+    if (accepted.unread.size) {
+      errors.push(
+        `runGraphCli flags: flag-shaped string(s) in runGraphCli this check cannot see accepted or refused: ${[...accepted.unread].sort().join(', ')}`,
+      )
+    }
+    const cliSection = extractSection(apiDoc, /^####\s+`apack-state-graph`\s+CLI(?:\s|$)/)
+    const graphSection = entrySections.get('graph') ?? ''
     if (!cliSection) {
       errors.push('runGraphCli flags: documented section `#### \\`apack-state-graph\\` CLI` not found in docs/api.md')
     } else {
-      const { tableFlags, mentionedLongFlags } = extractDocumentedCliFlags(cliSection)
-      if (tableFlags.size === 0) {
+      const documented = tableFlags(cliSection)
+      const mentioned = new Set([...graphSection.matchAll(LONG_FLAG_IN_TEXT_RE)].map((m) => m[1]))
+      if (documented.size === 0) {
         errors.push('runGraphCli flags: no flags found in CLI Flag table of docs/api.md')
       } else {
-        const missing = [...expectedCliFlags].filter((f) => !tableFlags.has(f)).sort()
-        const stale = new Set([...tableFlags, ...mentionedLongFlags].filter((f) => !expectedCliFlags.has(f)))
+        const missing = [...expectedCliFlags].filter((f) => !documented.has(f)).sort()
+        const stale = new Set([...documented, ...mentioned].filter((f) => !expectedCliFlags.has(f)))
         if (missing.length) {
           errors.push(`runGraphCli flags: missing documented flag(s) in CLI table: ${missing.join(', ')}`)
         }
@@ -677,5 +891,5 @@ if (errors.length) {
   process.exit(1)
 }
 console.log(
-  `docs/api.md in sync with ${reports.length} API reports (${totalExports} exports, ${INTERFACE_CHECKS.map((c) => c.name).join(', ')} fields, ${expectedDefKeys.size} Def keys, ${expectedLoadOptions.size} Load options, ${expectedCliFlagCount} CLI flags verified)`,
+  `docs/api.md in sync with ${reports.size} API reports (${totalExports} exports, each in its entry's section; ${memberChecks} members tables/blocks and ${blockChecks} other declared types; ${expectedDefKeys.size} Def keys, ${expectedLoadOptions.size} Load options, ${expectedCliFlagCount} CLI flag spellings verified)`,
 )
