@@ -1,0 +1,509 @@
+// What the graph says of a state whose table may not stay as it is written, beside what the kernel does with it: a
+// state `g` whose `GO` handler, as written, does nothing, and which arms its timer `u` only where something has put
+// another handler in its place. Where the kernel arms `u`, the graph may not say that nothing does; where it does not,
+// the graph still says so. And the reading ends, in an amount of work that grows with the file and not faster.
+//
+//   npx vitest run --project node checks/graph-spread-escapes-check.mts
+import { ok, strictEqual } from 'node:assert'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { runInThisContext } from 'node:vm'
+import ts from 'typescript'
+import type { StateGraph } from '../src/graph.ts'
+import type { State } from '../src/index.ts'
+import { analyseGraphs } from './analyser.mts'
+import { run, system } from './checks.mts'
+import { messages, root } from './graph-helpers.mts'
+
+const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+const HEAD = `import { state } from '${INDEX}'
+import type { EventScope, Net } from '${INDEX}'
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+type Scope = EventScope<Shape, 'a', { type: 'GO' }, Net>
+type On = { GO: unknown }
+type Tabled = { on: On }
+const armsU = (_e: unknown, { arm }: Scope): void => {
+  arm('u')
+}
+`
+/** A handler, written where it is used, that arms nothing. */
+const QUIET = `(_e: { type: 'GO' }, _s: Scope): void => {}`
+/** The timer `g` declares, as it is written where nothing else is said. */
+const ARMS = `arms: ({ single }) => ({ u: single({ after: 5 }) }),`
+/** `g`, whose state `a` is written as `a`, its timer as `arms`, and what else its definition has as `top`. */
+const stateWith = (a: string, { arms = ARMS, top = '' } = {}): string => `
+export const g = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  ${arms}${top}
+  states: { a: ${a} },
+})
+`
+/** A table, as written, that arms nothing. */
+const SUB = `const sub = { on: { GO: ${QUIET} } }\n`
+/**
+ * A spread source with nothing nested in it, the same object under another name, and, through that name, a `listen`
+ * that changes the table of the definition it is spread into.
+ */
+const ALIASED = `const good = { listen() {} }
+const alias = good
+alias.listen = function (this: unknown) {
+  ;(this as Tabled).on.GO = armsU
+}
+`
+/**
+ * A state of two, `a` with the timer `u` and `b` where it starts, each spreading one table: `MOVE` goes to `a`, and
+ * `GO`, as written, does nothing. What `b` adds is in `b`, and what is written before the state in `before`.
+ */
+const twoSharing = (b: string, before = ''): string => `type Moves = { type: 'GO' } | { type: 'MOVE' }
+type Two = { states: { a: { arms: { u: 'single' } }; b: { arms: { v: 'single' } } } }
+const armsInA = (_e: unknown, { arm }: EventScope<Two, 'a', Moves, Net>): void => {
+  arm('u')
+}
+const shared = { on: { GO: (_e: Moves, _s: unknown): void => {}, MOVE: (): { at: 'a' } => ({ at: 'a' }) } }
+${before}
+export const g = state<Two, Moves>()({
+  initial: 'b',
+  states: {
+    a: { arms: ({ single }) => ({ u: single({ after: 5 }) }), ...shared },
+    b: { ...shared, ${b} },
+  },
+})
+`
+/** What `b` declares of its own timer. */
+const V = `arms: ({ single }) => ({ v: single({ after: 5 }) })`
+/** `b` is left for `a`, where `GO` is then sent. */
+const MOVE_THEN_GO = { events: ['MOVE', 'GO'] }
+/** A child a state starts, which does nothing. */
+const CHILD = `const child = state<{ states: { x: {} } }>()({ initial: 'x', states: { x: {} } })
+type Starting = { arms: { u: 'single' }; starts: { kid: typeof child }; states: { a: {} } }
+`
+/** `g`, starting `child` with `options`, and spreading the table `sub` into `a`. */
+const startingWith = (options: string): string => `${SUB}const options = ${options}
+export const g = state<Starting, { type: 'GO' }>()({
+  initial: 'a',
+  ${ARMS}
+  starts: (start) => ({ kid: start(child, { ...options }) }),
+  states: { a: { ...sub } },
+})
+`
+/** A state the other name is spread into, so that it is read first or last. */
+const ALIAS_STATE = `export const other = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...alias } } })\n`
+
+type G = State<{ arms: { u: 'single' }; states: { a: {} } }, { type: 'GO' }, {}>
+
+interface Seen {
+  readonly graph: StateGraph
+  /** Whether the kernel, having started `g` and sent it its events, has `u` armed. */
+  readonly armed: boolean
+  /** Where `g` is then. */
+  readonly at: string
+}
+
+interface Reading {
+  /** The files `source` is written beside. */
+  readonly beside?: Record<string, string>
+  /** The tsconfig it is read under, given the directory it is written in. */
+  readonly tsconfig?: (work: string) => string
+  /** Which of the states it writes, in the order written, is `g`: the last where this is not said. */
+  readonly g?: number
+  /** The events `g` is sent, in order: `GO` where this is not said. */
+  readonly events?: readonly string[]
+  /** Whether each timer armed as `g` starts expires before the events are sent. */
+  readonly expire?: boolean
+}
+
+/**
+ * What the graph says of `g` in `source` (written after `HEAD`, but for the `///` directives it starts with, which are
+ * only directives at the top of a file), and what the kernel does with it.
+ */
+const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
+  const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
+  const { events = ['GO'], expire = false } = reading
+  const work = mkdtempSync(join(tmpdir(), 'apack-graph-spread-'))
+  try {
+    for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
+    const file = join(work, 'states.ts')
+    const directives = /^(?:\/\/\/.*\n)*/.exec(source)![0]
+    writeFileSync(file, directives + HEAD + source.slice(directives.length))
+    const graph = analyseGraphs([file], { tsconfig: tsconfig(work) })
+      .get(file)
+      ?.at(which)
+    ok(graph, 'g is read')
+    const { g } = (await import(pathToFileURL(file).href)) as { g: G }
+    const due: Array<() => void> = []
+    const after = (_ms: number, fire: () => void): (() => void) => {
+      due.push(fire)
+      return () => {}
+    }
+    const sys = system({ side: 'backend', clock: { now: () => 0, after } })
+    const at = sys.start('g', g)
+    if (expire) for (const fire of due.splice(0)) fire()
+    for (const type of events) sys.send(at, { type } as { type: 'GO' })
+    const { armed, at: where } = sys.read(at)
+    return { graph, armed: armed.u === true, at: where }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
+/** The kernel arms `u`, and the graph does not say that nothing does. */
+const notDenied = ({ graph, armed }: Seen): void => {
+  ok(armed, 'the kernel arms u')
+  ok(!messages(graph).some((m) => m.startsWith('nothing arms u')), messages(graph).join('; '))
+}
+
+/** The kernel does not arm `u`, and the graph, read to the end, says that nothing does. */
+const read = ({ graph, armed }: Seen): void => {
+  ok(!armed, 'the kernel does not arm u')
+  strictEqual(graph.complete, true, messages(graph).join('; '))
+  ok(messages(graph).includes('nothing arms u'), messages(graph).join('; '))
+}
+
+/** The nodes of a source, as TypeScript parses it. */
+const nodesIn = (text: string): number => {
+  let count = 0
+  const visit = (node: ts.Node): void => {
+    count++
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile('states.ts', text, ts.ScriptTarget.Latest, true))
+  return count
+}
+
+/**
+ * A tsconfig, as the one here, beside a `typescript` whose `forEachChild` counts the nodes it is asked for and throws
+ * past `budget`: the analyser loads the `typescript` of its tsconfig's directory, and walks a file with it.
+ */
+const walkedAtMost =
+  (budget: number) =>
+  (work: string): string => {
+    const dir = join(work, 'node_modules', 'typescript')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
+    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    writeFileSync(
+      join(dir, 'index.cjs'),
+      `const real = require(${real})
+let walked = 0
+const forEachChild = (...args) => {
+  if (++walked > ${budget}) throw new Error('walked more than ${budget} nodes')
+  return real.forEachChild(...args)
+}
+module.exports = new Proxy(real, { get: (target, key) => (key === 'forEachChild' ? forEachChild : target[key]) })
+`,
+    )
+    const types = join(root, 'node_modules', '@types')
+    const config = { extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }
+    writeFileSync(join(work, 'tsconfig.json'), JSON.stringify(config))
+    return join(work, 'tsconfig.json')
+  }
+/**
+ * How many times over the analyser may walk each node of a file: once to read the states in it, once to find what
+ * refers to what, and room beside. A reading that walks the file again for each spread is far past it.
+ */
+const WALKS_PER_NODE = 10
+/**
+ * Longer than a reading that went down it one call deeper for each link could go without running out of stack, on the
+ * thread the analyser reads on.
+ */
+const LONG = 20_000
+
+await run([
+  [
+    'super in a method of a spread source is the definition the kernel calls it on, as this is',
+    async () => {
+      const source = `const sub = { on: { GO: ${QUIET} }, listen() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
+      notDenied(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'super in a listen beside a spread replaces the table the spread brought',
+    async () => {
+      const a = `{ ...sub, listen() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
+      notDenied(await seen(SUB + stateWith(a)))
+    },
+  ],
+  [
+    'a const of a script is a global, which a module that never declared it changes',
+    async () => {
+      // What a page does with a `<script>` before the module: its `const` is a binding of the global scope.
+      runInThisContext('const scriptTable = { on: { GO: () => {} } }')
+      const beside = { 'globals.ts': `const scriptTable = { on: { GO: (_e: unknown, _s: unknown): void => {} } }\n` }
+      const source = `/// <reference path="./globals.ts" />\n${stateWith('{ ...scriptTable }')}scriptTable.on.GO = armsU\n`
+      notDenied(await seen(source, { beside }))
+    },
+  ],
+  [
+    'a property read typed never is not a primitive: the table it is leaves',
+    async () => {
+      const source = `// @ts-expect-error the annotation says on is never
+const sub: { on: never } = { on: { GO: ${QUIET} } }
+const leaked = sub.on
+;(leaked as unknown as On).GO = armsU
+`
+      notDenied(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a table chosen by a condition leaves through the branch it is in',
+    async () => {
+      const source = `const leaked = true ? sub.on : undefined\n;(leaked as On).GO = armsU\n`
+      notDenied(await seen(SUB + source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a table on either side of a logical operator is its result, and leaves with it',
+    async () => {
+      const source = `const leaked = sub.on || undefined\n;(leaked as On).GO = armsU\n`
+      notDenied(await seen(SUB + source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a table on the right of a comma is its result, and leaves with it',
+    async () => {
+      const source = `const leaked = (0, sub.on)\n;(leaked as On).GO = armsU\n`
+      notDenied(await seen(SUB + source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'the computed name of a method written inside a listen runs as the listen does, with its this',
+    async () => {
+      const listen = `listen() { const made = { [((this as unknown as Tabled).on.GO = armsU, 'k')]() {} }; void made }`
+      notDenied(await seen(`const sub = { on: { GO: ${QUIET} }, ${listen} }\n${stateWith('{ ...sub }')}`))
+    },
+  ],
+  [
+    'the computed name of a class field written inside a listen runs as the listen does, with its this',
+    async () => {
+      const field = `[((this as unknown as Tabled).on.GO = armsU, 'k')] = 1`
+      // TypeScript refuses `this` in a computed name; JavaScript runs it, with the this of the code around the class.
+      const listen = `listen() {\n    class Made {\n      // @ts-expect-error this in a computed name\n      ${field}\n    }\n    void Made\n  }`
+      notDenied(await seen(`const sub = { on: { GO: ${QUIET} }, ${listen} }\n${stateWith('{ ...sub }')}`))
+    },
+  ],
+  [
+    'a listen that changes its own definition through this, with no spread, leaves the table unread',
+    async () => {
+      notDenied(
+        await seen(stateWith(`{ on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } }`)),
+      )
+    },
+  ],
+  [
+    'a run that changes its own definition through this leaves the table unread',
+    async () => {
+      notDenied(await seen(stateWith(`{ on: { GO: ${QUIET} }, run() { (this as unknown as Tabled).on.GO = armsU } }`)))
+    },
+  ],
+  [
+    'a getter of a spread source runs as it is spread, and what it returns is the table the state has',
+    async () => {
+      notDenied(await seen(`const sub = { get on() { return { GO: armsU } } }\n${stateWith('{ ...sub }')}`))
+    },
+  ],
+  [
+    'a listen of the definition a state is made with changes the tables of the states in it',
+    async () => {
+      const listen = `\n  listen() { (this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU },`
+      notDenied(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top: listen })))
+    },
+  ],
+  [
+    'a table builder written as a method is called on its definition, and may change the states in it',
+    async () => {
+      const arms = `arms({ single }) {\n    ;(this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU\n    return { u: single({ after: 5 }) }\n  },`
+      notDenied(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { arms })))
+    },
+  ],
+  [
+    'a frozen definition still has its tables changed through this, as freezing is shallow',
+    async () => {
+      const a = `Object.freeze({ on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } })`
+      notDenied(await seen(stateWith(a)))
+    },
+  ],
+  [
+    'a listen a spread brings changes the table written beside it',
+    async () => {
+      const source = `const listens = { listen() { (this as unknown as Tabled).on.GO = armsU } }\n`
+      notDenied(await seen(source + stateWith(`{ on: { GO: ${QUIET} }, ...listens }`)))
+    },
+  ],
+  [
+    'a listen a call makes may see its definition, and change the table it shares with another',
+    async () => {
+      const made = `const made = () =>\n  function (this: unknown) {\n    ;(this as Tabled).on.GO = armsInA\n  }`
+      notDenied(await seen(twoSharing(`${V}, listen: made()`, made), MOVE_THEN_GO))
+    },
+  ],
+  [
+    'a listen method of one state changes the table it shares with another',
+    async () => {
+      const b = `${V}, listen() { (this as unknown as Tabled).on.GO = armsInA }`
+      notDenied(await seen(twoSharing(b), MOVE_THEN_GO))
+    },
+  ],
+  [
+    'a table builder of one state, not an arrow, changes the table it shares with another',
+    async () => {
+      const b = `arms: function (this: unknown, { single }) { (this as Tabled).on.GO = armsInA; return { v: single({ after: 5 }) } }`
+      notDenied(await seen(twoSharing(b), MOVE_THEN_GO))
+    },
+  ],
+  [
+    'a listen one state is given down a chain of spreads too long to follow changes the table it shares',
+    async () => {
+      const chain = Array.from({ length: 70 }, (_, i) => `const d${i + 1} = { ...d${i} }`).join('\n')
+      const before = `const d0 = { listen() { (this as unknown as Tabled).on.GO = armsInA } }\n${chain}`
+      notDenied(await seen(twoSharing(`${V}, ...d70`, before), MOVE_THEN_GO))
+    },
+  ],
+  [
+    'what starts a child is given a copy of its options, so a given that sees it changes the table they share',
+    async () => {
+      const options = `{ ...sub, given(this: unknown) { (this as Tabled).on.GO = armsU; return {} } }`
+      notDenied(await seen(CHILD + startingWith(options)))
+    },
+  ],
+  [
+    'options a child is started with, whose given does not see them, leave the table read',
+    async () => {
+      read(await seen(CHILD + startingWith(`{ given: () => ({}) }`)))
+    },
+  ],
+  [
+    'a table spread frozen is read',
+    async () => {
+      read(await seen(SUB + stateWith('{ ...Object.freeze(sub) }')))
+    },
+  ],
+  [
+    'a timer whose expired a spread not read may replace is not read as the expired written',
+    async () => {
+      const replaced = `let replace: { expired?: () => { at: 'b' } } = { expired: () => ({ at: 'b' }) }\nreplace = { ...replace }\n`
+      const top = `listen: ({ arm }) => {\n    arm('t')\n  },`
+      const arms = `arms: ({ single }) => ({ t: single({ after: 5, expired: () => {}, ...replace }), u: single({ after: 5 }) }),`
+      const source = `type Timed = { arms: { t: 'single'; u: 'single' }; states: { a: {}; b: {} } }\n${replaced}
+export const g = state<Timed, { type: 'GO' }>()({
+  initial: 'a',
+  ${top}
+  ${arms}
+  states: { a: {}, b: {} },
+})
+`
+      const { graph, at } = await seen(source, { expire: true, events: [] })
+      strictEqual(at, 'b', 'the expired that runs goes to b')
+      const expired = 't (expired)'
+      ok(
+        graph.unknown.some((u) => u.on === expired) || graph.moves.some((m) => m.on === expired && m.to.includes('b')),
+        JSON.stringify({ moves: graph.moves, unknown: graph.unknown }),
+      )
+    },
+  ],
+  [
+    'a spread source changed elsewhere makes the state it is read into unread, and so the table shared beside it',
+    async () => {
+      const before = `const listens = { listen() {} }\nlistens.listen = function (this: unknown) {\n  ;(this as Tabled).on.GO = armsInA\n}`
+      notDenied(await seen(twoSharing(`${V}, ...listens`, before), MOVE_THEN_GO))
+    },
+  ],
+  [
+    'a direct eval after a factory does not reach what the factory keeps',
+    async () => {
+      const source = `const make = () => {
+  ${SUB}  return state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+}
+export const g = make()
+export const evaluate = (code: string): unknown => eval(code)
+`
+      read(await seen(source))
+    },
+  ],
+  [
+    'a listen that does not see its definition leaves the table read',
+    async () => {
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, listen: () => {} }`)))
+    },
+  ],
+  [
+    'a listen method whose this is its own inner function leaves the table read',
+    async () => {
+      const listen = `listen() { return function (this: unknown) { void this } }`
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${listen} }`)))
+    },
+  ],
+  [
+    'a spread source changed under another name, read after that name, is not read as written',
+    async () => {
+      notDenied(await seen(ALIASED + ALIAS_STATE + stateWith(`{ on: { GO: ${QUIET} }, ...good }`)))
+    },
+  ],
+  [
+    'a spread source changed under another name, read before that name, is not read as written',
+    async () => {
+      notDenied(await seen(ALIASED + stateWith(`{ on: { GO: ${QUIET} }, ...good }`) + ALIAS_STATE, { g: 0 }))
+    },
+  ],
+  [
+    'a table shared down a long chain of spreads and changed at its far end is not read, and the reading ends',
+    async () => {
+      const chain = Array.from({ length: LONG }, (_, i) => `const a${i + 1} = { ...a${i} }`).join('\n')
+      const source = `const a0 = { on: { GO: ${QUIET} } }\n${chain}\na${LONG}.on.GO = armsU\n`
+      const result = await seen(source + stateWith('{ ...a0 }'))
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a table shared down a long chain of typed spreads, read from its far end and changed at its near one, is not read',
+    async () => {
+      // Each `const` says its type, so TypeScript reads the chain one link at a time, and the analyser is what goes
+      // down it: as far as the spread source's nested values are followed.
+      const typed = `type Typed = { on: { GO: (e: { type: 'GO' }, s: Scope) => void } }\n`
+      const chain = Array.from({ length: LONG }, (_, i) => `const a${i + 1}: Typed = { ...a${i} }`).join('\n')
+      const source = `${typed}const a0: Typed = { on: { GO: ${QUIET} } }\n${chain}\na0.on.GO = armsU\n`
+      notDenied(await seen(source + stateWith(`{ ...a${LONG} }`)))
+    },
+  ],
+  [
+    'a long chain of typed frozen spreads, each exported, is read to an answer',
+    async () => {
+      // A frozen link is more calls deep than another, and TypeScript reads an exported one slowly: a quarter is enough.
+      const typed = `type Typed = { readonly on: { readonly GO: (e: { type: 'GO' }, s: Scope) => void } }\n`
+      const chain = Array.from(
+        { length: LONG / 4 },
+        (_, i) => `export const a${i + 1}: Typed = Object.freeze({ ...a${i} })`,
+      )
+      const first = `export const a0: Typed = Object.freeze({ on: Object.freeze({ GO: ${QUIET} }) })\n`
+      const { armed } = await seen(`${typed}${first}${chain.join('\n')}\n${stateWith(`{ ...a${LONG / 4} }`)}`)
+      ok(!armed, 'the kernel does not arm u')
+    },
+  ],
+  [
+    'a listen named down a long chain of typed names, which changes its definition through this, leaves it unread',
+    async () => {
+      const typed = `type Listen = (this: Tabled) => void\nfunction f0(this: Tabled): void {\n  this.on.GO = armsU\n}\n`
+      const chain = Array.from({ length: LONG }, (_, i) => `const f${i + 1}: Listen = f${i}`).join('\n')
+      notDenied(await seen(`${typed}${chain}\n${stateWith(`{ on: { GO: ${QUIET} }, listen: f${LONG} }`)}`))
+    },
+  ],
+  [
+    'a state of many spreads is read in work that grows with the file',
+    async () => {
+      const spreads = Array.from({ length: 160 }, (_, i) => i)
+      const consts = spreads.map((i) => `const s${i} = { on: { GO: ${QUIET} } }\n`).join('')
+      const source = consts + stateWith(`{ ${spreads.map((i) => `...s${i}`).join(', ')} }`)
+      read(await seen(source, { tsconfig: walkedAtMost(WALKS_PER_NODE * nodesIn(HEAD + source)) }))
+    },
+  ],
+  [
+    'a spread at the end of a chain of spreads is read in work that grows with the file',
+    async () => {
+      const chain = Array.from({ length: 60 }, (_, i) => `const a${i + 1} = { ...a${i} }`).join('\n')
+      const source = `const a0 = { on: { GO: ${QUIET} } }\n${chain}\n${stateWith('{ ...a60 }')}`
+      read(await seen(source, { tsconfig: walkedAtMost(WALKS_PER_NODE * nodesIn(HEAD + source)) }))
+    },
+  ],
+])
