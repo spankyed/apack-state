@@ -45,7 +45,10 @@ network) that already ran.
   from, and a single one is not asked again because some other field changed. On a polling `loads` entry (`every`,
   finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`), a throw in `args` — whether on a `from`
   change or on a poll tick — likewise pauses further polling for those values (cancelling any waiting poll timer while
-  letting a read already under way finish and be heard) so only one defect is reported. With `first: 'after'`, entering
+  letting a read already under way finish and be heard) so only one defect is reported. A named field changed by a
+  delivery it led to, which is refused as a circle and asks nothing, still lets go of those values: polling goes on as
+  it was, the next poll armed `ms` after the step that let them go, or after the read under way ends. A poll timer is
+  cancelled at most once, and only while it waits: never after it has fired. With `first: 'after'`, entering
   the state or adding a new `each` key skips the initial fetch and schedules the first poll after `ms` (keeping `idle()`
   true and `inFlight()` empty while waiting, and cancelling with zero requests if the state exits or the key is removed
   before `ms` elapses); if a watched `from` field changes before that first poll fires, the waiting timer is cancelled

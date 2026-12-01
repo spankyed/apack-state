@@ -301,10 +301,15 @@ interface Live {
   readonly because: ReadonlySet<string>
   stop: () => void
   done?: () => void
-  /** Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the same values. */
-  threw?: true
+  /**
+   * Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the
+   * same values. `'stopped'` once nothing polls it any more: when those values are let go, it is armed again.
+   */
+  threw?: true | 'stopped'
   /** Cancels a pending poll timer without cancelling an in-flight read or followed view. */
   cancelPoll?: () => void
+  /** Arms its next poll, for a load that polls. */
+  again?: () => void
 }
 interface Running {
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
@@ -1841,8 +1846,14 @@ export function system<N extends Net = Net>(host: {
     since: number | undefined,
   ): void => {
     const top = at.top
+    live.again = () => schedulePoll(at, name, id, key, live, ms, activeStep)
     const arm = (): void => {
-      if (at.awaiting.get(id) !== live || live.threw) return
+      if (at.awaiting.get(id) !== live) return
+      // What `args` threw for is not polled for: this is where its polling stops.
+      if (live.threw) {
+        live.threw = 'stopped'
+        return
+      }
       if (!host.clock) {
         defect(`${top.ref} cannot poll ${id}: ${called} was given no clock; pass clock to system()`, top.ref)
         return
@@ -1901,7 +1912,9 @@ export function system<N extends Net = Net>(host: {
       // changes. What was asked before goes on as it was, and where nothing was, nothing is.
       if (now) {
         now.seen = seen
-        now.threw = true
+        // Its polling stops here if a poll is waiting, which is cancelled, or is being taken, which asks nothing. A
+        // read under way goes on, and its polling stops as it ends.
+        now.threw = now.cancelPoll || force ? 'stopped' : true
         now.cancelPoll?.()
       } else live.set(id, { seen, because: new Set(), stop: () => {} })
       return
@@ -1923,8 +1936,11 @@ export function system<N extends Net = Net>(host: {
         top.ref,
       )
       // What it was refused for is what it has now seen: it is not asked again for these values at some later look.
+      // What `args` threw for is let go, and one whose polling stopped for it polls again.
       now.seen = seen
+      const stopped = now.threw === 'stopped'
       delete now.threw
+      if (stopped) now.again!()
       return
     }
     now?.stop()
@@ -3393,7 +3409,7 @@ export function system<N extends Net = Net>(host: {
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
    * or has armed it, or has begun it again, so that what is held under its name is another — or a queued poll
-   * whose load already threw in `args`.
+   * whose load already threw in `args`, whose polling stops with it.
    */
   const isStale = (item: Delivery): boolean => {
     const kept: ReadonlyMap<string, Live | Armed> =
@@ -3404,7 +3420,10 @@ export function system<N extends Net = Net>(host: {
           : item.made
             ? item.of.pending
             : item.of.awaiting
-    return kept.get(item.id) !== item.live || (item.kind === 'poll' && Boolean(item.live.threw))
+    if (kept.get(item.id) !== item.live) return true
+    if (item.kind !== 'poll' || !item.live.threw) return false
+    item.live.threw = 'stopped'
+    return true
   }
   const pump = (): void => {
     while (!stepping && !flushing && outside.any) {

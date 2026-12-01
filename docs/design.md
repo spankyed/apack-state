@@ -63,7 +63,9 @@ state or adding a new `each` key waits `ms` before the first poll (no `args` cal
 leaving or removing the key before `ms` cancels it with zero requests), while any `from` change cancels the waiting
 timer and loads immediately for the new inputs. If `args` returns nothing or throws (either on a `from` change or on a
 poll tick), further polling pauses for those values — reporting one defect on a throw while letting any read already
-under way finish — until a named field changes, its key goes and comes back, or the state is re-entered.
+under way finish — until a named field changes, its key goes and comes back, or the state is re-entered. A named field
+changed by what the load itself led to is a circle and asks nothing, but it still lets go of the values `args` threw
+for: polling goes on as it was before the throw, the next poll `ms` after.
 
 So changing data is how they start and stop:
 
