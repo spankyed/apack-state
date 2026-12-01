@@ -110,16 +110,21 @@ export const hasCallOrAwait = (env: GraphEnv, scope: TS.Node | undefined): boole
 
 const scopeRoot = (scope: TS.Node | undefined): TS.Node | undefined => bodyOf(scope) ?? scope
 
-/** Collects a local mutable binding's initializer and every assignment to it inside `scope` (descending into closures, destructuring, and `for..of`/`for..in`). */
+/**
+ * Collects a local mutable binding's initializer and every assignment to it inside `scope` (descending into closures,
+ * destructuring, and `for..of`/`for..in`). A write whose value it cannot read makes it `opaque`, and one the compiler
+ * did not check against the binding's type, a direct `eval` (which may write any binding it can see), also `unchecked`.
+ */
 export const localAssignments = (
   env: GraphEnv,
   symbol: TS.Symbol,
   decl: TS.Node,
   scope: TS.Node | undefined,
-): { values: TS.Expression[]; opaque: boolean } => {
+): { values: TS.Expression[]; opaque: boolean; unchecked: boolean } => {
   const { ts, checker, flags } = env
   const values: TS.Expression[] = []
   let opaque = false
+  let unchecked = false
   if ((ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) && decl.initializer)
     values.push(decl.initializer)
   const walk = (node: TS.Node): void => {
@@ -150,12 +155,15 @@ export const localAssignments = (
         targetWritesSymbol(env, node.initializer, symbol))
     ) {
       opaque = true
+    } else if (isDirectEvalCall(ts, node)) {
+      opaque = true
+      unchecked = true
     }
     ts.forEachChild(node, walk)
   }
   const root = scopeRoot(scope)
   if (root) walk(root)
-  return { values, opaque }
+  return { values, opaque, unchecked }
 }
 
 const isStaticMember = (env: GraphEnv, node: TS.Node): boolean =>
