@@ -45,7 +45,10 @@ network) that already ran.
   from, and a single one is not asked again because some other field changed. On a polling `loads` entry (`every`,
   finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`), a throw in `args` — whether on a `from`
   change or on a poll tick — likewise pauses further polling for those values (cancelling any waiting poll timer while
-  letting a read already under way finish and be heard) so only one defect is reported. With `first: 'after'`, entering
+  letting a read already under way finish and be heard) so only one defect is reported. A named field changed by a
+  delivery it led to, which is refused as a circle and asks nothing, still lets go of those values: polling goes on as
+  it was, the next poll armed `ms` after the step that let them go, or after the read under way ends. A poll timer is
+  cancelled at most once, and only while it waits: never after it has fired. With `first: 'after'`, entering
   the state or adding a new `each` key skips the initial fetch and schedules the first poll after `ms` (keeping `idle()`
   true and `inFlight()` empty while waiting, and cancelling with zero requests if the state exits or the key is removed
   before `ms` elapses); if a watched `from` field changes before that first poll fires, the waiting timer is cancelled
@@ -141,8 +144,20 @@ network) that already ran.
   function `initial` returning `any`) names every state at once to the compiler, so a `given` field in any of them is
   refused where the definition is written. When entering a nested compound state chain (`outer` → `inner`), all
   `initial(data)` functions along the chain are resolved up front against the frozen entering/merged data before any
-  state is exited or any `listen`/`run` executes, so a throwing, mutating, or invalid nested `initial` rolls back the
-  entire start or move atomically.
+  state is exited or any `listen`/`run` executes, so an `initial` that throws, returns what is not one of its states, or
+  writes to the plain data it is given (frozen, so the write throws) refuses the entire start or move atomically. What
+  it is given is the data as the state will hold it, copied so that a refused start or move leaves its values unfrozen:
+  every key, hole and array class kept, and a class instance (`Map`, `Date`, a class of its own) the very one the data
+  holds, which is not frozen, so what `initial` does to one is not undone when the start or move is refused.
+- **What a synchronous `run`'s move is made against.** Its move is made when its turn comes, after the entering it is
+  part of and after what the `run` raised and told, against the data then, as an async `run`'s is. Where nothing is
+  entered after its state, the change is worked out as the `run` returns (its edit and each function `initial` run
+  then), and one refused there is taken back whole with everything the `run` wrote and said. Only if something before
+  its turn changes the data is it worked out again then, and one refused then keeps what the `run` said, as an async
+  `run`'s does. Where states are entered after its state (it starts at one inside it, or the move it is part of goes on
+  past it), what they do can change that data, so only what no data decides (a state that is not there, a field it
+  would need given) is checked as the `run` returns: its edit and its function `initial`s run once, at its turn, and
+  one refused then keeps what the `run` said.
 
 ## Handle semantics
 

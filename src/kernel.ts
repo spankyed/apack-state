@@ -301,10 +301,15 @@ interface Live {
   readonly because: ReadonlySet<string>
   stop: () => void
   done?: () => void
-  /** Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the same values. */
-  threw?: true
+  /**
+   * Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the
+   * same values. `'stopped'` once nothing polls it any more: when those values are let go, it is armed again.
+   */
+  threw?: true | 'stopped'
   /** Cancels a pending poll timer without cancelling an in-flight read or followed view. */
   cancelPoll?: () => void
+  /** Arms its next poll, for a load that polls. */
+  again?: () => void
 }
 interface Running {
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
@@ -323,10 +328,15 @@ interface Running {
   starter?: { readonly ref: string; readonly from: string }
 }
 
+/** A change worked out before it is made. It is made as it was worked out only while the state holds `before`. */
 type PreDraft = {
+  /** The data it was worked out against. */
   readonly before: Plain
+  /** The data it leaves before any move. */
   readonly value: Plain
   readonly touched: readonly (readonly string[])[]
+  /** Where it moves: what the states it enters are given, and the states it then starts at. */
+  readonly move?: { readonly at: string; readonly entering: Plain; readonly initials: readonly string[] }
 }
 
 type Item = Led &
@@ -353,7 +363,7 @@ type Item = Led &
         kind: 'result'
         of: Active
         value: unknown
-        /** Pre-produced draft edit from sync `run()`, reused in `apply` while `top.data` is unchanged. */
+        /** A synchronous `run`'s change, worked out as it returned: made as it is while the data has not moved since. */
         draft?: PreDraft
       }
     | { kind: 'failure'; of: Active; error: unknown }
@@ -1519,7 +1529,15 @@ export function system<N extends Net = Net>(host: {
   const isPlainObject = (value: unknown): value is Plain =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
-  const enter = (top: Running, def: LooseDef, name: string, around: Active | undefined, entering: Plain): Active => {
+  /** `last` says no state is entered after this one in the entering it is part of. */
+  const enter = (
+    top: Running,
+    def: LooseDef,
+    name: string,
+    around: Active | undefined,
+    entering: Plain,
+    last: boolean,
+  ): Active => {
     const path = around?.path ? `${around.path}.${name}` : name
     const active: Active = {
       top,
@@ -1581,29 +1599,31 @@ export function system<N extends Net = Net>(host: {
       const runNow = (): void => {
         made = def.run!(workScopeOf(active, active.controller.signal, own.signal, workSignal))
         if (made === undefined || made === null || made instanceof Promise) return
-        const { at, data } = made as { at?: string; data?: Plain | ((draft: Plain) => void) }
+        const { at, data } = made as { at?: string; data?: unknown }
         if (at === undefined) {
           if (!apply(active, made)) throw UNDONE
           return
         }
-        if (typeof data === 'function') {
-          const check = cannotGo(top, at, {}, top.data, false)
-          if (check.problem !== undefined) {
-            defect(`${top.ref} ${check.problem}`, top.ref)
-            throw UNDONE
-          }
-          const produced = draftEdit(top, data)
-          if (!produced) throw UNDONE
+        // A move is made when its turn comes, after the entering it is part of and what the run raised: against the
+        // data then, as an async run's is.
+        if (last) {
+          // Nothing is entered after this state, so what the change is worked out against now is what the entering
+          // leaves. Refused, it is the run's own, and takes everything the run wrote and said with it. Made, it is
+          // made as it is unless something before its turn moves the data, when it is worked out again.
+          const change = workOut(top, made, false)
+          if (!change) throw UNDONE
           deferred = made
-          deferredDraft = produced
+          deferredDraft = change
           return
         }
-        const nextData = data === undefined ? {} : data
-        if (!isPlainObject(nextData)) {
+        // States are entered after this one, and what they do can change the data the move is made against. What no
+        // data decides is checked now; the edit and every function `initial` wait for its turn.
+        const entering = typeof data === 'function' || data === undefined ? {} : data
+        if (!isPlainObject(entering)) {
           defect(`${top.ref} cannot change data with a non-object value`, top.ref)
           throw UNDONE
         }
-        const check = cannotGo(top, at, nextData, top.data, false)
+        const check = cannotGo(top, at, entering, top.data, false)
         if (check.problem !== undefined) {
           defect(`${top.ref} ${check.problem}`, top.ref)
           throw UNDONE
@@ -1692,9 +1712,10 @@ export function system<N extends Net = Net>(host: {
 
   const descend = (under: Active, names: readonly string[], entering: Plain): void => {
     let active = under
-    for (const name of names) {
+    for (const [index, name] of names.entries()) {
       if (active.controller.signal.aborted) return
-      active = enter(active.top, own(active.def.states, name) ?? {}, name, active, entering)
+      const def = own(active.def.states, name) ?? {}
+      active = enter(active.top, def, name, active, entering, index === names.length - 1)
     }
   }
 
@@ -1825,8 +1846,14 @@ export function system<N extends Net = Net>(host: {
     since: number | undefined,
   ): void => {
     const top = at.top
+    live.again = () => schedulePoll(at, name, id, key, live, ms, activeStep)
     const arm = (): void => {
-      if (at.awaiting.get(id) !== live || live.threw) return
+      if (at.awaiting.get(id) !== live) return
+      // What `args` threw for is not polled for: this is where its polling stops.
+      if (live.threw) {
+        live.threw = 'stopped'
+        return
+      }
       if (!host.clock) {
         defect(`${top.ref} cannot poll ${id}: ${called} was given no clock; pass clock to system()`, top.ref)
         return
@@ -1885,7 +1912,9 @@ export function system<N extends Net = Net>(host: {
       // changes. What was asked before goes on as it was, and where nothing was, nothing is.
       if (now) {
         now.seen = seen
-        now.threw = true
+        // Its polling stops here if a poll is waiting, which is cancelled, or is being taken, which asks nothing. A
+        // read under way goes on, and its polling stops as it ends.
+        now.threw = now.cancelPoll || force ? 'stopped' : true
         now.cancelPoll?.()
       } else live.set(id, { seen, because: new Set(), stop: () => {} })
       return
@@ -1907,8 +1936,11 @@ export function system<N extends Net = Net>(host: {
         top.ref,
       )
       // What it was refused for is what it has now seen: it is not asked again for these values at some later look.
+      // What `args` threw for is let go, and one whose polling stopped for it polls again.
       now.seen = seen
+      const stopped = now.threw === 'stopped'
       delete now.threw
+      if (stopped) now.again!()
       return
     }
     now?.stop()
@@ -2223,25 +2255,32 @@ export function system<N extends Net = Net>(host: {
     | { readonly initials: readonly string[]; readonly problem?: undefined; readonly error?: undefined }
     | { readonly problem: string; readonly error?: unknown; readonly initials?: undefined }
 
-  /** Deeply clones and freezes unfrozen plain objects/arrays without mutating caller-owned inputs on refused start/move. */
+  /**
+   * The data an `initial` is given: the data as the state will hold it, copied so that a start or move it refuses leaves
+   * what it was given unfrozen. What `freeze` freezes is copied and frozen here, its class, holes and every key kept: a
+   * plain object, an array, and what either holds where `freeze` looks, an object's enumerable keys and an array's
+   * items. Everything else is the value itself, as `freeze` leaves it: an instance of a class, what is frozen already,
+   * and what is held under a symbol, a key that is not enumerated, or a key of an array's that is not an item.
+   */
   const frozenCopy = (value: unknown): unknown => {
     const seen = new WeakMap<object, object>()
     const copy = (current: unknown): unknown => {
       if (Object.isFrozen(current) || current === Object.prototype || current === Array.prototype) return current
+      const array = Array.isArray(current)
+      const proto = Object.getPrototypeOf(current) as object | null
+      if (!array && proto !== Object.prototype && proto !== null) return current
       const hit = seen.get(current as object)
       if (hit) return hit
-      if (Array.isArray(current)) {
-        const out: unknown[] = []
-        seen.set(current, out)
-        for (const item of current) out.push(copy(item))
-        return Object.freeze(out)
-      }
-      const proto = Object.getPrototypeOf(current)
-      if (proto !== Object.prototype && proto !== null) return current
-      const out: Plain = proto === null ? Object.create(null) : {}
+      const out: object = array ? Object.setPrototypeOf([], proto) : Object.create(proto)
       seen.set(current as object, out)
-      for (const [k, v] of Object.entries(current as Plain)) put(out, k, copy(v))
-      return Object.freeze(out)
+      const descriptors = Object.getOwnPropertyDescriptors(current) as Record<PropertyKey, PropertyDescriptor>
+      const look = (key: PropertyKey): void => {
+        const descriptor = descriptors[key]
+        if (descriptor && 'value' in descriptor) descriptor.value = copy(descriptor.value)
+      }
+      if (array) for (const index of Array.prototype.keys.call(current)) look(index)
+      else for (const key of Object.keys(current as object)) look(key)
+      return Object.freeze(Object.defineProperties(out, descriptors))
     }
     return copy(value)
   }
@@ -2468,7 +2507,7 @@ export function system<N extends Net = Net>(host: {
       reported: new Set(),
     }
     running.set(ref, top)
-    descend(enter(top, def, '', undefined, entering), initials, {})
+    descend(enter(top, def, '', undefined, entering, initials.length === 0), initials, {})
     const initAt = innermost(top).path
     if (initAt) {
       const list = started.get(ref)
@@ -2508,64 +2547,71 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
-  /** Makes a change, leaving what the state holds frozen all the way down. */
-  const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => {
-    if (next === undefined || next === null || active.controller.signal.aborted) return MADE
+  /**
+   * Works out a change against the data the state holds, touching nothing: what the data will be and where it moves.
+   * One that cannot be made is reported and comes back undefined, and a move that cannot be made takes its edit with
+   * it.
+   */
+  const workOut = (top: Running, next: unknown, mayRefuse: boolean): PreDraft | undefined => {
     const { at, data = {} } = next as { at?: string; data?: Plain | ((draft: Plain) => void) }
-    const top = active.top
+    const before = top.data
+    let edited: PreDraft | undefined
     if (typeof data === 'function') {
       // Edits to a draft. A field can be edited, never added or removed: which fields exist is the states' to say.
-      const produced = preDraft && preDraft.before === top.data ? preDraft : draftEdit(top, data, mayRefuse)
-      if (!produced) return NOT_MADE
-      const nextData = produced.touched.length ? produced.value : top.data
-      // An edit that is refused changes nothing, and the move it came with is not made either.
-      // A move is checked against the post-edit data before anything is touched: one that cannot be made takes its edit with it.
-      const check = at === undefined ? undefined : cannotGo(top, at, {}, nextData)
-      if (check?.problem !== undefined) {
-        defect(`${top.ref} ${check.problem}`, top.ref, check.error)
-        return NOT_MADE
-      }
-      for (const path of produced.touched) touch(top.ref, path[0]!)
-      top.data = nextData
-      for (const field of fields.get(top.ref) ?? []) large(top, field)
-      if (at !== undefined) move(top, at, {}, check!.initials)
-      return MADE
-    }
-    if (!isPlainObject(data)) {
+      edited = draftEdit(top, data, mayRefuse)
+      if (!edited) return undefined
+    } else if (!isPlainObject(data)) {
       defect(`${top.ref} cannot change data with a non-object value`, top.ref)
-      return NOT_MADE
-    }
-    // The same rule for fields as for an edit: every one of them has to be a field there will be, or none is taken.
-    // Without a move those are the fields there are. With one, they are the fields of the states the move leaves it in.
-    let initials: readonly string[] | undefined
-    if (at === undefined) {
-      const stray = Object.keys(data).find((field) => !Object.hasOwn(top.data, field))
+      return undefined
+    } else if (at === undefined) {
+      // The same rule for fields as for an edit: every one of them has to be a field there will be, or none is taken.
+      // Without a move those are the fields there are. With one, they are the fields of the states it leaves it in.
+      const stray = Object.keys(data).find((field) => !Object.hasOwn(before, field))
       if (stray !== undefined) {
         defect(`${top.ref} has no field ${stray} to change`, top.ref)
-        return NOT_MADE
+        return undefined
       }
-    } else {
-      const check = cannotGo(top, at, data)
+    }
+    const entering = edited ? {} : (data as Plain)
+    // An edit that touches nothing leaves `before` itself.
+    const value = edited ? edited.value : before
+    let move: PreDraft['move']
+    if (at !== undefined) {
+      // Checked against the data the change leaves, before any of it is frozen.
+      const check = cannotGo(top, at, entering, value)
       if (check.problem !== undefined) {
         defect(`${top.ref} ${check.problem}`, top.ref, check.error)
-        return NOT_MADE
+        return undefined
       }
-      initials = check.initials
+      move = { at, entering, initials: check.initials }
     }
-    // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
+    if (edited) return { ...edited, move }
     let nextData: Plain | undefined
-    for (const [field, value] of Object.entries(data)) {
-      if (!Object.hasOwn(top.data, field)) continue
-      if (!Object.is(top.data[field], value)) {
-        touch(top.ref, field)
-        ;(nextData ??= { ...top.data })[field] = value
-      }
+    const touched: string[][] = []
+    for (const [field, to] of Object.entries(entering)) {
+      if (!Object.hasOwn(before, field) || Object.is(before[field], to)) continue
+      touched.push([field])
+      ;(nextData ??= { ...before })[field] = to
     }
-    if (nextData) {
-      top.data = freeze(nextData)
-      for (const field of fields.get(top.ref) ?? []) large(top, field)
-    }
-    if (at !== undefined) move(top, at, data, initials!)
+    // Frozen as it is made, so that a change refused before then leaves what it was given as it was.
+    return { before, value: nextData ?? before, touched, move }
+  }
+
+  /**
+   * Makes a change, leaving what the state holds frozen all the way down. One worked out earlier is made as it was
+   * while the state still holds the data it was worked out against, and is worked out again against the data now if
+   * not.
+   */
+  const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => {
+    if (next === undefined || next === null || active.controller.signal.aborted) return MADE
+    const top = active.top
+    const change = preDraft?.before === top.data ? preDraft : workOut(top, next, mayRefuse)
+    if (!change) return NOT_MADE
+    // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
+    for (const path of change.touched) touch(top.ref, path[0]!)
+    top.data = freeze(change.value)
+    for (const field of fields.get(top.ref) ?? []) large(top, field)
+    if (change.move) move(top, change.move.at, change.move.entering, change.move.initials)
     return MADE
   }
 
@@ -3363,7 +3409,7 @@ export function system<N extends Net = Net>(host: {
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
    * or has armed it, or has begun it again, so that what is held under its name is another — or a queued poll
-   * whose load already threw in `args`.
+   * whose load already threw in `args`, whose polling stops with it.
    */
   const isStale = (item: Delivery): boolean => {
     const kept: ReadonlyMap<string, Live | Armed> =
@@ -3374,7 +3420,10 @@ export function system<N extends Net = Net>(host: {
           : item.made
             ? item.of.pending
             : item.of.awaiting
-    return kept.get(item.id) !== item.live || (item.kind === 'poll' && Boolean(item.live.threw))
+    if (kept.get(item.id) !== item.live) return true
+    if (item.kind !== 'poll' || !item.live.threw) return false
+    item.live.threw = 'stopped'
+    return true
   }
   const pump = (): void => {
     while (!stepping && !flushing && outside.any) {
