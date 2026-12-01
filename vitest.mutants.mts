@@ -16,6 +16,8 @@ const excluded = [
   'checks/graph-soundness-check.mts',
   'checks/graph-completeness-check.mts',
   'checks/graph-cli-check.mts',
+  'checks/graph-cli-review-check.mts',
+  'checks/graph-labels-titles-check.mts',
 ]
 
 export default defineConfig({

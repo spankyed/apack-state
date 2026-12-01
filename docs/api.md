@@ -358,8 +358,8 @@ interface InspectorOptions {
 }
 ```
 
-- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined` resolver; arrays are rejected at runtime with `TypeError`. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
-- `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`) or enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
+- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined` resolver; arrays are rejected at runtime with `TypeError`, and so is a record with a value that is not a graph (its `states`, `initials`, `moves` or `unknown` not what a `StateGraph` holds there), naming its key, and `apack-state-graph --json`'s `{ version, files }` output given as it is (key each of its `files[].graphs` by the ref its state runs under). `coverage(graphs)` refuses the same. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
+- `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`) or enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`), once for each, a state's placement before a move it made from there. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
 
 ```ts
 const inspector = createInspector({ limit: 500 })
@@ -422,7 +422,7 @@ Zero-dependency testing helpers with no optional peer dependencies (`@apackdev/o
 | Export | Signature | Semantics |
 |---|---|---|
 | `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` whose time is `start` until it is advanced. Throws `RangeError` for a non-finite `start`. |
-| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Checks `options.signal?.aborted` before reading the current value (rejecting with `signal.reason`), then checks the current value; rejects if not running, stopped before matching, `predicate` throws, `timeout` elapses (uses `options.clock.after` or `setTimeout`), or `options.signal` aborts. Cleans up listeners and timers on settlement (including if `clock.after` throws). |
+| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Checks `options.signal?.aborted` before reading the current value (rejecting with `signal.reason`), then checks the current value; rejects with a `RangeError` at once if `timeout` is given and is not a finite number 0 or more (whichever clock schedules it), and rejects if not running, stopped before matching, `predicate` throws, `timeout` elapses (uses `options.clock.after` or `setTimeout`), or `options.signal` aborts. Cleans up listeners and timers on settlement (including if `clock.after` throws). |
 | `defectGuard` | `defectGuard(forward?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Makes a `DefectGuard`. Given a function, it also passes each defect it records to that function; given an inspector, it watches it, as `guard.watch(inspector)` does. |
 
 Exported types: `Defect`, `DefectGuard`, `ManualClock`, `WaitForOptions`.
@@ -450,8 +450,8 @@ using sys = system({ side: 'backend', clock, ...inspector.hooks('backend') })
 
 ```ts
 interface WaitForOptions {
-  readonly timeout?: number             // reject when the predicate has not matched within this many ms
-  readonly clock?: Pick<Clock, 'after'> // what schedules `timeout` (defaults to `setTimeout`)
+  readonly timeout?: number             // reject when the predicate has not matched within this many ms (finite, >= 0)
+  readonly clock?: Pick<Clock, 'after'> // what schedules `timeout` (defaults to `setTimeout`, waiting out one past its limit in full)
   readonly signal?: AbortSignal         // reject with `signal.reason` when it aborts
 }
 ```
@@ -460,9 +460,9 @@ interface WaitForOptions {
 
 | Member | Signature | Semantics |
 |---|---|---|
-| `onDefect` | `readonly onDefect: (defect: Defect) => void` | Records a defect: pass it as `system({ onDefect: guard.onDefect })`, or as the `onDefect` an `inspector.hooks(name, { onDefect })` forwards to. A defect a watched inspector has just recorded is not recorded again, and its entry keeps the original `error`. |
+| `onDefect` | `readonly onDefect: (defect: Defect) => void` | Records a defect: pass it as `system({ onDefect: guard.onDefect })`, or as the `onDefect` an `inspector.hooks(name, { onDefect })` forwards to. A defect a watched inspector has just recorded is not recorded again, and its entry keeps the original `error`; that holds where `onDefect` is the hook's forward, which hears a defect after the inspector recorded it (one called before the inspector's own hook records it twice). |
 | `defects` | `readonly defects: readonly Defect[]` | Every defect recorded so far, in order, allowed ones included. |
-| `watch` | `watch(inspector: Pick<Inspector, 'subscribe'>): () => void` | Records each `{ kind: 'defect' }` update the inspector emits (undeclared moves included) until the returned function, or `[Symbol.dispose]()`, stops watching it. |
+| `watch` | `watch(inspector: Pick<Inspector, 'subscribe'>): () => void` | Records each `{ kind: 'defect' }` update the inspector emits (undeclared moves included) until the returned function, or `[Symbol.dispose]()`, stops watching it. Watching an inspector already watched returns the same function and records nothing twice. |
 | `allow` | `allow(pattern: string \| RegExp \| ((defect: Defect) => boolean)): void` | Allows defects matching `pattern`: a string as a substring of `message`, a `RegExp` searched in `message`, a function given the whole `Defect`. |
 | `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches, with the first such defect's `error` as its `cause`. |
 | `[Symbol.dispose]` | `[Symbol.dispose](): void` | Runs `assertNone()`, then stops watching every inspector, whether or not it threw. |
@@ -557,7 +557,7 @@ apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--] <file..
 | `--tsconfig <path>` / `--tsconfig=<path>` | Compiler config to load (defaults to nearest `tsconfig.json`). |
 | `--check` | Exit `1` if any analysed state has a `finding.kind === 'defect'`. |
 | `--strict` | Enable strict analysis and exit `1` on any finding (`defect` or `uncertain`), incomplete graph (`!graph.complete`), skipped state definition, or file with no state definitions. |
-| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. Combining `--strict --json` writes a one-line failure summary to stderr on exit `1` while keeping valid JSON on stdout. |
+| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. When `--check` or `--strict` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout. |
 | `--` | End of flags; remaining arguments are treated as file paths. |
 
 When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [{ file, graphs }] }` under `--json`) to stdout (`io.out`) and writes diagnostics (`Skipped ...`, `No state definitions found ...`, under `--strict` `Incomplete graph: ...` when `!graph.complete && !graph.findings.length`, and under `--strict --json` a one-line failure summary on exit `1`) to stderr (`io.err`). On argument/option errors or thrown analysis errors, writes only the error to stderr (`io.err`) and does not call `io.out`.
