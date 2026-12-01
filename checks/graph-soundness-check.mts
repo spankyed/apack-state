@@ -3595,6 +3595,22 @@ export const sSecondSiteCast = state<S>()({
     },
   ],
   [
+    'function initial rejects a key a helper is passed cast inside a choice, as it rejects one passed cast whole',
+    () => {
+      const [castInChoice] = graphsIn(`
+type S = { data: { flag: boolean; k: 'x' | 'y' }; states: { a: {}; b: {}; c: {} } }
+const table = { x: 'a', y: 'b' } as const
+const pick = (p: { k: 'x' | 'y' }) => table[p.k]
+export const sCastInChoice = state<S>()({
+  data: { flag: false, k: 'x' },
+  initial: (d) => pick(d.flag ? (d as { k: 'x' }) : d),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      strictEqual(castInChoice!.complete, false)
+      strictEqual(castInChoice!.initials[''], 'any')
+    },
+  ],
+  [
     'function initial rejects nullish intermediates in property chains, destructuring, helpers, and dynamic keys',
     () => {
       const [helperOptBang, helperOptCast, helperMidBang, directMidBang, castOptCast, destructBang, helperKeyOpt] =

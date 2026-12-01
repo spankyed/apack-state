@@ -810,4 +810,85 @@ export const g = state<S, { type: 'GO' }>()({
         )
     },
   ],
+  [
+    'a container written in place, other than by an assignment the initial reads, is not read as what it was given',
+    async () => {
+      await startsWhereRead(`() => o.k || 'a'`, {
+        before: `const o: { k: '' | 'b' } = { k: '' }\n;(o as { k: string }).k += 'c'`,
+      })
+    },
+  ],
+  [
+    'what a container is read under a key not known until it runs is what is written under any key, as well as what it was given',
+    async () => {
+      await startsWhereRead(`(d) => t[d.k]`, {
+        before: `const t: { x: 'a'; y: 'a' } = { x: 'a', y: 'a' }\nt.x = 'c' as string as 'a'`,
+      })
+    },
+  ],
+  [
+    'what a const destructures from a container another name writes into is not what the container was given',
+    async () => {
+      await startsWhereRead(`() => { const { v } = o.in; return v }`, {
+        before: `const o = { in: { v: 'a' as 'a' } }\nconst w: { in: { v: string } } = o\nw.in.v = 'c'`,
+      })
+    },
+  ],
+  [
+    'what is written into an object a call not followed made is among what is read of it, beside the call’s type',
+    async () => {
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-initial-'))
+      try {
+        const file = join(work, 'states.ts')
+        const kernel = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+        const before = `declare const make: () => { v: 'a' }\nconst o = make()\no.v = 'c' as string as 'a'`
+        writeFileSync(file, `import { state } from '${kernel}'\n${initialOf(`() => o.v`, { before })}`)
+        const [graph] = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
+        strictEqual(graph!.complete, false, 'relied on the type of a call not followed')
+        deepStrictEqual([...(graph!.initials[''] as readonly string[])].sort(), ['a', 'c'])
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    'the scope the kernel gives a handler is frozen, so a helper that keeps it writes nothing into what is read of it',
+    async () => {
+      const before = `const kept: object[] = []\nconst keep = (x: object) => { kept.push(x) }`
+      const { graph, went } = await readAndRun(
+        handlerOf(`(_, { data }) => { keep(data); return { at: data.mode } }`, before),
+        true,
+      )
+      strictEqual(went, 'a')
+      ok(graph.complete, graph.findings.map((f) => f.message).join('\n'))
+      deepStrictEqual(
+        graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to),
+        ['a', 'b'],
+      )
+    },
+  ],
+  [
+    'a let container given another object is not read as what it was first given',
+    async () => {
+      await startsWhereRead(`() => t.x`, {
+        before: `let t = { x: 'a' as 'a' }\nconst other = { x: 'a' as 'a' }\nt = other\nother.x = 'c' as string as 'a'`,
+      })
+    },
+  ],
+  [
+    'a helper parameter a call does not pass is undefined, which is no key',
+    async () => {
+      await startsWhereRead(`() => at()`, { before: `const at = (k?: 'x' | 'y') => ({ x: 'b', y: 'c' } as const)[k!]` })
+    },
+  ],
+  [
+    'an object given along a binding is given to nothing that keeps it where nothing is written past it along that key',
+    async () => {
+      const before = `const o = { v: 'b' as 'b' }\nconst box: { a?: { v: 'b' }; n: { c: number } } = { n: { c: 0 } }\nbox.a = o\nbox.n.c = 1`
+      const { graph, went } = await readAndRun(initialOf(`() => o.v`, { before }), false)
+      strictEqual(went, 'b')
+      ok(graph.complete, graph.findings.map((f) => f.message).join('\n'))
+      deepStrictEqual(graph.initials[''], ['b'])
+    },
+  ],
 ])

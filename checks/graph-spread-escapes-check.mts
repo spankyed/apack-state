@@ -528,6 +528,16 @@ export const g = state<Timed, { type: 'GO' }>()({
     },
   ],
   [
+    'a spread source only tested, by void, typeof or a strict comparison, is read as written',
+    async () => {
+      read(
+        await seen(
+          `${SUB}void sub\nexport const same = typeof sub === 'object' && sub !== null\n${stateWith('{ ...sub }')}`,
+        ),
+      )
+    },
+  ],
+  [
     'a direct eval after a factory does not reach what the factory keeps',
     async () => {
       const source = `const make = () => {
