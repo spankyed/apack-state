@@ -76,6 +76,12 @@ export const isAmbientDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   return false
 }
 
+/**
+ * Whether code outside `decl`'s own file can reach it by name: it is exported, or it is written in a script (a file
+ * with no `import` or `export`) outside a function, where its name is the realm's, which every other script and module
+ * in it, and an indirect `eval`, can use. One a script writes in a block or a namespace is the block's own, and
+ * counting it too only says less of it: nothing outside the script reaches it.
+ */
 export const isExportedDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   const { ts } = env
   if (enclosingFunction(ts, decl)) return false
@@ -84,7 +90,7 @@ export const isExportedDecl = (env: GraphEnv, decl: TS.Node): boolean => {
     if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
       return true
   }
-  return false
+  return !ts.isExternalModule(decl.getSourceFile())
 }
 
 export const hasCallOrAwait = (env: GraphEnv, scope: TS.Node | undefined): boolean => {
