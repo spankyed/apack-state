@@ -1619,8 +1619,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       return
     }
     const init = initializerOf(ts, decl)
-    const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, outerScope)
-    if (unchecked) this.#fail('binding written by a direct eval', expression)
+    const { values, opaque } = localAssignments(this.env, symbol, decl, outerScope)
     const freshInit = Boolean(init && isFreshContainer(this.env, init, []))
     const mutated =
       opaque ||
@@ -1628,7 +1627,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       (!isPrimitiveOnlyType(this.env, declared) && (!freshInit || isBindingEscaped(this.env, symbol, outerScope)))
     if (mutated) this.#declaredTypes.set(expression, [declared])
     // Each value it is given is read, where nothing writes into what it holds some other way.
-    if (!opaque && !unchecked && !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn)) {
+    if (!opaque && !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn)) {
       this.#read.add(expression)
       if (this.markSeen(this.seenVars, decl, mode)) this.visitAssigned(values, outerScope, mode)
     }
@@ -1848,8 +1847,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       return
     }
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
-    const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, owner)
-    if (unchecked) this.#fail('binding written by a direct eval', expression)
+    const { values, opaque } = localAssignments(this.env, symbol, decl, owner)
     const freshInit = Boolean(
       ts.isVariableDeclaration(decl) && decl.initializer && isFreshContainer(this.env, decl.initializer, []),
     )
@@ -1861,11 +1859,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     // What the kernel passes the handler, and each value the binding is given, are read; what may be written into
     // what it holds some other way is not.
     const bindingRead = !ts.isBindingElement(decl) || Boolean(pInfo)
-    if (
-      !opaque &&
-      !unchecked &&
-      (pInfo?.owner === this.fn || !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn))
-    ) {
+    if (!opaque && (pInfo?.owner === this.fn || !containerDiffers(this.env, { symbol, decl, segs: [] }, this.fn))) {
       // A name a `let` destructures holds what is along its path in what it destructures, read below.
       if (bindingRead) this.#read.add(expression)
       else this.#pendingBindings.add(expression)
@@ -1950,8 +1944,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const given: TS.Node[] = []
     if (isMutableDecl(this.env, decl) && isTsSymbol(symbol) && !ownerFn && !pInfo) {
       const assignScope = owner ?? decl.getSourceFile()
-      const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
-      if (unchecked) this.#fail('binding written by a direct eval', expression)
+      const { values } = localAssignments(this.env, symbol, decl, assignScope)
       if (values.some((v) => literalPropsAtAnyTyped(this.env, v, props).opaque))
         this.#fail('property on non-literal container could not be read', expression)
       given.push(...values.filter((v) => v !== initSource))
