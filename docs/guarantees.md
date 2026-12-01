@@ -248,9 +248,23 @@ Every callback supplied to `system(...)` has a defined failure contract:
   the `State`, its `def`, and every plain object and array reached from it through its own enumerable keys — handler
   tables, nested `states`, option objects, `data`'s starting values, and an object it shares with what it was spread
   from or built beside, which is then frozen for every holder. Functions and class instances are not frozen (the rule
-  `data` is frozen with), and freezing stops at an object already frozen, which is taken as frozen through. A write
-  after construction throws in strict code, wherever it is made: through `g.def`, through `this` in `listen` or `run`
-  (a failure of that state, as any throw there is), or through a spread source's shared nested object. The kernel reads
+  `data` is frozen with), and unlike data's freezing it walks on through an object that is already frozen, so a part
+  the author froze shallowly has its plain children frozen too. A write after construction throws in strict code,
+  wherever it is made: through `g.def`, through `this` in `listen` or `run` (a failure of that state, as any throw
+  there is), or through a spread source's shared nested object.
+- **Built tables, and when each is built.** The kernel never calls a table builder: it reads the tables the builder
+  made, each built once and frozen through with every plain value its entries hold, what the builder closes over and
+  hands back included (a `from` list, an `every`, option objects). `follows`, `loads`, `calls` and `arms`, at every
+  depth, are built as `state()(def)` builds the definition, before it returns. `starts` is built the first time a
+  state declaring it is started, in the check that start makes before anything registers or runs (a builder that
+  throws refuses that start), and frozen then; it cannot be built at construction, because
+  a state may start itself (a subflow), and its builder names a state that does not exist until the builder that
+  makes it has returned. So every entry is frozen when anything calls it, and `this` in a table-option method
+  (`given`, `args`, `updated`, `done`, `progress`, `expired`) is a frozen entry, whose write throws there. The one
+  window left: what a `starts` builder closes over and hands back, between the definition being built and its first
+  start, can still be written to; from the first start it is frozen. A definition made without the builder has every
+  table built and frozen the first time a system reads it.
+- **Own keys only.** The kernel reads
   a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`,
   `follows`, `loads`, `calls`, `arms`) and its tables' entries as own enumerable properties only, so a key inherited
   from `Object.prototype` or any prototype, or held without being enumerated (which is not frozen with the rest), is not

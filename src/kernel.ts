@@ -53,6 +53,9 @@ import {
   type Value,
   type ViewHost,
   type ViewUpdate,
+  holds,
+  startsOf,
+  tablesOf,
 } from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
 
@@ -62,8 +65,6 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
   if (entries) for (const [k, v] of entries) out[k] = v
   return out
 }
-/** Whether `key` is a property `of` holds of its own, enumerable as everything frozen with a definition is. */
-const holds = (of: object, key: string): boolean => Object.prototype.propertyIsEnumerable.call(of, key)
 /**
  * Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on
  * `Object.prototype`, and one that is not enumerable, which nothing that reads the table sees, is not found either.
@@ -282,6 +283,14 @@ declare const DEFINITION: unique symbol
  * definition has of its own, so that nothing it inherits is taken as a declaration.
  */
 type LooseDef = { readonly [DEFINITION]?: never }
+
+/** A definition's tables but `starts`, as the kernel reads them: made by its builder as it was built, and frozen. */
+interface Declared {
+  readonly follows: Readonly<Record<string, LooseFollow>>
+  readonly loads: Readonly<Record<string, LooseLoad>>
+  readonly calls: Readonly<Record<string, LooseCall>>
+  readonly arms: Readonly<Record<string, LooseArm>>
+}
 
 interface Armed {
   stop?: () => void
@@ -740,16 +749,6 @@ export function system<N extends Net = Net>(host: {
   /** This system's non-window peers, by name. */
   const peers = new Map<string, PeerPort>()
   /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
-  const declared = new WeakMap<
-    LooseDef,
-    {
-      starts: Record<string, LooseStart>
-      follows: Record<string, LooseFollow>
-      loads: Record<string, LooseLoad>
-      calls: Record<string, LooseCall>
-      arms: Record<string, LooseArm>
-    }
-  >()
   /** For each ask a state here was asked, which it was: what its answer is said to be to. */
   const askedOf = new WeakMap<Question, { readonly ref: string; readonly name: string; readonly id: number }>()
   /** The state answering each ask it answers later, until the answer is taken; and each ask it left unanswered. */
@@ -1788,69 +1787,8 @@ export function system<N extends Net = Net>(host: {
     moved(top, was, from)
   }
 
-  /**
-   * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused: anything
-   * passed where they go that is not an object of them, and a `whenArmed` that is neither of the two it can be.
-   */
-  const armEntry = (kind: 'single' | 'each', options?: unknown): LooseArm => {
-    const given =
-      options === null
-        ? 'null'
-        : Array.isArray(options)
-          ? 'an array'
-          : typeof options === 'object' || options === undefined
-            ? undefined
-            : `a ${typeof options}`
-    if (given) return { kind, not: `${given} where its options go: a timer takes { after, whenArmed, expired }` }
-    const { after, whenArmed, expired } = (options ?? {}) as Pick<LooseArm, 'after' | 'whenArmed' | 'expired'>
-    if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore') {
-      return {
-        kind,
-        not: `whenArmed ${typeof whenArmed === 'string' ? `'${whenArmed as string}'` : String(whenArmed)}: it is 'restart' or 'ignore'`,
-      }
-    }
-    return { kind, after, whenArmed, expired }
-  }
-  /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = <T extends LooseLoad | Omit<LooseCall, 'kind'>>(
-    of: string | T,
-    ask?: string,
-    options?: Without<T, 'of' | 'ask'>,
-  ): T | ({ of: string; ask: string } & Without<T, 'of' | 'ask'>) =>
-    // A system and an ask always come with their options; only work of a state's own is given alone.
-    typeof of === 'object' ? of : { of, ask: ask!, ...options! }
-  const declaredBy = (def: LooseDef) => {
-    let found = declared.get(def)
-    if (!found) {
-      found = {
-        starts: part(def, 'starts')?.call(def, (state, options) => ({ ...options, state })) ?? {},
-        follows: part(def, 'follows')?.call(def, (feature, view, options) => ({ feature, view, ...options })) ?? {},
-        loads: part(def, 'loads')?.call(def, (of, ask, options) => entryOf(of, ask, options)) ?? {},
-        calls:
-          part(def, 'calls')?.call(def, {
-            single: (of, ask, options) => ({
-              kind: 'single',
-              ...entryOf(of, ask, options),
-            }),
-            each: (of, ask, options) => ({
-              kind: 'each',
-              ...entryOf(of, ask, options),
-            }),
-            many: (of, ask, options) => ({
-              kind: 'many',
-              ...entryOf(of, ask, options),
-            }),
-          }) ?? {},
-        arms:
-          part(def, 'arms')?.call(def, {
-            single: (options) => armEntry('single', options),
-            each: (options) => armEntry('each', options),
-          }) ?? {},
-      }
-      declared.set(def, found)
-    }
-    return found
-  }
+  /** The tables a definition declares, as its builder made them and froze them: never its builders, called here. */
+  const declaredBy = (def: LooseDef): Declared => tablesOf(def) as unknown as Declared
   const keysOf = (held: unknown): string[] => [
     ...new Set(Array.isArray(held) ? (held as string[]) : Object.keys((held ?? {}) as object)),
   ]
@@ -2070,7 +2008,7 @@ export function system<N extends Net = Net>(host: {
     const looks = (field: string): boolean => touched === 'all' || touched.has(field)
     for (let active: Active | undefined = top.root; active; active = active.inside) {
       const at = active
-      for (const [name, declared] of Object.entries(declaredBy(at.def).starts)) {
+      for (const [name, declared] of Object.entries(startsOf(at.def) as Readonly<Record<string, LooseStart>>)) {
         const under = `${top.ref}/${name}`
         const start = (
           ref: string,
@@ -2531,6 +2469,22 @@ export function system<N extends Net = Net>(host: {
       }
       return undefined
     }
+    // `starts` is built the first time a state declaring it is started, here: a builder that throws refuses the start
+    // before anything of it registers or runs.
+    const startsBroke = (node: LooseDef, path: string): BeginCheck | undefined => {
+      try {
+        startsOf(node)
+      } catch (error) {
+        return { problem: `could not build its starts${path ? ` at ${path}` : ''}: ${said(error)}`, error }
+      }
+      for (const [name, inner] of Object.entries(part(node, 'states') ?? {})) {
+        const broke = startsBroke(inner, path ? `${path}.${name}` : name)
+        if (broke) return broke
+      }
+      return undefined
+    }
+    const broke = startsBroke(def, '')
+    if (broke) return broke
     const named = twice(def, '')
     if (named) return { problem: named }
     const conflict = conflicts(def)

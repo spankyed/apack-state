@@ -416,10 +416,10 @@ const leaked = sub.on
     },
   ],
   [
-    'a frozen definition still has its tables changed through this, as freezing is shallow',
+    'a state frozen shallowly by its author is frozen through as it is built, so its listen cannot change its table',
     async () => {
       const a = `Object.freeze({ on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } })`
-      notDenied(await seen(stateWith(a)))
+      unarmed(await seen(stateWith(a)))
     },
   ],
   [
@@ -869,7 +869,7 @@ export namespace N {
     },
   ],
   [
-    'a follows updated that replaces itself through this is what hears the next update',
+    'a follows updated that replaces itself through this throws there: its entry is frozen, and the next update is heard as written',
     async () => {
       const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
   initial: 'a',
@@ -886,11 +886,11 @@ export namespace N {
   states: { a: {} },
 })
 `
-      notDenied(await seen(source, { updates: 2, events: [] }))
+      unarmed(await seen(source, { updates: 2, events: [] }))
     },
   ],
   [
-    'a load progress that replaces itself through this is what hears the next progress',
+    'a load progress that replaces itself through this throws there: its entry is frozen, and the next progress is heard as written',
     async () => {
       const source = `${OPTIONS_NET}import { nextTurn } from '${join(root, 'src', 'turn.ts').replaceAll('\\', '/')}'
 export const svc = forNet<Heard>()<{}, never, { X: { args: {}; answer: void; progress: number } }>()({
@@ -918,7 +918,7 @@ export const g = forNet<Heard>()<Shape, never>()({
   states: { a: {} },
 })
 `
-      notDenied(await seen(source, { alongside: 'svc', events: [] }))
+      unarmed(await seen(source, { alongside: 'svc', events: [] }))
     },
   ],
   [
@@ -964,7 +964,7 @@ export const g = mk()({
     },
   ],
   [
-    'a timer whose expired mutates its own options through this leaves expired unread',
+    'a timer whose expired writes to its own options through this throws there: its entry is frozen, and it never moves',
     async () => {
       const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const g = state<Timed, { type: 'GO' }>()({
@@ -984,8 +984,9 @@ export const g = state<Timed, { type: 'GO' }>()({
   states: { a: {}, b: {} },
 })
 `
-      const { graph, at } = await seen(source, { expire: 2, events: [] })
-      strictEqual(at, 'b', 'the mutated expired moves to b')
+      const { graph, at, threw } = await seen(source, { expire: 2, events: [] })
+      strictEqual(threw, undefined)
+      strictEqual(at, 'a', 'an expired written through this moves to b')
       strictEqual(graph.complete, false)
       ok(!messages(graph).includes('b is never entered'), messages(graph).join('; '))
       ok(
