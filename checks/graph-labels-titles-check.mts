@@ -1,5 +1,6 @@
 // What a graph says of a load's polling, and what it titles a state whose shape is written inline: a label says only
-// what the runtime may do, and two states are never given one title.
+// what the runtime may do, and two states whose shapes are written inline are never given one title. A shape that is
+// named is its name, which states sharing it share.
 //
 //   npx vitest run checks/graph-labels-titles-check.mts
 import { deepStrictEqual } from 'node:assert'
@@ -239,6 +240,21 @@ const gotMs = { get ms() { return 500 }, first: 'after' } as const`
           'someMs: svc PING, every someMs, first after',
           'gotMs: svc PING, every gotMs, first after',
         ],
+      )
+    },
+  ],
+  [
+    'inline states bound to nothing that share a title are numbered in source order, and named shapes keep their name',
+    () => {
+      deepStrictEqual(
+        titlesOf(`declare function keep<T>(made: T): T
+export const kept = keep(${S})
+keep(${S})
+keep(${S})
+type Shape = { states: { a: {} } }
+export const one = state<Shape>()({ initial: 'a', states: { a: {} } })
+export const two = state<Shape>()({ initial: 'a', states: { a: {} } })`),
+        [`${SHAPE} (1)`, `${SHAPE} (2)`, `${SHAPE} (3)`, 'Shape', 'Shape'],
       )
     },
   ],

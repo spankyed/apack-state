@@ -1607,6 +1607,8 @@ const qualifiedBindingTitle = (ts: GraphEnv['ts'], binding: Binding): string => 
 
 interface PendingState {
   title: string
+  /** Whether its shape is written inline, so that its title is where it is bound, or the shape's text where nothing binds it. */
+  readonly inline: boolean
   readonly qualified: string | undefined
   readonly shapeType: TS.Type
   readonly events: string[]
@@ -1633,8 +1635,9 @@ const disambiguateTitles = (entries: PendingState[]): void => {
   for (const entry of entries) counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1)
   const used = new Set(entries.map((entry) => entry.title))
   const nextIndex = new Map<string, number>()
+  // Inline ones still sharing a title, bound or not, are numbered in source order. A named shape is its name.
   for (const entry of entries) {
-    if (entry.qualified === undefined || counts.get(entry.title)! <= 1) continue
+    if (!entry.inline || counts.get(entry.title)! <= 1) continue
     const base = entry.title
     let n = nextIndex.get(base) ?? 1
     while (used.has(`${base} (${n})`)) n++
@@ -1691,7 +1694,8 @@ export const analyseFile = (
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
     const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
     const fallbackTitle = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
-    const binding = isInlineShape(env, titleNode, shapeType) ? enclosingBinding(ts, node) : undefined
+    const inline = isInlineShape(env, titleNode, shapeType)
+    const binding = inline ? enclosingBinding(ts, node) : undefined
     const title = binding?.name ?? fallbackTitle
     const qualified = binding ? qualifiedBindingTitle(ts, binding) : undefined
     const events = eventType
@@ -1704,6 +1708,7 @@ export const analyseFile = (
     const arg = node.arguments[0]!
     pending.push({
       title,
+      inline,
       qualified,
       shapeType,
       events,

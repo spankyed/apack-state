@@ -2333,7 +2333,7 @@ export default function () {
       deepStrictEqual(
         gs.map((g) => g.title),
         [
-          '{ states: { a: {} } }',
+          '{ states: { a: {} } } (1)',
           'parenShape',
           'satisfiesDef',
           'fromLet',
@@ -2343,7 +2343,7 @@ export default function () {
           'getterDef',
           'fnExpr',
           'namedOnly',
-          '{ states: { a: {} } }',
+          '{ states: { a: {} } } (2)',
           'default',
         ],
       )
@@ -2434,7 +2434,7 @@ const bag = {
 void bag`)
       deepStrictEqual(
         gs.map((g) => g.title),
-        ['def', '{ states: { a: {} } }', '{ states: { a: {} } }'],
+        ['def', '{ states: { a: {} } } (1)', '{ states: { a: {} } } (2)'],
       )
       strictEqual(gs[0]!.text.split('\n')[0], 'def')
     },
