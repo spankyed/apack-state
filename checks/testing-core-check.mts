@@ -464,6 +464,37 @@ await run([
     },
   ],
   [
+    'waitFor cleanup is idempotent when clock.after aborts the signal and then throws',
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      let unsubscribes = 0
+      const trackedSys: typeof sys = {
+        ...sys,
+        subscribe: (listener) => {
+          const off = sys.subscribe(listener)
+          return () => {
+            unsubscribes++
+            off()
+          }
+        },
+      }
+      const controller = new AbortController()
+      const abortAndThrowClock = {
+        after: () => {
+          controller.abort(new Error('aborted before throw'))
+          throw new Error('clock boom')
+        },
+      }
+
+      await rejects(
+        waitFor(trackedSys, h, () => false, { timeout: 10, clock: abortAndThrowClock, signal: controller.signal }),
+        /aborted before throw/,
+      )
+      strictEqual(unsubscribes, 1)
+    },
+  ],
+  [
     'waitFor refuses a timeout that is not a finite non-negative number, the same with either clock',
     async () => {
       using sys = system({ side: 'window' })

@@ -298,15 +298,31 @@ const stepLiteralProp = (env: GraphEnv, expr: TS.Node, prop: string): TS.Node[] 
   const { ts } = env
   const cur = unwrapAssertions(ts, unwrapConst(env, expr))
   if (!cur) return []
-  if (ts.isConditionalExpression(cur))
-    return [...stepLiteralProp(env, cur.whenTrue, prop), ...stepLiteralProp(env, cur.whenFalse, prop)]
+  if (ts.isConditionalExpression(cur)) {
+    const a = stepLiteralProp(env, cur.whenTrue, prop)
+    const b = stepLiteralProp(env, cur.whenFalse, prop)
+    return a.length && b.length ? [...a, ...b] : []
+  }
   if (ts.isObjectLiteralExpression(cur)) {
+    if (prop === '__proto__') return []
     let found: TS.Node | undefined
+    let overridden = false
     for (const p of cur.properties) {
-      if ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && propName(env, p.name) === prop)
-        found = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
+      if (ts.isSpreadAssignment(p)) {
+        overridden = true
+      } else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+        const name = staticPropName(env, p.name)
+        if (name === undefined) overridden = true
+        else if (name === prop) {
+          found = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
+          overridden = false
+        }
+      } else {
+        const name = p.name ? staticPropName(env, p.name) : undefined
+        if (name === undefined || name === prop) overridden = true
+      }
     }
-    return found ? [found] : []
+    return found && !overridden ? [found] : []
   }
   if (ts.isArrayLiteralExpression(cur) && /^\d+$/.test(prop)) {
     const idx = Number(prop)
@@ -320,8 +336,13 @@ const stepLiteralProp = (env: GraphEnv, expr: TS.Node, prop: string): TS.Node[] 
 export const literalPropsAt = (env: GraphEnv, expr: TS.Node, props: readonly string[]): TS.Node[] => {
   let current: TS.Node[] = [expr]
   for (const prop of props) {
-    current = current.flatMap((item) => stepLiteralProp(env, item, prop))
-    if (!current.length) return []
+    const next: TS.Node[] = []
+    for (const item of current) {
+      const stepped = stepLiteralProp(env, item, prop)
+      if (!stepped.length) return []
+      next.push(...stepped)
+    }
+    current = next
   }
   return current
 }
@@ -334,6 +355,7 @@ export type DynamicKeyInfo = {
 type PropStepResult = {
   readonly nodes: TS.Node[]
   readonly complete: boolean
+  readonly opaque: boolean
   readonly keys?: ReadonlySet<string>
   readonly isArray?: boolean
 }
@@ -345,7 +367,7 @@ const objectLiteralPropAny = (
 ): PropStepResult => {
   const { ts } = env
   if (prop !== undefined) {
-    if (prop === '__proto__') return { nodes: [], complete: false }
+    if (prop === '__proto__') return { nodes: [], complete: false, opaque: true }
     let found: TS.Node | undefined
     let complete = true
     for (const p of cur.properties) {
@@ -363,24 +385,26 @@ const objectLiteralPropAny = (
         if (name === undefined || name === prop) complete = false
       }
     }
-    return found ? { nodes: [found], complete } : { nodes: [], complete: false }
+    const opaque = !complete
+    return found ? { nodes: [found], complete, opaque } : { nodes: [], complete: false, opaque }
   }
   const nodes: TS.Node[] = []
   const keys = new Set<string>()
   for (const p of cur.properties) {
-    if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p)) return { nodes: [], complete: false }
+    if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p))
+      return { nodes: [], complete: false, opaque: true }
     const name = staticPropName(env, p.name)
-    if (name === undefined || name === '__proto__') return { nodes: [], complete: false }
+    if (name === undefined || name === '__proto__') return { nodes: [], complete: false, opaque: true }
     keys.add(name)
     nodes.push(ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer)
   }
-  return { nodes, complete: true, keys, isArray: false }
+  return { nodes, complete: true, opaque: false, keys, isArray: false }
 }
 
 const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefined): PropStepResult => {
   const { ts } = env
   const cur = unwrapAssertions(ts, expr)
-  if (!cur) return { nodes: [], complete: false }
+  if (!cur) return { nodes: [], complete: false, opaque: false }
   if (ts.isConditionalExpression(cur)) {
     const a = stepLiteralPropAny(env, cur.whenTrue, prop)
     const b = stepLiteralPropAny(env, cur.whenFalse, prop)
@@ -388,30 +412,33 @@ const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefin
     return {
       nodes: [...a.nodes, ...b.nodes],
       complete: a.complete && b.complete,
+      opaque: a.opaque || b.opaque,
       keys,
       isArray: Boolean(a.isArray || b.isArray),
     }
   }
   if (ts.isObjectLiteralExpression(cur)) return objectLiteralPropAny(env, cur, prop)
   if (ts.isArrayLiteralExpression(cur)) {
-    if (cur.elements.some((e) => ts.isSpreadElement(e))) return { nodes: [], complete: false }
+    if (cur.elements.some((e) => ts.isSpreadElement(e))) return { nodes: [], complete: false, opaque: true }
     if (prop !== undefined) {
-      if (!/^\d+$/.test(prop)) return { nodes: [], complete: false }
+      if (!/^\d+$/.test(prop)) return { nodes: [], complete: false, opaque: false }
       const idx = Number(prop)
       const elem = cur.elements[idx]
-      return elem && !ts.isOmittedExpression(elem) ? { nodes: [elem], complete: true } : { nodes: [], complete: false }
+      return elem && !ts.isOmittedExpression(elem)
+        ? { nodes: [elem], complete: true, opaque: false }
+        : { nodes: [], complete: false, opaque: false }
     }
     const nodes: TS.Node[] = []
     const keys = new Set<string>()
     for (let i = 0; i < cur.elements.length; i++) {
       const elem = cur.elements[i]!
-      if (ts.isOmittedExpression(elem)) return { nodes: [], complete: false }
+      if (ts.isOmittedExpression(elem)) return { nodes: [], complete: false, opaque: false }
       keys.add(String(i))
       nodes.push(elem)
     }
-    return { nodes, complete: true, keys, isArray: true }
+    return { nodes, complete: true, opaque: false, keys, isArray: true }
   }
-  return { nodes: [], complete: false }
+  return { nodes: [], complete: false, opaque: false }
 }
 
 /** Walks literal object/array properties along `props`, supporting `undefined` wildcard segments for dynamic lookups. */
@@ -422,10 +449,12 @@ export const literalPropsAtAny = (
 ): {
   readonly nodes: TS.Node[]
   readonly complete: boolean
+  readonly opaque: boolean
   readonly dynamicKeys: Array<DynamicKeyInfo | undefined>
 } => {
   let current: TS.Node[] = [expr]
   let complete = true
+  let opaque = false
   const dynamicKeys: Array<DynamicKeyInfo | undefined> = []
   for (const prop of props) {
     const next: TS.Node[] = []
@@ -435,6 +464,7 @@ export const literalPropsAtAny = (
     for (const item of current) {
       const step = stepLiteralPropAny(env, item, prop)
       if (!step.complete) complete = false
+      if (step.opaque) opaque = true
       next.push(...step.nodes)
       if (prop === undefined) {
         if (step.isArray) isArray = true
@@ -450,7 +480,7 @@ export const literalPropsAtAny = (
     current = next
     if (!current.length) break
   }
-  return { nodes: current, complete, dynamicKeys }
+  return { nodes: current, complete, opaque, dynamicKeys }
 }
 
 export const isFreshPrimitive = (env: GraphEnv, node: TS.Node): boolean => {
@@ -674,6 +704,91 @@ const isSafeLocalRef = (
   return true
 }
 
+/** Whether `scope` contains a direct `eval(...)` call, which may read or mutate any binding or object visible there. */
+export const hasDirectEval = (env: GraphEnv, scope: TS.Node | undefined): boolean => {
+  const { ts } = env
+  const root = scopeRoot(scope)
+  if (!root) return false
+  let found = false
+  const walk = (node: TS.Node): void => {
+    if (found || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      found = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return found
+}
+
+const isTailReturnedArg = (env: GraphEnv, start: TS.Node): boolean => {
+  const { ts } = env
+  let cur: TS.Node = start
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      (ts.isPropertyAccessExpression(p) && p.expression === cur) ||
+      (ts.isElementAccessExpression(p) && p.expression === cur)
+    ) {
+      cur = p
+      continue
+    }
+    if (!ts.isCallExpression(p) || !p.arguments.includes(cur as TS.Expression)) return false
+    cur = p
+    break
+  }
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isAwaitExpression(p)
+    ) {
+      cur = p
+      continue
+    }
+    if (ts.isConditionalExpression(p) && (p.whenTrue === cur || p.whenFalse === cur)) {
+      cur = p
+      continue
+    }
+    return (ts.isReturnStatement(p) && p.expression === cur) || (ts.isArrowFunction(p) && p.body === cur)
+  }
+  return false
+}
+
+/** Whether `symbol` inside `owner` has no direct `eval` and no mutating or pre-return escaping reference other than `allowedRoot`. */
+export const isSafeParamArg = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  owner: TS.Node | undefined,
+  allowedRoot: TS.Node,
+): boolean => {
+  const { ts } = env
+  const root = scopeRoot(owner)
+  if (!root) return false
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      if (node !== allowedRoot && !isSafeLocalRef(env, node, owner, []) && !isTailReturnedArg(env, node)) safe = false
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return safe
+}
+
 export const isBindingEscaped = (
   env: GraphEnv,
   symbol: TS.Symbol,
@@ -687,6 +802,10 @@ export const isBindingEscaped = (
   const walk = (node: TS.Node): void => {
     if (escaped || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
       return
+    if (isDirectEvalCall(ts, node)) {
+      escaped = true
+      return
+    }
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (!isSafeLocalRef(env, node, requireSameFn, [])) escaped = true
       return
@@ -716,6 +835,10 @@ export const isUnescapedLocalObject = (
   let safe = true
   const walk = (node: TS.Node): void => {
     if (!safe || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       if (!isSafeLocalRef(env, node, owner, props)) safe = false
       return
@@ -753,6 +876,10 @@ export const isPropContainerSafe = (
   let safe = true
   const walk = (node: TS.Node): void => {
     if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      safe = false
+      return
+    }
     if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
       let cur: TS.Node = node
       let depth = 0
@@ -1272,6 +1399,10 @@ const receiverDeclMutatesThis = (
   const { ts } = env
   const init = ts.isObjectLiteralExpression(decl) ? decl : ts.isVariableDeclaration(decl) ? decl.initializer : undefined
   if (!init) return false
+  if (segs.length) {
+    const walked = literalPropsAtAny(env, init, segs)
+    if (walked.opaque) return true
+  }
   const candidates = segs.length ? literalPropsAt(env, init, segs) : [init]
   return candidates.some((node) => {
     const obj = unwrapAssertions(ts, unwrapConst(env, node))

@@ -259,6 +259,94 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
       }
     },
   ],
+  [
+    'a synchronous run on an enclosing state can move inside a child being entered with given data, while missing given data elsewhere is still refused',
+    async () => {
+      type OuterShape = {
+        data: { n: number }
+        internal: { type: 'BUMP' }
+        states: {
+          idle: {}
+          outer: {
+            states: {
+              p: { data: { g: number }; states: { sub1: {}; sub2: {} } }
+              other: { data: { g: number }; states: { sub: {} } }
+            }
+          }
+        }
+      }
+      const make = (
+        target: 'outer.p.sub2' | 'outer.other' | 'outer.other.sub' | 'outer.p',
+        async: boolean,
+        store?: ReturnType<typeof memory>,
+      ) => {
+        const move = ({
+          raise,
+          tell,
+        }: {
+          raise: (event: { type: 'BUMP' }) => void
+          tell: (to: 'peer', event: { type: 'PING' }) => void
+        }) => {
+          if (store) {
+            raise({ type: 'BUMP' })
+            tell('peer', { type: 'PING' })
+            store.put('thread', 't', { by: 'run' })
+          }
+          return { at: target as never }
+        }
+        return netState<OuterShape, { type: 'GO'; g: number }>()({
+          data: { n: 0 },
+          initial: 'idle',
+          on: { GO: ({ g }: { g: number }) => ({ at: 'outer.p', data: { g } }) },
+          internal: bump,
+          states: {
+            idle: {},
+            outer: {
+              initial: 'p' as never,
+              run: (async ? async (s: never) => move(s) : (s: never) => move(s)) as never,
+              failed: () => {},
+              states: {
+                p: { data: { g: given }, initial: 'sub1', states: { sub1: {}, sub2: {} } },
+                other: { data: { g: given }, initial: 'sub', states: { sub: {} } },
+              },
+            },
+          },
+        } as never)
+      }
+
+      for (const async of [false, true]) {
+        const defects: Defect[] = []
+        const sys = system<Net>({ side: 'backend', onDefect: (d) => defects.push(d) })
+        const h = sys.start('m', make('outer.p.sub2', async))
+        sys.send(h, { type: 'GO', g: 42 })
+        await rest()
+        deepStrictEqual(sys.read(h), { at: 'outer.p.sub2', data: { n: 0, g: 42 } }, async ? 'async' : 'sync')
+        deepStrictEqual(defects, [], async ? 'async' : 'sync')
+      }
+
+      for (const [target, expected] of [
+        ['outer.other', 'm cannot enter outer.other without g'],
+        ['outer.other.sub', 'm cannot enter outer.other without g'],
+        ['outer.p', 'm cannot enter outer.p without g'],
+      ] as const) {
+        const store = memory()
+        const defects: Defect[] = []
+        const sys = system<Net>({ side: 'backend', transact: store.transact, onDefect: (d) => defects.push(d) })
+        const other = sys.start('peer', peer)
+        const h = sys.start('m', make(target, false, store))
+        sys.send(h, { type: 'GO', g: 42 })
+        await rest()
+        deepStrictEqual(sys.read(h), { at: 'outer.p.sub1', data: { n: 0, g: 42 } }, target)
+        strictEqual(sys.read(other).data.got, 0, target)
+        strictEqual(store.get('thread', 't'), undefined, target)
+        deepStrictEqual(
+          defects.map((d) => d.message),
+          [expected],
+          target,
+        )
+      }
+    },
+  ],
 ]
 
 /** A state that moves to `q` with `o` set to the value an event brings, `q` starting where `pick` says. */

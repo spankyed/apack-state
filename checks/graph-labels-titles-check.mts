@@ -183,6 +183,31 @@ const firstOnly: { ms: number; first: 'after' } = { ms: 1, first: 'after' }`
     },
   ],
   [
+    'a const every object that is mutated or exported falls back to its expression while a frozen export is read',
+    () => {
+      const prelude = `
+const mutated = { ms: 500 } as const
+Object.assign(mutated, { first: 'after' })
+export const exported = { ms: 500 } as const
+export const frozenExport = Object.freeze({ ms: 500 } as const)`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('mutated', 'mutated'),
+            polling('exported', 'exported'),
+            polling('frozenExport', 'frozenExport'),
+          ].join('\n'),
+        ),
+        [
+          'mutated: svc PING, every mutated',
+          'exported: svc PING, every exported',
+          'frozenExport: svc PING, every 500ms',
+        ],
+      )
+    },
+  ],
+  [
     'a numbered title is never one a state already has',
     () => {
       deepStrictEqual(

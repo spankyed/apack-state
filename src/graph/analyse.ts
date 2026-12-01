@@ -9,6 +9,7 @@ import {
   createSpreadCache,
   findFlattenedOption,
   flattenObjectLiteral,
+  isImmutableConstEvery,
   resolveStaticFrom,
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
@@ -947,7 +948,9 @@ const analyseState = (
         const entries = flattenObjectLiteral(env, at, spreadCache)
         return !findFlattenedOption(entries, 'first') && !entries.some((item) => item.kind === 'unread')
       }
-      at = constOf(env, at)?.initializer
+      const decl = constOf(env, at)
+      if (!decl?.initializer || !isImmutableConstEvery(env, decl, spreadCache)) return false
+      at = decl.initializer
     }
     return false
   }
@@ -1026,12 +1029,17 @@ const analyseState = (
     let ignoredWhileArmed = false
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
       scan(entry.initializer.expression, expired)
-      const entries = flattenObjectLiteral(env, armOpts, spreadCache)
+      const entries = flattenObjectLiteral(env, armOpts, spreadCache, 'table-options')
+      let hasAccessor = false
       for (const item of entries) {
         if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
         else scan(item.node, expired)
         if (item.kind === 'unread') {
           noteUncertain(unreadPropNote(item.node, where(path, `arms.${entryName}`)), item.node)
+          unreadHandler(expired)
+        } else if (item.kind === 'accessor') {
+          hasAccessor = true
+          noteUncertain(`could not statically read ${where(path, `arms.${entryName}.${item.name}`)}`, item.node)
           unreadHandler(expired)
         }
       }
@@ -1043,7 +1051,11 @@ const analyseState = (
       if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
       const expiredFound = findFlattenedOption(entries, 'expired')
       const expiredProp = expiredFound?.entry.node
-      if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
+      if (expiredFound?.entry.kind === 'accessor' || (!expiredFound && hasAccessor)) {
+        handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      } else if (expiredProp) {
+        handler(expiredProp, expired, path, `${entryName} (expired)`)
+      }
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
       const returned = expiredNode
@@ -1164,14 +1176,19 @@ const analyseState = (
     scan(entry.initializer.expression, here)
     if (first) scan(first, here)
     if (second) scan(second, here)
-    const entries = flattenObjectLiteral(env, opts, spreadCache)
+    const entries = flattenObjectLiteral(env, opts, spreadCache, 'table-options')
     const heardKeys = name === 'follows' ? ['updated'] : ['done', 'progress']
+    let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
     for (const item of entries) {
       if (item.kind === 'prop' && heardKeys.includes(item.name)) scanHandler(item.node, here, 1)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         noteUncertain(unreadPropNote(item.node, where(path, `${name}.${entryName}`)), item.node)
+        unreadHandler(here)
+      } else if (item.kind === 'accessor') {
+        hasAccessor = true
+        noteUncertain(`could not statically read ${where(path, `${name}.${entryName}.${item.name}`)}`, item.node)
         unreadHandler(here)
       }
     }
@@ -1201,7 +1218,11 @@ const analyseState = (
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
-      if (heard) handler(heard, here, path, `${entryName} (${hears})`)
+      if (found?.entry.kind === 'accessor' || (!found && hasAccessor)) {
+        handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+      } else if (heard) {
+        handler(heard, here, path, `${entryName} (${hears})`)
+      }
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
       const returned = heardNode
@@ -1217,7 +1238,7 @@ const analyseState = (
 
   const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
     const here = handlersIn(path)
-    for (const item of flattenObjectLiteral(env, object, spreadCache)) {
+    for (const item of flattenObjectLiteral(env, object, spreadCache, 'state-def')) {
       if (item.kind === 'unread') {
         if (ts.isSpreadAssignment(item.node)) {
           noteUncertain(`spread in ${path || 'definition'} could not be statically read`, item.node)

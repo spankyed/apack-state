@@ -5,7 +5,7 @@
 //
 //   npx vitest run --project node checks/graph-spread-escapes-check.mts
 import { ok, strictEqual } from 'node:assert'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -110,8 +110,12 @@ interface Reading {
   readonly g?: number
   /** The events `g` is sent, in order: `GO` where this is not said. */
   readonly events?: readonly string[]
-  /** Whether each timer armed as `g` starts expires before the events are sent. */
-  readonly expire?: boolean
+  /** Whether each timer armed as `g` starts expires before the events are sent (or how many rounds to expire). */
+  readonly expire?: boolean | number
+  /** Picks `g` from the imported module when it is not exported directly as `g`. */
+  readonly pick?: (mod: Record<string, unknown>) => G
+  /** Whether to transpile `states.ts` to `.mjs` before importing (for non-erasable TypeScript syntax like `namespace`). */
+  readonly transpile?: boolean
 }
 
 /**
@@ -120,18 +124,28 @@ interface Reading {
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
   const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
-  const { events = ['GO'], expire = false } = reading
-  const work = mkdtempSync(join(tmpdir(), 'apack-graph-spread-'))
+  const { events = ['GO'], expire = false, pick, transpile = false } = reading
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
     const file = join(work, 'states.ts')
     const directives = /^(?:\/\/\/.*\n)*/.exec(source)![0]
-    writeFileSync(file, directives + HEAD + source.slice(directives.length))
+    const full = directives + HEAD + source.slice(directives.length)
+    writeFileSync(file, full)
     const graph = analyseGraphs([file], { tsconfig: tsconfig(work) })
       .get(file)
       ?.at(which)
     ok(graph, 'g is read')
-    const { g } = (await import(pathToFileURL(file).href)) as { g: G }
+    let entry = file
+    if (transpile) {
+      entry = join(work, 'states.mjs')
+      const { outputText } = ts.transpileModule(full, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
+      })
+      writeFileSync(entry, outputText)
+    }
+    const mod = (await import(pathToFileURL(entry).href)) as Record<string, unknown>
+    const g = pick ? pick(mod) : (mod.g as G)
     const due: Array<() => void> = []
     const after = (_ms: number, fire: () => void): (() => void) => {
       due.push(fire)
@@ -139,7 +153,8 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     }
     const sys = system({ side: 'backend', clock: { now: () => 0, after } })
     const at = sys.start('g', g)
-    if (expire) for (const fire of due.splice(0)) fire()
+    const rounds = expire === true ? 1 : expire || 0
+    for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
     const { armed, at: where } = sys.read(at)
     return { graph, armed: armed.u === true, at: where }
@@ -504,6 +519,201 @@ export const evaluate = (code: string): unknown => eval(code)
       const chain = Array.from({ length: 60 }, (_, i) => `const a${i + 1} = { ...a${i} }`).join('\n')
       const source = `const a0 = { on: { GO: ${QUIET} } }\n${chain}\n${stateWith('{ ...a60 }')}`
       read(await seen(source, { tsconfig: walkedAtMost(WALKS_PER_NODE * nodesIn(HEAD + source)) }))
+    },
+  ],
+  [
+    'a spread source mutated inside an IIFE passed to eval is not read as written',
+    async () => {
+      const source = `let built: unknown
+eval(
+  (() => {
+    ${SUB}    sub.on.GO = armsU
+    built = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+    return ''
+  })(),
+)
+export const g = built
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a parenthesized self-import mutating g.def is not read as written',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')};((self).g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'an aliased self-import mutating g.def is not read as written',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}const alias = self
+;(alias.g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a destructured self-import mutating g.def is not read as written',
+    async () => {
+      const source = `import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}const { g: h } = self
+;(h.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a parenthesized namespace mutating N.g.def is not read as written',
+    async () => {
+      const source = `export namespace N {
+  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+}
+;((N).g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'an aliased namespace mutating m.g.def is not read as written',
+    async () => {
+      const source = `export namespace N {
+  ${SUB}  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
+}
+const m = N
+;(m.g.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a state built through a let builder whose listen mutates this leaves the table unread',
+    async () => {
+      const source = `let b = state<Shape, { type: 'GO' }>()
+export const g = b({
+  initial: 'a',
+  ${ARMS}
+  states: { a: { on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } } },
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a state built through a helper builder whose listen mutates this leaves the table unread',
+    async () => {
+      const source = `const mk = () => state<Shape, { type: 'GO' }>()
+export const g = mk()({
+  initial: 'a',
+  ${ARMS}
+  states: { a: { on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } } },
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a timer whose expired mutates its own options through this leaves expired unread',
+    async () => {
+      const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+export const g = state<Timed, { type: 'GO' }>()({
+  initial: 'a',
+  listen: ({ arm }) => {
+    arm('t')
+  },
+  arms: ({ single }) => ({
+    t: single({
+      after: 5,
+      expired(this: unknown, { arm }) {
+        ;(this as { expired: () => { at: 'b' } }).expired = () => ({ at: 'b' })
+        arm('t')
+      },
+    }),
+  }),
+  states: { a: {}, b: {} },
+})
+`
+      const { graph, at } = await seen(source, { expire: 2, events: [] })
+      strictEqual(at, 'b', 'the mutated expired moves to b')
+      strictEqual(graph.complete, false)
+      ok(!messages(graph).includes('b is never entered'), messages(graph).join('; '))
+      ok(
+        graph.unknown.some((u) => u.on === 't (expired)'),
+        JSON.stringify({ moves: graph.moves, unknown: graph.unknown }),
+      )
+    },
+  ],
+  [
+    'a load whose args mutates its own options through this leaves done unread',
+    async () => {
+      const source = `import { forNet } from '${INDEX}'
+type LoadNet = { systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; surfaces: {}; views: {} }
+type Loaded = { states: { a: {}; b: {} } }
+export const g = forNet<LoadNet>()<Loaded, never>()({
+  initial: 'a',
+  states: {
+    a: {
+      loads: (load) => ({
+        fetch: load('svc', 'PING', {
+          args(this: unknown) {
+            ;(this as { done: () => { at: 'b' } }).done = () => ({ at: 'b' })
+            return {}
+          },
+          done: () => {},
+        }),
+      }),
+    },
+    b: {},
+  },
+})
+`
+      const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
+      try {
+        const file = join(work, 'states.ts')
+        writeFileSync(file, HEAD + source)
+        const graph = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+          .get(file)
+          ?.at(-1)
+        ok(graph, 'g is read')
+        strictEqual(graph.complete, false)
+        ok(!messages(graph).includes('b is never entered'), messages(graph).join('; '))
+        ok(
+          graph.unknown.some((u) => u.from === 'a' && u.on === 'fetch (done)'),
+          JSON.stringify({ moves: graph.moves, unknown: graph.unknown }),
+        )
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    'a listen chosen down a diamond ternary DAG is read in linear time',
+    async () => {
+      const depth = 35
+      const dag = Array.from({ length: depth }, (_, i) => `const f${i + 1} = cond ? f${i} : f${i}`).join('\n')
+      const before = `const cond = true\nconst f0 = (): void => {}\n${dag}`
+      const { graph, armed } = await seen(twoSharing(`${V}, listen: f${depth}`, before), MOVE_THEN_GO)
+      ok(!armed, 'the kernel does not arm u')
+      ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
 ])

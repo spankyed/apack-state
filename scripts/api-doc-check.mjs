@@ -217,16 +217,17 @@ function collectObjectKeys(typeNode, typeDecls, out, unreadable, visited = new S
 function collectDeclKeys(decl, typeDecls, out, unreadable, visited = new Set()) {
   const name = decl.name.text
   if (visited.has(name)) return
-  visited.add(name)
+  const nextVisited = new Set(visited)
+  nextVisited.add(name)
   if (ts.isTypeAliasDeclaration(decl)) {
-    collectObjectKeys(decl.type, typeDecls, out, unreadable, visited)
+    collectObjectKeys(decl.type, typeDecls, out, unreadable, nextVisited)
     return
   }
   collectMemberKeys(decl.members, out)
   for (const clause of decl.heritageClauses ?? []) {
     for (const expr of clause.types) {
       const base = ts.isIdentifier(expr.expression) ? typeDecls.get(expr.expression.text) : undefined
-      if (base) collectDeclKeys(base, typeDecls, out, unreadable, visited)
+      if (base) collectDeclKeys(base, typeDecls, out, unreadable, nextVisited)
       else unreadable(expr.getText())
     }
   }
@@ -274,8 +275,9 @@ function collectCallOptionKeys(typeNode, typeDecls, out, unreadable, visited = n
     if (visited.has(name)) return
     const decl = typeDecls.get(name)
     if (decl) {
-      visited.add(name)
-      if (ts.isTypeAliasDeclaration(decl)) collectCallOptionKeys(decl.type, typeDecls, out, unreadable, visited)
+      const nextVisited = new Set(visited)
+      nextVisited.add(name)
+      if (ts.isTypeAliasDeclaration(decl)) collectCallOptionKeys(decl.type, typeDecls, out, unreadable, nextVisited)
       else signaturesOf(decl.members)
       return
     }
@@ -773,7 +775,13 @@ for (const [, report] of reports) {
     const want = readDeclKeys(reportDecl, decls)
     const have = readDeclKeys(decl, docDecls)
     // A type whose members are not an object's (a function, a mapped or conditional type) has no members to list.
-    if (want.hidden.length || have.hidden.length || !want.keys.size) continue
+    if (want.hidden.length || !want.keys.size) continue
+    if (have.hidden.length) {
+      errors.push(
+        `${name} (ts fence in ${report.name}'s section): cannot read the keys of ${[...new Set(have.hidden)].join(', ')}`,
+      )
+      continue
+    }
     blockChecks++
     compareFieldSets(`${name} (ts fence in ${report.name}'s section)`, want.keys, have.keys, errors, 'member(s)')
   }

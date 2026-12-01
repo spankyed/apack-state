@@ -2,7 +2,7 @@
 // and run by the kernel, and a graph that says it is complete names every state the kernel went to.
 //
 //   npx vitest run checks/graph-initial-soundness-check.mts
-import { ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -305,6 +305,105 @@ export const g = state<S>()({ data: ${data}, initial: (d) => p(d.r, 16), states:
     async () => {
       await startsWhereRead(`() => { const t: { x: 'a'; v?: 'a' } = { x: 'a' }; return t.v! }`)
       await startsWhereRead(`() => t.v!`, { before: `const t: { x: 'a'; v?: 'a' } = { x: 'a' }` })
+    },
+  ],
+  [
+    'a recursive handler helper that walks deeper into its parameter stops cleanly without stack overflow',
+    async () => {
+      const node = `{ v: 'a' as const, get m(): L { return this } }`
+      const src = `type L = { m: L; v: 'a' }
+type S = { data: { r: L }; states: { a: {}; b: {}; c: {} } }
+const h = (x: L, n: number): { at: 'a' } => (n > 0 ? h(x.m, n - 1) : { at: x.v })
+export const g = state<S, { type: 'GO' }>()({
+  data: { r: ${node} },
+  initial: 'a',
+  on: { GO: (_, { data }) => h(data.r, 16) },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const { graph, went } = await readAndRun(src, true)
+      strictEqual(went, 'a')
+      strictEqual(graph.complete, false)
+    },
+  ],
+  [
+    'clean helpers receiving unmodified handler event or data keep complete graphs',
+    async () => {
+      const evSrc = `type Next = { at: 'a' | 'b' }
+type S = { data: { next: Next }; states: { a: {}; b: {}; c: {} } }
+const helper = (p: { next: Next }) => p.next
+export const g = state<S, { type: 'GO'; next: Next }>()({
+  data: { next: { at: 'b' } },
+  initial: 'a',
+  on: { GO: (e) => helper(e) },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const dataSrc = `type Next = { at: 'a' | 'b' }
+type S = { data: { next: Next }; states: { a: {}; b: {}; c: {} } }
+const helper2 = ({ next }: { next: Next }) => next
+export const g = state<S, { type: 'GO' }>()({
+  data: { next: { at: 'b' } },
+  initial: 'a',
+  on: { GO: (_, { data }) => helper2(data) },
+  states: { a: {}, b: {}, c: {} },
+})`
+      const ev = await readAndRun(evSrc, false)
+      strictEqual(ev.graph.complete, true)
+      deepStrictEqual(ev.graph.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+      const dt = await readAndRun(dataSrc, true)
+      strictEqual(dt.went, 'b')
+      strictEqual(dt.graph.complete, true)
+      deepStrictEqual(dt.graph.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+    },
+  ],
+  [
+    'a spread overriding a literal property in a helper argument or object literal is not read as complete',
+    async () => {
+      const BAD = `const bad: { next?: { at: 'a' } } = { next: { at: 'c' as string as 'a' } }`
+      const BAD_AT = `const badAt: { to?: 'a' } = { to: 'c' as string as 'a' }`
+      const assertSoundIncomplete = async (handler: string, before: string): Promise<void> => {
+        const { graph, went } = await readAndRun(handlerOf(handler, before), true)
+        strictEqual(went, 'c')
+        strictEqual(graph.complete, false)
+        ok(!graph.findings.some((f) => f.kind === 'defect' && f.message.includes('c is never entered')))
+      }
+      await assertSoundIncomplete(
+        `() => go({ next: { at: 'a' }, ...bad })`,
+        `${BAD}\nconst go = (p: { next: { at: 'a' } }) => p.next`,
+      )
+      await assertSoundIncomplete(`() => { const o = { next: { at: 'a' }, ...bad }; return o.next }`, BAD)
+      await assertSoundIncomplete(
+        `() => { let o: { next: { at: 'a' } } = { next: { at: 'a' } }; o = { next: { at: 'a' }, ...bad }; return o.next }`,
+        BAD,
+      )
+      await assertSoundIncomplete(
+        `() => goAt({ to: 'a', ...badAt })`,
+        `${BAD_AT}\nconst goAt = (p: { to: 'a' }) => ({ at: p.to })`,
+      )
+    },
+  ],
+  [
+    'a call expression root in at is followed or marked incomplete',
+    async () => {
+      const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`
+      const MK_JSON = `const mk = (): { to: 'a' } => JSON.parse('{"to":"c"}')`
+      await movesWhereRead(`() => go(mk())`, `${MK}\nconst go = (p: { to: 'a' }) => ({ at: p.to })`)
+      await movesWhereRead(`() => ({ at: mk().to })`, MK)
+      await movesWhereRead(`() => go(mk())`, `${MK_JSON}\nconst go = (p: { to: 'a' }) => ({ at: p.to })`)
+      await movesWhereRead(`() => ({ at: mk().to })`, MK_JSON)
+    },
+  ],
+  [
+    'direct eval mutating objects or exported bindings, and namespace let writes, are read soundly',
+    async () => {
+      await startsWhereRead(`() => o.to`, { before: `let o: { to: 'a' } = { to: 'a' }\neval('o = { to: "c" }')` })
+      await startsWhereRead(`() => o2.to`, { before: `const o2: { to: 'a' } = { to: 'a' }\neval('o2.to = "c"')` })
+      await startsWhereRead(`() => { const o2: { to: 'a' } = { to: 'a' }; eval('o2.to = "c"'); return o2.to }`)
+      await movesWhereRead(`() => ({ at: o.to })`, `let o: { to: 'a' } = { to: 'a' }\neval('o = { to: "c" }')`)
+      await movesWhereRead(`() => ({ at: o2.to })`, `const o2: { to: 'a' } = { to: 'a' }\neval('o2.to = "c"')`)
+      await movesWhereRead(`() => o3`, `const o3: { at: 'a' } = { at: 'a' }\neval('o3.at = "c"')`)
+      await movesWhereRead(`() => { const o3: { at: 'a' } = { at: 'a' }; eval('o3.at = "c"'); return o3 }`)
+      await movesWhereRead(`() => ({ at: v })`, `export let v: 'a' = 'a'\neval('v = "c"')`)
+      await movesWhereRead(`() => ({ at: N.v })`, `namespace N { export let v: 'a' = 'a' }\nN.v = 'c' as any`)
     },
   ],
 ])

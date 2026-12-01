@@ -180,6 +180,7 @@ export function waitFor<V>(
       reject(options.signal!.reason)
     }
     const cleanup = (): void => {
+      if (settled) return
       settled = true
       unsubscribe()
       cancelTimer?.()

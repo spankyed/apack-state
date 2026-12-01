@@ -16,6 +16,7 @@ import {
   members,
   propName,
   resolveAlias,
+  staticPropName,
   symbolOfExpr,
   unwrapAssertions,
   type GraphEnv,
@@ -35,6 +36,8 @@ const isOptionTableKind = (key: string): key is OptionTableKind => TABLE_KEYS.ha
 const isTableKind = (key: string): key is TableKind => ALL_TABLE_KEYS.has(key)
 
 type ContainerKind = 'any-slot' | 'state-def' | 'states-map' | 'table-options'
+type TableOptionProp = 'from' | 'every'
+export type FlattenRole = 'state-def' | 'table-options'
 
 /**
  * One check of where a `const` flows: the `const`s whose references are being followed, and whether an answer was
@@ -85,11 +88,12 @@ const EMPTY_REACH: StateReach = { states: new Set(), exported: new Set(), return
 export interface SpreadCache {
   readonly library: TS.SourceFile | undefined
   readonly safe: Map<SafeNode, boolean>
-  readonly immutableFrom: Map<TS.VariableDeclaration, boolean>
+  readonly immutableOption: Readonly<Record<TableOptionProp, Map<TS.VariableDeclaration, boolean>>>
   readonly safeContainer: Readonly<Record<ContainerKind, Map<TS.VariableDeclaration, StateReach | false>>>
-  readonly safeFromDecl: Map<TS.VariableDeclaration, StateReach | false>
+  readonly safeOptionDecl: Readonly<Record<TableOptionProp, Map<TS.VariableDeclaration, StateReach | false>>>
   readonly deeplyFrozen: Map<TS.Node, boolean>
   readonly unfrozenNested: Map<TS.VariableDeclaration, boolean>
+  readonly fnUsesThis: Map<TS.VariableDeclaration, boolean>
   readonly stateScan: Map<TS.CallExpression, StateScan>
   readonly stateReach: Map<TS.CallExpression, StateReach | false>
   readonly refIndex: Map<TS.SourceFile, RefIndex>
@@ -99,16 +103,17 @@ export interface SpreadCache {
 export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCache => ({
   library,
   safe: new Map(),
-  immutableFrom: new Map(),
+  immutableOption: { from: new Map(), every: new Map() },
   safeContainer: {
     'any-slot': new Map(),
     'state-def': new Map(),
     'states-map': new Map(),
     'table-options': new Map(),
   },
-  safeFromDecl: new Map(),
+  safeOptionDecl: { from: new Map(), every: new Map() },
   deeplyFrozen: new Map(),
   unfrozenNested: new Map(),
+  fnUsesThis: new Map(),
   stateScan: new Map(),
   stateReach: new Map(),
   refIndex: new Map(),
@@ -176,6 +181,23 @@ const walkUpTransparent = (ts: TsModule, node: TS.Node): TS.Node => {
   while (cur.parent) {
     const p = cur.parent
     if (ts.isParenthesizedExpression(p) || ts.isSatisfiesExpression(p) || isConstAssertion(ts, p)) cur = p
+    else break
+  }
+  return cur
+}
+
+const walkUpAssertions = (ts: TsModule, node: TS.Node): TS.Node => {
+  let cur = node
+  while (cur.parent) {
+    const p = cur.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isNonNullExpression(p)
+    )
+      cur = p
     else break
   }
   return cur
@@ -455,6 +477,36 @@ const isDirectReturnIn = (ts: TsModule, node: TS.Node, owner: TS.SignatureDeclar
   return Boolean(rp && ts.isReturnStatement(rp) && rp.expression === refUp && enclosingFunction(ts, rp) === owner)
 }
 
+const isNamespaceDeclName = (ts: TsModule, node: TS.Identifier): boolean => {
+  const p = node.parent as TS.Node | undefined
+  if (!p) return false
+  return Boolean(
+    (ts.isNamespaceImport(p) && p.name === node) ||
+    (ts.isModuleDeclaration(p) && p.name === node) ||
+    (ts.isImportEqualsDeclaration(p) && (p.name === node || p.moduleReference === node)) ||
+    (ts.isNamespaceExport(p) && p.name === node) ||
+    (ts.isImportClause(p) && p.name === node) ||
+    ts.isImportSpecifier(p) ||
+    ts.isQualifiedName(p),
+  )
+}
+
+const destructuringKeys = (env: GraphEnv, pattern: TS.ObjectBindingPattern): readonly string[] | undefined => {
+  const { ts } = env
+  const keys: string[] = []
+  for (const el of pattern.elements) {
+    if (el.dotDotDotToken) return undefined
+    const key = el.propertyName
+      ? staticPropName(env, el.propertyName)
+      : ts.isIdentifier(el.name)
+        ? el.name.text
+        : undefined
+    if (key === undefined) return undefined
+    keys.push(key)
+  }
+  return keys
+}
+
 const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): RefIndex => {
   const known = cache.refIndex.get(file)
   if (known) return known
@@ -467,23 +519,82 @@ const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): Ref
     if (list) list.push(node)
     else refs.set(symbol, [node])
   }
-  // A property read names a binding only where what it is read from is a namespace (`ns.x`, `N.M.x`); any other is a
-  // property of a value, which is not asked of the checker, as working out a value's type can mean the whole file's.
-  const namesInNamespace = (node: TS.PropertyAccessExpression): boolean => {
-    const from = node.expression
-    if (!ts.isIdentifier(from) && !(ts.isPropertyAccessExpression(from) && namesInNamespace(from))) return false
-    const symbol = checker.getSymbolAtLocation(from)
-    return Boolean(symbol && symbol.flags & (ts.SymbolFlags.Alias | ts.SymbolFlags.Namespace))
+  // A property read names a binding only where what it is read from is a namespace (`ns.x`, `(ns).x`, `N.M.x`); any
+  // other is a property of a value, which is not asked of the checker, as working out a value's type can mean the whole
+  // file's. Where a namespace value escapes as a value (aliasing, destructuring, passing, casting to `any`), record it
+  // against its exported bindings in this file.
+  const namespaceSymbolOf = (expr: TS.Node): TS.Symbol | undefined => {
+    const from = unwrapAssertions(ts, expr)
+    if (!from) return undefined
+    if (ts.isIdentifier(from)) {
+      const resolved = resolveAlias(env, symbolOfExpr(env, from))
+      return resolved && resolved.flags & ts.SymbolFlags.Module ? resolved : undefined
+    }
+    if (ts.isPropertyAccessExpression(from) && namespaceSymbolOf(from.expression)) {
+      const resolved = resolveAlias(env, checker.getSymbolAtLocation(from))
+      return resolved && resolved.flags & ts.SymbolFlags.Module ? resolved : undefined
+    }
+    return undefined
+  }
+  const recordNamespaceExports = (
+    ns: TS.Symbol,
+    refNode: TS.Node,
+    onlyKey?: string,
+    seen = new Set<TS.Symbol>(),
+  ): void => {
+    if (seen.has(ns)) return
+    seen.add(ns)
+    const addExport = (exp: TS.Symbol): void => {
+      const resolved = resolveAlias(env, exp)
+      if (!resolved) return
+      if (resolved.valueDeclaration?.getSourceFile() === file) record(resolved, refNode)
+      if (resolved.flags & ts.SymbolFlags.Module) recordNamespaceExports(resolved, refNode, undefined, seen)
+    }
+    if (onlyKey !== undefined) {
+      const direct = ns.exports?.get(ts.escapeLeadingUnderscores(onlyKey))
+      if (direct) {
+        addExport(direct)
+        return
+      }
+    }
+    for (const exp of checker.getExportsOfModule(ns)) {
+      if (onlyKey === undefined || exp.name === onlyKey) addExport(exp)
+    }
+  }
+  const checkNamespaceEscape = (ns: TS.Symbol, node: TS.Node): void => {
+    const up = walkUpAssertions(ts, node)
+    const p = up.parent as TS.Node | undefined
+    if (p && ts.isPropertyAccessExpression(p) && p.expression === up) return
+    if (p && ts.isVariableDeclaration(p) && p.initializer === up && ts.isObjectBindingPattern(p.name)) {
+      const keys = destructuringKeys(env, p.name)
+      if (keys) {
+        for (const key of keys) recordNamespaceExports(ns, node, key)
+        return
+      }
+    }
+    recordNamespaceExports(ns, node)
+  }
+  const indexPropertyAccess = (node: TS.PropertyAccessExpression): void => {
+    const fromNs = namespaceSymbolOf(node.expression)
+    if (!fromNs) return
+    const target = resolveAlias(env, checker.getSymbolAtLocation(node))
+    if (!target) {
+      recordNamespaceExports(fromNs, node)
+      return
+    }
+    record(target, node)
+    if (target.flags & ts.SymbolFlags.Module) checkNamespaceEscape(target, node)
   }
   const walk = (node: TS.Node): void => {
     if (isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
-    if (isDirectEvalCall(ts, node)) {
-      evals.push(node)
-      return
-    }
+    if (isDirectEvalCall(ts, node)) evals.push(node)
     if (ts.isPropertyAccessExpression(node)) {
-      if (namesInNamespace(node)) record(resolveAlias(env, checker.getSymbolAtLocation(node)), node)
-    } else if (ts.isIdentifier(node) && !isDeclName(ts, node)) record(resolveAlias(env, symbolOfExpr(env, node)), node)
+      indexPropertyAccess(node)
+    } else if (ts.isIdentifier(node) && !isDeclName(ts, node) && !isNamespaceDeclName(ts, node)) {
+      const resolved = resolveAlias(env, symbolOfExpr(env, node))
+      record(resolved, node)
+      if (resolved && resolved.flags & ts.SymbolFlags.Module) checkNamespaceEscape(resolved, node)
+    }
     ts.forEachChild(node, walk)
   }
   walk(file)
@@ -567,6 +678,7 @@ const computeStateCallReach = (env: GraphEnv, callExpr: TS.CallExpression, cache
 type ThisScanRole = 'def' | 'handlers' | 'states' | 'opts'
 
 type StateThisScan = {
+  readonly cache: SpreadCache
   readonly spreadDecls: Set<TS.VariableDeclaration>
   readonly seen: Readonly<Record<ThisScanRole, Set<TS.Node>>>
   readonly budget: { steps: number }
@@ -623,18 +735,36 @@ const fnUsesOwnThis = (
   return found
 }
 
-const fnExprMayUseThis = (env: GraphEnv, expr: TS.Node | undefined, seen = new Set<TS.Node>()): boolean => {
+const fnExprMayUseThis = (
+  env: GraphEnv,
+  expr: TS.Node | undefined,
+  cache: SpreadCache,
+  seen = new Set<TS.Node>(),
+  cycle = { hit: false },
+): boolean => {
   const { ts, checker } = env
   const cur = unwrapAssertions(ts, expr)
   if (!cur || isUndefined(env, cur) || ts.isArrowFunction(cur)) return false
   if (ts.isFunctionExpression(cur)) return fnUsesOwnThis(ts, cur)
   if (ts.isConditionalExpression(cur))
-    return fnExprMayUseThis(env, cur.whenTrue, seen) || fnExprMayUseThis(env, cur.whenFalse, seen)
+    return (
+      fnExprMayUseThis(env, cur.whenTrue, cache, seen, cycle) ||
+      fnExprMayUseThis(env, cur.whenFalse, cache, seen, cycle)
+    )
   if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return true
   const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
   const decl = sym?.valueDeclaration
-  if (!decl || seen.has(decl) || seen.size >= MAX_SPREAD_DEPTH) return true
+  if (!decl) return true
+  if (ts.isVariableDeclaration(decl)) {
+    const cached = cache.fnUsesThis.get(decl)
+    if (cached !== undefined) return cached
+  }
+  if (seen.has(decl) || seen.size >= MAX_SPREAD_DEPTH) {
+    cycle.hit = true
+    return true
+  }
   seen.add(decl)
+  const localCycle = { hit: false }
   let result = true
   if (ts.isFunctionDeclaration(decl)) result = decl.body ? fnUsesOwnThis(ts, decl) : true
   else if (
@@ -642,8 +772,10 @@ const fnExprMayUseThis = (env: GraphEnv, expr: TS.Node | undefined, seen = new S
     Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
     decl.initializer
   )
-    result = fnExprMayUseThis(env, decl.initializer, seen)
+    result = fnExprMayUseThis(env, decl.initializer, cache, seen, localCycle)
   seen.delete(decl)
+  if (localCycle.hit) cycle.hit = true
+  else if (ts.isVariableDeclaration(decl)) cache.fnUsesThis.set(decl, result)
   return result
 }
 
@@ -699,7 +831,7 @@ const objHasThisAsHandlers = (
     }
     if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
       const val = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-      if (fnExprMayUseThis(env, val)) return true
+      if (fnExprMayUseThis(env, val, scan.cache)) return true
       continue
     }
     return true
@@ -734,7 +866,7 @@ const objHasThisAsTableOptions = (
       if (key === undefined) return true
       if (!TABLE_OPTION_RECEIVER_KEYS.has(key)) continue
       const val = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-      if (fnExprMayUseThis(env, val)) return true
+      if (fnExprMayUseThis(env, val, scan.cache)) return true
       continue
     }
     return true
@@ -823,7 +955,7 @@ const stateDefPropHasThis = (
   const key = propName(env, prop.name)
   if (key === undefined) return true
   const val = env.ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-  if (key === 'listen' || key === 'run') return fnExprMayUseThis(env, val)
+  if (key === 'listen' || key === 'run') return fnExprMayUseThis(env, val, scan.cache)
   if (HANDLER_TABLE_KEYS.has(key)) return objHasThisAsHandlers(env, val, scan, depth + 1)
   if (key === 'states') return objHasThisAsStatesMap(env, val, scan, depth + 1)
   if (isTableKind(key)) return tableBuilderHasThis(env, key, val, scan, depth + 1)
@@ -869,6 +1001,7 @@ const stateScanOf = (env: GraphEnv, stateCall: TS.CallExpression, cache: SpreadC
   const known = cache.stateScan.get(stateCall)
   if (known) return known
   const scan: StateThisScan = {
+    cache,
     spreadDecls: new Set(),
     seen: { def: new Set(), handlers: new Set(), states: new Set(), opts: new Set() },
     budget: { steps: MAX_SPREAD_STEPS },
@@ -1230,40 +1363,25 @@ const safeNode = (env: GraphEnv, root: SafeNode, cache: SpreadCache): boolean =>
 const isImmutableConstSpread = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean =>
   safeNode(env, decl, cache)
 
-const walkUpAssertions = (ts: TsModule, node: TS.Node): TS.Node => {
-  let cur = node
-  while (cur.parent) {
-    const p = cur.parent
-    if (
-      ts.isParenthesizedExpression(p) ||
-      ts.isAsExpression(p) ||
-      ts.isTypeAssertionExpression(p) ||
-      ts.isSatisfiesExpression(p) ||
-      ts.isNonNullExpression(p)
-    )
-      cur = p
-    else break
-  }
-  return cur
-}
-
-const isSafeFromDecl = (
+const isSafeOptionDecl = (
   env: GraphEnv,
   decl: TS.VariableDeclaration,
+  propKey: TableOptionProp,
   cache: SpreadCache,
   ctx: CheckCtx,
 ): StateReach | false => {
-  const cached = cache.safeFromDecl.get(decl)
+  const declCache = cache.safeOptionDecl[propKey]
+  const cached = declCache.get(decl)
   if (cached !== undefined) return cached
   if (stopsAt(ctx, decl)) return false
   const { ts, checker } = env
   if (!decl.initializer || !ts.isIdentifier(decl.name) || isExportedDecl(env, decl)) {
-    cache.safeFromDecl.set(decl, false)
+    declCache.set(decl, false)
     return false
   }
   const symbol = checker.getSymbolAtLocation(decl.name)
   if (!symbol) {
-    cache.safeFromDecl.set(decl, false)
+    declCache.set(decl, false)
     return false
   }
   ctx.checking.add(decl)
@@ -1271,16 +1389,19 @@ const isSafeFromDecl = (
   const subCtx: CheckCtx = { checking: ctx.checking, cycle: localCycle }
   const owner = enclosingFunction(ts, decl)
   const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
-  const result = checkScopeRefs(env, root, symbol, owner, cache, (node) => isSafeFromRef(env, node, cache, subCtx))
+  const result = checkScopeRefs(env, root, symbol, owner, cache, (node) =>
+    isSafeOptionRef(env, node, propKey, cache, subCtx),
+  )
   ctx.checking.delete(decl)
   if (localCycle.hit) ctx.cycle.hit = true
-  else cache.safeFromDecl.set(decl, result)
+  else declCache.set(decl, result)
   return result
 }
 
-const checkFromCastParent = (
+const checkOptionCastParent = (
   env: GraphEnv,
   castUp: TS.Node,
+  propKey: TableOptionProp,
   cache: SpreadCache,
   ctx: CheckCtx,
 ): StateReach | false | undefined => {
@@ -1292,9 +1413,22 @@ const checkFromCastParent = (
       (ts.isShorthandPropertyAssignment(cp) && cp.name === castUp)) &&
     ts.isObjectLiteralExpression(cp.parent)
   )
-    return propName(env, cp.name) === 'from' ? isSafeContainer(env, cp.parent, 'table-options', cache, ctx) : false
-  if (ts.isSpreadElement(cp) && cp.expression === castUp && ts.isArrayLiteralExpression(cp.parent)) return EMPTY_REACH
-  if (isObjectFreeze(env, cp) && cp.arguments[0] === castUp) return isSafeFromRef(env, cp, cache, ctx)
+    return propName(env, cp.name) === propKey ? isSafeContainer(env, cp.parent, 'table-options', cache, ctx) : false
+  if (
+    propKey === 'from' &&
+    ts.isSpreadElement(cp) &&
+    cp.expression === castUp &&
+    ts.isArrayLiteralExpression(cp.parent)
+  )
+    return EMPTY_REACH
+  if (
+    propKey === 'every' &&
+    ts.isSpreadAssignment(cp) &&
+    cp.expression === castUp &&
+    ts.isObjectLiteralExpression(cp.parent)
+  )
+    return EMPTY_REACH
+  if (isObjectFreeze(env, cp) && cp.arguments[0] === castUp) return isSafeOptionRef(env, cp, propKey, cache, ctx)
   if (
     ts.isVariableDeclaration(cp) &&
     cp.initializer === castUp &&
@@ -1302,15 +1436,21 @@ const checkFromCastParent = (
     Boolean(ts.getCombinedNodeFlags(cp) & ts.NodeFlags.Const) &&
     !hasOpaqueTypeAnnotation(env, cp)
   )
-    return isSafeFromDecl(env, cp, cache, ctx)
+    return isSafeOptionDecl(env, cp, propKey, cache, ctx)
   return undefined
 }
 
-const isSafeFromRef = (env: GraphEnv, ref: TS.Node, cache: SpreadCache, ctx: CheckCtx): StateReach | false => {
+const isSafeOptionRef = (
+  env: GraphEnv,
+  ref: TS.Node,
+  propKey: TableOptionProp,
+  cache: SpreadCache,
+  ctx: CheckCtx,
+): StateReach | false => {
   const { ts } = env
   const cur = walkUpTransparent(ts, ref)
   if (isWriteTarget(env, cur)) return false
-  const castResult = checkFromCastParent(env, walkUpAssertions(ts, cur), cache, ctx)
+  const castResult = checkOptionCastParent(env, walkUpAssertions(ts, cur), propKey, cache, ctx)
   if (castResult !== undefined) return castResult
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
@@ -1324,12 +1464,17 @@ const isSafeFromRef = (env: GraphEnv, ref: TS.Node, cache: SpreadCache, ctx: Che
 }
 
 /**
- * Whether a `from` array may be read as written: it is deeply frozen, or every reference to it in its scope leaves it
- * as it is and every state definition it is given to is read as written (`safeNode`).
+ * Whether a `from` array or `every` options object may be read as written: it is deeply frozen, or every reference to
+ * it in its scope leaves it as it is and every state definition it is given to is read as written (`safeNode`).
  */
-const computeImmutableConstFrom = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean => {
+const computeImmutableConstOption = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  propKey: TableOptionProp,
+  cache: SpreadCache,
+): boolean => {
   const { ts, checker } = env
-  if (!decl.initializer || !ts.isIdentifier(decl.name)) return false
+  if (!decl.initializer || !ts.isIdentifier(decl.name) || hasOpaqueTypeAnnotation(env, decl)) return false
   if (isDeeplyFrozenValue(env, decl.initializer, cache)) return true
   if (isExportedDecl(env, decl)) return false
   const symbol = checker.getSymbolAtLocation(decl.name)
@@ -1337,17 +1482,31 @@ const computeImmutableConstFrom = (env: GraphEnv, decl: TS.VariableDeclaration, 
   const owner = enclosingFunction(ts, decl)
   const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
   const ctx = checkCtxFrom(decl)
-  const reach = checkScopeRefs(env, root, symbol, owner, cache, (node) => isSafeFromRef(env, node, cache, ctx))
+  const reach = checkScopeRefs(env, root, symbol, owner, cache, (node) =>
+    isSafeOptionRef(env, node, propKey, cache, ctx),
+  )
   return reach !== false && [...reach.states].every((state) => safeNode(env, state, cache))
 }
 
-const isImmutableConstFrom = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean => {
-  const cached = cache.immutableFrom.get(decl)
+const isImmutableConstOption = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  propKey: TableOptionProp,
+  cache: SpreadCache,
+): boolean => {
+  const optionCache = cache.immutableOption[propKey]
+  const cached = optionCache.get(decl)
   if (cached !== undefined) return cached
-  const result = computeImmutableConstFrom(env, decl, cache)
-  cache.immutableFrom.set(decl, result)
+  const result = computeImmutableConstOption(env, decl, propKey, cache)
+  optionCache.set(decl, result)
   return result
 }
+
+const isImmutableConstFrom = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean =>
+  isImmutableConstOption(env, decl, 'from', cache)
+
+export const isImmutableConstEvery = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean =>
+  isImmutableConstOption(env, decl, 'every', cache)
 
 const unwrapFromWrappers = (env: GraphEnv, node: TS.Node | undefined): TS.Node | undefined => {
   const { ts } = env
@@ -1521,60 +1680,35 @@ const classifyNonSpreadProp = (
   return { kind: 'unread', node: prop, fromSpread }
 }
 
-/** Steps out of what leaves a value as it is: brackets, `satisfies`, `as const` and `Object.freeze(...)`. */
-const walkUpTransparentOrFreeze = (env: GraphEnv, node: TS.Node): TS.Node => {
-  let cur = walkUpTransparent(env.ts, node)
-  for (let p = cur.parent as TS.Node | undefined; p && isObjectFreeze(env, p) && p.arguments[0] === cur;) {
-    cur = walkUpTransparent(env.ts, p)
-    p = cur.parent as TS.Node | undefined
-  }
-  return cur
-}
-
-/** Whether `obj` is read as a state definition: the one a state is made with, or a state in a definition's `states`. */
-const isStateDefLiteral = (env: GraphEnv, obj: TS.ObjectLiteralExpression, cache: SpreadCache): boolean => {
-  const { ts } = env
-  const cur = walkUpTransparentOrFreeze(env, obj)
-  const p = cur.parent as TS.Node | undefined
-  if (!p) return false
-  if (ts.isCallExpression(p)) return p.arguments[0] === cur && isStateDefinitionCall(env, p, cache.library)
-  if (!ts.isPropertyAssignment(p) || p.initializer !== cur || !ts.isObjectLiteralExpression(p.parent)) return false
-  const statesUp = walkUpTransparentOrFreeze(env, p.parent)
-  const statesProp = statesUp.parent as TS.Node | undefined
-  return Boolean(
-    statesProp &&
-    ts.isPropertyAssignment(statesProp) &&
-    statesProp.initializer === statesUp &&
-    propName(env, statesProp.name) === 'states' &&
-    ts.isObjectLiteralExpression(statesProp.parent) &&
-    isStateDefLiteral(env, statesProp.parent, cache),
-  )
-}
-
 /**
- * Whether the kernel may run code that sees a state definition as `this`: it calls `listen`, `run` and the builder of
- * each table as the definition's methods, and any of them may change any entry. (A getter, which runs on the
- * definition when it is read, is an entry not read already, and where there is one nothing is said of what the state
- * cannot do.)
+ * Whether the kernel may run a callback with `obj` as `this` (state definition callbacks like `listen`/`run`/table
+ * builders, or table-option callbacks like `args`/`expired`/`done`/`progress`/`updated`/`given`), which could mutate
+ * any entry on `obj`.
  */
-const definitionSeesItself = (env: GraphEnv, entries: readonly FlattenedEntry[]): boolean =>
+const receiverSeesItself = (
+  env: GraphEnv,
+  entries: readonly FlattenedEntry[],
+  receiverKeys: ReadonlySet<string>,
+  cache: SpreadCache,
+): boolean =>
   entries.some((entry) => {
-    if (entry.kind !== 'prop' || !CALLED_ON_DEFINITION.has(entry.name)) return false
+    if (entry.kind !== 'prop' || !receiverKeys.has(entry.name)) return false
     const { ts } = env
     const { node } = entry
     if (ts.isMethodDeclaration(node)) return fnUsesOwnThis(ts, node)
-    return fnExprMayUseThis(env, ts.isPropertyAssignment(node) ? node.initializer : node.name)
+    return fnExprMayUseThis(env, ts.isPropertyAssignment(node) ? node.initializer : node.name, cache)
   })
 
 /**
  * Flattens an object literal's properties with right-wins precedence, recursively expanding sound, unmutated
  * `const` object-literal spreads (local/module unmutated `const`s and deeply frozen `Object.freeze(...)` exports).
- * Every entry of a state definition that may change itself through `this` is one whose value is not what is written.
+ * Every entry of a state definition or table-options object that may change itself through `this` is marked `'accessor'`.
  */
 export const flattenObjectLiteral = (
   env: GraphEnv,
   obj: TS.ObjectLiteralExpression,
   cache: SpreadCache,
+  role?: FlattenRole,
 ): readonly FlattenedEntry[] => {
   const { ts } = env
   const active = new Set<TS.ObjectLiteralExpression>([obj])
@@ -1630,7 +1764,9 @@ export const flattenObjectLiteral = (
     if (entry) raw.push(entry)
   }
   const entries = dedupeEntries(raw)
-  if (!isStateDefLiteral(env, obj, cache) || !definitionSeesItself(env, entries)) return entries
+  const receiverKeys =
+    role === 'state-def' ? CALLED_ON_DEFINITION : role === 'table-options' ? TABLE_OPTION_RECEIVER_KEYS : undefined
+  if (!receiverKeys || !receiverSeesItself(env, entries, receiverKeys, cache)) return entries
   return entries.map((entry) => (entry.kind === 'prop' ? { ...entry, kind: 'accessor' } : entry))
 }
 

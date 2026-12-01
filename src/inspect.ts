@@ -414,12 +414,17 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
 
+const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
+  Object.hasOwn(value, 'version') && Array.isArray(value.files)
+
 /**
  * What keeps a value from being a graph the inspector can hold a state to, or `undefined` when nothing does: the parts
  * a step is checked against and coverage is drawn from. Its title is only ever said, and is not asked for.
  */
 const notAGraph = (value: unknown): string | undefined => {
   if (!isObject(value)) return 'it is not an object'
+  if (isJsonEnvelope(value))
+    return "it is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }"
   if (!isNames(value.states)) return 'its states are not a list of names'
   if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
     return "its initials are not each a list of names or 'any'"
@@ -439,15 +444,26 @@ const notAGraph = (value: unknown): string | undefined => {
 }
 
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
-  if (Array.isArray(graphs)) {
+  if (typeof graphs === 'function') {
+    return {
+      resolve: (ref, system) => {
+        const value = graphs(ref, system)
+        if (value === undefined) return undefined
+        const why = notAGraph(value)
+        if (why) throw new TypeError(`graphs(${ref}, ${system}) is not a StateGraph: ${why}`)
+        return value
+      },
+      entries: [],
+    }
+  }
+  if (!isObject(graphs)) {
     throw new TypeError(
-      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array',
+      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array or primitive',
     )
   }
-  if (typeof graphs === 'function') return { resolve: graphs, entries: [] }
   // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
   const given: Readonly<Record<string, unknown>> = graphs
-  if (Object.hasOwn(given, 'version') && Array.isArray(given.files)) {
+  if (isJsonEnvelope(given)) {
     throw new TypeError(
       "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
     )
@@ -540,7 +556,7 @@ export function formatCausalTrace(steps: readonly InspectedStep[], defects: read
 export function createInspector(options: InspectorOptions = {}): Inspector {
   const limit = countOf(options.limit ?? 500, 1)
   const captureSnapshots = options.captureSnapshots ?? false
-  const configuredGraphs = options.graphs ? makeGraphResolver(options.graphs) : undefined
+  const configuredGraphs = options.graphs !== undefined ? makeGraphResolver(options.graphs) : undefined
   const onUndeclared = options.onUndeclared
 
   let seq = 0
@@ -862,6 +878,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     // in any step; that they ended is not said, since nothing of the step was kept, and they are nowhere now.
     const undeclared: UndeclaredMove[] = []
     const undeclaredDefects: InspectedDefect[] = []
+    const errors: unknown[] = []
     if (log.status === 'lost') {
       const mine = `${systemName}\0`
       for (const key of [...lastAt.keys()]) if (key.startsWith(mine)) lastAt.delete(key)
@@ -912,10 +929,17 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         undeclaredDefects.push(entry)
         undeclared.push(violation)
       }
+      const resolveGraph = (ref: string): StateGraph | undefined => {
+        try {
+          return configuredGraphs?.resolve(ref, systemName)
+        } catch (error) {
+          errors.push(error)
+        }
+      }
       const checkInitial = (ref: string, at: string): void => {
         const { initials } = seenOf(ref)
         if (!initials.includes(at)) pushBounded(initials, at)
-        const graph = configuredGraphs?.resolve(ref, systemName)
+        const graph = resolveGraph(ref)
         if (graph && !matchesInitial(at, graph.initials)) {
           recordUndeclared(
             ref,
@@ -928,13 +952,14 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // What moved a state is what it handled that says so.
       const moving = (h: Handled): h is Handled & { readonly at: string } =>
         h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
-      const movedRefs = new Set(log.handled.filter(moving).map((h) => h.ref))
+      const lastMoveOf = new Map<string, Handled>()
+      for (const h of log.handled) if (moving(h)) lastMoveOf.set(h.ref, h)
       // Violations are said in the order what they are of happened. A state first seen here, neither started nor
       // moved in the step, was where it is before the step began.
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (!change.started && !wasRunning && !movedRefs.has(ref)) checkInitial(ref, change.at)
+        if (!change.started && !wasRunning && !lastMoveOf.has(ref)) checkInitial(ref, change.at)
       }
       // Where each state started in the step was placed, in the order it was, and not yet said.
       const unplaced = new Map<string, string[]>()
@@ -945,20 +970,27 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       /**
        * Says where a state started in the step was placed, as far as it was before a move that left from `from`. One
        * that was not running before the step was placed before anything moved it. One that was is said to be placed
-       * again before a move only when that move leaves from where it was placed and not from where it already was: a
-       * log says where a state was started, not when, and that is all it tells.
+       * again before a move when that move leaves from a queued placement and either left from somewhere else or is
+       * the step's last move and the final state proves the restart came first.
        */
-      const placeBefore = (ref: string, from: string | undefined): void => {
+      const placeBefore = (ref: string, from: string | undefined, isLast: boolean): void => {
         const queue = unplaced.get(ref)
         const stateKey = `${systemName}\0${ref}`
+        const flush = (count: number): void => {
+          for (let i = 0; i < count; i++) {
+            const at = queue!.shift()!
+            placedAt.set(ref, at)
+            visit(ref, at)
+            checkInitial(ref, at)
+          }
+        }
         while (queue?.length) {
-          const fresh = !knownRunning.has(stateKey) && !placedAt.has(ref)
+          const idx = queue.findIndex((at) => at === from)
+          if (idx < 0) return
           const was = placedAt.get(ref) ?? lastAt.get(stateKey)
-          if (!fresh && (from === was || from !== queue[0])) return
-          const at = queue.shift()!
-          placedAt.set(ref, at)
-          visit(ref, at)
-          checkInitial(ref, at)
+          const endAt = log.changed[ref]!.at
+          if (from === was && (!isLast || !endAt || endAt === queue.at(-1))) return
+          flush(idx + 1)
         }
       }
       // A step may handle several things, and each that moved its state says where from and where to:
@@ -966,7 +998,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const h of log.handled) {
         if (!moving(h)) continue
         const stateKey = `${systemName}\0${h.ref}`
-        placeBefore(h.ref, h.from)
+        placeBefore(h.ref, h.from, h === lastMoveOf.get(h.ref))
         placedAt.set(h.ref, h.at)
         const from =
           h.from ?? lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
@@ -977,7 +1009,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const move = { from, on: graphTriggerOf(h), to: h.at }
         const { moves } = seenOf(h.ref)
         if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
-        const graph = configuredGraphs?.resolve(h.ref, systemName)
+        const graph = resolveGraph(h.ref)
         if (graph && classifyMove(move, graph) === 'undeclared') {
           recordUndeclared(
             h.ref,
@@ -1026,7 +1058,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
     emit({ kind: 'step', step: record })
     for (const defect of undeclaredDefects) emit({ kind: 'defect', defect })
-    const errors: unknown[] = []
     for (const violation of undeclared) {
       try {
         onUndeclared?.(violation)

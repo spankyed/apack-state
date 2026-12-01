@@ -94,7 +94,7 @@ const circled = (writes: 'x' | 'q', options: { holding?: boolean; log?: (step: S
           from: ['q'],
           every: 100,
           args: ({ q }) => {
-            if (q === 'bad' || flags.failing) throw new Error('no')
+            if (q.startsWith('bad') || flags.failing) throw new Error('no')
             return { q }
           },
           done: (_, { data }) => (writes === 'x' ? { data: { x: data.x + 1 } } : { data: { q: 'c' } }),
@@ -141,6 +141,21 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
       await settled()
       strictEqual(it.waiting(), 1)
       it.sys.send(it.h, { type: 'SET', q: 'bad' })
+      await settled()
+      strictEqual(it.waiting(), 0)
+      await pollsAgain(it)
+    },
+  ],
+  [
+    'a load whose args threw a second time while its poll was stopped polls again once those values are let go',
+    async () => {
+      const it = circled('x')
+      await settled()
+      strictEqual(it.waiting(), 1)
+      it.sys.send(it.h, { type: 'SET', q: 'bad1' })
+      await settled()
+      strictEqual(it.waiting(), 0)
+      it.sys.send(it.h, { type: 'SET', q: 'bad2' })
       await settled()
       strictEqual(it.waiting(), 0)
       await pollsAgain(it)

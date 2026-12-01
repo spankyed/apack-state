@@ -95,11 +95,6 @@
     "why": "Not unsubscribing when the last reader goes leaves a listener that finds nothing mirrored and does nothing; acquiring again reuses it. Only the cost of a lookup per step differs, which no spec reads"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | kept = index < names.length - 1 && kept?.inside?.name === name ? kept.inside : undefined | kept?.inside.name",
-    "original": "kept?.inside?.name",
-    "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
-  },
-  {
     "key": "src/kernel.ts | OptionalChaining | while (shared < names.length - 1 && kept.inside?.name === names[shared]) { | kept.inside.name",
     "original": "kept.inside?.name",
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"

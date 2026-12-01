@@ -1529,14 +1529,14 @@ export function system<N extends Net = Net>(host: {
   const isPlainObject = (value: unknown): value is Plain =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
-  /** `last` says no state is entered after this one in the entering it is part of. */
+  /** `rest` is the state names still to be entered after this one in the entering it is part of. */
   const enter = (
     top: Running,
     def: LooseDef,
     name: string,
     around: Active | undefined,
     entering: Plain,
-    last: boolean,
+    rest: readonly string[],
   ): Active => {
     const path = around?.path ? `${around.path}.${name}` : name
     const active: Active = {
@@ -1606,7 +1606,7 @@ export function system<N extends Net = Net>(host: {
         }
         // A move is made when its turn comes, after the entering it is part of and what the run raised: against the
         // data then, as an async run's is.
-        if (last) {
+        if (rest.length === 0) {
           // Nothing is entered after this state, so what the change is worked out against now is what the entering
           // leaves. Refused, it is the run's own, and takes everything the run wrote and said with it. Made, it is
           // made as it is unless something before its turn moves the data, when it is worked out again.
@@ -1623,7 +1623,7 @@ export function system<N extends Net = Net>(host: {
           defect(`${top.ref} cannot change data with a non-object value`, top.ref)
           throw UNDONE
         }
-        const check = cannotGo(top, at, entering, top.data, false)
+        const check = cannotGo(top, at, entering, top.data, false, rest)
         if (check.problem !== undefined) {
           defect(`${top.ref} ${check.problem}`, top.ref)
           throw UNDONE
@@ -1715,7 +1715,7 @@ export function system<N extends Net = Net>(host: {
     for (const [index, name] of names.entries()) {
       if (active.controller.signal.aborted) return
       const def = own(active.def.states, name) ?? {}
-      active = enter(active.top, def, name, active, entering, index === names.length - 1)
+      active = enter(active.top, def, name, active, entering, names.slice(index + 1))
     }
   }
 
@@ -1914,7 +1914,7 @@ export function system<N extends Net = Net>(host: {
         now.seen = seen
         // Its polling stops here if a poll is waiting, which is cancelled, or is being taken, which asks nothing. A
         // read under way goes on, and its polling stops as it ends.
-        now.threw = now.cancelPoll || force ? 'stopped' : true
+        now.threw = now.threw === 'stopped' || now.cancelPoll || force ? 'stopped' : true
         now.cancelPoll?.()
       } else live.set(id, { seen, because: new Set(), stop: () => {} })
       return
@@ -2316,10 +2316,15 @@ export function system<N extends Net = Net>(host: {
     entering: Plain,
     baseData: Plain = top.data,
     resolveInitials = true,
+    pending?: readonly string[],
   ): EntryCheck => {
     const names = at.split('.')
     let def = top.root.def
-    let kept: Active | undefined = top.root
+    const active: string[] = []
+    for (let node = top.root.inside; node; node = node.inside) active.push(node.name)
+    if (pending) active.push(...pending)
+    let shared = 0
+    while (shared < names.length - 1 && active[shared] === names[shared]) shared++
     const after = new Set<string>()
     const simData: Plain = {}
     const keepFields = (node: LooseDef): void => {
@@ -2342,8 +2347,7 @@ export function system<N extends Net = Net>(host: {
       const path = names.slice(0, index + 1).join('.')
       if (!inner) return { problem: `has no state ${path} to go to` }
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
-      kept = index < names.length - 1 && kept?.inside?.name === name ? kept.inside : undefined
-      if (kept) keepFields(inner)
+      if (index < shared) keepFields(inner)
       else {
         const problem = enters(inner, path)
         if (problem) return { problem }
@@ -2507,7 +2511,7 @@ export function system<N extends Net = Net>(host: {
       reported: new Set(),
     }
     running.set(ref, top)
-    descend(enter(top, def, '', undefined, entering, initials.length === 0), initials, {})
+    descend(enter(top, def, '', undefined, entering, initials), initials, {})
     const initAt = innermost(top).path
     if (initAt) {
       const list = started.get(ref)
