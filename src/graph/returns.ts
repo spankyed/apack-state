@@ -1055,7 +1055,10 @@ const containerDiffers = (env: GraphEnv, root: AccessRoot, readerFn: TS.Node): s
   const { ts } = env
   const { symbol, decl } = root
   if (!isTsSymbol(symbol)) return 'this'
-  if (paramBindingPath(env, decl)?.owner === readerFn) return undefined
+  // What the kernel passes is what its type says: its data is frozen, and so is all of the scope but the event, which
+  // is read as any other binding is, since whatever it is given to may write into it.
+  const kernelGiven = paramBindingPath(env, decl)
+  if (kernelGiven?.owner === readerFn && kernelGiven.argIndex > 0) return undefined
   if (isAmbientDecl(env, decl)) return DECLARED_ONLY
   const elsewhere = elsewhereDiffers(env, symbol, decl, new Set())
   if (elsewhere) return elsewhere
@@ -1754,8 +1757,11 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const { symbol, decl } = resolved
     const fullProps = [...resolved.segs, ...props]
     const pInfo = resolved.ownerFn ? undefined : paramBindingPath(this.env, decl)
-    if (pInfo?.owner === this.fn) return true
     const differs = containerDiffers(this.env, resolved, this.fn)
+    if (pInfo?.owner === this.fn) {
+      if (differs) this.#differs(differs, expression)
+      return true
+    }
     if (differs) this.#differs(differs, expression)
     // What is declared without its value is relied on by its type, as a call not followed is.
     if (differs === DECLARED_ONLY) return true

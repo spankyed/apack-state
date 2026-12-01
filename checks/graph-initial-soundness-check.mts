@@ -795,4 +795,19 @@ export const g = state<S, { type: 'GO' }>()({
       await startsWhereRead(`o.v`, { before: `const o = { v: 'a' as 'a' }\nconst w: { v: string } = o\nw.v = 'c'` })
     },
   ],
+  [
+    'the event a handler is given is what its type says only where nothing it is given to writes into it',
+    async () => {
+      const POKE = `const poke = (q: { to: string }) => { q.to = 'c' }`
+      const handler = `(e) => { poke(e); return { at: e.to } }`
+      const source = `${POKE}\n${DATA}export const g = state<S, { type: 'GO'; to: 'a' }>()({ data: { ...D }, initial: 'a', on: { GO: ${handler} }, states: { a: {}, b: {}, c: {} } })`
+      const { graph, went } = await readAndRun(source, true)
+      strictEqual(went, 'c', 'the kernel goes where the types do not say')
+      if (graph.complete)
+        ok(
+          graph.moves.some((m) => m.to.includes('c')),
+          'complete, and reads no move to c',
+        )
+    },
+  ],
 ])

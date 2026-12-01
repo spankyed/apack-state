@@ -16,7 +16,9 @@ import {
   propName,
   resolveAlias,
   symbolOfExpr,
+  staticPropName,
   unwrapAssertions,
+  unwrapConst,
   writtenKey,
   type GraphEnv,
 } from './types.ts'
@@ -361,6 +363,37 @@ const isStrictlyNonEscapingTest = (env: GraphEnv, start: TS.Node): boolean => {
   return false
 }
 
+/**
+ * Whether reading a property may run code: what it is read from may hold an accessor there. An object written out
+ * holds one where it writes one under that name (or any, for a key not known until it runs) or spreads what may; any
+ * other value may unless its type says the property is one declared as a plain value.
+ */
+const mayRunAccessor = (
+  env: GraphEnv,
+  propAccess: TS.PropertyAccessExpression | TS.ElementAccessExpression,
+): boolean => {
+  const { ts, checker } = env
+  const key = ts.isPropertyAccessExpression(propAccess)
+    ? propAccess.name.text
+    : writtenKey(env, propAccess.argumentExpression)
+  const value = unwrapAssertions(ts, unwrapConst(env, propAccess.expression))
+  if (value && ts.isObjectLiteralExpression(value))
+    return value.properties.some((p) => {
+      if (ts.isSpreadAssignment(p)) return true
+      if (!ts.isGetAccessorDeclaration(p) && !ts.isSetAccessorDeclaration(p)) return false
+      const name = staticPropName(env, p.name)
+      return key === undefined || name === undefined || name === key
+    })
+  if (key === undefined) return true
+  const declared = checker.getTypeAtLocation(propAccess.expression).getProperty(key)?.declarations ?? []
+  return (
+    !declared.length ||
+    declared.some(
+      (d) => !ts.isPropertyAssignment(d) && !ts.isShorthandPropertyAssignment(d) && !ts.isPropertyDeclaration(d),
+    )
+  )
+}
+
 const isSafePropertyRead = (
   env: GraphEnv,
   propAccess: TS.PropertyAccessExpression | TS.ElementAccessExpression,
@@ -388,6 +421,8 @@ const isSafePropertyRead = (
       (ts.isTaggedTemplateExpression(gp) && gp.tag === outer))
   )
     return false
+  // A read that may run an accessor may write anything its code can reach, whatever its value is.
+  if (mayRunAccessor(env, propAccess)) return false
   return (
     (keyKnown && isStrictPrimitiveType(env, checker.getTypeAtLocation(propAccess))) ||
     isStrictlyNonEscapingTest(env, propAccess)
