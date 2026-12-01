@@ -935,30 +935,32 @@ const analyseState = (
     return firstOfType(exprType(unwrapTransparentOrFreeze(env, raw) ?? raw))
   }
   /**
-   * Whether `expr` is, through the consts it names, an object literal read whole that writes no `first`. A type that
-   * has no `first` says nothing of whether the value has one, but a literal says what the value is.
+   * The object literal `expr` is, through the `const`s it names where every reference to each leaves it as it is
+   * written (`isImmutableConstEvery`). A type says nothing of what a value holds once something has written to it:
+   * `as const` freezes nothing.
    */
-  const writesNoFirst = (expr: TS.Node): boolean => {
+  const writtenEvery = (expr: TS.Node): TS.ObjectLiteralExpression | undefined => {
     const seen = new Set<TS.Node>()
     let at: TS.Node | undefined = expr
     while (at && !seen.has(at)) {
       seen.add(at)
       at = unwrapTransparentOrFreeze(env, at) ?? at
-      if (ts.isObjectLiteralExpression(at)) {
-        const entries = flattenObjectLiteral(env, at, spreadCache)
-        return !findFlattenedOption(entries, 'first') && !entries.some((item) => item.kind === 'unread')
-      }
+      if (ts.isObjectLiteralExpression(at)) return at
       const decl = constOf(env, at)
-      if (!decl?.initializer || !isImmutableConstEvery(env, decl, spreadCache)) return false
+      if (!decl?.initializer || !isImmutableConstEvery(env, decl, spreadCache)) return undefined
       at = decl.initializer
     }
-    return false
+    return undefined
   }
-  /** What `every` polls as: its `ms` and `first` where each is certain, and the expression where either is not. */
+  /**
+   * What `every` polls as: its `ms` and `first` where each is certain, and the expression where either is not. An
+   * object is read where it is written, in place or through `const`s nothing writes to, and never off its type alone.
+   */
   const formatEvery = (expr: TS.Node): string => {
     const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
-    if (ts.isObjectLiteralExpression(inner)) {
-      const everyEntries = flattenObjectLiteral(env, inner, spreadCache)
+    const written = writtenEvery(inner)
+    if (written) {
+      const everyEntries = flattenObjectLiteral(env, written, spreadCache)
       const msFound = findFlattenedOption(everyEntries, 'ms')
       const firstFound = findFlattenedOption(everyEntries, 'first')
       const msEntry = msFound && !msFound.overwrittenByUnread ? msFound.entry : undefined
@@ -971,24 +973,20 @@ const analyseState = (
           ? undefined
           : firstOfEntry(firstFound.entry)
       if (!first) return `every ${shown(inner)}`
+      // Through a const, an `ms` is said only where it is a number: what it is written as means nothing here.
       const msLabel = !msEntry
         ? shown(inner)
         : msEntry.kind === 'accessor' || (msEntry.kind === 'prop' && ts.isMethodDeclaration(msEntry.node))
-          ? nodeText(ts, msEntry.node.name)
-          : formatMs(propValue(msEntry.node)!)
+          ? written === inner
+            ? nodeText(ts, msEntry.node.name)
+            : shown(inner)
+          : written === inner || exprType(propValue(msEntry.node)!).isNumberLiteral()
+            ? formatMs(propValue(msEntry.node)!)
+            : shown(inner)
       return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
     }
     const type = exprType(inner)
     if (type.isNumberLiteral()) return `every ${type.value}ms`
-    const msProp = type.getProperty('ms')
-    if (msProp) {
-      const firstProp = type.getProperty('first')
-      const first = firstProp ? firstOfType(typeOf(env, firstProp)) : writesNoFirst(inner) ? 'immediately' : undefined
-      if (!first) return `every ${shown(inner)}`
-      const msType = typeOf(env, msProp)
-      const msLabel = msType.isNumberLiteral() ? `${msType.value}ms` : shown(inner)
-      return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
-    }
     return `every ${ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)}`
   }
   const readEveryLabel = (everyFound: ReturnType<typeof findFlattenedOption>): string | undefined => {

@@ -1868,7 +1868,7 @@ export const s = net<Shape, never>()({
         'objAfter: svc PING, every 1000ms, first after',
         'objAfterDynamic: svc PING, every poll, first after',
         'constObj: svc PING, every 2000ms, first after',
-        'typedObj: svc PING, every pollCfg, first after',
+        'typedObj: svc PING, every 2000ms, first after',
         'perKey: svc GET, one for each key of ids, every 1000ms',
         'perKeyFrom: svc GET, one for each key of ids, each from rev, every 750ms, first after',
         'local: its own work, every 250ms',
