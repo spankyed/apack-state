@@ -90,7 +90,9 @@ to `stderr` on exit `1` so CI logs are never blank.
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)
 
 Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime.
+resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime. The
+`apack-state-graph --json` output holds graphs by file, so it is not given as it is: key each of its `files[].graphs` by
+the ref its state runs under. A record with a value that is not a graph is refused where it is given, naming its key.
 
 To fail tests immediately on an undeclared move or initial state, pass a throwing `onUndeclared` (when wired into
 `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect`, so forward `onDefect: guard.onDefect`

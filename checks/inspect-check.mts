@@ -5104,7 +5104,7 @@ await run([
       const sys2A = system({ side: 'backend', ...insp2A.hooks('s') })
       sys2A.start('s', root2A)
       sys2A.stop()
-      deepStrictEqual(v2A, ['bad->a on JUMP', '->bad on (start)'])
+      deepStrictEqual(v2A, ['->bad on (start)', 'bad->a on JUMP'])
       deepStrictEqual(insp2A.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'JUMP', to: 'a' },
@@ -5163,7 +5163,7 @@ await run([
       const p2B = sys2B.start('p', parent2BC)
       sys2B.send(p2B, { type: 'START_FRESH' })
       sys2B.stop()
-      deepStrictEqual(v2B, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(v2B, ['->bad on (start)', 'bad->a on GO'])
       deepStrictEqual(insp2B.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'GO', to: 'a' },
@@ -5181,7 +5181,7 @@ await run([
       deepStrictEqual(v2C, [])
       sys2C.send(p2C, { type: 'START_FRESH' })
       sys2C.stop()
-      deepStrictEqual(v2C, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(v2C, ['->bad on (start)', 'bad->a on GO'])
       deepStrictEqual(insp2C.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'GO', to: 'a' },
