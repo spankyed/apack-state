@@ -70,11 +70,15 @@ type StateScan = {
 
 /**
  * Every name a file refers to, each with the places it is referred to in the order they are written, and the direct
- * `eval`s in it: what a walk of the file for one name would find, gathered once for all of them.
+ * `eval`s in it: what a walk of the file for one name would find, gathered once for all of them. A namespace used as a
+ * value whole is a reference to every binding it holds, which is kept once for the namespace (`escapes`), with the
+ * namespaces that hold each binding of the file (`heldBy`), and not once for each binding.
  */
 type RefIndex = {
   readonly refs: Map<TS.Symbol, TS.Node[]>
   readonly evals: TS.Node[]
+  readonly escapes: Map<TS.Symbol, TS.Node[]>
+  readonly heldBy: Map<TS.Symbol, TS.Symbol[]>
 }
 
 type StateReach = {
@@ -507,22 +511,31 @@ const destructuringKeys = (env: GraphEnv, pattern: TS.ObjectBindingPattern): rea
   return keys
 }
 
+const isDynamicImport = (ts: TsModule, node: TS.Node): node is TS.CallExpression =>
+  ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+
 const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): RefIndex => {
   const known = cache.refIndex.get(file)
   if (known) return known
   const { ts, checker } = env
   const refs = new Map<TS.Symbol, TS.Node[]>()
   const evals: TS.Node[] = []
+  const escapes = new Map<TS.Symbol, TS.Node[]>()
   const record = (symbol: TS.Symbol | undefined, node: TS.Node): void => {
     if (!symbol) return
     const list = refs.get(symbol)
     if (list) list.push(node)
     else refs.set(symbol, [node])
   }
+  const escape = (ns: TS.Symbol, node: TS.Node): void => {
+    const list = escapes.get(ns)
+    if (list) list.push(node)
+    else escapes.set(ns, [node])
+  }
   // A property read names a binding only where what it is read from is a namespace (`ns.x`, `(ns).x`, `N.M.x`); any
   // other is a property of a value, which is not asked of the checker, as working out a value's type can mean the whole
-  // file's. Where a namespace value escapes as a value (aliasing, destructuring, passing, casting to `any`), record it
-  // against its exported bindings in this file.
+  // file's. A namespace used as a value (aliased, destructured, passed, cast to `any`, or what `import()` gives) is
+  // a reference to the bindings it holds.
   const namespaceSymbolOf = (expr: TS.Node): TS.Symbol | undefined => {
     const from = unwrapAssertions(ts, expr)
     if (!from) return undefined
@@ -536,30 +549,12 @@ const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): Ref
     }
     return undefined
   }
-  const recordNamespaceExports = (
-    ns: TS.Symbol,
-    refNode: TS.Node,
-    onlyKey?: string,
-    seen = new Set<TS.Symbol>(),
-  ): void => {
-    if (seen.has(ns)) return
-    seen.add(ns)
-    const addExport = (exp: TS.Symbol): void => {
-      const resolved = resolveAlias(env, exp)
-      if (!resolved) return
-      if (resolved.valueDeclaration?.getSourceFile() === file) record(resolved, refNode)
-      if (resolved.flags & ts.SymbolFlags.Module) recordNamespaceExports(resolved, refNode, undefined, seen)
-    }
-    if (onlyKey !== undefined) {
-      const direct = ns.exports?.get(ts.escapeLeadingUnderscores(onlyKey))
-      if (direct) {
-        addExport(direct)
-        return
-      }
-    }
-    for (const exp of checker.getExportsOfModule(ns)) {
-      if (onlyKey === undefined || exp.name === onlyKey) addExport(exp)
-    }
+  /** The binding a namespace holds under `key`, as a reference at `node`, or the namespace it is, as a value. */
+  const recordExport = (ns: TS.Symbol, key: string, node: TS.Node): void => {
+    const resolved = resolveAlias(env, checker.tryGetMemberInModuleExports(key, ns))
+    if (!resolved) return
+    if (resolved.flags & ts.SymbolFlags.Module) escape(resolved, node)
+    else record(resolved, node)
   }
   const checkNamespaceEscape = (ns: TS.Symbol, node: TS.Node): void => {
     const up = walkUpAssertions(ts, node)
@@ -568,26 +563,35 @@ const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): Ref
     if (p && ts.isVariableDeclaration(p) && p.initializer === up && ts.isObjectBindingPattern(p.name)) {
       const keys = destructuringKeys(env, p.name)
       if (keys) {
-        for (const key of keys) recordNamespaceExports(ns, node, key)
+        for (const key of keys) recordExport(ns, key, node)
         return
       }
     }
-    recordNamespaceExports(ns, node)
+    escape(ns, node)
   }
   const indexPropertyAccess = (node: TS.PropertyAccessExpression): void => {
     const fromNs = namespaceSymbolOf(node.expression)
     if (!fromNs) return
     const target = resolveAlias(env, checker.getSymbolAtLocation(node))
     if (!target) {
-      recordNamespaceExports(fromNs, node)
+      escape(fromNs, node)
       return
     }
     record(target, node)
     if (target.flags & ts.SymbolFlags.Module) checkNamespaceEscape(target, node)
   }
+  // What `import()` gives is the namespace of the module it names, or, where that is not written, of any module: this
+  // one among them.
+  const indexDynamicImport = (node: TS.CallExpression): void => {
+    const specifier = node.arguments[0]
+    const named = specifier && ts.isStringLiteralLike(specifier) ? checker.getSymbolAtLocation(specifier) : undefined
+    const ns = named ?? checker.getSymbolAtLocation(file)
+    if (ns) escape(ns, node)
+  }
   const walk = (node: TS.Node): void => {
     if (isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
     if (isDirectEvalCall(ts, node)) evals.push(node)
+    if (isDynamicImport(ts, node)) indexDynamicImport(node)
     if (ts.isPropertyAccessExpression(node)) {
       indexPropertyAccess(node)
     } else if (ts.isIdentifier(node) && !isDeclName(ts, node) && !isNamespaceDeclName(ts, node)) {
@@ -598,9 +602,45 @@ const refIndexOf = (env: GraphEnv, file: TS.SourceFile, cache: SpreadCache): Ref
     ts.forEachChild(node, walk)
   }
   walk(file)
-  const index = { refs, evals }
+  // Each namespace that escapes, and each it holds, has what it exports listed once.
+  const heldBy = new Map<TS.Symbol, TS.Symbol[]>()
+  const listed = new Set<TS.Symbol>()
+  const list = (ns: TS.Symbol): void => {
+    if (listed.has(ns)) return
+    listed.add(ns)
+    for (const exp of checker.getExportsOfModule(ns)) {
+      const resolved = resolveAlias(env, exp)
+      if (!resolved) continue
+      const isModule = Boolean(resolved.flags & ts.SymbolFlags.Module)
+      if (!isModule && resolved.valueDeclaration?.getSourceFile() !== file) continue
+      const holders = heldBy.get(resolved)
+      if (holders) holders.push(ns)
+      else heldBy.set(resolved, [ns])
+      if (isModule) list(resolved)
+    }
+  }
+  for (const ns of escapes.keys()) list(ns)
+  const index = { refs, evals, escapes, heldBy }
   cache.refIndex.set(file, index)
   return index
+}
+
+/** Where `symbol` is referred to in its file: by its name, and wherever a namespace that holds it is used as a value. */
+const refsOf = (index: RefIndex, symbol: TS.Symbol): readonly TS.Node[] => {
+  const direct = index.refs.get(symbol) ?? []
+  if (!index.heldBy.has(symbol)) return direct
+  const all = [...direct]
+  const seen = new Set<TS.Symbol>([symbol])
+  const holders = [symbol]
+  for (let at = 0; at < holders.length; at++) {
+    for (const ns of index.heldBy.get(holders[at]!) ?? []) {
+      if (seen.has(ns)) continue
+      seen.add(ns)
+      holders.push(ns)
+      all.push(...(index.escapes.get(ns) ?? []))
+    }
+  }
+  return all
 }
 
 const isInside = (node: TS.Node, root: TS.Node): boolean => node.pos >= root.pos && node.end <= root.end
@@ -617,7 +657,7 @@ const refsWithin = (
 ): readonly TS.Node[] | undefined => {
   const index = refIndexOf(env, root.getSourceFile(), cache)
   if (index.evals.some((node) => isInside(node, root))) return undefined
-  return (index.refs.get(symbol) ?? []).filter((node) => isInside(node, root))
+  return refsOf(index, symbol).filter((node) => isInside(node, root))
 }
 
 /**

@@ -158,6 +158,8 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       writeFileSync(entry, outputText)
     }
     const mod = (await import(pathToFileURL(entry).href)) as Record<string, unknown>
+    // What a module does once it has run, such as importing itself, it says it has done by `ready`.
+    await mod.ready
     const g = pick ? pick(mod) : (mod.g as G)
     const due: Array<() => void> = []
     const after = (_ms: number, fire: () => void): (() => void) => {
@@ -209,8 +211,9 @@ const nodesIn = (text: string): number => {
 }
 
 /**
- * A tsconfig, as the one here, beside a `typescript` whose `forEachChild` counts the nodes it is asked for and throws
- * past `budget`: the analyser loads the `typescript` of its tsconfig's directory, and walks a file with it.
+ * A tsconfig, as the one here, beside a `typescript` that counts the work it is asked for and throws past `budget`: each
+ * node `forEachChild` is asked for, and each item of a list its checker hands back, as the exports of a module are. The
+ * analyser loads the `typescript` of its tsconfig's directory, walks a file with it, and asks its checker.
  */
 const walkedAtMost =
   (budget: number) =>
@@ -222,12 +225,34 @@ const walkedAtMost =
     writeFileSync(
       join(dir, 'index.cjs'),
       `const real = require(${real})
-let walked = 0
+let done = 0
+const work = (amount) => {
+  done += amount
+  if (done > ${budget}) throw new Error('did more than ${budget} steps of work')
+}
 const forEachChild = (...args) => {
-  if (++walked > ${budget}) throw new Error('walked more than ${budget} nodes')
+  work(1)
   return real.forEachChild(...args)
 }
-module.exports = new Proxy(real, { get: (target, key) => (key === 'forEachChild' ? forEachChild : target[key]) })
+const counted = (checker) =>
+  new Proxy(checker, {
+    get: (target, key) => {
+      const value = target[key]
+      if (typeof value !== 'function') return value
+      return (...args) => {
+        const result = value.apply(target, args)
+        if (Array.isArray(result)) work(result.length)
+        return result
+      }
+    },
+  })
+const createProgram = (...args) => {
+  const program = real.createProgram(...args)
+  const checker = counted(program.getTypeChecker())
+  return new Proxy(program, { get: (target, key) => (key === 'getTypeChecker' ? () => checker : target[key]) })
+}
+const replaced = { forEachChild, createProgram }
+module.exports = new Proxy(real, { get: (target, key) => (key in replaced ? replaced[key] : target[key]) })
 `,
     )
     const types = join(root, 'node_modules', '@types')
@@ -237,7 +262,8 @@ module.exports = new Proxy(real, { get: (target, key) => (key === 'forEachChild'
   }
 /**
  * How many times over the analyser may walk each node of a file: once to read the states in it, once to find what
- * refers to what, and room beside. A reading that walks the file again for each spread is far past it.
+ * refers to what, and room beside. A reading that walks the file again for each spread, or lists what a module exports
+ * again for each use of it, is far past it.
  */
 const WALKS_PER_NODE = 10
 /**
@@ -667,6 +693,66 @@ ${SUB}${stateWith('{ ...sub }')}const { ...rest } = self
     },
   ],
   [
+    'a module that imports itself as it runs reaches the definitions it exports',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}export const ready = import('./states.ts').then((m) => {
+  ;(m.g${ARMED_THROUGH}
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module imported by a name not written may be the module itself',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}const here: string = import.meta.url
+export const ready = import(here).then((m: { g: { def: unknown } }) => {
+  ;(m.g${ARMED_THROUGH}
+})
+`
+      const result = await seen(source)
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module imported as it runs, which is another module, does not hold what this one exports',
+    async () => {
+      const source = `${SUB}${stateWith('{ ...sub }')}export const ready = import('./other.ts')\n`
+      read(await seen(source, { beside: { 'other.ts': 'export const other = 1\n' } }))
+    },
+  ],
+  [
+    'a namespace in a namespace, destructured from it, reaches the definitions in it',
+    async () => {
+      const source = `${SUB}export namespace N {
+  export namespace M {
+    ${IN_NAMESPACE}
+  }
+}
+const { M } = N
+;(M.g${ARMED_THROUGH}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a module that exports itself, used as a value, is read to an end',
+    async () => {
+      const source = `export * as again from './states.ts'
+import * as self from './states.ts'
+${SUB}${stateWith('{ ...sub }')}void [self]
+`
+      const { graph, armed } = await seen(source)
+      ok(!armed, 'the kernel does not arm u')
+      strictEqual(graph.complete, false, 'g is held where it is spread into, and so not read')
+    },
+  ],
+  [
     'a follows updated that replaces itself through this is what hears the next update',
     async () => {
       const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
@@ -717,6 +803,18 @@ export const g = forNet<Heard>()<Shape, never>()({
 })
 `
       notDenied(await seen(source, { alongside: 'svc', events: [] }))
+    },
+  ],
+  [
+    'a namespace used as a value again and again is read in work that grows with the file',
+    async () => {
+      const many = Array.from({ length: 300 }, (_, i) => i)
+      const exported = many.map((i) => `export const x${i} = ${i}\n`).join('')
+      const uses = many.map(() => 'void [self]\n').join('')
+      const source = `import * as self from './states.ts'\n${exported}${uses}${SUB}${stateWith('{ ...sub }')}`
+      const { graph, armed } = await seen(source, { tsconfig: walkedAtMost(WALKS_PER_NODE * nodesIn(HEAD + source)) })
+      ok(!armed, 'the kernel does not arm u')
+      strictEqual(graph.complete, false, 'g is held where it is spread into, and so not read')
     },
   ],
   [
