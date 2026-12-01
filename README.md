@@ -97,7 +97,7 @@ to `defectGuard()`):
 
 ```ts
 import { createInspector } from '@apackdev/state/inspect'
-import { defectGuard } from '@apackdev/state/testing'
+import { defectGuard } from '@apackdev/state/testing/core'
 
 using guard = defectGuard()
 const inspector = createInspector({
@@ -109,14 +109,11 @@ const inspector = createInspector({
 using sys = system({ side: 'backend', ...inspector.hooks('backend', { onDefect: guard.onDefect }) })
 ```
 
-Or pair `inspector` with `defectGuard()` via `inspector.subscribe` so both kernel defects and undeclared moves fail the test:
+Or pass `inspector` directly to `defectGuard(inspector)` so both kernel defects and undeclared moves fail the test:
 
 ```ts
-using guard = defectGuard()
 const inspector = createInspector({ graphs: { counter: counterGraph } })
-inspector.subscribe((u) => {
-  if (u.kind === 'defect') guard.onDefect(u.defect)
-})
+using guard = defectGuard(inspector)
 using sys = system({ side: 'backend', ...inspector.hooks('backend') })
 ```
 
