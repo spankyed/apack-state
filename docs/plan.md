@@ -472,7 +472,8 @@ points at.
     and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
     / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
     exit 0 for empty or skipped-only files); `--json` emits `{ version: 1, files: [{ file, graphs }] }` JSON on
-    `stdout` (keeping warnings, errors, and a one-line `--strict --json` failure summary on `stderr`).
+    `stdout` for a run that read its files (keeping warnings and, on a failing `--check` or `--strict` exit, a
+    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.

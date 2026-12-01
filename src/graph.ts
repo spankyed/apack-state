@@ -173,6 +173,8 @@ export function runGraphCli(
       },
     })
     let failed = false
+    let checkFailingFiles = 0
+    let checkDefects = 0
     let strictFailingFiles = 0
     let strictFindings = 0
     let strictIncomplete = 0
@@ -189,8 +191,15 @@ export function runGraphCli(
         strictSkipped += skipped.length
         if (isEmpty) strictEmpty++
       }
+      const fileDefects = check
+        ? graphs.reduce((sum, graph) => sum + graph.findings.filter((finding) => finding.kind === 'defect').length, 0)
+        : 0
+      if (fileDefects) {
+        failed = true
+        checkDefects += fileDefects
+        checkFailingFiles++
+      }
       for (const graph of graphs) {
-        if (check && graph.findings.some((finding) => finding.kind === 'defect')) failed = true
         if (!strict) continue
         if (graph.findings.length || !graph.complete) fileStrictFailed = true
         strictFindings += graph.findings.length
@@ -204,13 +213,17 @@ export function runGraphCli(
       if (json) collected.push({ file, graphs })
       else out(formatGraphs(graphs))
     }
-    if (json && strict && failed) {
+    // A failing exit under --json says why in one line, so that a log of it is never blank: --strict fails on all
+    // that --check does, and says it all.
+    if (json && failed && strict) {
       const reasons: string[] = []
       if (strictFindings) reasons.push(`${strictFindings} finding(s)`)
       if (strictIncomplete) reasons.push(`${strictIncomplete} incomplete graph(s)`)
       if (strictSkipped) reasons.push(`${strictSkipped} skipped definition(s)`)
       if (strictEmpty) reasons.push(`${strictEmpty} empty file(s)`)
       err(`apack-state-graph --strict failed: ${reasons.join(', ')} in ${strictFailingFiles} file(s)\n`)
+    } else if (json && failed) {
+      err(`apack-state-graph --check failed: ${checkDefects} defect finding(s) in ${checkFailingFiles} file(s)\n`)
     }
     if (json) out(`${JSON.stringify({ version: 1, files: collected }, null, 2)}\n`)
     return failed ? 1 : 0

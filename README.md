@@ -83,9 +83,11 @@ npx apack-state-graph --strict path/to/state.ts      # exit 1 on any finding, in
 npx apack-state-graph --json path/to/state.ts        # emit { version: 1, files: [{ file, graphs }] } JSON on stdout
 ```
 
-Under `--json`, `stdout` is strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`, while warnings
-and errors go to `stderr`. Combining `--strict --json` keeps `stdout` valid JSON and writes a one-line failure summary
-to `stderr` on exit `1` so CI logs are never blank.
+Under `--json`, a run that reads its files writes strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`
+to `stdout`, while warnings go to `stderr`. A run that cannot (an unknown option, a missing file or tsconfig) writes
+nothing to `stdout`, says why on `stderr`, and exits `1`: an envelope then would read as files read with nothing in
+them. When `--check` or `--strict` fails a run that was read, `stdout` is still the JSON and `stderr` ends with a
+one-line failure summary, so a CI log of exit `1` is never blank.
 
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)
 
