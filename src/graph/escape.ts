@@ -360,37 +360,56 @@ type PropStepResult = {
   readonly isArray?: boolean
 }
 
+/**
+ * Whether a spread is of a value that is what its type says, so that what an object it is spread into holds under a
+ * name the spread may give is what the object's type says. Without it, no spread is.
+ */
+export type SpreadExact = (spread: TS.Expression) => boolean
+
 const objectLiteralPropAny = (
   env: GraphEnv,
   cur: TS.ObjectLiteralExpression,
   prop: string | undefined,
+  spreadExact: SpreadExact | undefined,
 ): PropStepResult => {
   const { ts } = env
   if (prop !== undefined) {
     if (prop === '__proto__') return { nodes: [], complete: false, opaque: true }
     let found: TS.Node | undefined
     let complete = true
+    let opaque = false
     for (const p of cur.properties) {
       if (ts.isSpreadAssignment(p)) {
         complete = false
+        if (!spreadExact?.(p.expression)) opaque = true
       } else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
         const name = staticPropName(env, p.name)
-        if (name === undefined) complete = false
-        else if (name === prop) {
+        if (name === undefined) {
+          complete = false
+          opaque = true
+        } else if (name === prop) {
           found = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
           complete = true
+          opaque = false
         }
       } else {
         const name = p.name ? staticPropName(env, p.name) : undefined
-        if (name === undefined || name === prop) complete = false
+        if (name === undefined || name === prop) {
+          complete = false
+          opaque = true
+        }
       }
     }
-    const opaque = !complete
     return found ? { nodes: [found], complete, opaque } : { nodes: [], complete: false, opaque }
   }
   const nodes: TS.Node[] = []
   const keys = new Set<string>()
+  let spread = false
   for (const p of cur.properties) {
+    if (ts.isSpreadAssignment(p) && spreadExact?.(p.expression)) {
+      spread = true
+      continue
+    }
     if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p))
       return { nodes: [], complete: false, opaque: true }
     const name = staticPropName(env, p.name)
@@ -398,16 +417,23 @@ const objectLiteralPropAny = (
     keys.add(name)
     nodes.push(ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer)
   }
+  // What a spread gives is not written here, nor under what names: only the object's type says.
+  if (spread) return { nodes, complete: false, opaque: false }
   return { nodes, complete: true, opaque: false, keys, isArray: false }
 }
 
-const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefined): PropStepResult => {
+const stepLiteralPropAny = (
+  env: GraphEnv,
+  expr: TS.Node,
+  prop: string | undefined,
+  spreadExact: SpreadExact | undefined,
+): PropStepResult => {
   const { ts } = env
   const cur = unwrapAssertions(ts, expr)
   if (!cur) return { nodes: [], complete: false, opaque: false }
   if (ts.isConditionalExpression(cur)) {
-    const a = stepLiteralPropAny(env, cur.whenTrue, prop)
-    const b = stepLiteralPropAny(env, cur.whenFalse, prop)
+    const a = stepLiteralPropAny(env, cur.whenTrue, prop, spreadExact)
+    const b = stepLiteralPropAny(env, cur.whenFalse, prop, spreadExact)
     const keys = a.keys && b.keys ? new Set([...a.keys].filter((k) => b.keys!.has(k))) : undefined
     return {
       nodes: [...a.nodes, ...b.nodes],
@@ -417,7 +443,7 @@ const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefin
       isArray: Boolean(a.isArray || b.isArray),
     }
   }
-  if (ts.isObjectLiteralExpression(cur)) return objectLiteralPropAny(env, cur, prop)
+  if (ts.isObjectLiteralExpression(cur)) return objectLiteralPropAny(env, cur, prop, spreadExact)
   if (ts.isArrayLiteralExpression(cur)) {
     if (cur.elements.some((e) => ts.isSpreadElement(e))) return { nodes: [], complete: false, opaque: true }
     if (prop !== undefined) {
@@ -441,11 +467,15 @@ const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefin
   return { nodes: [], complete: false, opaque: false }
 }
 
-/** Walks literal object/array properties along `props`, supporting `undefined` wildcard segments for dynamic lookups. */
+/**
+ * Walks literal object/array properties along `props`, supporting `undefined` wildcard segments for dynamic lookups. A
+ * spread on the way is `opaque` unless `spreadExact` says it is of a value that is what its type says.
+ */
 export const literalPropsAtAny = (
   env: GraphEnv,
   expr: TS.Node,
   props: readonly (string | undefined)[],
+  spreadExact?: SpreadExact,
 ): {
   readonly nodes: TS.Node[]
   readonly complete: boolean
@@ -462,7 +492,7 @@ export const literalPropsAtAny = (
     let isArray = false
     let hasMissingKeys = false
     for (const item of current) {
-      const step = stepLiteralPropAny(env, item, prop)
+      const step = stepLiteralPropAny(env, item, prop, spreadExact)
       if (!step.complete) complete = false
       if (step.opaque) opaque = true
       next.push(...step.nodes)
@@ -817,6 +847,53 @@ export const isBindingEscaped = (
 }
 
 /**
+ * Whether what `symbol` names is written into through it in `scope`: a property of it, at any depth, assigned, updated
+ * or deleted, or anything a direct `eval` there may write.
+ */
+export const isWrittenThrough = (env: GraphEnv, symbol: TS.Symbol, scope: TS.Node | undefined): boolean => {
+  const { ts } = env
+  const root = scopeRoot(scope)
+  if (!root) return true
+  let written = false
+  const walk = (node: TS.Node): void => {
+    if (written || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
+      return
+    if (isDirectEvalCall(ts, node)) {
+      written = true
+      return
+    }
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      let cur: TS.Node = node
+      let depth = 0
+      while (cur.parent) {
+        const p = cur.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur) {
+          depth++
+          cur = p
+          continue
+        }
+        break
+      }
+      if (depth && isWriteTarget(env, cur)) written = true
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return written
+}
+
+/**
  * Whether `symbol` is a freshly allocated local `const` inside `owner` whose containers and leaf along `props` are
  * never written, aliased, passed to a call, invoked as a method receiver, captured by a nested function, or escaped.
  */
@@ -1077,22 +1154,39 @@ export const paramEnclosingDefaults = (
   return cur && ts.isParameter(cur) ? out : []
 }
 
-/** Collects direct RHS writes to `symbol`'s property chain `props` (or ancestor literal writes) inside `scope` to recover excess-property `at` values. */
-export const directPropWrites = (
+/** What an assignment through a binding writes: the value, and where past the path it was looked for it was written. */
+export type PropWrite = { readonly value: TS.Node; readonly past: readonly (string | undefined)[] }
+
+/**
+ * Each assignment through `symbol` inside `scope` to its property chain `props`, to a part of what is there (`past`
+ * says where), or to what holds it, of which what it writes along the rest of `props` is read as a literal. A name not
+ * known until it runs, on either side, may be the other.
+ */
+export const propWritesAlong = (
   env: GraphEnv,
   symbol: TS.Symbol | TS.Node,
-  props: readonly string[],
+  props: readonly (string | undefined)[],
   scope: TS.Node | undefined,
-): TS.Node[] => {
+): PropWrite[] => {
   const { ts, flags } = env
-  const values: TS.Node[] = []
+  const writes: PropWrite[] = []
   const recordWrite = (node: TS.BinaryExpression): void => {
     const { root, segs } = extractAccessSegments(env, node.left)
     const resolved = resolveAccessRoot(env, root, segs)
-    if (!resolved || resolved.symbol !== symbol || resolved.segs.length > props.length) return
-    if (!resolved.segs.every((s, i) => s === props[i])) return
+    if (!resolved || resolved.symbol !== symbol) return
+    const along = resolved.segs.slice(0, props.length)
+    if (!along.every((s, i) => s === undefined || props[i] === undefined || s === props[i])) return
+    if (resolved.segs.length > props.length) {
+      writes.push({ value: node.right, past: resolved.segs.slice(props.length) })
+      return
+    }
     const rest = props.slice(resolved.segs.length)
-    values.push(...(rest.length ? literalPropsAt(env, node.right, rest) : [node.right]))
+    const found = !rest.length
+      ? [node.right]
+      : rest.every((r): r is string => r !== undefined)
+        ? literalPropsAt(env, node.right, rest)
+        : literalPropsAtAny(env, node.right, rest).nodes
+    for (const value of found) writes.push({ value, past: [] })
   }
   const walk = (node: TS.Node): void => {
     if (ts.isBinaryExpression(node) && flags.assignOps.has(node.operatorToken.kind)) recordWrite(node)
@@ -1100,8 +1194,16 @@ export const directPropWrites = (
   }
   const root = scopeRoot(scope)
   if (root) walk(root)
-  return values
+  return writes
 }
+
+/** What is written through `symbol` inside `scope` to its property chain `props`, or along it to what holds it. */
+export const directPropWrites = (
+  env: GraphEnv,
+  symbol: TS.Symbol | TS.Node,
+  props: readonly (string | undefined)[],
+  scope: TS.Node | undefined,
+): TS.Node[] => propWritesAlong(env, symbol, props, scope).flatMap((w) => (w.past.length ? [] : [w.value]))
 
 const resolvedClassOf = (env: GraphEnv, expr: TS.Node): TS.ClassLikeDeclaration | undefined => {
   const { ts, checker } = env
