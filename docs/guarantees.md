@@ -132,13 +132,17 @@ network) that already ran.
   `expired` handler reports a `Defect` and rolls back its own sayings while still clearing the expired timer from
   `armed`.
 
-- **What starts first.** A state named by `initial` is entered with nothing given, so a field of its data that is
-  `given` is refused, by its name, where the definition is written, and the state does not start (`cannot start at
-  <state> without <field>`). A state whose data all has values of its own may be entered first. What the compiler
-  cannot tell is left to `start()`: a field written as a value typed `any`, or as one that may be `given` or a value
-  (`cond ? '' : given`), compiles, and the state is refused where it starts if the field turns out to be given. An
-  `initial` itself typed `any` names every state at once to the compiler, so a `given` field in any of them is
-  refused where the definition is written.
+- **What starts first.** A state named by `initial` (whether a static child name or returned by a function
+  `initial(data)`) is entered with nothing given, so a field of its data that is `given` is refused, by its name, where
+  the definition is written, and the state does not start (`cannot start at <state> without <field>`). A state whose
+  data all has values of its own may be entered first. What the compiler cannot tell is left to `start()` or the move: a
+  field written as a value typed `any`, or as one that may be `given` or a value (`cond ? '' : given`), compiles, and
+  the state is refused where it starts if the field turns out to be given. An `initial` itself typed `any` (or a
+  function `initial` returning `any`) names every state at once to the compiler, so a `given` field in any of them is
+  refused where the definition is written. When entering a nested compound state chain (`outer` → `inner`), all
+  `initial(data)` functions along the chain are resolved up front against the frozen entering/merged data before any
+  state is exited or any `listen`/`run` executes, so a throwing, mutating, or invalid nested `initial` rolls back the
+  entire start or move atomically.
 
 ## Handle semantics
 

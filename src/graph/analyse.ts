@@ -4,7 +4,7 @@ import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
 import { madeByHelper } from './escape.ts'
-import { readWritten } from './returns.ts'
+import { readInitialWritten, readWritten } from './returns.ts'
 import {
   createSpreadCache,
   findFlattenedOption,
@@ -364,6 +364,7 @@ const analyseState = (
   const timerNodes = new Map<string, TS.Node>()
 
   const declared: string[] = []
+  const childrenOf = new Map<string, Set<string>>()
   const startsStates: string[] = []
   const declaredTimers: TimerEntry[] = []
   const byTimerKey = new Map<string, TimerEntry>()
@@ -391,7 +392,10 @@ const analyseState = (
     const states = of.getProperty('states')
     if (!states) return
     const inside = [...seen, of]
+    const kids = childrenOf.get(within) ?? new Set<string>()
+    childrenOf.set(within, kids)
     for (const inner of typeOf(env, states).getProperties()) {
+      kids.add(inner.name)
       const innerType = typeOf(env, inner)
       declared.push(joinPath(within, inner.name))
       if (!inside.includes(innerType) && inside.length < DEEPEST)
@@ -466,6 +470,8 @@ const analyseState = (
   const working = new Set<string>()
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
+  /** States whose `initial` is written as a function (data-dependent). */
+  const functionInitials = new Set<string>()
 
   /**
    * What a handler returns, by its type. One with more than one way to be called, or that may be either of two
@@ -663,6 +669,25 @@ const analyseState = (
     }
   }
 
+  const readInitialTypes = (kinds: readonly TS.Type[]): readonly string[] | 'any' => {
+    if (!kinds.length) return 'any'
+    const names = new Set<string>()
+    for (const kind of kinds) {
+      if (kind.isStringLiteral()) {
+        names.add(kind.value)
+        continue
+      }
+      const sigs = kind.getCallSignatures()
+      if (!sigs.length) return 'any'
+      const returned = sigs.flatMap((sig) =>
+        members(sig.getReturnType()).filter((m) => !(m.flags & ts.TypeFlags.Never)),
+      )
+      if (!returned.length || !returned.every((m): m is TS.StringLiteralType => m.isStringLiteral())) return 'any'
+      for (const member of returned) names.add(member.value)
+    }
+    return names.size ? [...names] : 'any'
+  }
+
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
@@ -705,10 +730,11 @@ const analyseState = (
       } else if (property.name === 'listen') {
         working.add(path)
       } else if (property.name === 'initial') {
-        const staticInitial = kinds.every((kind): kind is TS.StringLiteralType => kind.isStringLiteral())
-        if (!staticInitial)
+        if (kinds.some((k) => k.getCallSignatures().length > 0)) functionInitials.add(path)
+        const readInitial = readInitialTypes(kinds)
+        if (readInitial === 'any')
           noteUncertain(`could not statically read ${where(path, 'initial')}`, property.valueDeclaration)
-        initialOf.set(path, staticInitial ? kinds.map((kind) => kind.value) : 'any')
+        initialOf.set(path, readInitial)
       } else if (property.name === 'states') {
         for (const inner of type.getProperties()) {
           const innerType = real(env, typeOf(env, inner))[0]
@@ -1192,6 +1218,66 @@ const analyseState = (
         scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
         continue
       }
+      if (name === 'initial') {
+        const propType = checker.getTypeAtLocation(ts.isPropertyAssignment(property) ? property.initializer : property)
+        const isFnInitial =
+          ts.isMethodDeclaration(property) ||
+          Boolean(made && isInlineFn(ts, made)) ||
+          real(env, propType).some((k) => k.getCallSignatures().length > 0)
+        if (isFnInitial) {
+          functionInitials.add(path)
+          const fn = ts.isMethodDeclaration(property)
+            ? property.body
+              ? property
+              : undefined
+            : made && isInlineFn(ts, made)
+              ? made
+              : namedFunction(
+                  env,
+                  ts.isShorthandPropertyAssignment(property)
+                    ? checker.getShorthandAssignmentValueSymbol(property)
+                    : made && ts.isIdentifier(made)
+                      ? checker.getSymbolAtLocation(made)
+                      : undefined,
+                )
+          if (!fn) {
+            initialOf.set(path, 'any')
+            noteUncertain(`could not statically read ${where(path, 'initial')}`, property)
+          } else {
+            readInitialWritten(fn, {
+              env,
+              strict: Boolean(options?.strict),
+              path,
+              addInitial: (target, literalNode) => {
+                const kids = childrenOf.get(path)
+                if (literalNode && kids && kids.size > 0 && !kids.has(target)) {
+                  if (initialOf.get(path) === 'any') return
+                  initialOf.set(path, 'any')
+                  noteUncertain(
+                    `could not statically read ${where(path, 'initial')} (undeclared state '${target}')`,
+                    literalNode,
+                  )
+                  return
+                }
+                const cur = initialOf.get(path)
+                if (cur === 'any') return
+                if (!cur) initialOf.set(path, [target])
+                else if (!cur.includes(target)) initialOf.set(path, [...cur, target])
+              },
+              markAny: (reason, node) => {
+                if (initialOf.get(path) === 'any') return
+                initialOf.set(path, 'any')
+                noteUncertain(reason, node)
+              },
+              markReliedOnCallType: () => {
+                reliedOnCallType = true
+              },
+            })
+          }
+        }
+        scan(property, here)
+        continue
+      }
       if (name === 'states') {
         if (!made || !ts.isObjectLiteralExpression(made)) {
           noteUncertain(`could not statically read ${where(path, 'states')}`, property)
@@ -1294,6 +1380,12 @@ const analyseState = (
 
   const lines: string[] = [title]
   if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
+  for (const [path, choices] of initialOf) {
+    if (!functionInitials.has(path) && choices !== 'any' && choices.length <= 1) continue
+    const label = path ? `${path} (initial)` : '(initial)'
+    const targets = choices === 'any' || !choices.length ? ['?'] : choices.map((child) => joinPath(path, child))
+    lines.push(`  ${label} → ${targets.join(' | ')}`)
+  }
   for (const each of handled) {
     if (!each.to.size && !each.unknown) continue
     const from = each.path || 'anywhere'

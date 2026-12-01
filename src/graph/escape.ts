@@ -3,6 +3,7 @@ import type * as TS from 'typescript'
 import type { TsModule } from './program.ts'
 import {
   bodyOf,
+  constOf,
   enclosingFunction,
   isDeclName,
   isDirectEvalCall,
@@ -77,6 +78,7 @@ export const isAmbientDecl = (env: GraphEnv, decl: TS.Node): boolean => {
 
 export const isExportedDecl = (env: GraphEnv, decl: TS.Node): boolean => {
   const { ts } = env
+  if (enclosingFunction(ts, decl)) return false
   for (let cur: TS.Node | undefined = decl; cur && !ts.isSourceFile(cur); cur = cur.parent as TS.Node | undefined) {
     if (cur !== decl && (ts.isFunctionLike(cur) || ts.isClassStaticBlockDeclaration(cur))) break
     if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
@@ -121,19 +123,31 @@ export const localAssignments = (
   if ((ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) && decl.initializer)
     values.push(decl.initializer)
   const walk = (node: TS.Node): void => {
-    if (ts.isBinaryExpression(node) && flags.assignOps.has(node.operatorToken.kind)) {
-      const lhs = unwrapParens(ts, node.left)
-      if (lhs && ts.isIdentifier(lhs) && checker.getSymbolAtLocation(lhs) === symbol) values.push(node.right)
-      else if (
-        lhs &&
-        (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
-        targetWritesSymbol(env, lhs, symbol)
-      )
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind
+      if (flags.assignOps.has(op)) {
+        const lhs = unwrapParens(ts, node.left)
+        if (lhs && ts.isIdentifier(lhs) && checker.getSymbolAtLocation(lhs) === symbol) values.push(node.right)
+        else if (
+          lhs &&
+          (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) &&
+          targetWritesSymbol(env, lhs, symbol)
+        )
+          opaque = true
+      } else if (
+        op >= ts.SyntaxKind.FirstCompoundAssignment &&
+        op <= ts.SyntaxKind.LastCompoundAssignment &&
+        targetWritesSymbol(env, node.left, symbol)
+      ) {
         opaque = true
+      }
     } else if (
-      (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
-      !ts.isVariableDeclarationList(node.initializer) &&
-      targetWritesSymbol(env, node.initializer, symbol)
+      ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+        targetWritesSymbol(env, node.operand, symbol)) ||
+      ((ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+        !ts.isVariableDeclarationList(node.initializer) &&
+        targetWritesSymbol(env, node.initializer, symbol))
     ) {
       opaque = true
     }
@@ -296,6 +310,133 @@ export const literalPropsAt = (env: GraphEnv, expr: TS.Node, props: readonly str
     if (!current.length) return []
   }
   return current
+}
+
+export type DynamicKeyInfo = {
+  readonly keys: ReadonlySet<string>
+  readonly isArray: boolean
+}
+
+type PropStepResult = {
+  readonly nodes: TS.Node[]
+  readonly complete: boolean
+  readonly keys?: ReadonlySet<string>
+  readonly isArray?: boolean
+}
+
+const objectLiteralPropAny = (
+  env: GraphEnv,
+  cur: TS.ObjectLiteralExpression,
+  prop: string | undefined,
+): PropStepResult => {
+  const { ts } = env
+  if (prop !== undefined) {
+    if (prop === '__proto__') return { nodes: [], complete: false }
+    let found: TS.Node | undefined
+    let complete = true
+    for (const p of cur.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        complete = false
+      } else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+        const name = staticPropName(env, p.name)
+        if (name === undefined) complete = false
+        else if (name === prop) {
+          found = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer
+          complete = true
+        }
+      } else {
+        const name = p.name ? staticPropName(env, p.name) : undefined
+        if (name === undefined || name === prop) complete = false
+      }
+    }
+    return found ? { nodes: [found], complete } : { nodes: [], complete: false }
+  }
+  const nodes: TS.Node[] = []
+  const keys = new Set<string>()
+  for (const p of cur.properties) {
+    if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p)) return { nodes: [], complete: false }
+    const name = staticPropName(env, p.name)
+    if (name === undefined || name === '__proto__') return { nodes: [], complete: false }
+    keys.add(name)
+    nodes.push(ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer)
+  }
+  return { nodes, complete: true, keys, isArray: false }
+}
+
+const stepLiteralPropAny = (env: GraphEnv, expr: TS.Node, prop: string | undefined): PropStepResult => {
+  const { ts } = env
+  const cur = unwrapAssertions(ts, expr)
+  if (!cur) return { nodes: [], complete: false }
+  if (ts.isConditionalExpression(cur)) {
+    const a = stepLiteralPropAny(env, cur.whenTrue, prop)
+    const b = stepLiteralPropAny(env, cur.whenFalse, prop)
+    const keys = a.keys && b.keys ? new Set([...a.keys].filter((k) => b.keys!.has(k))) : undefined
+    return {
+      nodes: [...a.nodes, ...b.nodes],
+      complete: a.complete && b.complete,
+      keys,
+      isArray: Boolean(a.isArray || b.isArray),
+    }
+  }
+  if (ts.isObjectLiteralExpression(cur)) return objectLiteralPropAny(env, cur, prop)
+  if (ts.isArrayLiteralExpression(cur)) {
+    if (cur.elements.some((e) => ts.isSpreadElement(e))) return { nodes: [], complete: false }
+    if (prop !== undefined) {
+      if (!/^\d+$/.test(prop)) return { nodes: [], complete: false }
+      const idx = Number(prop)
+      const elem = cur.elements[idx]
+      return elem && !ts.isOmittedExpression(elem) ? { nodes: [elem], complete: true } : { nodes: [], complete: false }
+    }
+    const nodes: TS.Node[] = []
+    const keys = new Set<string>()
+    for (let i = 0; i < cur.elements.length; i++) {
+      const elem = cur.elements[i]!
+      if (ts.isOmittedExpression(elem)) return { nodes: [], complete: false }
+      keys.add(String(i))
+      nodes.push(elem)
+    }
+    return { nodes, complete: true, keys, isArray: true }
+  }
+  return { nodes: [], complete: false }
+}
+
+/** Walks literal object/array properties along `props`, supporting `undefined` wildcard segments for dynamic lookups. */
+export const literalPropsAtAny = (
+  env: GraphEnv,
+  expr: TS.Node,
+  props: readonly (string | undefined)[],
+): {
+  readonly nodes: TS.Node[]
+  readonly complete: boolean
+  readonly dynamicKeys: Array<DynamicKeyInfo | undefined>
+} => {
+  let current: TS.Node[] = [expr]
+  let complete = true
+  const dynamicKeys: Array<DynamicKeyInfo | undefined> = []
+  for (const prop of props) {
+    const next: TS.Node[] = []
+    let keys: Set<string> | undefined
+    let isArray = false
+    let hasMissingKeys = false
+    for (const item of current) {
+      const step = stepLiteralPropAny(env, item, prop)
+      if (!step.complete) complete = false
+      next.push(...step.nodes)
+      if (prop === undefined) {
+        if (step.isArray) isArray = true
+        if (!step.keys) {
+          hasMissingKeys = true
+          keys = undefined
+        } else if (!hasMissingKeys) {
+          keys = keys === undefined ? new Set(step.keys) : new Set([...keys].filter((k) => step.keys!.has(k)))
+        }
+      }
+    }
+    dynamicKeys.push(prop === undefined && keys ? { keys, isArray } : undefined)
+    current = next
+    if (!current.length) break
+  }
+  return { nodes: current, complete, dynamicKeys }
 }
 
 export const isFreshPrimitive = (env: GraphEnv, node: TS.Node): boolean => {
@@ -571,6 +712,107 @@ export const isUnescapedLocalObject = (
   return safe
 }
 
+/**
+ * Whether `symbol` is a non-ambient, non-exported `const` (or object literal) inside `scope` whose container chain
+ * along `props` never escapes to aliases, calls, methods, or untracked writes. When `allowStaticWrites` is true
+ * (all `props` are static), direct static assignments captured by `directPropWrites` are permitted.
+ */
+export const isPropContainerSafe = (
+  env: GraphEnv,
+  symbol: TS.Symbol | TS.Node,
+  decl: TS.Node,
+  scope: TS.Node | undefined,
+  props: readonly (string | undefined)[],
+  allowStaticWrites: boolean,
+): boolean => {
+  const { ts, checker, flags } = env
+  const root = scopeRoot(scope)
+  if (!root) return false
+  if (isAmbientDecl(env, decl) || isExportedDecl(env, decl)) return false
+  if (isMutableDecl(env, decl) || ts.isBindingElement(decl)) return false
+  const isDirectStaticWrite = (node: TS.Node, depth: number): boolean => {
+    if (!allowStaticWrites || depth > props.length) return false
+    const p = node.parent
+    if (!p || !ts.isBinaryExpression(p) || p.left !== node || !flags.assignOps.has(p.operatorToken.kind)) return false
+    return depth === props.length || isFreshContainer(env, p.right, props.slice(depth))
+  }
+  let safe = true
+  const walk = (node: TS.Node): void => {
+    if (!safe || ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+      let cur: TS.Node = node
+      let depth = 0
+      let matchedPrefix = true
+      let hasDynamicSeg = false
+      while (cur.parent) {
+        const p = cur.parent
+        if (
+          ts.isParenthesizedExpression(p) ||
+          ts.isNonNullExpression(p) ||
+          ts.isAsExpression(p) ||
+          ts.isTypeAssertionExpression(p) ||
+          ts.isSatisfiesExpression(p)
+        ) {
+          cur = p
+          continue
+        }
+        if (ts.isPropertyAccessExpression(p) && p.expression === cur) {
+          if (depth < props.length && props[depth] !== undefined && p.name.text !== props[depth]) matchedPrefix = false
+          depth++
+          cur = p
+          continue
+        }
+        if (ts.isElementAccessExpression(p) && p.expression === cur) {
+          const seg = staticElementKey(env, p.argumentExpression)
+          if (seg === undefined) hasDynamicSeg = true
+          if (depth < props.length && props[depth] !== undefined && seg !== undefined && seg !== props[depth])
+            matchedPrefix = false
+          depth++
+          cur = p
+          continue
+        }
+        break
+      }
+      if (depth === 0) {
+        const p = cur.parent
+        const safeWhole = Boolean(
+          p &&
+          (ts.isTypeOfExpression(p) ||
+            ts.isVoidExpression(p) ||
+            (ts.isBinaryExpression(p) && flags.safeCompareOps.has(p.operatorToken.kind))),
+        )
+        if (!safeWhole) safe = false
+        return
+      }
+      if (isWriteTarget(env, cur)) {
+        if (matchedPrefix && (hasDynamicSeg || !isDirectStaticWrite(cur, depth))) safe = false
+        return
+      }
+      const p = cur.parent
+      if (
+        p &&
+        ((ts.isCallExpression(p) && p.expression === cur) ||
+          (ts.isNewExpression(p) && p.expression === cur) ||
+          (ts.isTaggedTemplateExpression(p) && p.tag === cur))
+      ) {
+        safe = false
+        return
+      }
+      if (matchedPrefix && depth < props.length) {
+        safe = false
+        return
+      }
+      if (matchedPrefix && depth >= props.length) {
+        if (!isPrimitiveOnlyType(env, checker.getTypeAtLocation(cur)) && !isNonEscapingLeafUse(env, cur)) safe = false
+      }
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return safe
+}
+
 const bindingStepProp = (env: GraphEnv, elem: TS.BindingElement): string | undefined => {
   const { ts } = env
   if (elem.dotDotDotToken) return undefined
@@ -613,6 +855,85 @@ export const bindingRootAndPath = (
   }
   if (!cur || !ts.isVariableDeclaration(cur)) return undefined
   return { rootDecl: cur, props: props.reverse(), defaults, isRest }
+}
+
+export type ParamBindingPath = {
+  readonly owner: TS.FunctionLikeDeclaration
+  readonly param: TS.ParameterDeclaration
+  readonly argIndex: number
+  readonly props: Array<string | undefined>
+  readonly isRest: boolean
+  readonly hasOwnDefault: boolean
+  readonly hasEnclosingDefault: boolean
+}
+
+/** For a parameter or binding element inside a parameter, returns its owning function, argument index, and destructured path. */
+export const paramBindingPath = (env: GraphEnv, decl: TS.Node): ParamBindingPath | undefined => {
+  const { ts } = env
+  let param: TS.ParameterDeclaration | undefined
+  const props: Array<string | undefined> = []
+  let isRest = false
+  let hasOwnDefault = false
+  let hasEnclosingDefault = false
+  if (ts.isParameter(decl)) {
+    param = decl
+    isRest = Boolean(decl.dotDotDotToken)
+    hasOwnDefault = Boolean(decl.initializer)
+  } else if (ts.isBindingElement(decl)) {
+    hasOwnDefault = Boolean(decl.initializer)
+    let cur: TS.Node | undefined = decl
+    while (cur && ts.isBindingElement(cur)) {
+      if (cur.dotDotDotToken) isRest = true
+      if (cur !== decl && cur.initializer) hasEnclosingDefault = true
+      const pat: TS.Node = cur.parent
+      if (!ts.isObjectBindingPattern(pat) && !ts.isArrayBindingPattern(pat)) return undefined
+      props.push(bindingStepProp(env, cur))
+      cur = pat.parent
+    }
+    if (!cur || !ts.isParameter(cur)) return undefined
+    param = cur
+    if (param.dotDotDotToken) isRest = true
+    if (param.initializer) hasEnclosingDefault = true
+  } else {
+    return undefined
+  }
+  const owner = param.parent
+  if (
+    !ts.isFunctionDeclaration(owner) &&
+    !ts.isFunctionExpression(owner) &&
+    !ts.isArrowFunction(owner) &&
+    !ts.isMethodDeclaration(owner) &&
+    !ts.isGetAccessorDeclaration(owner) &&
+    !ts.isSetAccessorDeclaration(owner) &&
+    !ts.isConstructorDeclaration(owner)
+  )
+    return undefined
+  const first = owner.parameters[0]
+  const offset = first && ts.isIdentifier(first.name) && first.name.text === 'this' ? 1 : 0
+  const argIndex = owner.parameters.indexOf(param) - offset
+  if (argIndex < 0) return undefined
+  return { owner, param, argIndex, props: props.reverse(), isRest, hasOwnDefault, hasEnclosingDefault }
+}
+
+/** Collects default initializers on enclosing binding elements / parameter declaration for a destructured parameter binding. */
+export const paramEnclosingDefaults = (
+  env: GraphEnv,
+  decl: TS.Node,
+): Array<{ initializer: TS.Expression; props: Array<string | undefined> }> => {
+  const { ts } = env
+  if (!ts.isBindingElement(decl)) return []
+  const out: Array<{ initializer: TS.Expression; props: Array<string | undefined> }> = []
+  const props: Array<string | undefined> = []
+  let cur: TS.Node | undefined = decl
+  while (cur && ts.isBindingElement(cur)) {
+    const pat: TS.Node = cur.parent
+    if (!ts.isObjectBindingPattern(pat) && !ts.isArrayBindingPattern(pat)) return []
+    props.push(bindingStepProp(env, cur))
+    cur = pat.parent
+    if (cur && (ts.isBindingElement(cur) || ts.isParameter(cur)) && cur.initializer)
+      out.push({ initializer: cur.initializer, props: [...props].reverse() })
+  }
+  return cur && ts.isParameter(cur) ? out : []
 }
 
 /** Collects direct RHS writes to `symbol`'s property chain `props` (or ancestor literal writes) inside `scope` to recover excess-property `at` values. */
@@ -696,13 +1017,261 @@ const isSafeReceiverObjRef = (env: GraphEnv, ref: TS.Node, prefixLen: number): b
   )
 }
 
+type ReceiverMemberFn =
+  | TS.MethodDeclaration
+  | TS.GetAccessorDeclaration
+  | TS.SetAccessorDeclaration
+  | TS.FunctionExpression
+  | TS.FunctionDeclaration
+
+const isNonCallableLiteral = (ts: GraphEnv['ts'], node: TS.Node): boolean =>
+  ts.isStringLiteralLike(node) ||
+  ts.isNumericLiteral(node) ||
+  ts.isBigIntLiteral(node) ||
+  ts.isRegularExpressionLiteral(node) ||
+  ts.isTemplateExpression(node) ||
+  ts.isObjectLiteralExpression(node) ||
+  ts.isArrayLiteralExpression(node) ||
+  node.kind === ts.SyntaxKind.TrueKeyword ||
+  node.kind === ts.SyntaxKind.FalseKeyword ||
+  node.kind === ts.SyntaxKind.NullKeyword
+
+const isFunctionTypeName = (name: string | undefined): boolean =>
+  name === 'Function' || name === 'CallableFunction' || name === 'NewableFunction'
+
+const classOrInterfaceTarget = (ts: GraphEnv['ts'], type: TS.Type): TS.InterfaceType | undefined => {
+  if (type.isClassOrInterface()) return type
+  if (
+    type.flags & ts.TypeFlags.Object &&
+    (type as TS.ObjectType).objectFlags & ts.ObjectFlags.Reference &&
+    (type as TS.TypeReference).target.isClassOrInterface()
+  )
+    return (type as TS.TypeReference).target
+  return undefined
+}
+
+const isPotentiallyCallableType = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): boolean => {
+  const { ts, checker } = env
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true
+  if (type.isUnion()) return type.types.some((m) => isPotentiallyCallableType(env, m, seen))
+  if (type.isIntersection())
+    return type.getCallSignatures().length > 0 || type.types.some((m) => isPotentiallyCallableType(env, m, seen))
+  if (type.flags & env.flags.instantiable) {
+    if (seen.has(type)) return true
+    const nextSeen = new Set(seen)
+    nextSeen.add(type)
+    const base = checker.getBaseConstraintOfType(type)
+    return !base || isPotentiallyCallableType(env, base, nextSeen)
+  }
+  if (type.getCallSignatures().length > 0 || isFunctionTypeName(type.symbol?.name)) return true
+  const baseHost = classOrInterfaceTarget(ts, type)
+  if (!baseHost || seen.has(baseHost)) return false
+  const nextSeen = new Set(seen)
+  nextSeen.add(baseHost)
+  return checker.getBaseTypes(baseHost).some((b) => isPotentiallyCallableType(env, b, nextSeen))
+}
+
+const resolveReceiverPropInit = (env: GraphEnv, raw: TS.Node): TS.Node | undefined => {
+  const { ts, checker } = env
+  const seen = new Set<TS.Node>()
+  let cur = unwrapAssertions(ts, raw)
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const constDecl = constOf(env, cur)
+    if (constDecl?.initializer) {
+      cur = unwrapAssertions(ts, constDecl.initializer)
+      continue
+    }
+    if (ts.isIdentifier(cur) || ts.isPropertyAccessExpression(cur)) {
+      const sym = ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur)
+      const fnDecl = resolveAlias(env, sym)?.declarations?.find(
+        (d): d is TS.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body),
+      )
+      if (fnDecl) return fnDecl
+    }
+    break
+  }
+  return cur
+}
+
+const typeOfReceiverInit = (env: GraphEnv, init: TS.Node): TS.Type => {
+  const { ts, checker } = env
+  if (ts.isIdentifier(init)) {
+    const sym = symbolOfExpr(env, init)
+    if (sym) return checker.getTypeOfSymbolAtLocation(sym, init)
+  }
+  return checker.getTypeAtLocation(init)
+}
+
+const receiverObjMember = (
+  env: GraphEnv,
+  prop: TS.ObjectLiteralElementLike,
+): { fn?: ReceiverMemberFn; opaque?: boolean } => {
+  const { ts } = env
+  if (ts.isSpreadAssignment(prop)) return { opaque: true }
+  if (ts.isMethodDeclaration(prop) || ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop))
+    return prop.body ? { fn: prop } : { opaque: true }
+  if (
+    ts.isPropertyAssignment(prop) &&
+    !ts.isComputedPropertyName(prop.name) &&
+    propName(env, prop.name) === '__proto__'
+  )
+    return { opaque: true }
+  const raw = ts.isPropertyAssignment(prop)
+    ? prop.initializer
+    : ts.isShorthandPropertyAssignment(prop)
+      ? prop.name
+      : undefined
+  if (!raw) return { opaque: true }
+  const init = resolveReceiverPropInit(env, raw)
+  if (!init) return { opaque: true }
+  if (ts.isFunctionExpression(init) || ts.isFunctionDeclaration(init))
+    return init.body ? { fn: init } : { opaque: true }
+  if (ts.isArrowFunction(init) || isNonCallableLiteral(ts, init)) return {}
+  return isPotentiallyCallableType(env, typeOfReceiverInit(env, init)) ? { opaque: true } : {}
+}
+
+const isThisPropMutation = (env: GraphEnv, thisNode: TS.Node, targetProp: string | undefined): boolean => {
+  const { ts, flags } = env
+  let node: TS.Node = thisNode
+  while (node.parent) {
+    const p = node.parent
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isSatisfiesExpression(p)
+    ) {
+      node = p
+      continue
+    }
+    if (ts.isPropertyAccessExpression(p) && p.expression === node)
+      return isWriteTarget(env, p) && (!targetProp || p.name.text === targetProp)
+    if (ts.isElementAccessExpression(p) && p.expression === node) {
+      if (!isWriteTarget(env, p)) return false
+      const key = staticElementKey(env, p.argumentExpression)
+      return !targetProp || key === undefined || key === targetProp
+    }
+    return !(
+      ts.isVoidExpression(p) ||
+      ts.isTypeOfExpression(p) ||
+      (ts.isBinaryExpression(p) && flags.safeCompareOps.has(p.operatorToken.kind))
+    )
+  }
+  return false
+}
+
+const isNestedThisBoundary = (ts: GraphEnv['ts'], node: TS.Node): boolean =>
+  ts.isFunctionDeclaration(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isMethodDeclaration(node) ||
+  ts.isGetAccessorDeclaration(node) ||
+  ts.isSetAccessorDeclaration(node) ||
+  ts.isConstructorDeclaration(node) ||
+  ts.isClassLike(node)
+
+const scanDecorators = (ts: GraphEnv['ts'], node: TS.Node, scan: (n: TS.Node) => void): void => {
+  if (!ts.canHaveDecorators(node)) return
+  for (const dec of ts.getDecorators(node) ?? []) scan(dec.expression)
+}
+
+const scanParamDecorators = (ts: GraphEnv['ts'], node: TS.Node, scan: (n: TS.Node) => void): void => {
+  if (
+    !ts.isMethodDeclaration(node) &&
+    !ts.isConstructorDeclaration(node) &&
+    !ts.isGetAccessorDeclaration(node) &&
+    !ts.isSetAccessorDeclaration(node)
+  )
+    return
+  for (const param of node.parameters) scanDecorators(ts, param, scan)
+}
+
+const scanClassMemberOuterExprs = (ts: GraphEnv['ts'], member: TS.ClassElement, scan: (n: TS.Node) => void): void => {
+  scanDecorators(ts, member, scan)
+  if (member.name && ts.isComputedPropertyName(member.name)) scan(member.name.expression)
+  scanParamDecorators(ts, member, scan)
+}
+
+const scanNestedThisBoundary = (ts: GraphEnv['ts'], node: TS.Node, scan: (n: TS.Node) => void): void => {
+  scanDecorators(ts, node, scan)
+  if (ts.isClassLike(node)) {
+    for (const clause of node.heritageClauses ?? []) {
+      if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue
+      for (const expr of clause.types) scan(expr.expression)
+    }
+    for (const member of node.members) scanClassMemberOuterExprs(ts, member, scan)
+    return
+  }
+  if (
+    (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) &&
+    ts.isComputedPropertyName(node.name)
+  )
+    scan(node.name.expression)
+  scanParamDecorators(ts, node, scan)
+}
+
+const objectLiteralMutatesThis = (
+  env: GraphEnv,
+  obj: TS.ObjectLiteralExpression,
+  targetProp: string | undefined,
+): boolean => {
+  const { ts } = env
+  let mutated = false
+  const scan = (node: TS.Node): void => {
+    if (mutated) return
+    if (isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (isDirectEvalCall(ts, node)) {
+      mutated = true
+      return
+    }
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      if (isThisPropMutation(env, node, targetProp)) mutated = true
+      return
+    }
+    if (isNestedThisBoundary(ts, node)) {
+      scanNestedThisBoundary(ts, node, scan)
+      return
+    }
+    ts.forEachChild(node, scan)
+  }
+  for (const prop of obj.properties) {
+    if (mutated) break
+    const { fn, opaque } = receiverObjMember(env, prop)
+    if (opaque) return true
+    if (!fn?.body) continue
+    for (const param of fn.parameters) {
+      if (ts.isObjectBindingPattern(param.name) || ts.isArrayBindingPattern(param.name)) scan(param.name)
+      if (param.initializer) scan(param.initializer)
+    }
+    ts.forEachChild(fn.body, scan)
+  }
+  return mutated
+}
+
+const receiverDeclMutatesThis = (
+  env: GraphEnv,
+  decl: TS.Node,
+  segs: readonly string[],
+  targetProp: string | undefined,
+): boolean => {
+  const { ts } = env
+  const init = ts.isObjectLiteralExpression(decl) ? decl : ts.isVariableDeclaration(decl) ? decl.initializer : undefined
+  if (!init) return false
+  const candidates = segs.length ? literalPropsAt(env, init, segs) : [init]
+  return candidates.some((node) => {
+    const obj = unwrapAssertions(ts, unwrapConst(env, node))
+    return Boolean(obj && ts.isObjectLiteralExpression(obj) && objectLiteralMutatesThis(env, obj, targetProp))
+  })
+}
+
 /** Whether a property on `receiverExpr` could have been overwritten or mutated via aliasing/Object.assign/reassignment. */
-export const isReceiverPropMutated = (env: GraphEnv, receiverExpr: TS.Node): boolean => {
+export const isReceiverPropMutated = (env: GraphEnv, receiverExpr: TS.Node, targetProp?: string): boolean => {
   const { ts } = env
   const cur = unwrapAssertions(ts, receiverExpr)
   if (!cur) return true
-  if (ts.isObjectLiteralExpression(cur) || ts.isNewExpression(cur) || cur.kind === ts.SyntaxKind.SuperKeyword)
-    return false
+  if (ts.isObjectLiteralExpression(cur)) return objectLiteralMutatesThis(env, cur, targetProp)
+  if (ts.isNewExpression(cur) || cur.kind === ts.SyntaxKind.SuperKeyword) return false
   const { root, segs } = extractAccessSegments(env, cur)
   const resolved = resolveAccessRoot(env, root, segs)
   if (!resolved) return true
@@ -710,6 +1279,7 @@ export const isReceiverPropMutated = (env: GraphEnv, receiverExpr: TS.Node): boo
   if ((isTsSymbol(symbol) && Boolean(symbol.flags & ts.SymbolFlags.ValueModule)) || ts.isSourceFile(decl)) return false
   if (isMutableDecl(env, decl) || isAmbientDecl(env, decl) || isExportedDecl(env, decl)) return true
   if (resolved.segs.some((s) => s === undefined)) return true
+  if (receiverDeclMutatesThis(env, decl, resolved.segs as string[], targetProp)) return true
   const scope = enclosingFunction(ts, decl) ?? decl.getSourceFile()
   const rootNode = scopeRoot(scope)
   if (!rootNode) return true

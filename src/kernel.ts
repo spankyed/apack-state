@@ -239,7 +239,7 @@ type LooseCallBuilder<K extends LooseCall['kind']> = (
 type LooseHandler = (handled: unknown, scope: object) => unknown
 type LooseDef = {
   data?: Plain
-  initial?: string
+  initial?: string | ((data: Plain) => string)
   on?: Record<string, LooseHandler>
   internal?: Record<string, LooseHandler>
   answers?: Record<string, LooseHandler>
@@ -323,6 +323,12 @@ interface Running {
   starter?: { readonly ref: string; readonly from: string }
 }
 
+type PreDraft = {
+  readonly before: Plain
+  readonly value: Plain
+  readonly touched: readonly (readonly string[])[]
+}
+
 type Item = Led &
   (
     | {
@@ -343,7 +349,13 @@ type Item = Led &
         chain?: readonly string[]
         /** Came through this system's port. */ across?: true
       }
-    | { kind: 'result'; of: Active; value: unknown }
+    | {
+        kind: 'result'
+        of: Active
+        value: unknown
+        /** Pre-produced draft edit from sync `run()`, reused in `apply` while `top.data` is unchanged. */
+        draft?: PreDraft
+      }
     | { kind: 'failure'; of: Active; error: unknown }
     | {
         kind: 'view'
@@ -1563,6 +1575,7 @@ export function system<N extends Net = Net>(host: {
       const workSignal = AbortSignal.any([active.controller.signal, own.signal])
       let made: unknown
       let deferred: unknown
+      let deferredDraft: PreDraft | undefined
       // What `run` throws at once is a failure like any later one, taken up when the entering it is part of is done.
       // And what it wrote and said before it threw — or returned a refused change — is taken back whole.
       const runNow = (): void => {
@@ -1573,22 +1586,29 @@ export function system<N extends Net = Net>(host: {
           if (!apply(active, made)) throw UNDONE
           return
         }
-        const nextData = data === undefined || typeof data === 'function' ? {} : data
+        if (typeof data === 'function') {
+          const check = cannotGo(top, at, {}, top.data, false)
+          if (check.problem !== undefined) {
+            defect(`${top.ref} ${check.problem}`, top.ref)
+            throw UNDONE
+          }
+          const produced = draftEdit(top, data)
+          if (!produced) throw UNDONE
+          deferred = made
+          deferredDraft = produced
+          return
+        }
+        const nextData = data === undefined ? {} : data
         if (!isPlainObject(nextData)) {
           defect(`${top.ref} cannot change data with a non-object value`, top.ref)
           throw UNDONE
         }
-        const cannot = cannotGo(top, at, nextData)
-        if (cannot) {
-          defect(`${top.ref} ${cannot}`, top.ref)
+        const check = cannotGo(top, at, nextData, top.data, false)
+        if (check.problem !== undefined) {
+          defect(`${top.ref} ${check.problem}`, top.ref)
           throw UNDONE
         }
-        if (typeof data === 'function') {
-          if (!apply(active, { data })) throw UNDONE
-          deferred = { at }
-        } else {
-          deferred = made
-        }
+        deferred = made
       }
       const before = sayings()
       try {
@@ -1619,7 +1639,7 @@ export function system<N extends Net = Net>(host: {
         )
       } else {
         own.abort()
-        if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred })
+        if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred, draft: deferredDraft })
       }
     }
     return active
@@ -1676,16 +1696,13 @@ export function system<N extends Net = Net>(host: {
       if (active.controller.signal.aborted) return
       active = enter(active.top, own(active.def.states, name) ?? {}, name, active, entering)
     }
-    while (!active.controller.signal.aborted && active.def.initial !== undefined) {
-      active = enter(active.top, own(active.def.states, active.def.initial) ?? {}, active.def.initial, active, entering)
-    }
   }
 
   /**
    * Goes to a path. The states on the way that are already the case are kept; everything else that was the case
    * ends, innermost first; the rest of the path is entered, outermost first. The target itself is entered afresh.
    */
-  const go = (top: Running, at: string, entering: Plain): void => {
+  const go = (top: Running, at: string, entering: Plain, initials: readonly string[]): void => {
     const names = at.split('.')
     let kept = top.root
     let shared = 0
@@ -1694,12 +1711,12 @@ export function system<N extends Net = Net>(host: {
       shared++
     }
     if (kept.inside) exit(kept.inside)
-    descend(kept, names.slice(shared), entering)
+    descend(kept, [...names.slice(shared), ...initials], entering)
   }
-  const move = (top: Running, at: string, entering: Plain): void => {
+  const move = (top: Running, at: string, entering: Plain, initials: readonly string[]): void => {
     const from = innermost(top).path
     const was = top.data
-    go(top, at, entering)
+    go(top, at, entering, initials)
     moved(top, was, from)
   }
 
@@ -1992,13 +2009,13 @@ export function system<N extends Net = Net>(host: {
             defect(`${top.ref} could not say what to give ${ref}: ${said(error)}`, top.ref, error)
             return
           }
-          const problem = cannotBegin(def as LooseDef, entering)
-          if (problem) {
-            defect(`${ref} ${problem}`, ref)
+          const check = cannotBegin(def as LooseDef, entering)
+          if (check.problem !== undefined) {
+            defect(`${ref} ${check.problem}`, ref, check.error)
             return
           }
           at.started.add(ref)
-          begin(ref, def as LooseDef, entering, { ref: top.ref, from }, resolve)
+          begin(ref, def as LooseDef, check.initials, entering, { ref: top.ref, from }, resolve)
         }
         // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
         if (!('state' in declared)) {
@@ -2202,52 +2219,131 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
+  type EntryCheck =
+    | { readonly initials: readonly string[]; readonly problem?: undefined; readonly error?: undefined }
+    | { readonly problem: string; readonly error?: unknown; readonly initials?: undefined }
+
+  /** Deeply clones and freezes unfrozen plain objects/arrays without mutating caller-owned inputs on refused start/move. */
+  const frozenCopy = (value: unknown): unknown => {
+    const seen = new WeakMap<object, object>()
+    const copy = (current: unknown): unknown => {
+      if (Object.isFrozen(current) || current === Object.prototype || current === Array.prototype) return current
+      const hit = seen.get(current as object)
+      if (hit) return hit
+      if (Array.isArray(current)) {
+        const out: unknown[] = []
+        seen.set(current, out)
+        for (const item of current) out.push(copy(item))
+        return Object.freeze(out)
+      }
+      const proto = Object.getPrototypeOf(current)
+      if (proto !== Object.prototype && proto !== null) return current
+      const out: Plain = proto === null ? Object.create(null) : {}
+      seen.set(current as object, out)
+      for (const [k, v] of Object.entries(current as Plain)) put(out, k, copy(v))
+      return Object.freeze(out)
+    }
+    return copy(value)
+  }
+
+  /** Resolves one compound state's `initial` (static name or pure function of the frozen level data). */
+  const pickInitial = (
+    initial: string | ((data: Plain) => string),
+    path: string,
+    simData: Plain,
+  ): { readonly name: string } | { readonly problem: string; readonly error?: unknown } => {
+    let chosen: unknown
+    if (typeof initial === 'function') {
+      try {
+        chosen = initial(frozenCopy(simData) as Plain)
+      } catch (error) {
+        return { problem: `${path ? `${path}'s ` : ''}initial threw: ${said(error)}`, error }
+      }
+    } else {
+      chosen = initial
+    }
+    if (typeof chosen !== 'string') return { problem: `${path ? `${path}'s ` : ''}initial returned a non-string value` }
+    return { name: chosen }
+  }
+
   /**
    * Why a move cannot be made, if it cannot: worked out from the definition before anything is left or entered, so
    * that a move that is refused has done nothing. It follows `go`: the states on the way that are the case are kept,
    * the rest of the path is entered, and then whatever each of those starts at.
    */
-  const cannotGo = (top: Running, at: string, entering: Plain): string | undefined => {
+  const cannotGo = (
+    top: Running,
+    at: string,
+    entering: Plain,
+    baseData: Plain = top.data,
+    resolveInitials = true,
+  ): EntryCheck => {
     const names = at.split('.')
     let def = top.root.def
     let kept: Active | undefined = top.root
-    const after = new Set(Object.keys(def.data ?? {}))
+    const after = new Set<string>()
+    const simData: Plain = {}
+    const keepFields = (node: LooseDef): void => {
+      for (const field of Object.keys(node.data ?? {})) {
+        after.add(field)
+        put(simData, field, Object.hasOwn(entering, field) ? entering[field] : baseData[field])
+      }
+    }
+    keepFields(def)
     const enters = (inner: LooseDef, path: string): string | undefined => {
       for (const [field, initial] of Object.entries(inner.data ?? {})) {
         after.add(field)
         if (initial === given && !Object.hasOwn(entering, field)) return `cannot enter ${path} without ${field}`
+        put(simData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
       }
       return undefined
     }
     for (const [index, name] of names.entries()) {
       const inner = own(def.states, name)
       const path = names.slice(0, index + 1).join('.')
-      if (!inner) return `has no state ${path} to go to`
+      if (!inner) return { problem: `has no state ${path} to go to` }
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
       kept = index < names.length - 1 && kept?.inside?.name === name ? kept.inside : undefined
-      if (kept) for (const field of Object.keys(inner.data ?? {})) after.add(field)
+      if (kept) keepFields(inner)
       else {
         const problem = enters(inner, path)
-        if (problem) return problem
+        if (problem) return { problem }
       }
       def = inner
     }
+    const initials: string[] = []
+    let deferredDynamic = false
     for (let path = at; def.initial !== undefined;) {
-      path = `${path}.${def.initial}`
-      def = own(def.states, def.initial) ?? {}
-      const problem = enters(def, path)
-      if (problem) return problem
+      if (!resolveInitials && typeof def.initial === 'function') {
+        deferredDynamic = true
+        break
+      }
+      const picked = pickInitial(def.initial, path, simData)
+      if ('problem' in picked) return picked
+      path = `${path}.${picked.name}`
+      const inner = own(def.states, picked.name)
+      if (!inner) return { problem: `has no state ${path} to go to` }
+      const problem = enters(inner, path)
+      if (problem) return { problem }
+      initials.push(picked.name)
+      def = inner
     }
-    const stray = Object.keys(entering).find((field) => !after.has(field))
-    return stray === undefined ? undefined : `will have no field ${stray} at ${at}`
+    if (!deferredDynamic) {
+      const stray = Object.keys(entering).find((field) => !after.has(field))
+      if (stray !== undefined) return { problem: `will have no field ${stray} at ${at}` }
+    }
+    return { initials }
   }
 
   /** Why a state cannot start with what it is given, checked before anything registers or runs. */
-  const cannotBegin = (def: LooseDef, entering: unknown): string | undefined => {
-    if (entering !== undefined && !isPlainObject(entering)) return 'cannot start with non-object given data'
+  const cannotBegin = (def: LooseDef, entering: unknown): EntryCheck => {
+    if (entering !== undefined && !isPlainObject(entering))
+      return { problem: 'cannot start with non-object given data' }
     const provided: Plain = entering ?? {}
+    const simData: Plain = {}
     for (const [field, initial] of Object.entries(def.data ?? {})) {
-      if (initial === given && !Object.hasOwn(provided, field)) return `cannot start without ${field}`
+      if (initial === given && !Object.hasOwn(provided, field)) return { problem: `cannot start without ${field}` }
+      put(simData, field, Object.hasOwn(provided, field) ? provided[field] : initial)
     }
     const shadowed = (
       node: LooseDef,
@@ -2276,7 +2372,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     const shadow = shadowed(def, new Set(), new Set(), new Set(), '')
-    if (shadow) return shadow
+    if (shadow) return { problem: shadow }
     const seenCalls = new Map<string, 'single' | 'each' | 'many'>()
     const seenArms = new Map<string, 'single' | 'each'>()
     const conflicts = (node: LooseDef): string | undefined => {
@@ -2322,25 +2418,30 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     const named = twice(def, '')
-    if (named) return named
+    if (named) return { problem: named }
     const conflict = conflicts(def)
-    if (conflict) return conflict
+    if (conflict) return { problem: conflict }
+    const initials: string[] = []
     for (let cur = def, path = ''; cur.initial !== undefined;) {
-      const nextName = cur.initial
-      path = path ? `${path}.${nextName}` : nextName
-      const inner = own(cur.states, nextName)
-      if (!inner) return `has no state ${path} to start at`
+      const picked = pickInitial(cur.initial, path, simData)
+      if ('problem' in picked) return picked
+      path = path ? `${path}.${picked.name}` : picked.name
+      const inner = own(cur.states, picked.name)
+      if (!inner) return { problem: `has no state ${path} to start at` }
       for (const [field, initial] of Object.entries(inner.data ?? {})) {
-        if (initial === given) return `cannot start at ${path} without ${field}`
+        if (initial === given) return { problem: `cannot start at ${path} without ${field}` }
+        put(simData, field, initial)
       }
+      initials.push(picked.name)
       cur = inner
     }
-    return undefined
+    return { initials }
   }
 
   const begin = (
     ref: string,
     def: LooseDef,
+    initials: readonly string[],
     entering: Plain = {},
     starter?: Running['starter'],
     resolve?: (name: string) => string,
@@ -2367,7 +2468,7 @@ export function system<N extends Net = Net>(host: {
       reported: new Set(),
     }
     running.set(ref, top)
-    descend(enter(top, def, '', undefined, entering), [], {})
+    descend(enter(top, def, '', undefined, entering), initials, {})
     const initAt = innermost(top).path
     if (initAt) {
       const list = started.get(ref)
@@ -2391,37 +2492,43 @@ export function system<N extends Net = Net>(host: {
     trace(`LARGE: ${top.ref} holds ${held.length} items in ${field}. A collection this size belongs in a view`)
   }
 
+  /** Produces a frozen draft edit without committing it to `top.data`. */
+  const draftEdit = (top: Running, data: (draft: Plain) => void, mayRefuse?: boolean): PreDraft | undefined => {
+    const before = top.data
+    // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
+    // The write that tries throws there and then, and an edit that throws has changed nothing.
+    try {
+      const { value, touched } = produce(before, data, { fixed: true, topLevel: true, freeze: true })
+      return { before, value, touched }
+    } catch (error) {
+      // A change that came with an answer may refuse, with one of the refusals its ask declares.
+      if (mayRefuse && error instanceof Refusal) throw error
+      defect(`${top.ref}: ${said(error)}${whereOf(error)}`, top.ref, error)
+      return undefined
+    }
+  }
+
   /** Makes a change, leaving what the state holds frozen all the way down. */
-  const apply = (active: Active, next: unknown, mayRefuse = false): boolean => {
+  const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => {
     if (next === undefined || next === null || active.controller.signal.aborted) return MADE
     const { at, data = {} } = next as { at?: string; data?: Plain | ((draft: Plain) => void) }
     const top = active.top
     if (typeof data === 'function') {
       // Edits to a draft. A field can be edited, never added or removed: which fields exist is the states' to say.
-      const before = top.data
-      let made: ReturnType<typeof produce<Plain>>
+      const produced = preDraft && preDraft.before === top.data ? preDraft : draftEdit(top, data, mayRefuse)
+      if (!produced) return NOT_MADE
+      const nextData = produced.touched.length ? produced.value : top.data
       // An edit that is refused changes nothing, and the move it came with is not made either.
-      // A move is looked at before the edit is made: one that cannot be made takes its edit with it.
-      const cannot = at === undefined ? undefined : cannotGo(top, at, {})
-      if (cannot) {
-        defect(`${top.ref} ${cannot}`, top.ref)
+      // A move is checked against the post-edit data before anything is touched: one that cannot be made takes its edit with it.
+      const check = at === undefined ? undefined : cannotGo(top, at, {}, nextData)
+      if (check?.problem !== undefined) {
+        defect(`${top.ref} ${check.problem}`, top.ref, check.error)
         return NOT_MADE
       }
-      // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
-      // The write that tries throws there and then, and an edit that throws has changed nothing.
-      try {
-        made = produce(before, data, { fixed: true, topLevel: true, freeze: true })
-      } catch (error) {
-        // A change that came with an answer may refuse, with one of the refusals its ask declares.
-        if (mayRefuse && error instanceof Refusal) throw error
-        defect(`${top.ref}: ${said(error)}${whereOf(error)}`, top.ref, error)
-        return NOT_MADE
-      }
-      const { value, touched } = made
-      for (const path of touched) touch(top.ref, path[0]!)
-      top.data = touched.length ? value : before
+      for (const path of produced.touched) touch(top.ref, path[0]!)
+      top.data = nextData
       for (const field of fields.get(top.ref) ?? []) large(top, field)
-      if (at !== undefined) move(top, at, {})
+      if (at !== undefined) move(top, at, {}, check!.initials)
       return MADE
     }
     if (!isPlainObject(data)) {
@@ -2430,15 +2537,20 @@ export function system<N extends Net = Net>(host: {
     }
     // The same rule for fields as for an edit: every one of them has to be a field there will be, or none is taken.
     // Without a move those are the fields there are. With one, they are the fields of the states the move leaves it in.
-    const cannot =
-      at === undefined
-        ? Object.keys(data)
-            .filter((field) => !Object.hasOwn(top.data, field))
-            .map((field) => `has no field ${field} to change`)[0]
-        : cannotGo(top, at, data)
-    if (cannot) {
-      defect(`${top.ref} ${cannot}`, top.ref)
-      return NOT_MADE
+    let initials: readonly string[] | undefined
+    if (at === undefined) {
+      const stray = Object.keys(data).find((field) => !Object.hasOwn(top.data, field))
+      if (stray !== undefined) {
+        defect(`${top.ref} has no field ${stray} to change`, top.ref)
+        return NOT_MADE
+      }
+    } else {
+      const check = cannotGo(top, at, data)
+      if (check.problem !== undefined) {
+        defect(`${top.ref} ${check.problem}`, top.ref, check.error)
+        return NOT_MADE
+      }
+      initials = check.initials
     }
     // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
     let nextData: Plain | undefined
@@ -2453,7 +2565,7 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
       for (const field of fields.get(top.ref) ?? []) large(top, field)
     }
-    if (at !== undefined) move(top, at, data)
+    if (at !== undefined) move(top, at, data, initials!)
     return MADE
   }
 
@@ -2493,7 +2605,7 @@ export function system<N extends Net = Net>(host: {
   const withChange = (of: Active, next: unknown, outcome: AnyOutcome): AnyOutcome => {
     let made: boolean
     try {
-      made = apply(of, next, true)
+      made = apply(of, next, undefined, true)
     } catch (error) {
       if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
       throw error
@@ -2745,7 +2857,7 @@ export function system<N extends Net = Net>(host: {
         return MADE
       case 'result':
         note(item)
-        return apply(item.of, item.value)
+        return apply(item.of, item.value, item.draft)
       case 'failure':
         note(item)
         return fail(item.of, item.error)
@@ -3345,13 +3457,14 @@ export function system<N extends Net = Net>(host: {
       if (running.has(ref) || starting.has(ref)) throw new Error(`${called} already has a running state named ${ref}`)
       const def = made.def as LooseDef
       const initial = entering[0] as Plain | undefined
-      const problem = cannotBegin(def, initial)
-      if (problem) throw new Error(`${ref} ${problem}`)
+      const check = cannotBegin(def, initial)
+      if (check.problem !== undefined)
+        throw new Error(`${ref} ${check.problem}`, check.error !== undefined ? { cause: check.error } : undefined)
       starting.add(ref)
       try {
         run(() => {
           starting.delete(ref)
-          begin(ref, def, initial, undefined, made.resolve)
+          begin(ref, def, check.initials, initial, undefined, made.resolve)
         })
       } catch (error) {
         starting.delete(ref)

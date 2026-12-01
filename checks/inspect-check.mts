@@ -5288,4 +5288,63 @@ await run([
       throws(() => inspector.coverage([moverGraph] as never), expected)
     },
   ],
+  [
+    'live graph enforcement validates data-dependent initial(data) choices against graph.initials',
+    () => {
+      const dynamic = state<{
+        data: { mode: 'a' | 'b' }
+        states: { outer: { states: { a: {}; b: {} } } }
+      }>()({
+        data: { mode: given },
+        initial: 'outer',
+        states: {
+          outer: {
+            initial: (data) => data.mode,
+            states: { a: {}, b: {} },
+          },
+        },
+      })
+
+      // Graph only declares outer -> a, so initial(data) picking 'b' (entering 'outer.b') is flagged as undeclared.
+      const narrowGraph = graphOf({
+        title: 'DynamicInit',
+        states: ['outer', 'outer.a', 'outer.b'],
+        initials: { '': ['outer'], outer: ['a'] },
+      })
+      const undeclared: Array<{ from: string; on: string; to: string }> = []
+      const narrowInsp = createInspector({
+        graphs: { target: narrowGraph },
+        onUndeclared: (m) => undeclared.push({ from: m.from, on: m.on, to: m.to }),
+      })
+      const narrowSys = system({ side: 'backend', ...narrowInsp.hooks('s') })
+      narrowSys.start('target', dynamic, { mode: 'b' })
+      narrowSys.stop()
+      deepStrictEqual(undeclared, [{ from: '', on: '(start)', to: 'outer.b' }])
+      strictEqual(narrowInsp.defects.length, 1)
+      strictEqual(narrowInsp.defects[0]!.ref, 'target')
+      ok(narrowInsp.defects[0]!.message.includes('Undeclared initial state on target (DynamicInit): -> outer.b'))
+      deepStrictEqual(narrowInsp.coverage()[0]!.undeclaredMoves, [{ from: '', on: '(start)', to: 'outer.b' }])
+
+      // Graph declares both outer -> a and outer -> b, so picking either 'b' or 'a' reports zero undeclared moves or defects.
+      const fullGraph = graphOf({
+        title: 'DynamicInit',
+        states: ['outer', 'outer.a', 'outer.b'],
+        initials: { '': ['outer'], outer: ['a', 'b'] },
+      })
+      const allowedViolations: string[] = []
+      const fullInsp = createInspector({
+        graphs: { target: fullGraph },
+        onUndeclared: (m) => allowedViolations.push(`${m.from}->${m.to} on ${m.on}`),
+      })
+      const fullSys = system({ side: 'backend', ...fullInsp.hooks('s') })
+      const first = fullSys.start('target', dynamic, { mode: 'b' })
+      fullSys.stop(first)
+      fullSys.start('target', dynamic, { mode: 'a' })
+      fullSys.stop()
+      deepStrictEqual(allowedViolations, [])
+      deepStrictEqual(fullInsp.defects, [])
+      deepStrictEqual(fullInsp.coverage()[0]!.undeclaredMoves, [])
+      deepStrictEqual(fullInsp.coverage()[0]!.visitedStates, ['outer', 'outer.a', 'outer.b'])
+    },
+  ],
 ])

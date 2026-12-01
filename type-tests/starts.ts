@@ -230,3 +230,133 @@ state<{ states: { editing: { data: { count: number } }; idle: {} } }>()({
   initial: 'editing',
   states: { editing: { data: { count: untypedCount } }, idle: {} },
 })
+
+// Data-dependent `initial: (data) => ...` on root and nested compound states.
+{
+  type Feed = {
+    data: { eventId: string | null; tags: string[] }
+    states: {
+      around: { data: { cursor: string } }
+      live: {}
+      detail: { data: { id: string } }
+    }
+  }
+  // Valid: returns only children with no `given` fields; sibling `detail` may still mark `id: given`.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    initial: (data) => (data.eventId ? 'around' : 'live'),
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      detail: { data: { id: given } },
+    },
+  })
+  // Invalid: returning a child state that marks a field `given`.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    initial: (data) => (data.eventId ? 'detail' : 'live'),
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      // @ts-expect-error a state reachable from a function initial is entered with nothing given
+      detail: { data: { id: given } },
+    },
+  })
+  // Invalid: returning an undeclared child state name.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    // @ts-expect-error function initial must return a declared child state name
+    initial: (data) => (data.eventId ? 'around' : 'missing'),
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      detail: { data: { id: given } },
+    },
+  })
+  // Invalid: returning widened `string` instead of child state names.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    // @ts-expect-error function initial cannot return an arbitrary string
+    initial: (data) => data.eventId ?? 'live',
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      detail: { data: { id: given } },
+    },
+  })
+  // Invalid: mutating `data` inside `initial(data)`.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    initial: (data) => {
+      // @ts-expect-error data passed to initial is read-only
+      data.eventId = null
+      // @ts-expect-error lists on data passed to initial cannot be mutated in place
+      data.tags.push('x')
+      return 'live'
+    },
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      detail: { data: { id: given } },
+    },
+  })
+  // Nested compound state: `initial` receives both ancestor and own data, and refuses `given` in reachable children.
+  type NestedFeed = {
+    data: { rootFlag: boolean }
+    states: {
+      idle: {}
+      panel: {
+        data: { focusId: string | null }
+        states: {
+          focused: {}
+          overview: {}
+          needData: { data: { req: string } }
+        }
+      }
+    }
+  }
+  state<NestedFeed>()({
+    data: { rootFlag: false },
+    initial: 'idle',
+    states: {
+      idle: {},
+      panel: {
+        data: { focusId: given },
+        initial: (data) => (data.rootFlag && data.focusId ? 'focused' : 'overview'),
+        states: {
+          focused: {},
+          overview: {},
+          needData: { data: { req: given } },
+        },
+      },
+    },
+  })
+  state<NestedFeed>()({
+    data: { rootFlag: false },
+    initial: 'idle',
+    states: {
+      idle: {},
+      panel: {
+        data: { focusId: given },
+        initial: (data) => (data.focusId ? 'needData' : 'overview'),
+        states: {
+          focused: {},
+          overview: {},
+          // @ts-expect-error nested function initial cannot enter a child with a given field
+          needData: { data: { req: given } },
+        },
+      },
+    },
+  })
+  // Function initial returning `any` treats every child as reachable and refuses `given` fields.
+  state<Feed>()({
+    data: { eventId: given, tags: [] },
+    initial: () => untypedCount,
+    states: {
+      around: { data: { cursor: '' } },
+      live: {},
+      // @ts-expect-error function initial returning any refuses given fields in any child state
+      detail: { data: { id: given } },
+    },
+  })
+}

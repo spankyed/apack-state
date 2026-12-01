@@ -471,11 +471,11 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
       strictEqual(jsonStrictUncertain.status, 1)
       strictEqual(
         jsonStrictUncertain.err,
-        'apack-state-graph --strict failed: 2 finding(s), 1 incomplete graph(s) in 1 file(s)\n',
+        'apack-state-graph --strict failed: 1 finding(s), 1 incomplete graph(s) in 1 file(s)\n',
       )
       const strictUncertainParsed = JSON.parse(jsonStrictUncertain.out) as JsonEnvelope
       strictEqual(strictUncertainParsed.version, 1)
-      strictEqual(strictUncertainParsed.files[0]!.graphs[0]!.findings.length, 2)
+      strictEqual(strictUncertainParsed.files[0]!.graphs[0]!.findings.length, 1)
       strictEqual(strictUncertainParsed.files[0]!.graphs[0]!.complete, false)
 
       // Skipped and empty files write warnings to stderr and preserve the file entry with empty graphs on stdout.

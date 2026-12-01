@@ -109,7 +109,11 @@ export const typo = state<${shape}>()({ initial: 'idel', states: { idle: {}, a: 
       // Only the state named is entered first: `a` has the same field to be given, and is not spoken of.
       says(errors, `data field 'm' cannot be given: an initial state is entered with nothing given`)
       ok(
-        errors.some((error) => error.includes(`'"idel"' is not assignable to type '"idle" | "a" | "b"'`)),
+        errors.some((error) =>
+          error.includes(
+            `'"idel"' is not assignable to type '"idle" | "a" | "b" | ((data: {}) => "idle" | "a" | "b")'`,
+          ),
+        ),
         errors.join('\n---\n'),
       )
     },

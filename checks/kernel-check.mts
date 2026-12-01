@@ -2015,6 +2015,997 @@ const moves: Array<[string, () => void]> = [
       psys.stop()
     },
   ],
+  [
+    'root function initial picks branch from given data and is called strictly once per start',
+    () => {
+      let calls = 0
+      const feed = forNet()<{
+        data: { eventId: string | null; defaultMode: string }
+        states: { around: { data: { cursor: string } }; live: {} }
+      }>()({
+        data: { eventId: given, defaultMode: 'stream' },
+        initial: (d) => {
+          calls++
+          strictEqual(d.defaultMode, 'stream')
+          ok(Object.isFrozen(d))
+          return d.eventId ? 'around' : 'live'
+        },
+        states: {
+          around: { data: { cursor: 'init' } },
+          live: {},
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const a = sys.start('a', feed, { eventId: 'evt-1' })
+      deepStrictEqual(sys.read(a), { at: 'around', data: { eventId: 'evt-1', defaultMode: 'stream', cursor: 'init' } })
+      strictEqual(calls, 1)
+      const b = sys.start('b', feed, { eventId: null })
+      deepStrictEqual(sys.read(b), { at: 'live', data: { eventId: null, defaultMode: 'stream' } })
+      strictEqual(calls, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'nested function initial reads kept ancestor, updated fields, draft edits, and entering data once per move',
+    () => {
+      let panelCalls = 0
+      let innerCalls = 0
+      const app = forNet()<
+        {
+          data: { mode: 'edit' | 'view' }
+          states: {
+            list: { data: { listOnly: number } }
+            outer: {
+              data: { scope: string }
+              states: {
+                a: {}
+                panel: {
+                  data: { focusId: string | null; tag: string }
+                  states: {
+                    focused: {
+                      data: { depth: number }
+                      states: { deep: {}; shallow: {} }
+                    }
+                    overview: {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        | { type: 'OPEN_PLAIN'; focusId: string | null; mode: 'edit' | 'view' }
+        | { type: 'REENTER_INNER'; focusId: string | null }
+      >()({
+        data: { mode: 'view' },
+        initial: 'list',
+        on: {
+          OPEN_PLAIN: ({ focusId, mode }) => ({ at: 'outer.panel', data: { mode, scope: 'main', focusId, tag: 't' } }),
+        },
+        states: {
+          list: { data: { listOnly: 9 } },
+          outer: {
+            data: { scope: 'default' },
+            initial: 'a',
+            on: {
+              REENTER_INNER: ({ focusId }) => ({ at: 'outer.panel', data: { focusId, tag: 't' } }),
+            },
+            states: {
+              a: {},
+              panel: {
+                data: { focusId: given, tag: 't' },
+                initial: (d) => {
+                  panelCalls++
+                  strictEqual('listOnly' in d, false)
+                  return d.mode === 'edit' && d.focusId && d.scope === 'main' && d.tag === 't' ? 'focused' : 'overview'
+                },
+                states: {
+                  focused: {
+                    data: { depth: 2 },
+                    initial: (d) => {
+                      innerCalls++
+                      return d.depth > 1 && d.focusId === 'f1' ? 'deep' : 'shallow'
+                    },
+                    states: { deep: {}, shallow: {} },
+                  },
+                  overview: {},
+                },
+              },
+            },
+          },
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('app', app)
+      sys.send(h, { type: 'OPEN_PLAIN', focusId: 'f1', mode: 'edit' })
+      strictEqual(sys.read(h).at, 'outer.panel.focused.deep')
+      strictEqual(panelCalls, 1)
+      strictEqual(innerCalls, 1)
+      // Keeping `outer` (with scope='main') while re-entering `outer.panel` with focusId=null picks overview.
+      sys.send(h, { type: 'REENTER_INNER', focusId: null })
+      strictEqual(sys.read(h).at, 'outer.panel.overview')
+      strictEqual(panelCalls, 2)
+      strictEqual(innerCalls, 1)
+      // Re-entering with focusId='f2' picks focused.shallow.
+      sys.send(h, { type: 'REENTER_INNER', focusId: 'f2' })
+      strictEqual(sys.read(h).at, 'outer.panel.focused.shallow')
+      strictEqual(panelCalls, 3)
+      strictEqual(innerCalls, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'draft edit with move and synchronous run moves evaluate target function initial against post-edit data once',
+    () => {
+      let calls = 0
+      const machine = forNet()<
+        {
+          data: { flag: boolean }
+          states: {
+            idle: {}
+            viaRunPlain: {}
+            viaRunDraft: {}
+            target: { states: { yes: {}; no: {} } }
+          }
+        },
+        { type: 'DRAFT_GO' } | { type: 'RUN_PLAIN' } | { type: 'RUN_DRAFT' }
+      >()({
+        data: { flag: false },
+        initial: 'idle',
+        on: {
+          DRAFT_GO: () => ({
+            at: 'target',
+            data: (d) => {
+              d.flag = true
+            },
+          }),
+          RUN_PLAIN: () => ({ at: 'viaRunPlain' }),
+          RUN_DRAFT: () => ({ at: 'viaRunDraft' }),
+        },
+        states: {
+          idle: {},
+          viaRunPlain: { run: () => ({ at: 'target', data: { flag: true } }) },
+          viaRunDraft: {
+            run: () => ({
+              at: 'target',
+              data: (d) => {
+                d.flag = true
+              },
+            }),
+          },
+          target: {
+            initial: (d) => {
+              calls++
+              return d.flag ? 'yes' : 'no'
+            },
+            states: { yes: {}, no: {} },
+          },
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const h1 = sys.start('h1', machine)
+      sys.send(h1, { type: 'DRAFT_GO' })
+      strictEqual(sys.read(h1).at, 'target.yes')
+      strictEqual(calls, 1)
+
+      const h2 = sys.start('h2', machine)
+      sys.send(h2, { type: 'RUN_PLAIN' })
+      strictEqual(sys.read(h2).at, 'target.yes')
+      strictEqual(calls, 2)
+
+      const h3 = sys.start('h3', machine)
+      sys.send(h3, { type: 'RUN_DRAFT' })
+      strictEqual(sys.read(h3).at, 'target.yes')
+      strictEqual(calls, 3)
+      sys.stop()
+    },
+  ],
+  [
+    'chained compound function initial and starts children with function initial resolve cleanly',
+    () => {
+      const child = forNet()<{
+        data: { id: string; nested: boolean }
+        states: {
+          deep: { data: { label: string }; states: { hi: {}; lo: {} } }
+          flat: {}
+        }
+      }>()({
+        data: { id: given, nested: given },
+        initial: (d) => (d.nested ? 'deep' : 'flat'),
+        states: {
+          deep: {
+            data: { label: 'go' },
+            initial: (d) => (d.id === 'a' && d.label === 'go' ? 'hi' : 'lo'),
+            states: { hi: {}, lo: {} },
+          },
+          flat: {},
+        },
+      })
+      const parent = forNet()<
+        {
+          data: { items: Record<string, boolean> }
+          starts: { item: Each<typeof child> }
+        },
+        { type: 'NOOP' }
+      >()({
+        data: { items: { a: true, b: true, c: false } },
+        starts: (start) => ({
+          item: start(child, { each: 'items', given: (id, d) => ({ id, nested: d.items[id]! }) }),
+        }),
+      })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('p', parent)
+      strictEqual(sys.read(sys.child(h, 'item', 'a'))?.at, 'deep.hi')
+      strictEqual(sys.read(sys.child(h, 'item', 'b'))?.at, 'deep.lo')
+      strictEqual(sys.read(sys.child(h, 'item', 'c'))?.at, 'flat')
+      sys.stop()
+    },
+  ],
+  [
+    'non-deterministic function initial is called once so validation and entry never disagree',
+    () => {
+      let toggle = 0
+      const nonDet = forNet()<
+        {
+          states: {
+            a: {}
+            b: {}
+            box: { states: { x: {}; y: {} } }
+          }
+        },
+        { type: 'GO' }
+      >()({
+        initial: () => (toggle++ % 2 === 0 ? 'a' : 'b'),
+        on: { GO: () => ({ at: 'box' }) },
+        states: {
+          a: {},
+          b: {},
+          box: {
+            initial: () => (toggle++ % 2 === 0 ? 'x' : 'y'),
+            states: { x: {}, y: {} },
+          },
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('nd', nonDet)
+      strictEqual(sys.read(h).at, 'a')
+      strictEqual(toggle, 1)
+      sys.send(h, { type: 'GO' })
+      strictEqual(sys.read(h).at, 'box.y')
+      strictEqual(toggle, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'start refuses throwing, mutating, non-string, missing, prototype, and given-requiring function initial',
+    () => {
+      const defects: Defect[] = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      const boom = new Error('boom-root')
+      const throwingRoot = {
+        def: {
+          initial: () => {
+            throw boom
+          },
+          states: { a: {} },
+        },
+      }
+      throws(
+        () => sys.start('t1', throwingRoot as never),
+        (err: unknown) => err instanceof Error && /t1 initial threw: boom-root/.test(err.message) && err.cause === boom,
+      )
+
+      const throwingNested = {
+        def: {
+          initial: 'outer',
+          states: {
+            outer: {
+              initial: () => {
+                throw new Error('boom-nested')
+              },
+              states: { a: {} },
+            },
+          },
+        },
+      }
+      throws(() => sys.start('t2', throwingNested as never), /t2 outer's initial threw: boom-nested/)
+
+      const mutating = {
+        def: {
+          data: { box: { n: 1 } },
+          initial: (d: { box: { n: number } }) => {
+            d.box.n = 2
+            return 'a'
+          },
+          states: { a: {} },
+        },
+      }
+      throws(() => sys.start('t3', mutating as never), new RegExp(WROTE_TO_WHAT_WAS_READ.slice(0, 24)))
+
+      const nonString = { def: { initial: () => 42, states: { a: {} } } }
+      throws(
+        () => sys.start('t4', nonString as never),
+        (err: unknown) =>
+          err instanceof Error && /t4 initial returned a non-string value/.test(err.message) && !('cause' in err),
+      )
+
+      const missing = { def: { initial: () => 'nope', states: { a: {} } } }
+      throws(() => sys.start('t5', missing as never), /t5 has no state nope to start at/)
+
+      const proto = { def: { initial: () => 'toString', states: { a: {} } } }
+      throws(() => sys.start('t6', proto as never), /t6 has no state toString to start at/)
+
+      const needsGiven = { def: { initial: () => 'a', states: { a: { data: { req: given } } } } }
+      throws(() => sys.start('t7', needsGiven as never), /t7 cannot start at a without req/)
+
+      deepStrictEqual(Object.keys(sys.snapshot()), [])
+
+      // Started child whose function initial throws reports defect with error and does not start.
+      const parent = {
+        def: {
+          starts: () => ({ broken: throwingRoot }),
+        },
+      }
+      sys.start('parent', parent as never)
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.ref, 'parent/broken')
+      strictEqual(defects[0]!.error, boom)
+      ok(defects[0]!.message.includes('initial threw: boom-root'))
+      strictEqual('parent/broken' in sys.snapshot(), false)
+      sys.stop()
+    },
+  ],
+  [
+    'move refuses throwing, mutating, non-string, missing, prototype, and given-requiring function initial atomically',
+    () => {
+      const defects: Defect[] = []
+      const boom = new Error('boom-move')
+      const machine = {
+        def: {
+          data: { n: 0, list: [1] },
+          initial: 'idle',
+          on: {
+            GO_THROW: () => ({ at: 'throws', data: { n: 1 } }),
+            GO_THROW_DRAFT: () => ({
+              at: 'throws',
+              data: (d: { n: number }) => {
+                d.n = 2
+              },
+            }),
+            GO_MUTATE: () => ({ at: 'mutates', data: { n: 3 } }),
+            GO_NONSTR: () => ({ at: 'nonStr', data: { n: 4 } }),
+            GO_MISSING: () => ({ at: 'missing', data: { n: 5 } }),
+            GO_PROTO: () => ({ at: 'proto', data: { n: 6 } }),
+            GO_GIVEN: () => ({ at: 'needsGiven', data: { n: 7 } }),
+            GO_RUN_BAD_DRAFT: () => ({ at: 'runBadDraft' }),
+            GO_RUN_BAD_PLAIN: () => ({ at: 'runBadPlain' }),
+          },
+          states: {
+            idle: {},
+            throws: {
+              initial: () => {
+                throw boom
+              },
+              states: { a: {} },
+            },
+            mutates: {
+              initial: (d: { list: number[] }) => {
+                d.list.push(2)
+                return 'a'
+              },
+              states: { a: {} },
+            },
+            nonStr: { initial: () => null, states: { a: {} } },
+            missing: { initial: () => 'ghost', states: { a: {} } },
+            proto: { initial: () => 'toString', states: { a: {} } },
+            needsGiven: { initial: () => 'a', states: { a: { data: { req: given } } } },
+            runBadDraft: {
+              run: () => ({
+                at: 'throws',
+                data: (d: { n: number }) => {
+                  d.n = 99
+                },
+              }),
+            },
+            runBadPlain: { run: () => ({ at: 'missing', data: { n: 88 } }) },
+          },
+        },
+      }
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      const h = sys.start('m', machine as never)
+      for (const type of [
+        'GO_THROW',
+        'GO_THROW_DRAFT',
+        'GO_MUTATE',
+        'GO_NONSTR',
+        'GO_MISSING',
+        'GO_PROTO',
+        'GO_GIVEN',
+      ]) {
+        sys.send(h as never, { type } as never)
+        deepStrictEqual(sys.read(h as never), { at: 'idle', data: { n: 0, list: [1] } }, type)
+      }
+      strictEqual(defects.length, 7)
+      strictEqual(defects[0]!.error, boom)
+      ok(defects[0]!.message.includes("throws's initial threw: boom-move"))
+      strictEqual(defects[1]!.error, boom)
+      ok(defects[2]!.message.includes(WROTE_TO_WHAT_WAS_READ))
+      ok(defects[3]!.message.includes("nonStr's initial returned a non-string value"))
+      ok(defects[4]!.message.includes('has no state missing.ghost to go to'))
+      ok(defects[5]!.message.includes('has no state proto.toString to go to'))
+      ok(defects[6]!.message.includes('cannot enter needsGiven.a without req'))
+
+      // Synchronous run returning move to a throwing / missing function initial rolls back cleanly.
+      sys.send(h as never, { type: 'GO_RUN_BAD_DRAFT' } as never)
+      deepStrictEqual(sys.read(h as never), { at: 'runBadDraft', data: { n: 0, list: [1] } })
+      strictEqual(defects[7]!.error, boom)
+      sys.send(h as never, { type: 'GO_RUN_BAD_PLAIN' } as never)
+      deepStrictEqual(sys.read(h as never), { at: 'runBadPlain', data: { n: 0, list: [1] } })
+      ok(defects[8]!.message.includes('has no state missing.ghost to go to'))
+      sys.stop()
+    },
+  ],
+  [
+    'sync run re-evaluates target function initial when child run or raise changes data, matching async run',
+    async () => {
+      type ParityShape = {
+        data: { flag: boolean; count: number }
+        states: {
+          idle: {}
+          compound: { states: { child: {} } }
+          raising: {}
+          raisingDraft: {}
+          target: { states: { yes: {}; no: {} } }
+        }
+      }
+      type ParityEvent = { type: 'GO_COMPOUND' } | { type: 'GO_RAISE' } | { type: 'GO_RAISE_DRAFT' } | { type: 'SET' }
+      const syncMachine = forNet()<ParityShape, ParityEvent>()({
+        data: { flag: false, count: 0 },
+        initial: 'idle',
+        on: {
+          GO_COMPOUND: () => ({ at: 'compound' }),
+          GO_RAISE: () => ({ at: 'raising' }),
+          GO_RAISE_DRAFT: () => ({ at: 'raisingDraft' }),
+          SET: () => ({ data: { flag: true } }),
+        },
+        states: {
+          idle: {},
+          compound: {
+            initial: 'child',
+            run: () => ({ at: 'target' }),
+            states: { child: { run: () => ({ data: { flag: true } }) } },
+          },
+          raising: {
+            run: ({ raise }) => {
+              raise({ type: 'SET' })
+              return { at: 'target' }
+            },
+          },
+          raisingDraft: {
+            run: ({ raise }) => {
+              raise({ type: 'SET' })
+              return {
+                at: 'target',
+                data: (d) => {
+                  d.count += 1
+                },
+              }
+            },
+          },
+          target: {
+            initial: (d) => (d.flag ? 'yes' : 'no'),
+            states: { yes: {}, no: {} },
+          },
+        },
+      })
+      const asyncMachine = forNet()<ParityShape, ParityEvent>()({
+        data: { flag: false, count: 0 },
+        initial: 'idle',
+        on: {
+          GO_COMPOUND: () => ({ at: 'compound' }),
+          GO_RAISE: () => ({ at: 'raising' }),
+          GO_RAISE_DRAFT: () => ({ at: 'raisingDraft' }),
+          SET: () => ({ data: { flag: true } }),
+        },
+        states: {
+          idle: {},
+          compound: {
+            initial: 'child',
+            run: async () => ({ at: 'target' }),
+            failed: () => {},
+            states: { child: { run: () => ({ data: { flag: true } }) } },
+          },
+          raising: {
+            run: async ({ raise }) => {
+              raise({ type: 'SET' })
+              return { at: 'target' }
+            },
+            failed: () => {},
+          },
+          raisingDraft: {
+            run: async ({ raise }) => {
+              raise({ type: 'SET' })
+              return {
+                at: 'target',
+                data: (d) => {
+                  d.count += 1
+                },
+              }
+            },
+            failed: () => {},
+          },
+          target: {
+            initial: (d) => (d.flag ? 'yes' : 'no'),
+            states: { yes: {}, no: {} },
+          },
+        },
+      })
+
+      const sys = system({ side: 'backend' })
+      for (const event of ['GO_COMPOUND', 'GO_RAISE', 'GO_RAISE_DRAFT'] as const) {
+        const syncH = sys.start(`sync-${event}`, syncMachine)
+        const asyncH = sys.start(`async-${event}`, asyncMachine)
+        sys.send(syncH, { type: event })
+        sys.send(asyncH, { type: event })
+        await rest()
+        strictEqual(sys.read(syncH).at, 'target.yes', `sync ${event}`)
+        deepStrictEqual(sys.read(syncH), sys.read(asyncH), `sync vs async ${event}`)
+      }
+      sys.stop()
+    },
+  ],
+  [
+    'sync run draft move rolls back its edit when updated data causes target initial to refuse, matching async run',
+    async () => {
+      type RollbackShape = {
+        data: { flag: boolean; c: number }
+        states: {
+          idle: {}
+          compound: { states: { child: {} } }
+          raising: {}
+          target: { states: { ok: {} } }
+        }
+      }
+      type RollbackEvent = { type: 'GO_COMPOUND' } | { type: 'GO_RAISE' } | { type: 'SET' }
+      const shared = {
+        data: { flag: false, c: 0 },
+        initial: 'idle' as const,
+        on: {
+          GO_COMPOUND: () => ({ at: 'compound' as const }),
+          GO_RAISE: () => ({ at: 'raising' as const }),
+          SET: () => ({ data: { flag: true } }),
+        },
+        target: {
+          initial: (d: { readonly flag: boolean }) => {
+            if (d.flag) throw new Error('refused on updated data')
+            return 'ok' as const
+          },
+          states: { ok: {} },
+        },
+      }
+      const incC = (d: { c: number }) => {
+        d.c += 1
+      }
+      const syncMachine = forNet()<RollbackShape, RollbackEvent>()({
+        ...shared,
+        states: {
+          idle: {},
+          compound: {
+            initial: 'child',
+            run: () => ({ at: 'target', data: incC }),
+            states: { child: { run: () => ({ data: { flag: true } }) } },
+          },
+          raising: {
+            run: ({ raise }) => {
+              raise({ type: 'SET' })
+              return { at: 'target', data: incC }
+            },
+          },
+          target: shared.target,
+        },
+      })
+      const asyncMachine = forNet()<RollbackShape, RollbackEvent>()({
+        ...shared,
+        states: {
+          idle: {},
+          compound: {
+            initial: 'child',
+            run: async () => ({ at: 'target', data: incC }),
+            failed: () => {},
+            states: { child: { run: () => ({ data: { flag: true } }) } },
+          },
+          raising: {
+            run: async ({ raise }) => {
+              raise({ type: 'SET' })
+              return { at: 'target', data: incC }
+            },
+            failed: () => {},
+          },
+          target: shared.target,
+        },
+      })
+
+      const defects: Defect[] = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      for (const event of ['GO_COMPOUND', 'GO_RAISE'] as const) {
+        const syncH = sys.start(`sync-${event}`, syncMachine)
+        const asyncH = sys.start(`async-${event}`, asyncMachine)
+        sys.send(syncH, { type: event })
+        sys.send(asyncH, { type: event })
+        await rest()
+        strictEqual(sys.read(syncH).data.c, 0, `sync ${event} must not leak draft edit`)
+        deepStrictEqual(sys.read(syncH), sys.read(asyncH), `sync vs async ${event}`)
+      }
+      strictEqual(defects.length, 4)
+      sys.stop()
+    },
+  ],
+  [
+    'sync run does not evaluate target initial on stale data and calls initial and uncontested draft once',
+    async () => {
+      type SingleShape = {
+        data: { flag: boolean; c: number }
+        states: {
+          idle: {}
+          compoundPlain: { states: { child: {} } }
+          compoundDraft: { states: { child: {} } }
+          directDraft: {}
+          target: { states: { yes: { data: { extra: number } } } }
+        }
+      }
+      type SingleEvent = { type: 'PLAIN' } | { type: 'DRAFT' } | { type: 'DIRECT' }
+      const base = (calls: { initial: number; draft: number }) => ({
+        data: { flag: false, c: 0 },
+        initial: 'idle' as const,
+        on: {
+          PLAIN: () => ({ at: 'compoundPlain' as const }),
+          DRAFT: () => ({ at: 'compoundDraft' as const }),
+          DIRECT: () => ({ at: 'directDraft' as const }),
+        },
+        target: {
+          initial: (d: { readonly flag: boolean }) => {
+            calls.initial++
+            if (!d.flag) throw new Error('stale data')
+            return 'yes' as const
+          },
+          states: { yes: { data: { extra: 0 } } },
+        },
+      })
+      const makeSync = (calls: { initial: number; draft: number }) => {
+        const b = base(calls)
+        return forNet()<SingleShape, SingleEvent>()({
+          data: b.data,
+          initial: b.initial,
+          on: b.on,
+          states: {
+            idle: {},
+            compoundPlain: {
+              initial: 'child',
+              run: () => ({ at: 'target', data: { c: 1, extra: 7 } }),
+              states: { child: { run: () => ({ data: { flag: true } }) } },
+            },
+            compoundDraft: {
+              initial: 'child',
+              run: () => ({
+                at: 'target',
+                data: (d) => {
+                  d.c += 1
+                },
+              }),
+              states: { child: { run: () => ({ data: { flag: true } }) } },
+            },
+            directDraft: {
+              run: () => ({
+                at: 'target',
+                data: (d) => {
+                  calls.draft++
+                  d.flag = true
+                  d.c = 2
+                },
+              }),
+            },
+            target: b.target,
+          },
+        })
+      }
+      const makeAsync = (calls: { initial: number; draft: number }) => {
+        const b = base(calls)
+        return forNet()<SingleShape, SingleEvent>()({
+          data: b.data,
+          initial: b.initial,
+          on: b.on,
+          states: {
+            idle: {},
+            compoundPlain: {
+              initial: 'child',
+              run: async () => ({ at: 'target', data: { c: 1, extra: 7 } }),
+              failed: () => {},
+              states: { child: { run: () => ({ data: { flag: true } }) } },
+            },
+            compoundDraft: {
+              initial: 'child',
+              run: async () => ({
+                at: 'target',
+                data: (d) => {
+                  d.c += 1
+                },
+              }),
+              failed: () => {},
+              states: { child: { run: () => ({ data: { flag: true } }) } },
+            },
+            directDraft: {
+              run: async () => ({
+                at: 'target',
+                data: (d) => {
+                  calls.draft++
+                  d.flag = true
+                  d.c = 2
+                },
+              }),
+              failed: () => {},
+            },
+            target: b.target,
+          },
+        })
+      }
+
+      const sys = system({ side: 'backend' })
+      for (const event of ['PLAIN', 'DRAFT', 'DIRECT'] as const) {
+        const syncCalls = { initial: 0, draft: 0 }
+        const asyncCalls = { initial: 0, draft: 0 }
+        const syncH = sys.start(`sync-${event}`, makeSync(syncCalls))
+        const asyncH = sys.start(`async-${event}`, makeAsync(asyncCalls))
+        sys.send(syncH, { type: event })
+        sys.send(asyncH, { type: event })
+        await rest()
+        strictEqual(sys.read(syncH).at, 'target.yes', `sync ${event}`)
+        deepStrictEqual(sys.read(syncH), sys.read(asyncH), `sync vs async ${event}`)
+        strictEqual(syncCalls.initial, 1, `sync ${event} calls initial once`)
+        strictEqual(asyncCalls.initial, 1, `async ${event} calls initial once`)
+        if (event === 'DIRECT') strictEqual(syncCalls.draft, 1, 'uncontested sync draft runs once')
+      }
+      sys.stop()
+    },
+  ],
+  [
+    'sync run move to static compound target with stray field or bad draft target rolls back transact and sayings',
+    () => {
+      for (const kind of ['stray-static-compound', 'bad-draft-target'] as const) {
+        let committed = false
+        let rolledBack = false
+        const defects: Defect[] = []
+        const sys = system({
+          side: 'backend',
+          onDefect: (d) => defects.push(d),
+          transact: (fn) => {
+            try {
+              return fn()
+            } catch (error) {
+              rolledBack = true
+              throw error
+            }
+          },
+        })
+        const m = forNet()<
+          {
+            data: { n: number }
+            states: { idle: {}; bad: {}; outer: { states: { inner: {} } } }
+          },
+          { type: 'GO' } | { type: 'MARK' }
+        >()({
+          data: { n: 0 },
+          initial: 'idle',
+          on: {
+            GO: () => ({ at: 'bad' }),
+            MARK: () => {
+              committed = true
+              return { data: { n: 1 } }
+            },
+          },
+          states: {
+            idle: {},
+            outer: { initial: 'inner', states: { inner: {} } },
+            bad: {
+              run: ({ raise }) => {
+                raise({ type: 'MARK' })
+                if (kind === 'stray-static-compound') return { at: 'outer', data: { nope: 1 } } as never
+                return {
+                  at: 'missing' as never,
+                  data: (d) => {
+                    d.n = 99
+                  },
+                }
+              },
+            },
+          },
+        })
+        const h = sys.start(`sync-refuse-${kind}`, m)
+        sys.send(h, { type: 'GO' })
+        strictEqual(rolledBack, true, kind)
+        strictEqual(committed, false, kind)
+        deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 0 } }, kind)
+        strictEqual(defects.length, 1, kind)
+        ok(
+          defects[0]!.message.includes(
+            kind === 'stray-static-compound' ? 'will have no field nope at outer' : 'has no state missing to go to',
+          ),
+          defects[0]!.message,
+        )
+        sys.stop()
+      }
+    },
+  ],
+  [
+    'refused start and move do not deep-freeze caller mutable input objects while still freezing what initial sees',
+    () => {
+      const defects: Defect[] = []
+      const when = new Date(0)
+      const nullDict = Object.assign(Object.create(null) as Record<string, number>, { k: 3 })
+      const startNested = { x: 1 }
+      const startList = [{ y: 2 }]
+      let sawFrozenInInitial = false
+      const refusedStart = {
+        def: {
+          data: { nested: given, list: given, dict: given, when: given },
+          initial: (d: {
+            nested: { x: number }
+            list: Array<{ y: number }>
+            dict: Record<string, number>
+            when: Date
+          }) => {
+            sawFrozenInInitial =
+              Object.isFrozen(d) &&
+              Object.isFrozen(d.nested) &&
+              Object.isFrozen(d.list) &&
+              Object.isFrozen(d.list[0]) &&
+              Object.isFrozen(d.dict) &&
+              d.when === when
+            return 'missing'
+          },
+          states: { a: {} },
+        },
+      }
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      throws(
+        () =>
+          sys.start('refused', refusedStart as never, { nested: startNested, list: startList, dict: nullDict, when }),
+        /refused has no state missing to start at/,
+      )
+      strictEqual(sawFrozenInInitial, true)
+      strictEqual(Object.isFrozen(startNested), false)
+      strictEqual(Object.isFrozen(startList), false)
+      strictEqual(Object.isFrozen(startList[0]), false)
+      strictEqual(Object.isFrozen(nullDict), false)
+      startNested.x = 10
+      startList[0]!.y = 20
+      nullDict.k = 30
+      strictEqual(startNested.x, 10)
+      strictEqual(startList[0]!.y, 20)
+      strictEqual(nullDict.k, 30)
+
+      // Refused move (stray field after function initial runs) also leaves caller's mutable input unfrozen.
+      const moveNested = { x: 1 }
+      const moveList = [{ y: 2 }]
+      const machine = {
+        def: {
+          data: { nested: { x: 0 }, list: [{ y: 0 }] },
+          initial: 'idle',
+          on: {
+            BAD_MOVE: () => ({ at: 'target', data: { nested: moveNested, list: moveList, stray: 1 } }),
+          },
+          states: {
+            idle: {},
+            target: {
+              initial: (d: { nested: { x: number }; list: Array<{ y: number }> }) =>
+                Object.isFrozen(d.nested) && Object.isFrozen(d.list[0]) ? 'a' : 'b',
+              states: { a: {}, b: {} },
+            },
+          },
+        },
+      }
+      const h = sys.start('m', machine as never)
+      sys.send(h as never, { type: 'BAD_MOVE' } as never)
+      deepStrictEqual(sys.read(h as never), { at: 'idle', data: { nested: { x: 0 }, list: [{ y: 0 }] } })
+      strictEqual(defects.length, 1)
+      ok(defects[0]!.message.includes('will have no field stray at target'))
+      strictEqual(Object.isFrozen(moveNested), false)
+      strictEqual(Object.isFrozen(moveList), false)
+      strictEqual(Object.isFrozen(moveList[0]), false)
+      moveNested.x = 99
+      strictEqual(moveNested.x, 99)
+      sys.stop()
+    },
+  ],
+  [
+    'frozenCopy preserves cycles, null-prototype objects, and skips Object.prototype and Array.prototype',
+    () => {
+      const circ: Record<string, unknown> = { tag: 'ok' }
+      circ.self = circ
+      const circArr: unknown[] = ['ok']
+      circArr.push(circArr)
+      const nullDict = Object.assign(Object.create(null) as Record<string, number>, { k: 3 })
+      const plain = { v: 1 }
+      let inspected = false
+      const refused = {
+        def: {
+          data: { circ: given, circArr: given, nullDict: given, plain: given, objProto: given, arrProto: given },
+          initial: (d: {
+            circ: Record<string, unknown>
+            circArr: unknown[]
+            nullDict: Record<string, number>
+            plain: { v: number }
+            objProto: object
+            arrProto: object
+          }) => {
+            inspected =
+              d.circ !== circ &&
+              d.circ.self === d.circ &&
+              d.circ.tag === 'ok' &&
+              Object.isFrozen(d.circ) &&
+              d.circArr !== circArr &&
+              d.circArr[0] === 'ok' &&
+              d.circArr[1] === d.circArr &&
+              Object.isFrozen(d.circArr) &&
+              d.nullDict !== nullDict &&
+              Object.getPrototypeOf(d.nullDict) === null &&
+              d.nullDict.k === 3 &&
+              Object.isFrozen(d.nullDict) &&
+              d.plain !== plain &&
+              Object.getPrototypeOf(d.plain) === Object.prototype &&
+              d.plain.v === 1 &&
+              Object.isFrozen(d.plain) &&
+              d.objProto === Object.prototype &&
+              d.arrProto === Array.prototype
+            return 'missing'
+          },
+          states: { a: {} },
+        },
+      }
+      const sys = system({ side: 'backend' })
+      throws(
+        () =>
+          sys.start('refused', refused as never, {
+            circ,
+            circArr,
+            nullDict,
+            plain,
+            objProto: Object.prototype,
+            arrProto: Array.prototype,
+          }),
+        /refused has no state missing to start at/,
+      )
+      strictEqual(inspected, true)
+      strictEqual(Object.isFrozen(circ), false)
+      strictEqual(Object.isFrozen(circArr), false)
+      strictEqual(Object.isFrozen(nullDict), false)
+      strictEqual(Object.isFrozen(plain), false)
+      strictEqual(Object.isFrozen(Object.prototype), false)
+      strictEqual(Object.isFrozen(Array.prototype), false)
+
+      const accepted = {
+        def: {
+          data: { circ: given, circArr: given, nullDict: given },
+          initial: (d: { circ: Record<string, unknown>; circArr: unknown[]; nullDict: Record<string, number> }) =>
+            d.circ.self === d.circ &&
+            d.circArr[1] === d.circArr &&
+            Object.getPrototypeOf(d.nullDict) === null &&
+            d.nullDict.k === 3
+              ? 'a'
+              : 'b',
+          states: { a: {}, b: {} },
+        },
+      }
+      const h = sys.start('ok', accepted as never, { circ, circArr, nullDict })
+      const snap = sys.read(h as never) as {
+        at: string
+        data: { circ: Record<string, unknown>; circArr: unknown[]; nullDict: Record<string, number> }
+      }
+      strictEqual(snap.at, 'a')
+      strictEqual(snap.data.circ.self, snap.data.circ)
+      strictEqual(snap.data.circArr[1], snap.data.circArr)
+      strictEqual(Object.getPrototypeOf(snap.data.nullDict), null)
+      sys.stop()
+    },
+  ],
 ]
 
 async function makeBadResolverFixture() {

@@ -192,6 +192,91 @@ export const declaredPropTypes = (
   return { types: current, opaque }
 }
 
+export interface StrictPropStep {
+  readonly prop: string | undefined
+  readonly optional?: boolean
+  readonly inChain?: boolean
+}
+
+const isProtoKey = (prop: string): boolean => prop === '__proto__' || prop in Object.prototype
+
+const strictMemberPropTypes = (
+  env: GraphEnv,
+  member: TS.Type,
+  prop: string,
+  numeric: boolean,
+  optional: boolean,
+  seen = new Set<TS.Type>(),
+): { types: TS.Type[]; opaque: boolean; shortCircuit: boolean } => {
+  const { ts, checker } = env
+  if (member.flags & ts.TypeFlags.Never) return { types: [], opaque: false, shortCircuit: false }
+  if (member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void))
+    return optional
+      ? { types: [], opaque: false, shortCircuit: true }
+      : { types: [], opaque: true, shortCircuit: false }
+  if (isOpaquePropContainer(env, member)) return { types: [], opaque: true, shortCircuit: false }
+  if (member.flags & env.flags.instantiable) {
+    if (seen.has(member)) return { types: [], opaque: true, shortCircuit: false }
+    const nextSeen = new Set(seen)
+    nextSeen.add(member)
+    const base = checker.getBaseConstraintOfType(member)
+    if (!base) return { types: [], opaque: true, shortCircuit: false }
+    const out: TS.Type[] = []
+    let opaque = false
+    let shortCircuit = false
+    for (const sub of members(base)) {
+      const res = strictMemberPropTypes(env, sub, prop, numeric, optional, nextSeen)
+      out.push(...res.types)
+      if (res.opaque) opaque = true
+      if (res.shortCircuit) shortCircuit = true
+    }
+    return { types: out, opaque, shortCircuit }
+  }
+  const propSym = member.getProperty(prop)
+  if (propSym) return { types: [typeOf(env, propSym)], opaque: false, shortCircuit: false }
+  if (isProtoKey(prop)) return { types: [], opaque: true, shortCircuit: false }
+  const out: TS.Type[] = []
+  const strIdx = checker.getIndexTypeOfType(member, ts.IndexKind.String)
+  if (strIdx) out.push(strIdx)
+  if (numeric) {
+    const numIdx = checker.getIndexTypeOfType(member, ts.IndexKind.Number)
+    if (numIdx) out.push(numIdx)
+  }
+  if (!out.length) return { types: [], opaque: true, shortCircuit: false }
+  out.push(checker.getUndefinedType())
+  return { types: out, opaque: false, shortCircuit: false }
+}
+
+/** Strict property-chain resolution for `InitialReader`: preserves nullish/index-signature `undefined` and flags missing union properties or unchecked dynamic keys as opaque. */
+export const declaredPropTypesStrict = (
+  env: GraphEnv,
+  rootType: TS.Type,
+  steps: readonly StrictPropStep[],
+): { types: TS.Type[]; opaque: boolean } => {
+  let current: TS.Type[] = [rootType]
+  let shortCircuit = false
+  for (const step of steps) {
+    if (!step.inChain && shortCircuit) {
+      current.push(env.checker.getUndefinedType())
+      shortCircuit = false
+    }
+    if (step.prop === undefined) return { types: [], opaque: true }
+    const numeric = /^\d+$/.test(step.prop)
+    const next: TS.Type[] = []
+    let opaque = false
+    for (const m of current.flatMap(members)) {
+      const res = strictMemberPropTypes(env, m, step.prop, numeric, Boolean(step.optional))
+      next.push(...res.types)
+      if (res.opaque) opaque = true
+      if (res.shortCircuit) shortCircuit = true
+    }
+    if (opaque) return { types: [], opaque: true }
+    current = next
+  }
+  if (shortCircuit) current.push(env.checker.getUndefinedType())
+  return { types: current, opaque: false }
+}
+
 export const stringableMembers = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): TS.Type[] =>
   real(env, type).filter((m) => {
     if (
@@ -429,23 +514,28 @@ export const isNonComputedProtoProp = (env: GraphEnv, prop: TS.ObjectLiteralElem
 
 export const staticElementKey = (env: GraphEnv, arg: TS.Expression): string | undefined => {
   const { ts, checker } = env
-  const cur = unwrapAssertions(ts, arg)
-  if (!cur) return undefined
-  if (ts.isStringLiteralLike(cur) || ts.isNumericLiteral(cur)) return cur.text
-  if (!ts.isIdentifier(cur)) return undefined
-  const decl = constOf(env, cur)
-  if (!decl) return undefined
-  const init = decl.initializer
-    ? unwrapAssertions(ts, unwrapConst(env, unwrapAssertions(ts, decl.initializer)!))
-    : undefined
-  if (init && (ts.isStringLiteralLike(init) || ts.isNumericLiteral(init))) return init.text
-  const symbol = resolveAlias(env, symbolOfExpr(env, cur))
-  if (!symbol) return undefined
-  const nonEmpty = real(env, checker.getTypeOfSymbolAtLocation(symbol, decl))
-  if (nonEmpty.length !== 1) return undefined
-  const only = nonEmpty[0]!
-  if (only.isStringLiteral()) return only.value
-  if (only.isNumberLiteral()) return String(only.value)
+  const seen = new Set<TS.Node>()
+  let cur = unwrapAssertions(ts, arg)
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    if (ts.isStringLiteralLike(cur) || ts.isNumericLiteral(cur)) return cur.text
+    if (!ts.isIdentifier(cur)) return undefined
+    const decl = constOf(env, cur)
+    if (!decl) return undefined
+    if (decl.initializer) {
+      cur = unwrapAssertions(ts, decl.initializer)
+      continue
+    }
+    if (!decl.parent?.parent || !ts.isVariableStatement(decl.parent.parent)) return undefined
+    const symbol = resolveAlias(env, symbolOfExpr(env, cur))
+    if (!symbol) return undefined
+    const nonEmpty = real(env, checker.getTypeOfSymbolAtLocation(symbol, decl))
+    if (nonEmpty.length !== 1) return undefined
+    const only = nonEmpty[0]!
+    if (only.isStringLiteral()) return only.value
+    if (only.isNumberLiteral()) return String(only.value)
+    return undefined
+  }
   return undefined
 }
 
