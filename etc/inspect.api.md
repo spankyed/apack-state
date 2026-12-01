@@ -88,6 +88,7 @@ export interface GraphFinding {
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
+    readonly from?: string;
     readonly id?: number;
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
@@ -176,7 +177,7 @@ export interface Inspector {
         snapshot(): Record<string, unknown>;
     }): () => void;
     clear(): void;
-    coverage(graphs: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
+    coverage(graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
     readonly defects: readonly InspectedDefect[];
     readonly edges: readonly CausalEdge[];
     explain(ref: string, options?: {
@@ -204,7 +205,17 @@ export interface InspectorHooks {
 // @public
 export interface InspectorOptions {
     readonly captureSnapshots?: boolean;
+    readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined);
     readonly limit?: number;
+    readonly onUndeclared?: (move: {
+        readonly system: string;
+        readonly step: number;
+        readonly ref: string;
+        readonly title: string;
+        readonly from: string;
+        readonly on: string;
+        readonly to: string;
+    }) => void;
 }
 
 // @public
@@ -317,6 +328,7 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
+        readonly started?: readonly string[];
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

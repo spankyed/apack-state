@@ -4,6 +4,7 @@
 //   npx tsx tools/graph.mts --tsconfig <path> <file...>   prints graphs under a custom tsconfig
 //   npx tsx tools/graph.mts --check <file...>             exits 1 on any proven defect finding
 //   npx tsx tools/graph.mts --strict <file...>            strict mode; exits 1 on any finding, incomplete graph, skipped definition, or empty file
+//   npx tsx tools/graph.mts --json <file...>              emits { version: 1, files: [{ file, graphs }] } JSON on stdout
 //   npm run graph:update                                  writes each example's to etc/graphs/<example>.txt
 //   npm run graph:check                                   fails when one of those is not what the source says
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -48,9 +49,10 @@ if (writing || checking) {
   }
   if (stale.length) {
     console.error(`Not what the source says: ${stale.join(', ')}. Run npm run graph:update and commit it.`)
-    process.exit(1)
+    process.exitCode = 1
+  } else {
+    console.log(`${EXAMPLES.length} examples' graphs ${writing ? 'written to etc/graphs/' : 'as the source says'}`)
   }
-  console.log(`${EXAMPLES.length} examples' graphs ${writing ? 'written to etc/graphs/' : 'as the source says'}`)
 } else {
-  process.exit(runGraphCli(argv))
+  process.exitCode = runGraphCli(argv)
 }

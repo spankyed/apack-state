@@ -61,7 +61,7 @@ await run([
       )
       deepStrictEqual(runCli(), {
         out: '',
-        err: 'Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] <file...>.\n',
+        err: 'Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] [--json] <file...>.\n',
         status: 1,
       })
     },

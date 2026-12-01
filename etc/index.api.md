@@ -410,6 +410,7 @@ export interface Handle<V, E extends AnyEvent, A extends Asks, C = {}> {
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
+    readonly from?: string;
     readonly id?: number;
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
@@ -670,6 +671,7 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
+        readonly started?: readonly string[];
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

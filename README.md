@@ -71,6 +71,52 @@ await fromEvents({
 
 A failure names the ordering, or the seed and the events sent, that make it again.
 
+### Static graph analysis (`apack-state-graph`)
+
+Derive each state's static graph from its TypeScript types without running it:
+
+```bash
+npx apack-state-graph path/to/state.ts               # print graphs
+npx apack-state-graph --check path/to/state.ts       # exit 1 on any proven defect finding
+npx apack-state-graph --strict path/to/state.ts      # exit 1 on any finding, incomplete graph, skipped definition, or empty file
+npx apack-state-graph --json path/to/state.ts        # emit { version: 1, files: [{ file, graphs }] } JSON on stdout
+```
+
+Under `--json`, `stdout` is strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`, while warnings
+and errors go to `stderr`. Combining `--strict --json` keeps `stdout` valid JSON and writes a one-line failure summary
+to `stderr` on exit `1` so CI logs are never blank.
+
+### Live graph enforcement in tests (`@apackdev/state/inspect`)
+
+Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
+resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime.
+
+To fail tests immediately on an undeclared move or initial state, pass a throwing `onUndeclared` (when wired into
+`system()`, the kernel's `safely` guard routes throws from `log` to `onDefect`, so forward `onDefect: guard.onDefect`
+to `defectGuard()`):
+
+```ts
+import { createInspector } from '@apackdev/state/inspect'
+import { defectGuard } from '@apackdev/state/testing/core'
+
+using guard = defectGuard()
+const inspector = createInspector({
+  graphs: { counter: counterGraph },
+  onUndeclared: (m) => {
+    throw new Error(`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}`)
+  },
+})
+using sys = system({ side: 'backend', ...inspector.hooks('backend', { onDefect: guard.onDefect }) })
+```
+
+Or pass `inspector` directly to `defectGuard(inspector)` so both kernel defects and undeclared moves fail the test:
+
+```ts
+const inspector = createInspector({ graphs: { counter: counterGraph } })
+using guard = defectGuard(inspector)
+using sys = system({ side: 'backend', ...inspector.hooks('backend') })
+```
+
 ## Installing it
 
 Each commit on `master` whose CI passed is a prerelease, `pkg-<commit>`, holding the package as `npm pack` packs it

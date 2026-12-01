@@ -4,11 +4,11 @@
 // has to be the move coverage saw. Needs Node: the graph tool reads files.
 //
 //   npx vitest run inspect-graph
-import { deepStrictEqual } from 'node:assert'
+import { deepStrictEqual, strictEqual } from 'node:assert'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rest, run, system } from './checks.mts'
-import { analyseGraphs } from '../src/graph.ts'
+import { analyseGraphs, runGraphCli, type StateGraph } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
 import type { Clock, ViewHost } from '../src/index.ts'
 import { instant, instantFailed, rootInstant } from './graphs/birth-step.mts'
@@ -110,7 +110,8 @@ await run([
       deepStrictEqual(covered.instant!.unvisitedStates, [])
       deepStrictEqual(covered.instantFailed!.observedMoves, [{ from: 'boot', on: '(its work fails)', to: 'upset' }])
       deepStrictEqual(covered.instantFailed!.unvisitedStates, [])
-      deepStrictEqual(covered.rootInstant!.observedMoves, [{ from: '', on: '(its work ends)', to: 'done' }])
+      deepStrictEqual(covered.rootInstant!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
+      deepStrictEqual(covered.rootInstant!.unvisitedStates, [])
       for (const name of names) {
         deepStrictEqual(covered[name]!.undeclaredMoves, [])
         deepStrictEqual(covered[name]!.unknownMoves, [])
@@ -160,6 +161,47 @@ await run([
           events.map((on) => ({ from: 'a', on, to: 'b' })),
         )
       }
+    },
+  ],
+  [
+    'runGraphCli --json output plugs directly into createInspector({ graphs, onUndeclared }) and coverage()',
+    () => {
+      const soundnessFile = join(here, 'graphs', 'soundness.mts')
+      let jsonOut = ''
+      let errOut = ''
+      const status = runGraphCli(['--tsconfig', tsconfig, '--json', soundnessFile], {
+        out: (text) => {
+          jsonOut += text
+        },
+        err: (text) => {
+          errOut += text
+        },
+      })
+      strictEqual(status, 0, errOut)
+      strictEqual(errOut, '')
+      const parsed = JSON.parse(jsonOut) as { version: 1; files: Array<{ file: string; graphs: StateGraph[] }> }
+      strictEqual(parsed.version, 1)
+      strictEqual(parsed.files.length, 1)
+      strictEqual(parsed.files[0]!.file, soundnessFile)
+      const graphs = Object.fromEntries(parsed.files[0]!.graphs.map((g) => [g.title, g]))
+
+      const undeclared: unknown[] = []
+      const inspector = createInspector({
+        graphs,
+        onUndeclared: (move) => undeclared.push(move),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('Shape', soundnessLive)
+      sys.send(handle, { type: 'LET' })
+      sys.stop()
+
+      deepStrictEqual(undeclared, [])
+      deepStrictEqual(inspector.defects, [])
+      const [cov] = inspector.coverage()
+      strictEqual(cov!.title, 'Shape')
+      strictEqual(cov!.ref, 'Shape')
+      deepStrictEqual(cov!.observedMoves, [{ from: 'a', on: 'LET', to: 'b' }])
+      deepStrictEqual(cov!.undeclaredMoves, [])
     },
   ],
 ])

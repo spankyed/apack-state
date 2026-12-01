@@ -355,7 +355,189 @@ export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
 
       const toolStrictUsage = graph('--strict')
       strictEqual(toolStrictUsage.status, 1)
-      ok(toolStrictUsage.err.includes('[--strict] <file...>'), toolStrictUsage.err)
+      ok(toolStrictUsage.err.includes('[--strict] [--json] <file...>'), toolStrictUsage.err)
+    },
+  ],
+  [
+    'CLI --json emits a versioned { version: 1, files } envelope and --strict --json writes a 1-line stderr summary on failure',
+    () => {
+      const cleanSrc = `
+type Alpha = { states: { idle: {}; done: {} } }
+export const alpha = state<Alpha, { type: 'GO' }>()({
+  initial: 'idle',
+  on: { GO: () => ({ at: 'done' }) },
+  states: { idle: {}, done: {} },
+})`
+      const deadSrc = `
+import { state } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+type Beta = { states: { a: {}; b: {} } }
+export const beta = state<Beta>()({ initial: 'a', states: { a: {}, b: {} } })`
+      const uncertainSrc = `
+type Gamma = { states: { a: {}; b: {} } }
+export const gamma = state<Gamma, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: (): any => ({ at: 'b' }) },
+  states: { a: {}, b: {} },
+})`
+      const skippedSrc = `
+type Skipped = { states: { a: {}; b: {} } }
+// @ts-expect-error deliberate skip
+export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} } })`
+
+      type JsonEnvelope = {
+        version: number
+        files: Array<{
+          file: string
+          graphs: Array<{
+            title: string
+            states: string[]
+            moves: Array<{ from: string; on: string; to: string[] }>
+            findings: Array<{ kind: string; message: string }>
+            complete: boolean
+          }>
+        }>
+      }
+
+      // Single-file --json + --strict on a clean file exits 0 with empty stderr and versioned envelope.
+      const singleClean = written(cleanSrc, {}, (file) => ({
+        file,
+        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+      }))
+      strictEqual(singleClean.res.status, 0, singleClean.res.err)
+      strictEqual(singleClean.res.err, '')
+      const singleParsed = JSON.parse(singleClean.res.out) as JsonEnvelope
+      strictEqual(singleParsed.version, 1)
+      strictEqual(singleParsed.files.length, 1)
+      strictEqual(singleParsed.files[0]!.file, singleClean.file)
+      deepStrictEqual(
+        singleParsed.files[0]!.graphs.map((g) => g.title),
+        ['Alpha'],
+      )
+
+      // Multi-file --json preserves per-file grouping and order.
+      const multi = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) => {
+        const betaFile = join(alphaFile, '..', 'beta.ts')
+        return {
+          alphaFile,
+          betaFile,
+          res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', '--', alphaFile, betaFile),
+        }
+      })
+      strictEqual(multi.res.status, 0, multi.res.err)
+      strictEqual(multi.res.err, '')
+      const parsed = JSON.parse(multi.res.out) as JsonEnvelope
+      strictEqual(parsed.version, 1)
+      deepStrictEqual(
+        parsed.files.map((entry) => [entry.file, entry.graphs.map((g) => g.title)]),
+        [
+          [multi.alphaFile, ['Alpha']],
+          [multi.betaFile, ['Beta']],
+        ],
+      )
+      deepStrictEqual(parsed.files[0]!.graphs[0]!.moves, [{ from: 'anywhere', on: 'GO', to: ['done'] }])
+      strictEqual(parsed.files[1]!.graphs[0]!.findings[0]!.kind, 'defect')
+
+      // --json + --check exits 1 on defect while stdout remains valid JSON.
+      const jsonCheck = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--json', join(alphaFile, '..', 'beta.ts')),
+      )
+      strictEqual(jsonCheck.status, 1)
+      const checkParsed = JSON.parse(jsonCheck.out) as JsonEnvelope
+      strictEqual(checkParsed.version, 1)
+      strictEqual(checkParsed.files.length, 1)
+      strictEqual(checkParsed.files[0]!.graphs.length, 1)
+
+      // --strict --json on a failing file writes a concise 1-line summary to stderr and keeps stdout valid JSON.
+      const jsonStrictDead = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
+        runCli(
+          '--tsconfig',
+          join(root, 'tsconfig.json'),
+          '--strict',
+          '--json',
+          alphaFile,
+          join(alphaFile, '..', 'beta.ts'),
+        ),
+      )
+      strictEqual(jsonStrictDead.status, 1)
+      strictEqual(jsonStrictDead.err, 'apack-state-graph --strict failed: 1 finding(s) in 1 file(s)\n')
+      const strictDeadParsed = JSON.parse(jsonStrictDead.out) as JsonEnvelope
+      strictEqual(strictDeadParsed.version, 1)
+      strictEqual(strictDeadParsed.files.length, 2)
+
+      // --strict --json on an incomplete/uncertain graph reports findings and incomplete graph count on stderr.
+      const jsonStrictUncertain = written(uncertainSrc, {}, (file) =>
+        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+      )
+      strictEqual(jsonStrictUncertain.status, 1)
+      strictEqual(
+        jsonStrictUncertain.err,
+        'apack-state-graph --strict failed: 2 finding(s), 1 incomplete graph(s) in 1 file(s)\n',
+      )
+      const strictUncertainParsed = JSON.parse(jsonStrictUncertain.out) as JsonEnvelope
+      strictEqual(strictUncertainParsed.version, 1)
+      strictEqual(strictUncertainParsed.files[0]!.graphs[0]!.findings.length, 2)
+      strictEqual(strictUncertainParsed.files[0]!.graphs[0]!.complete, false)
+
+      // Skipped and empty files write warnings to stderr and preserve the file entry with empty graphs on stdout.
+      const jsonSkipped = written(skippedSrc, {}, (file) => ({
+        file,
+        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+      }))
+      strictEqual(jsonSkipped.res.status, 0)
+      deepStrictEqual(JSON.parse(jsonSkipped.res.out), {
+        version: 1,
+        files: [{ file: jsonSkipped.file, graphs: [] }],
+      })
+      ok(jsonSkipped.res.err.includes('Skipped '), jsonSkipped.res.err)
+
+      const jsonStrictSkipped = written(skippedSrc, {}, (file) => ({
+        file,
+        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+      }))
+      strictEqual(jsonStrictSkipped.res.status, 1)
+      deepStrictEqual(JSON.parse(jsonStrictSkipped.res.out), {
+        version: 1,
+        files: [{ file: jsonStrictSkipped.file, graphs: [] }],
+      })
+      ok(jsonStrictSkipped.res.err.includes('Skipped '), jsonStrictSkipped.res.err)
+      ok(
+        jsonStrictSkipped.res.err.includes('apack-state-graph --strict failed: 1 skipped definition(s) in 1 file(s)\n'),
+        jsonStrictSkipped.res.err,
+      )
+
+      const jsonEmpty = written('export const x = 1', {}, (file) => ({
+        file,
+        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+      }))
+      strictEqual(jsonEmpty.res.status, 0)
+      deepStrictEqual(JSON.parse(jsonEmpty.res.out), {
+        version: 1,
+        files: [{ file: jsonEmpty.file, graphs: [] }],
+      })
+      ok(jsonEmpty.res.err.includes('No state definitions found in '), jsonEmpty.res.err)
+
+      const jsonStrictEmpty = written('export const x = 1', {}, (file) => ({
+        file,
+        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+      }))
+      strictEqual(jsonStrictEmpty.res.status, 1)
+      deepStrictEqual(JSON.parse(jsonStrictEmpty.res.out), {
+        version: 1,
+        files: [{ file: jsonStrictEmpty.file, graphs: [] }],
+      })
+      ok(
+        jsonStrictEmpty.res.err.includes('apack-state-graph --strict failed: 1 empty file(s) in 1 file(s)\n'),
+        jsonStrictEmpty.res.err,
+      )
+
+      // tools/graph.mts delegates --json cleanly.
+      const toolJson = graph('--json', 'checks/graphs/entered.mts')
+      strictEqual(toolJson.status, 0, toolJson.err)
+      const toolParsed = JSON.parse(toolJson.out) as JsonEnvelope
+      strictEqual(toolParsed.version, 1)
+      strictEqual(toolParsed.files.length, 1)
+      strictEqual(toolParsed.files[0]!.graphs.length, 1)
+      ok(toolParsed.files[0]!.graphs[0]!.title.length > 0)
     },
   ],
 ])
