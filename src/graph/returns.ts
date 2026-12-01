@@ -1077,13 +1077,31 @@ const copiesNoObject = (env: GraphEnv, spread: TS.Node, into: TS.Expression): bo
  * and any other binding may be written where it is not read, from another file or by a name other than its own.
  */
 const containerDiffers = (env: GraphEnv, root: AccessRoot, readerFn: TS.Node): string | undefined => {
-  const { ts } = env
   const { symbol, decl } = root
   if (!isTsSymbol(symbol)) return 'this'
   // What the kernel passes is what its type says: its data is frozen, and so is all of the scope but the event, which
   // is read as any other binding is, since whatever it is given to may write into it.
   const kernelGiven = paramBindingPath(env, decl)
   if (kernelGiven?.owner === readerFn && kernelGiven.argIndex > 0) return undefined
+  // The rest depends on the binding alone, and is asked of one binding many times over a reading.
+  let ofProgram = bindingDiffers.get(env)
+  if (!ofProgram) bindingDiffers.set(env, (ofProgram = new Map()))
+  let known = ofProgram.get(decl)
+  if (!known) ofProgram.set(decl, (known = new Map()))
+  if (known.has(symbol)) return known.get(symbol)
+  const why = bindingDiffersNow(env, symbol, decl)
+  known.set(symbol, why)
+  return why
+}
+
+/**
+ * `containerDiffers` of each binding, by its declaration and symbol, for each program read: a file's nodes may be read
+ * again in another program, whose other files may write into what they declare.
+ */
+const bindingDiffers = new WeakMap<GraphEnv, Map<TS.Node, Map<TS.Symbol, string | undefined>>>()
+
+const bindingDiffersNow = (env: GraphEnv, symbol: TS.Symbol, decl: TS.Node): string | undefined => {
+  const { ts } = env
   if (isAmbientDecl(env, decl)) return DECLARED_ONLY
   const elsewhere = elsewhereDiffers(env, symbol, decl, new Set())
   if (elsewhere) return elsewhere
@@ -3875,14 +3893,14 @@ class InitialReader extends BodyReader<InitialMode> {
     }
     // What is along a binding is what it was given and what is written there after, where nothing writes into it some
     // other way or holds it under another name (the check the move reader makes), and it is a `const` given a value.
-    const differs = containerDiffers(this.env, resolved, this.fn)
-    if (differs) {
-      this.#fail(differs, expression)
-      return
-    }
     const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
     if (!initSource || isMutableDecl(this.env, decl) || ts.isBindingElement(decl)) {
       this.#fail('escaped mutable object', expression)
+      return
+    }
+    const differs = containerDiffers(this.env, resolved, this.fn)
+    if (differs) {
+      this.#fail(differs, expression)
       return
     }
     const scanScope =

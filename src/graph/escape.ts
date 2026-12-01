@@ -776,8 +776,8 @@ const isTailReturnedArg = (env: GraphEnv, start: TS.Node): boolean => {
 
 /**
  * Whether any use of `symbol`'s name in `root` is one `bad` says is: each use, in the order written, that is not where
- * a name is declared nor in a type. A direct `eval` there, which may use the name however it likes, is one, unless
- * `evalIsUse` is false.
+ * a name is declared, nor in a type, nor a name `notUse` says is none. A direct `eval` there, which may use the name
+ * however it likes, is one, unless `evalIsUse` is false.
  */
 const anyUse = (
   env: GraphEnv,
@@ -785,6 +785,7 @@ const anyUse = (
   root: TS.Node,
   bad: (ref: TS.Identifier) => boolean,
   evalIsUse = true,
+  notUse?: (name: TS.Identifier) => boolean,
 ): boolean => {
   const { ts } = env
   let found = false
@@ -794,7 +795,12 @@ const anyUse = (
       found = true
       return
     }
-    if (ts.isIdentifier(node) && !isDeclName(ts, node) && resolveAlias(env, symbolOfExpr(env, node)) === symbol) {
+    if (
+      ts.isIdentifier(node) &&
+      !isDeclName(ts, node) &&
+      !notUse?.(node) &&
+      resolveAlias(env, symbolOfExpr(env, node)) === symbol
+    ) {
       found = bad(node)
       return
     }
@@ -921,17 +927,22 @@ export const isHeldElsewhere = (
   const root = scopeRoot(scope)
   return (
     !root ||
-    anyUse(env, symbol, root, (ref) => {
-      if (
-        ((ts.isClassLike(ref.parent) || ts.isEnumDeclaration(ref.parent)) && ref.parent.name === ref) ||
-        ts.isImportSpecifier(ref.parent) ||
-        ts.isExportSpecifier(ref.parent) ||
-        ts.isImportClause(ref.parent)
-      )
-        return false
-      const kept = returnsObject(env, ref) || (!isSafeLocalRef(env, ref, undefined, []) && !isWrittenAlong(env, ref))
-      return kept && !copied(ref)
-    })
+    anyUse(
+      env,
+      symbol,
+      root,
+      (ref) => {
+        const kept = returnsObject(env, ref) || (!isSafeLocalRef(env, ref, undefined, []) && !isWrittenAlong(env, ref))
+        return kept && !copied(ref)
+      },
+      true,
+      // The name a class or enum is declared with, and a name imported or exported, hold nothing of their own.
+      (name) =>
+        ((ts.isClassLike(name.parent) || ts.isEnumDeclaration(name.parent)) && name.parent.name === name) ||
+        ts.isImportSpecifier(name.parent) ||
+        ts.isExportSpecifier(name.parent) ||
+        ts.isImportClause(name.parent),
+    )
   )
 }
 
