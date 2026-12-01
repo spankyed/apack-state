@@ -62,9 +62,17 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
   if (entries) for (const [k, v] of entries) out[k] = v
   return out
 }
-/** Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on `Object.prototype`. */
+/** Whether `key` is a property `of` holds of its own, enumerable as everything frozen with a definition is. */
+const holds = (of: object, key: string): boolean => Object.prototype.propertyIsEnumerable.call(of, key)
+/**
+ * Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on
+ * `Object.prototype`, and one that is not enumerable, which nothing that reads the table sees, is not found either.
+ */
 const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
-  table && Object.hasOwn(table, key) ? table[key] : undefined
+  table && holds(table, key) ? table[key] : undefined
+/** What a definition declares under `key`, if it declares it itself: what it inherits is not a declaration. */
+const part = <K extends keyof DefParts>(def: LooseDef, key: K): DefParts[K] =>
+  holds(def, key) ? (def as DefParts)[key] : undefined
 const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
 /** Extracts this package's directory prefix from the running engine's stack trace. @internal */
 export const ownDirOf = (stack: string | undefined): string | undefined =>
@@ -242,7 +250,8 @@ type LooseCallBuilder<K extends LooseCall['kind']> = (
 ) => Extract<LooseCall, { kind: K }>
 /** What handles an event, an ask's args or a failure: given it and the handler's scope, it says what happens next. */
 type LooseHandler = (handled: unknown, scope: object) => unknown
-type LooseDef = {
+/** What a definition declares, by key: read with `part`, and never off the definition itself. */
+type DefParts = {
   data?: Plain
   initial?: string | ((data: Plain) => string)
   on?: Record<string, LooseHandler>
@@ -267,6 +276,12 @@ type LooseDef = {
     each: (options?: unknown) => LooseArm
   }) => Record<string, LooseArm>
 }
+declare const DEFINITION: unique symbol
+/**
+ * A definition, as the kernel holds it. It has no keys to read: each is read with `part`, which takes only what the
+ * definition has of its own, so that nothing it inherits is taken as a declaration.
+ */
+type LooseDef = { readonly [DEFINITION]?: never }
 
 interface Armed {
   stop?: () => void
@@ -1580,7 +1595,7 @@ export function system<N extends Net = Net>(host: {
     }
     if (around) around.inside = active
     else top.root = active
-    const entries = Object.entries(def.data ?? {})
+    const entries = Object.entries(part(def, 'data') ?? {})
     if (entries.length) {
       const nextData: Plain = { ...top.data }
       for (const [field, initial] of entries)
@@ -1588,9 +1603,10 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
-    if (def.listen) {
+    const listen = part(def, 'listen')
+    if (listen) {
       let release: unknown
-      const listenNow = (): unknown => def.listen!(eventScopeOf(active))
+      const listenNow = (): unknown => listen.call(def, eventScopeOf(active))
       const before = sayings()
       try {
         release = host.transact ? host.transact(listenNow) : listenNow()
@@ -1610,7 +1626,8 @@ export function system<N extends Net = Net>(host: {
         defect(`${top.ref}${path ? ` in ${path}` : ''}'s listen returned a non-function value`, top.ref)
       }
     }
-    if (def.run && !active.controller.signal.aborted) {
+    const work = part(def, 'run')
+    if (work && !active.controller.signal.aborted) {
       const own = new AbortController()
       const began = activeStep
       const workSignal = AbortSignal.any([active.controller.signal, own.signal])
@@ -1620,7 +1637,7 @@ export function system<N extends Net = Net>(host: {
       // What `run` throws at once is a failure like any later one, taken up when the entering it is part of is done.
       // And what it wrote and said before it threw — or returned a refused change — is taken back whole.
       const runNow = (): void => {
-        made = def.run!(workScopeOf(active, active.controller.signal, own.signal, workSignal))
+        made = work.call(def, workScopeOf(active, active.controller.signal, own.signal, workSignal))
         if (made === undefined || made === null || made instanceof Promise) return
         const { at, data } = made as { at?: string; data?: unknown }
         if (at === undefined) {
@@ -1735,7 +1752,7 @@ export function system<N extends Net = Net>(host: {
       if (active.releases.delete(release)) safely(`a release of ${active.top.ref}`, release, active.top.ref)
     }
     const { ...rest } = active.top.data
-    for (const field of Object.keys(active.def.data ?? {})) delete rest[field]
+    for (const field of Object.keys(part(active.def, 'data') ?? {})) delete rest[field]
     active.top.data = Object.freeze(rest)
     if (active.around) active.around.inside = undefined
   }
@@ -1744,7 +1761,7 @@ export function system<N extends Net = Net>(host: {
     let active = under
     for (const [index, name] of names.entries()) {
       if (active.controller.signal.aborted) return
-      const def = own(active.def.states, name) ?? {}
+      const def = own(part(active.def, 'states'), name) ?? {}
       active = enter(active.top, def, name, active, entering, names.slice(index + 1))
     }
   }
@@ -1806,11 +1823,11 @@ export function system<N extends Net = Net>(host: {
     let found = declared.get(def)
     if (!found) {
       found = {
-        starts: def.starts?.((state, options) => ({ ...options, state })) ?? {},
-        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options })) ?? {},
-        loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
+        starts: part(def, 'starts')?.call(def, (state, options) => ({ ...options, state })) ?? {},
+        follows: part(def, 'follows')?.call(def, (feature, view, options) => ({ feature, view, ...options })) ?? {},
+        loads: part(def, 'loads')?.call(def, (of, ask, options) => entryOf(of, ask, options)) ?? {},
         calls:
-          def.calls?.({
+          part(def, 'calls')?.call(def, {
             single: (of, ask, options) => ({
               kind: 'single',
               ...entryOf(of, ask, options),
@@ -1825,7 +1842,7 @@ export function system<N extends Net = Net>(host: {
             }),
           }) ?? {},
         arms:
-          def.arms?.({
+          part(def, 'arms')?.call(def, {
             single: (options) => armEntry('single', options),
             each: (options) => armEntry('each', options),
           }) ?? {},
@@ -2379,14 +2396,14 @@ export function system<N extends Net = Net>(host: {
     const after = new Set<string>()
     const simData: Plain = {}
     const keepFields = (node: LooseDef): void => {
-      for (const field of Object.keys(node.data ?? {})) {
+      for (const field of Object.keys(part(node, 'data') ?? {})) {
         after.add(field)
         put(simData, field, Object.hasOwn(entering, field) ? entering[field] : baseData[field])
       }
     }
     keepFields(def)
     const enters = (inner: LooseDef, path: string): string | undefined => {
-      for (const [field, initial] of Object.entries(inner.data ?? {})) {
+      for (const [field, initial] of Object.entries(part(inner, 'data') ?? {})) {
         after.add(field)
         if (initial === given && !Object.hasOwn(entering, field)) return `cannot enter ${path} without ${field}`
         put(simData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
@@ -2394,7 +2411,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     for (const [index, name] of names.entries()) {
-      const inner = own(def.states, name)
+      const inner = own(part(def, 'states'), name)
       const path = names.slice(0, index + 1).join('.')
       if (!inner) return { problem: `has no state ${path} to go to` }
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
@@ -2407,15 +2424,15 @@ export function system<N extends Net = Net>(host: {
     }
     const initials: string[] = []
     let deferredDynamic = false
-    for (let path = at; def.initial !== undefined;) {
-      if (!resolveInitials && typeof def.initial === 'function') {
+    for (let path = at, initial = part(def, 'initial'); initial !== undefined; initial = part(def, 'initial')) {
+      if (!resolveInitials && typeof initial === 'function') {
         deferredDynamic = true
         break
       }
-      const picked = pickInitial(def.initial, path, simData)
+      const picked = pickInitial(initial, path, simData)
       if ('problem' in picked) return picked
       path = `${path}.${picked.name}`
-      const inner = own(def.states, picked.name)
+      const inner = own(part(def, 'states'), picked.name)
       if (!inner) return { problem: `has no state ${path} to go to` }
       const problem = enters(inner, path)
       if (problem) return { problem }
@@ -2436,7 +2453,7 @@ export function system<N extends Net = Net>(host: {
     const polls = new Map<LooseLoad, Poll>()
     const provided: Plain = entering ?? {}
     const simData: Plain = {}
-    for (const [field, initial] of Object.entries(def.data ?? {})) {
+    for (const [field, initial] of Object.entries(part(def, 'data') ?? {})) {
       if (initial === given && !Object.hasOwn(provided, field)) return { problem: `cannot start without ${field}` }
       put(simData, field, Object.hasOwn(provided, field) ? provided[field] : initial)
     }
@@ -2447,7 +2464,7 @@ export function system<N extends Net = Net>(host: {
       aboveArms: ReadonlySet<string>,
       path: string,
     ): string | undefined => {
-      const ownData = Object.keys(node.data ?? {})
+      const ownData = Object.keys(part(node, 'data') ?? {})
       for (const field of ownData)
         if (aboveData.has(field)) return `declares ${field} again at ${path}, shadowing an enclosing state`
       const ownCalls = Object.keys(declaredBy(node).calls)
@@ -2456,11 +2473,12 @@ export function system<N extends Net = Net>(host: {
       const ownArms = Object.keys(declaredBy(node).arms)
       for (const name of ownArms)
         if (aboveArms.has(name)) return `declares timer ${name} again at ${path}, shadowing an enclosing state`
-      if (!node.states) return undefined
+      const states = part(node, 'states')
+      if (!states) return undefined
       const nextData = new Set([...aboveData, ...ownData])
       const nextCalls = new Set([...aboveCalls, ...ownCalls])
       const nextArms = new Set([...aboveArms, ...ownArms])
-      for (const [name, inner] of Object.entries(node.states)) {
+      for (const [name, inner] of Object.entries(states)) {
         const problem = shadowed(inner, nextData, nextCalls, nextArms, path ? `${path}.${name}` : name)
         if (problem) return problem
       }
@@ -2484,7 +2502,7 @@ export function system<N extends Net = Net>(host: {
           return `declares timer ${name} with conflicting kinds (${prev} and ${entry.kind})`
         seenArms.set(name, entry.kind)
       }
-      for (const inner of Object.values(node.states ?? {})) {
+      for (const inner of Object.values(part(node, 'states') ?? {})) {
         const problem = conflicts(inner)
         if (problem) return problem
       }
@@ -2507,7 +2525,7 @@ export function system<N extends Net = Net>(host: {
         if (typeof poll === 'string') return `loads ${name}${path ? ` at ${path}` : ''} with ${poll}`
         if (poll) polls.set(entry, poll)
       }
-      for (const [name, inner] of Object.entries(node.states ?? {})) {
+      for (const [name, inner] of Object.entries(part(node, 'states') ?? {})) {
         const problem = twice(inner, path ? `${path}.${name}` : name)
         if (problem) return problem
       }
@@ -2518,13 +2536,17 @@ export function system<N extends Net = Net>(host: {
     const conflict = conflicts(def)
     if (conflict) return { problem: conflict }
     const initials: string[] = []
-    for (let cur = def, path = ''; cur.initial !== undefined;) {
-      const picked = pickInitial(cur.initial, path, simData)
+    for (
+      let cur = def, path = '', initial = part(cur, 'initial');
+      initial !== undefined;
+      initial = part(cur, 'initial')
+    ) {
+      const picked = pickInitial(initial, path, simData)
       if ('problem' in picked) return picked
       path = path ? `${path}.${picked.name}` : picked.name
-      const inner = own(cur.states, picked.name)
+      const inner = own(part(cur, 'states'), picked.name)
       if (!inner) return { problem: `has no state ${path} to start at` }
-      for (const [field, initial] of Object.entries(inner.data ?? {})) {
+      for (const [field, initial] of Object.entries(part(inner, 'data') ?? {})) {
         if (initial === given) return { problem: `cannot start at ${path} without ${field}` }
         put(simData, field, initial)
       }
@@ -2548,7 +2570,7 @@ export function system<N extends Net = Net>(host: {
     const survey = (of: LooseDef): void => {
       for (const [name, called] of Object.entries(declaredBy(of).calls)) calls.set(name, called.kind)
       for (const [name, armed] of Object.entries(declaredBy(of).arms)) arms.set(name, armed.kind)
-      for (const inner of Object.values(of.states ?? {})) survey(inner)
+      for (const inner of Object.values(part(of, 'states') ?? {})) survey(inner)
     }
     survey(def)
     restarted.add(ref)
@@ -2693,7 +2715,7 @@ export function system<N extends Net = Net>(host: {
     }
     const where = `${active.top.ref}${active.path ? ` in ${active.path}` : ''}`
     trace(`${where} failed: ${said(error)}`)
-    const failed = active.def.failed
+    const failed = part(active.def, 'failed')
     if (!failed) {
       defect(`${where} says nowhere to go when its work fails, and stays as it is`, active.top.ref, error)
       return MADE
@@ -2732,7 +2754,7 @@ export function system<N extends Net = Net>(host: {
     name: string,
   ): { handler: LooseHandler; of: Active } | undefined => {
     for (let of: Active | undefined = innermost(top); of; of = of.around) {
-      const handler = own(of.def[table], name)
+      const handler = own(part(of.def, table), name)
       if (handler) return { handler, of }
     }
     return undefined

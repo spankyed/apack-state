@@ -17,7 +17,9 @@ Data exists only while the state that declares it is the case. `threadId` is the
 
 ## What a state declares
 
-Its shape is a type. Its definition has the same keys at every depth.
+Its shape is a type. Its definition has the same keys at every depth, and is a value: frozen as `state()(def)` builds
+it, with every plain object and array it reaches, so that what runs is what was written. Its keys are read as its own,
+and nothing it inherits is a declaration.
 
 | Key | What it says |
 |---|---|
@@ -343,6 +345,11 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   field holds cannot be changed in place. One that runs is reported with what to write. A component is
   handed these same objects, a field at a time, and runs again at least when a field it read was replaced. To be
   exact inside a field, give each of many a state of its own, or read the part through a `computed`.
+- **A definition is a value, frozen when it is built.** `state()(def)` freezes what it returns, and every plain object
+  and array reached from it, by the rule data is frozen with: functions and class instances are left as they are. A
+  write to it afterwards throws on the line that tried, whether it reaches it through `g.def`, through `this` in a
+  `listen` or `run`, or through an object it was spread from. The kernel reads its keys as its own enumerable
+  properties, so nothing inherited is a declaration. What the kernel runs is the table as written.
 - **A change is all of it or none.** What the compiler refuses, the kernel refuses too, whole, where it is tried.
 - **One message and everything it causes is one step.** Nothing leaves until the step commits, so nobody sees a
   half-made change, and what runs is matched to the data once, as the step ends.

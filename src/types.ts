@@ -3,6 +3,7 @@
 //
 // A state's value is where it is and the data there:  { at: 'thread.sending', data: { … } }
 
+import { freeze } from './draft.ts'
 import type { Failure, Following } from './port.ts'
 
 export type AnyEvent = { readonly type: string }
@@ -1405,13 +1406,18 @@ type NoConflictingKinds<S> = [ConflictingNames<CallEntries<S>> | ConflictingName
  * `resolve` must be a pure, deterministic function returning a non-empty string. At runtime the kernel memoizes each
  * resolved name per running state instance for its lifetime, validates that the return value is a non-empty string,
  * and isolates thrown errors as defects without corrupting state or pending bookkeeping.
+ *
+ * A definition is a value. What it builds is frozen before it is returned, by the rule the kernel freezes data with:
+ * the state, its definition, and every plain object and array reached from it, tables, states and options, and an
+ * object it shares with whatever it was spread from or built beside. Its functions and class instances are left as
+ * they are. So a definition cannot be changed once built, and what runs is what was written.
  */
 export function forNet<N extends Net = Nothing>(
   resolve?: (name: string) => string,
 ): <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, N>>(
   def: NoShadowed<S> & NoConflictingKinds<S> & NoInitialGiven<NoInfer<D>> & D,
 ) => State<S, E, A, GivenIn<D>> {
-  return () => (def) => (resolve ? { def, resolve } : { def })
+  return () => (def) => freeze(resolve ? { def, resolve } : { def })
 }
 
 /** Defines a standalone state that reaches no external systems, surfaces, views, or peers by name. */

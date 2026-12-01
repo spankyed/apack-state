@@ -53,6 +53,7 @@ forNet<N extends Net = Nothing>(resolve?: (name: string) => string):
 
 - `state`: alias for `forNet()` — standalone state reaching no named systems, surfaces, views, or peers.
 - `forNet<N>(resolve?)`: binds state definitions to a typed network `N`. Optional pure, deterministic `resolve` maps bare own-pack target names to qualified runtime refs (applied to string `tell`, `{ surface }`, `broadcast`, string `ask`, `loads`, `calls`, and `follows`; never to handles or `{ peer }`). Results are memoized per running state instance; empty/non-string returns or throws report a `Defect`.
+- A definition is a value, frozen as it is built: `state()(def)` and every `forNet` builder deep-freeze what they return before returning it — the `State`, its `def`, and every plain object and array reached from it through its own enumerable keys (handler tables, nested `states`, option objects, `data`'s starting values, and an object shared with whatever the definition was spread from or built beside, which is frozen where it is shared too). Functions and class instances are left as they are, by the rule `data` is frozen with, and so is an object that is frozen already, which is taken as frozen through. A write to any of it afterwards throws in strict code: `g.def.states.a.on.GO = …`, `this.on.GO = …` in `listen` or `run`, or a write to a spread source's nested object. The kernel reads a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`, `follows`, `loads`, `calls`, `arms`) and its tables' entries as its own enumerable properties only, so nothing inherited, from `Object.prototype` or any other prototype, and nothing it holds without enumerating, is taken as a declaration.
 - `given: unique symbol` (`Symbol.for('@apackdev/state/given')`): marks a `data` field that whoever enters the state (or calls `sys.start` for a root state) must supply. Refused in any child state entered via `initial` (whether named statically or returned by `initial(data)`).
 - Compile-time definition rules: nested states cannot shadow ancestor `data`, `calls`, or `arms` names; `calls` and `arms` names cannot declare conflicting kinds across states of one machine; child states selectable via `initial` (static or function) cannot mark `data` fields `given`.
 
@@ -133,7 +134,7 @@ type Net = {
 
 #### `Def` keys
 
-Every key applies uniformly at any nesting depth:
+Every key applies uniformly at any nesting depth, and is read as the definition's own enumerable property: one it inherits is not a declaration. The whole definition is frozen as it is built.
 
 | Key | Signature / form | Semantics |
 |---|---|---|
@@ -156,7 +157,7 @@ Handler return (`Next`): `{ data: Partial<D> | ((draft: D) => void) }`, `{ at: T
 #### Type extraction & narrowing utilities
 
 - `within(value, state): value is Extract<V, { readonly at: P | `${P}.${string}` }>` — narrows a state `Value` to a compound state or leaf path.
-- `State<S, E, A, G>`, `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Value<S>`, `Read<T>`.
+- `State<S, E, A, G>` (`{ def, resolve? }`, frozen with its `def` as it is built), `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Value<S>`, `Read<T>`.
 - `Handle<V, E, A, C>` (`{ readonly ref: string }`), `Started<V, E, A, C>` (extends `Handle`, marks child handles that read as `V | undefined`), `HandleOf<T>`.
 - Builder/descriptor types: `Start`, `OneOf`, `EachOf`, `Follow`, `Followed`, `Load`, `Loaded`, `CallSingle`, `CallEach`, `CallMany`, `CalledSingle`, `CalledEach`, `CalledMany`, `ArmSingle`, `ArmEach`, `ArmedSingle`, `ArmedEach`, `OwnWork<A, T>`, `WorkScope` (`{ readonly signal: AbortSignal }`), `WorkFailure` (`{ readonly kind: 'failed'; readonly message: string; readonly error: unknown }`).
 

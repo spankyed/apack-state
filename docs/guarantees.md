@@ -244,6 +244,17 @@ Every callback supplied to `system(...)` has a defined failure contract:
   updates. Non-plain values (class instances, `Map`, `Date`) are left untouched. Freezing stops at objects that are
   already frozen, so external plain objects handed into state must either be unfrozen or already deeply frozen (never
   shallowly frozen with writable plain children).
+- **Frozen definitions.** `state()(def)` (and every `forNet` builder) deep-freezes what it returns before returning it:
+  the `State`, its `def`, and every plain object and array reached from it through its own enumerable keys — handler
+  tables, nested `states`, option objects, `data`'s starting values, and an object it shares with what it was spread
+  from or built beside, which is then frozen for every holder. Functions and class instances are not frozen (the rule
+  `data` is frozen with), and freezing stops at an object already frozen, which is taken as frozen through. A write
+  after construction throws in strict code, wherever it is made: through `g.def`, through `this` in `listen` or `run`
+  (a failure of that state, as any throw there is), or through a spread source's shared nested object. The kernel reads
+  a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`,
+  `follows`, `loads`, `calls`, `arms`) and its tables' entries as own enumerable properties only, so a key inherited
+  from `Object.prototype` or any prototype, or held without being enumerated (which is not frozen with the rest), is not
+  a declaration. A key written as a getter is read through it, each time the kernel reads that key.
 - **Null-prototype runtime-keyed maps and own-property lookups.** Every record keyed by arbitrary runtime strings —
   `each` entries under `pending` and `armed` (on both kernel snapshots and Vue mirrors), `sys.snapshot()`,
   `StepLog.changed`, and the `fields`/`changes` maps passed to `sys.subscribe(...)` — is created with a `null` prototype
@@ -252,5 +263,5 @@ Every callback supplied to `system(...)` has a defined failure contract:
   plain indexed reads (`map[key]`) or `Object.hasOwn(map, key)` rather than `map.hasOwnProperty(key)`, and in tests using
   `deepStrictEqual` compare against a null-prototype object (`Object.assign(Object.create(null), { ... })`) or spread
   (`{ ...map }`) rather than a `{}` literal. Fixed schema records (`data`, outer `pending`, outer `armed`) keep
-  `Object.prototype` on both kernel snapshots and Vue mirrors, and author-provided definition tables (`on`, `internal`,
-  `answers`, `states`, `calls`, `arms`) resolve own properties only.
+  `Object.prototype` on both kernel snapshots and Vue mirrors, and a definition's keys and its author-provided tables
+  (`on`, `internal`, `answers`, `states`, `calls`, `arms`) resolve own enumerable properties only.
