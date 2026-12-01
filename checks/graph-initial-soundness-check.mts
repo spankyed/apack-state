@@ -592,6 +592,52 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
+    'a let table given another value is read by each, looked up by a key from data',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      await movesWhereRead(
+        `(_, { data }) => { let t = { x: 'a', y: 'a' } as { x: 'a'; y: 'a' }; t = { x: ${CAST}, y: 'a' }; return { at: t[data.k] } }`,
+      )
+      await movesWhereRead(
+        `(_, { data }) => t[data.k]`,
+        `let t = { x: { at: 'a' }, y: { at: 'a' } } as { x: { at: 'a' }; y: { at: 'a' } }\nt = { x: { at: ${CAST} }, y: { at: 'a' } }`,
+      )
+      const U = `const u = { x: ${CAST}, y: 'a' as 'a' }`
+      await movesWhereRead(
+        `(_, { data }) => ({ at: t[data.k] })`,
+        `let t = { x: 'a', y: 'a' } as typeof u\n${U}\nt = u`,
+      )
+      const LET = `let t = { x: { at: 'a' }, y: { at: 'a' } } as { x: { at: 'a' }; y: { at: 'a' } }`
+      const MADE = `{ x: { at: ${CAST} }, y: { at: 'a' as 'a' } }`
+      await movesWhereRead(`(_, { data }) => t[data.k]`, `${LET}\nconst u = ${MADE}\nt = u`)
+      await movesWhereRead(`(_, { data }) => t[data.k]`, `${LET}\nconst mk = () => (${MADE})\nt = mk()`)
+    },
+  ],
+  [
+    'what is written under one name is read under another where either is a key not known until it runs',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      const T = `const t: { x: 'a'; y: 'a' } = { x: 'a', y: 'a' }`
+      await movesWhereRead(`(_, { data }) => ({ at: t[data.k] })`, `${T}\nt.x = ${CAST}`)
+      await movesWhereRead(`(_, { data }) => { t[data.k] = ${CAST}; return { at: t.x } }`, T)
+      await movesWhereRead(
+        `(_, { data }) => { const t: { x: { at: 'a' }; y: { at: 'a' } } = { x: { at: 'a' }, y: { at: 'a' } }; t.x = { at: ${CAST} }; return t[data.k] }`,
+      )
+    },
+  ],
+  [
+    'an object returned whole holds what is written into it, anywhere it can be',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      const O = `const o = { next: { at: 'a' as 'a' } }`
+      await movesWhereRead(`() => o.next`, `${O}\no.next = { at: ${CAST} }`)
+      await movesWhereRead(`() => o.next`, `${O}\no.next.at = ${CAST}`)
+      await movesWhereRead(`() => r`, `const r = { at: 'a' as 'a' }\nr.at = ${CAST}`)
+      await movesWhereRead(`() => r`, `let r = { at: 'a' as 'a' }\nr.at = ${CAST}`)
+      await movesWhereRead(`() => { let r = { at: 'a' as 'a' }; r.at = ${CAST}; return r }`)
+    },
+  ],
+  [
     'a call expression root in at is followed or marked incomplete',
     async () => {
       const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`

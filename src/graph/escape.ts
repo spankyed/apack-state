@@ -1154,22 +1154,39 @@ export const paramEnclosingDefaults = (
   return cur && ts.isParameter(cur) ? out : []
 }
 
-/** Collects direct RHS writes to `symbol`'s property chain `props` (or ancestor literal writes) inside `scope` to recover excess-property `at` values. */
-export const directPropWrites = (
+/** What an assignment through a binding writes: the value, and where past the path it was looked for it was written. */
+export type PropWrite = { readonly value: TS.Node; readonly past: readonly (string | undefined)[] }
+
+/**
+ * Each assignment through `symbol` inside `scope` to its property chain `props`, to a part of what is there (`past`
+ * says where), or to what holds it, of which what it writes along the rest of `props` is read as a literal. A name not
+ * known until it runs, on either side, may be the other.
+ */
+export const propWritesAlong = (
   env: GraphEnv,
   symbol: TS.Symbol | TS.Node,
-  props: readonly string[],
+  props: readonly (string | undefined)[],
   scope: TS.Node | undefined,
-): TS.Node[] => {
+): PropWrite[] => {
   const { ts, flags } = env
-  const values: TS.Node[] = []
+  const writes: PropWrite[] = []
   const recordWrite = (node: TS.BinaryExpression): void => {
     const { root, segs } = extractAccessSegments(env, node.left)
     const resolved = resolveAccessRoot(env, root, segs)
-    if (!resolved || resolved.symbol !== symbol || resolved.segs.length > props.length) return
-    if (!resolved.segs.every((s, i) => s === props[i])) return
+    if (!resolved || resolved.symbol !== symbol) return
+    const along = resolved.segs.slice(0, props.length)
+    if (!along.every((s, i) => s === undefined || props[i] === undefined || s === props[i])) return
+    if (resolved.segs.length > props.length) {
+      writes.push({ value: node.right, past: resolved.segs.slice(props.length) })
+      return
+    }
     const rest = props.slice(resolved.segs.length)
-    values.push(...(rest.length ? literalPropsAt(env, node.right, rest) : [node.right]))
+    const found = !rest.length
+      ? [node.right]
+      : rest.every((r): r is string => r !== undefined)
+        ? literalPropsAt(env, node.right, rest)
+        : literalPropsAtAny(env, node.right, rest).nodes
+    for (const value of found) writes.push({ value, past: [] })
   }
   const walk = (node: TS.Node): void => {
     if (ts.isBinaryExpression(node) && flags.assignOps.has(node.operatorToken.kind)) recordWrite(node)
@@ -1177,8 +1194,16 @@ export const directPropWrites = (
   }
   const root = scopeRoot(scope)
   if (root) walk(root)
-  return values
+  return writes
 }
+
+/** What is written through `symbol` inside `scope` to its property chain `props`, or along it to what holds it. */
+export const directPropWrites = (
+  env: GraphEnv,
+  symbol: TS.Symbol | TS.Node,
+  props: readonly (string | undefined)[],
+  scope: TS.Node | undefined,
+): TS.Node[] => propWritesAlong(env, symbol, props, scope).flatMap((w) => (w.past.length ? [] : [w.value]))
 
 const resolvedClassOf = (env: GraphEnv, expr: TS.Node): TS.ClassLikeDeclaration | undefined => {
   const { ts, checker } = env

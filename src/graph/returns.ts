@@ -23,10 +23,12 @@ import {
   localAssignments,
   paramBindingPath,
   paramEnclosingDefaults,
+  propWritesAlong,
   resolveAccessRoot,
   thisRootType,
   type DynamicKeyInfo,
   type ParamBindingPath,
+  type PropWrite,
 } from './escape.ts'
 import {
   constOf,
@@ -967,7 +969,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
         !(this.isLocalScope(owner, scopeFn) && isUnescapedLocalObject(this.env, sym, kept, owner, []))
       )
         this.#declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(sym, kept)])
-      if (this.markSeen(this.seenConsts, kept, mode)) this.visitValue(kept.initializer, owner ?? scopeFn, mode)
+      if (!this.markSeen(this.seenConsts, kept, mode)) return
+      this.visitValue(kept.initializer, owner ?? scopeFn, mode)
+      if (sym && !immutablePrimitive)
+        this.#readWritesPast(
+          this.#writesAlong(sym, kept, [], owner, scopeFn, this.isLocalScope(owner, scopeFn)),
+          expression,
+          mode,
+        )
       return
     }
     // Ambient `declare const` has no initializer in a VariableStatement; a `for (const x of ...)` loop binding is read by its declared symbol type.
@@ -1006,11 +1015,20 @@ class ReturnReader extends BodyReader<ReturnMode> {
     })
   }
 
-  #followOuterVar(expression: TS.Node, symbol: TS.Symbol, decl: TS.Node, owner?: TS.Node): void {
+  #followOuterVar(
+    expression: TS.Node,
+    symbol: TS.Symbol,
+    decl: TS.Node,
+    scopeFn: TS.Node | undefined,
+    mode: ReturnMode,
+    owner?: TS.Node,
+  ): void {
     const { ts, checker } = this.env
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
     const outerScope = owner ?? decl.getSourceFile()
     if (outerScope && hasDirectEval(this.env, outerScope)) this.#fail('binding written by a direct eval', expression)
+    if (!isPrimitiveOnlyType(this.env, declared))
+      this.#readWritesPast(this.#writesAlong(symbol, decl, [], owner, scopeFn, false), expression, mode)
     if (isAmbientDecl(this.env, decl) || isExportedDecl(this.env, decl) || !outerScope) {
       this.#declaredTypes.set(expression, [declared])
       return
@@ -1040,7 +1058,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
     for (const { call, helper: inner } of returned.calls)
       this.#recordHelperCall(inner, call, enclosingFunction(ts, call))
     for (const { expr: ret, fn } of returned.exprs) {
-      const lit = staticProps ? literalPropsAt(this.env, ret, staticProps) : []
+      const lit = staticProps
+        ? literalPropsAt(this.env, ret, staticProps)
+        : literalPropsAtAnyTyped(this.env, ret, props).nodes
       for (const p of lit) this.visitValue(p, fn, mode)
       const { base: retBase } = unwrapCallBase(this.env, ret)
       if (!retBase) continue
@@ -1099,8 +1119,10 @@ class ReturnReader extends BodyReader<ReturnMode> {
       this.#unfollowedCalls.set(expression, base)
       return
     }
-    if (staticProps) {
-      const lits = literalPropsAt(this.env, base, staticProps)
+    {
+      const lits = staticProps
+        ? literalPropsAt(this.env, base, staticProps)
+        : literalPropsAtAnyTyped(this.env, base, props).nodes
       if (lits.length) {
         // Where the type it is read by says where it goes, only what may be other than that type is read.
         for (const p of lits) if (allowLit || mayDifferFromType(this.env, p)) this.visitValue(p, scopeFn, mode)
@@ -1197,7 +1219,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, [], expression, { at: false, mode })
     const owner = enclosingFunction(ts, decl)
     if (!this.isLocalScope(owner, scopeFn)) {
-      this.#followOuterVar(expression, symbol, decl, owner)
+      this.#followOuterVar(expression, symbol, decl, scopeFn, mode, owner)
       return
     }
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
@@ -1213,6 +1235,8 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (opaque || escapedInPlace) this.#declaredTypes.set(expression, [declared])
     if (!this.markSeen(this.seenVars, decl, mode)) return
     for (const assigned of values) this.visitValue(assigned, owner, mode)
+    if (!isPrimitiveOnlyType(this.env, declared))
+      this.#readWritesPast(this.#writesAlong(symbol, decl, [], owner, scopeFn, true), expression, mode)
     if (ts.isBindingElement(decl)) {
       const info = bindingRootAndPath(this.env, decl)
       if (info?.rootDecl.initializer && !info.isRest) {
@@ -1274,7 +1298,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     if (!resolved.segs.length) {
       if (isMutableDecl(this.env, resolved.decl) && isTsSymbol(resolved.symbol))
-        this.#followOuterVar(expression, resolved.symbol, resolved.decl)
+        this.#followOuterVar(expression, resolved.symbol, resolved.decl, scopeFn, mode)
       return
     }
     const { symbol, decl, ownerFn, segs: props } = resolved
@@ -1287,12 +1311,15 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const initSource = ts.isObjectLiteralExpression(decl) ? decl : initializerOf(ts, decl)
     if (initSource && literalPropsAtAnyTyped(this.env, initSource, props).opaque)
       this.#fail('property on non-literal container could not be read', expression)
+    // What else a binding is given is read along `props` as what it is given first is.
+    const given: TS.Node[] = []
     if (isMutableDecl(this.env, decl) && isTsSymbol(symbol) && !ownerFn && !pInfo) {
       const assignScope = owner ?? decl.getSourceFile()
       const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
       if (unchecked) this.#fail('binding written by a direct eval', expression)
       if (values.some((v) => literalPropsAtAnyTyped(this.env, v, props).opaque))
         this.#fail('property on non-literal container could not be read', expression)
+      given.push(...values.filter((v) => v !== initSource))
     }
     const initValues = staticProps && initSource ? literalPropsAt(this.env, initSource, staticProps) : []
     const rootType = ownerFn
@@ -1318,27 +1345,63 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (!initValues.length && initSource && canHideMove)
       this.#followContainerProps(expression, initSource, props, staticProps, mode, owner ?? scopeFn, false)
     if (!this.markPropSeen(decl, props, mode)) return
+    for (const value of given)
+      this.#followContainerProps(expression, value, props, staticProps, mode, enclosingFunction(ts, value), false)
+    const writes = this.#writesAlong(symbol, decl, props, owner, scopeFn, local, ownerFn)
+    this.#readWritesPast(writes, expression, mode)
+    const written = writes.flatMap((w) => (w.past.length ? [] : [w.value]))
     if (!staticProps) {
       // Looked up by a key not known until it runs: any value the object is written with may be the one.
-      if (initSource)
-        this.visitAssigned(
-          literalPropsAtAnyTyped(this.env, initSource, props).nodes.filter(mayDiffer),
-          owner ?? scopeFn,
-          mode,
-        )
+      const initNodes = initSource ? literalPropsAtAnyTyped(this.env, initSource, props).nodes : []
+      this.visitAssigned([...initNodes, ...written].filter(mayDiffer), owner ?? scopeFn, mode)
       return
     }
     if (local) {
-      const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
-      this.visitAssigned([...initValues, ...directPropWrites(this.env, symbol, staticProps, scanScope)], owner, mode)
+      this.visitAssigned([...initValues, ...written], owner, mode)
       return
     }
-    const writes = directPropWrites(this.env, symbol, staticProps, scopeFn)
-    if (this.fn !== scopeFn) writes.push(...directPropWrites(this.env, symbol, staticProps, this.fn))
+    this.visitAssigned([...initValues, ...written].filter(mayDiffer), scopeFn, mode)
+  }
+
+  /**
+   * What is written through `symbol` along `props` where it can be: in the function it is local to, or else anywhere
+   * in the scope it is declared in, and in the function it is read in and the handler where those are outside it.
+   */
+  #writesAlong(
+    symbol: TS.Symbol | TS.Node,
+    decl: TS.Node,
+    props: readonly (string | undefined)[],
+    owner: TS.Node | undefined,
+    scopeFn: TS.Node | undefined,
+    local: boolean,
+    ownerFn?: TS.Node,
+  ): PropWrite[] {
+    const { ts } = this.env
+    if (local) {
+      const scanScope = ownerFn && (ts.isObjectLiteralExpression(decl) || ts.isClassLike(decl)) ? decl : owner
+      return propWritesAlong(this.env, symbol, props, scanScope)
+    }
     const outerScope = owner ?? decl.getSourceFile()
-    if (outerScope && !isWithin(scopeFn, outerScope))
-      writes.push(...directPropWrites(this.env, symbol, staticProps, outerScope))
-    this.visitAssigned([...initValues, ...writes].filter(mayDiffer), scopeFn, mode)
+    const writes = propWritesAlong(this.env, symbol, props, outerScope)
+    for (const scope of new Set([scopeFn, this.fn]))
+      if (scope && !isWithin(scope, outerScope)) writes.push(...propWritesAlong(this.env, symbol, props, scope))
+    return writes
+  }
+
+  /**
+   * A value returned whole goes where its `at` says, and what is written to its `at` after it is made is where it may
+   * go. A change written into it some other way is not read.
+   */
+  #readWritesPast(writes: readonly PropWrite[], report: TS.Node, mode: ReturnMode): void {
+    for (const { value, past } of writes) {
+      if (!past.length) continue
+      const [first, ...more] = past
+      if (!more.length && (first === 'at' || first === undefined)) {
+        if (!this.#answering || mode === RETURN_CHANGE) this.#recordAtExpr(value, enclosingFunction(this.env.ts, value))
+      } else if (first === 'next' || first === undefined) {
+        this.#fail('a change written into what is returned', report)
+      }
+    }
   }
 
   #recordAtType(type: TS.Type, expr: TS.Node, seen = new Set<TS.Type>()): void {
@@ -1676,14 +1739,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const assignScope = owner ?? decl.getSourceFile()
     const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
     if (unchecked) this.#fail('binding written by a direct eval', report)
+    // Each value it is given is read along `props` for itself, as its first is.
     for (const v of values) {
       if (literalPropsAtAnyTyped(this.env, v, props).opaque) {
         this.#fail('property on non-literal container could not be read', report)
         continue
       }
-      const { base, awaited: valAwaited } = unwrapCallBase(this.env, v)
-      if (base && (ts.isCallExpression(base) || ts.isNewExpression(base)))
-        this.#recordAtPath(v, props, report, enclosingFunction(ts, v) ?? owner ?? scopeFn, seen, awaited || valAwaited)
+      const { awaited: valAwaited } = unwrapCallBase(this.env, v)
+      this.#recordAtPath(v, props, report, enclosingFunction(ts, v) ?? owner ?? scopeFn, seen, awaited || valAwaited)
     }
   }
 
@@ -1736,7 +1799,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
         initCall.base && (ts.isCallExpression(initCall.base) || ts.isNewExpression(initCall.base)),
       )
       if (isPropContainerSafe(this.env, symbol, decl, scanScope, props, Boolean(propStatic))) {
-        const writes = propStatic ? directPropWrites(this.env, symbol, propStatic, scanScope) : []
+        const writes = directPropWrites(this.env, symbol, props, scanScope)
         if (walked.complete && walked.nodes.length) {
           for (const node of [...walked.nodes, ...writes])
             this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
@@ -1786,7 +1849,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     this.#recordAtDeclaredProps([rootType], props, report, awaited)
     // What was written there is read too, where the type says less than it.
     const initNodes = initSource ? literalPropsAtAnyTyped(this.env, initSource, props).nodes : []
-    const writes = propStatic ? directPropWrites(this.env, symbol, propStatic, scanScope) : []
+    const writes = directPropWrites(this.env, symbol, props, scanScope)
     for (const node of [...initNodes, ...writes])
       this.#recordAtExpr(node, enclosingFunction(ts, node) ?? owner ?? scopeFn, seen, awaited)
   }
