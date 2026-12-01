@@ -465,8 +465,12 @@ points at.
     over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
     `run` can succeed or fail (`failed` runs in states with `run` or `listen`), any **armed** timer can expire, and data
     guards can branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target,
-    and `initial` (including function `initial: (data) => ...` whose return expressions are checked for dynamic strings,
-    casts, mutable bindings, and unfollowed calls) was read without uncertainty and without relying on an unfollowed call's declared type alone. On the
+    and `initial` (given as a value or returned by a function `initial: (data) => ...`, each read where it is written)
+    was read without uncertainty and without relying on the declared type alone of an unfollowed call, `new`
+    expression or tagged template, or of a `const` declared without its value. Both readers read a value by its type
+    only where an allowlist says it can be nothing else (`differsFromType` and `containerDiffers`,
+    `src/graph/returns.ts`): any other form, JavaScript the reader has no branch for included, costs precision, never
+    soundness. A grammar of programs held to the kernel (`checks/graph-oracle-check.mts`) lists no class known to fail. On the
     CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
     `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
     and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
