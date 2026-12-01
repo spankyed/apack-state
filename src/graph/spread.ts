@@ -93,6 +93,7 @@ export interface SpreadCache {
   readonly library: TS.SourceFile | undefined
   readonly safe: Map<SafeNode, boolean>
   readonly immutableOption: Readonly<Record<TableOptionProp, Map<TS.VariableDeclaration, boolean>>>
+  readonly unwrittenEvery: Map<TS.VariableDeclaration, boolean>
   readonly safeContainer: Readonly<Record<ContainerKind, Map<TS.VariableDeclaration, StateReach | false>>>
   readonly safeOptionDecl: Readonly<Record<TableOptionProp, Map<TS.VariableDeclaration, StateReach | false>>>
   readonly deeplyFrozen: Map<TS.Node, boolean>
@@ -108,6 +109,7 @@ export const createSpreadCache = (library: TS.SourceFile | undefined): SpreadCac
   library,
   safe: new Map(),
   immutableOption: { from: new Map(), every: new Map() },
+  unwrittenEvery: new Map(),
   safeContainer: {
     'any-slot': new Map(),
     'state-def': new Map(),
@@ -1557,6 +1559,91 @@ const isImmutableConstFrom = (env: GraphEnv, decl: TS.VariableDeclaration, cache
 
 export const isImmutableConstEvery = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean =>
   isImmutableConstOption(env, decl, 'every', cache)
+
+/**
+ * Whether one reference to a `const`, or to an object under it, leaves every object in it as written: each object it
+ * reaches is read for what is not an object, tested, or given as an `every` the kernel holds. Nothing under it is
+ * copied, as a spread shares what it does not copy, and nothing is named again.
+ */
+const isUnwrittenEveryRef = (env: GraphEnv, ref: TS.Node, cache: SpreadCache, ctx: CheckCtx): StateReach | false => {
+  const { ts } = env
+  // A write is never one of these: an `every` written to is a pattern being assigned, which no table is given.
+  const cur = walkUpTransparent(ts, ref)
+  const cast = walkUpAssertions(ts, cur)
+  const cp = cast.parent as TS.Node | undefined
+  if (
+    cp &&
+    ((ts.isPropertyAssignment(cp) && cp.initializer === cast) ||
+      (ts.isShorthandPropertyAssignment(cp) && cp.name === cast)) &&
+    ts.isObjectLiteralExpression(cp.parent)
+  )
+    return propName(env, cp.name) === 'every' ? isSafeContainer(env, cp.parent, 'table-options', cache, ctx) : false
+  if (cp && isObjectFreeze(env, cp) && cp.arguments[0] === cast) return isUnwrittenEveryRef(env, cp, cache, ctx)
+  const p = cur.parent as TS.Node | undefined
+  if (!p) return false
+  const keyed =
+    ts.isPropertyAccessExpression(p) ||
+    (ts.isElementAccessExpression(p) && writtenKey(env, p.argumentExpression) !== undefined)
+  if (keyed && p.expression === cur)
+    return isSafePropertyRead(env, p) ? EMPTY_REACH : isUnwrittenEveryRef(env, p, cache, ctx)
+  return ts.isVoidExpression(p) ||
+    ts.isTypeOfExpression(p) ||
+    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
+    ? EMPTY_REACH
+    : false
+}
+
+/**
+ * Whether an `every` read under `decl`, down a path of its properties, may be read as written: it is deeply frozen, or
+ * every reference to it in its scope leaves each object in it as written (`isUnwrittenEveryRef`) and every state
+ * definition it is given to is read as written. The kernel takes `every` once, as the state starts; this holds of it
+ * from the first write to the last, so of whatever it is then.
+ */
+export const isUnwrittenConstEvery = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean => {
+  const known = cache.unwrittenEvery.get(decl)
+  if (known !== undefined) return known
+  const { ts, checker } = env
+  let result = false
+  if (decl.initializer && ts.isIdentifier(decl.name) && !hasOpaqueTypeAnnotation(env, decl)) {
+    if (isDeeplyFrozenValue(env, decl.initializer, cache)) result = true
+    else if (!isExportedDecl(env, decl)) {
+      const symbol = checker.getSymbolAtLocation(decl.name)
+      const owner = enclosingFunction(ts, decl)
+      const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
+      const ctx = checkCtxFrom(decl)
+      const reach = symbol
+        ? checkScopeRefs(env, root, symbol, owner, cache, (node) => isUnwrittenEveryRef(env, node, cache, ctx))
+        : false
+      result = reach !== false && [...reach.states].every((state) => safeNode(env, state, cache))
+    }
+  }
+  cache.unwrittenEvery.set(decl, result)
+  return result
+}
+
+/** The `const` `node` names and the properties read under it, outermost last (`cfg.poll` is `cfg`, `['poll']`). */
+export const constPathOf = (
+  env: GraphEnv,
+  node: TS.Node,
+): { readonly decl: TS.VariableDeclaration; readonly keys: readonly string[] } | undefined => {
+  const { ts } = env
+  const keys: string[] = []
+  let cur: TS.Node | undefined = node
+  while (cur) {
+    cur = unwrapTransparent(ts, cur)
+    if (!cur) return undefined
+    const decl = constOf(env, cur)
+    if (decl) return { decl, keys: keys.reverse() }
+    if (ts.isPropertyAccessExpression(cur)) keys.push(cur.name.text)
+    else if (ts.isElementAccessExpression(cur)) {
+      const key = writtenKey(env, cur.argumentExpression)
+      if (key === undefined) return undefined
+      keys.push(key)
+    } else return undefined
+    cur = cur.expression
+  }
+  return undefined
+}
 
 const unwrapFromWrappers = (env: GraphEnv, node: TS.Node | undefined): TS.Node | undefined => {
   const { ts } = env

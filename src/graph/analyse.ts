@@ -6,17 +6,18 @@ import { leadingSuppressDirective } from './directives.ts'
 import { madeByHelper } from './escape.ts'
 import { readInitialWritten, readWritten } from './returns.ts'
 import {
+  constPathOf,
   createSpreadCache,
   findFlattenedOption,
   flattenObjectLiteral,
   isImmutableConstEvery,
+  isUnwrittenConstEvery,
   resolveStaticFrom,
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
   type SpreadCache,
 } from './spread.ts'
 import {
-  constOf,
   enclosingFunction,
   getTypeArguments,
   hasStaticTarget,
@@ -934,10 +935,24 @@ const analyseState = (
     const raw = propValue(entry.node)!
     return firstOfType(exprType(unwrapTransparentOrFreeze(env, raw) ?? raw))
   }
+  /** What is written under `key` of the object `at` is, where it is certainly that: no getter, and nothing unread after. */
+  const writtenUnder = (at: TS.Node | undefined, key: string): TS.Node | undefined => {
+    const obj = unwrapTransparentOrFreeze(env, at)
+    if (!obj || !ts.isObjectLiteralExpression(obj)) return undefined
+    const found = findFlattenedOption(flattenObjectLiteral(env, obj, spreadCache), key)
+    if (!found || found.overwrittenByUnread) return undefined
+    const { node } = found.entry
+    return ts.isPropertyAssignment(node)
+      ? node.initializer
+      : ts.isShorthandPropertyAssignment(node)
+        ? node.name
+        : undefined
+  }
   /**
    * The object literal `expr` is, through the `const`s it names where every reference to each leaves it as it is
-   * written (`isImmutableConstEvery`). A type says nothing of what a value holds once something has written to it:
-   * `as const` freezes nothing.
+   * written (`isImmutableConstEvery`), and down a path of properties of one where every reference leaves each object in
+   * it as written (`isUnwrittenConstEvery`). A type says nothing of what a value holds once something has written to
+   * it: `as const` freezes nothing.
    */
   const writtenEvery = (expr: TS.Node): TS.ObjectLiteralExpression | undefined => {
     const seen = new Set<TS.Node>()
@@ -946,9 +961,16 @@ const analyseState = (
       seen.add(at)
       at = unwrapTransparentOrFreeze(env, at) ?? at
       if (ts.isObjectLiteralExpression(at)) return at
-      const decl = constOf(env, at)
-      if (!decl?.initializer || !isImmutableConstEvery(env, decl, spreadCache)) return undefined
-      at = decl.initializer
+      const path = constPathOf(env, at)
+      const decl = path?.decl
+      if (!path || !decl?.initializer) return undefined
+      if (path.keys.length === 0) {
+        if (!isImmutableConstEvery(env, decl, spreadCache)) return undefined
+        at = decl.initializer
+        continue
+      }
+      if (!isUnwrittenConstEvery(env, decl, spreadCache)) return undefined
+      at = path.keys.reduce<TS.Node | undefined>((under, key) => under && writtenUnder(under, key), decl.initializer)
     }
     return undefined
   }
