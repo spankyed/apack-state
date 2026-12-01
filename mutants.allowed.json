@@ -365,7 +365,7 @@
     "why": "When the asker of a handler that was itself asking has gone, the refusal it would get reaches nobody: the asker's own end has already been rejected with Cancelled, here or across the link"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (!stopping && host.limit !== undefined && steps >= host.limit) { | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (host.limit !== undefined && steps >= host.limit) { | true",
     "original": "host.limit !== undefined",
     "why": "With no limit, counting steps compares a number with undefined, which is never greater, so the first half of the test decides nothing the second does not"
   },

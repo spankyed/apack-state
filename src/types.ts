@@ -3,6 +3,7 @@
 //
 // A state's value is where it is and the data there:  { at: 'thread.sending', data: { … } }
 
+import { isPlain } from './draft.ts'
 import type { Failure, Following } from './port.ts'
 
 export type AnyEvent = { readonly type: string }
@@ -1405,13 +1406,160 @@ type NoConflictingKinds<S> = [ConflictingNames<CallEntries<S>> | ConflictingName
  * `resolve` must be a pure, deterministic function returning a non-empty string. At runtime the kernel memoizes each
  * resolved name per running state instance for its lifetime, validates that the return value is a non-empty string,
  * and isolates thrown errors as defects without corrupting state or pending bookkeeping.
+ *
+ * A definition is a value. What it builds is frozen before it is returned, by the rule the kernel freezes data with:
+ * the state, its definition, and every plain object and array reached from it, tables, states and options, and an
+ * object it shares with whatever it was spread from or built beside. Its functions and class instances are left as
+ * they are. So a definition cannot be changed once built, and what runs is what was written.
  */
 export function forNet<N extends Net = Nothing>(
   resolve?: (name: string) => string,
 ): <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, N>>(
   def: NoShadowed<S> & NoConflictingKinds<S> & NoInitialGiven<NoInfer<D>> & D,
 ) => State<S, E, A, GivenIn<D>> {
-  return () => (def) => (resolve ? { def, resolve } : { def })
+  return () => (def) => {
+    const made = freezeDefinition(resolve ? { def, resolve } : { def })
+    build(def)
+    return made
+  }
+}
+
+/**
+ * Whether `key` is a property `of` holds of its own, enumerable as everything frozen with a definition is: how a
+ * definition's keys and its tables' entries are read, by the builder and by the kernel.
+ * @internal
+ */
+export const holds = (of: object, key: string): boolean => Object.prototype.propertyIsEnumerable.call(of, key)
+/** What a definition declares under `key`, if it declares it itself: what it inherits is not a declaration. */
+const declares = (def: object, key: string): unknown =>
+  holds(def, key) ? (def as Record<string, unknown>)[key] : undefined
+
+/** Every object a definition's freezing has walked: frozen, and every plain object and array in it too. */
+const walked = new WeakSet<object>()
+/**
+ * Freezes `value` and every plain object and array reached from it through its own enumerable keys, by the rule data
+ * is frozen with: a function or a class instance is left as it is, and not looked inside. Unlike data's, it goes on
+ * through an object that is frozen already, so that how the author froze a part of a definition decides nothing.
+ * @internal
+ */
+export const freezeDefinition = <T>(value: T): T => {
+  const walk = (current: unknown): void => {
+    if (typeof current !== 'object' || current === null || walked.has(current) || !isPlain(current)) return
+    walked.add(current)
+    Object.freeze(current)
+    for (const inner of Object.values(current)) walk(inner)
+  }
+  walk(value)
+  return value
+}
+
+/**
+ * The tables a definition's builders made as `state()(def)` built it, frozen with it: what the kernel reads, and never
+ * the builders themselves. `starts` is not among them: see `startsOf`.
+ * @internal
+ */
+export interface Tables {
+  readonly follows: Readonly<Record<string, unknown>>
+  readonly loads: Readonly<Record<string, unknown>>
+  readonly calls: Readonly<Record<string, unknown>>
+  readonly arms: Readonly<Record<string, unknown>>
+}
+/** Each definition's tables, frozen as it was built. Nothing else holds them. */
+const tables = new WeakMap<object, Tables>()
+/** Each definition's `starts` table, frozen the first time it was read. */
+const starting = new WeakMap<object, Readonly<Record<string, unknown>>>()
+
+/** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
+const entryOf = (of: unknown, ask?: string, options?: object): object =>
+  // A system and an ask always come with their options; only work of a state's own is given alone.
+  typeof of === 'object' && of !== null ? of : { of, ask, ...options }
+/**
+ * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused when a state
+ * declaring it is started: anything passed where they go that is not an object of them, and a `whenArmed` that is
+ * neither of the two it can be.
+ */
+const armEntry = (kind: 'single' | 'each', options?: unknown): object => {
+  const given =
+    options === null
+      ? 'null'
+      : Array.isArray(options)
+        ? 'an array'
+        : typeof options === 'object' || options === undefined
+          ? undefined
+          : `a ${typeof options}`
+  if (given) return { kind, not: `${given} where its options go: a timer takes { after, whenArmed, expired }` }
+  const { after, whenArmed, expired } = (options ?? {}) as { after?: unknown; whenArmed?: unknown; expired?: unknown }
+  if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore') {
+    return {
+      kind,
+      not: `whenArmed ${typeof whenArmed === 'string' ? `'${whenArmed}'` : String(whenArmed)}: it is 'restart' or 'ignore'`,
+    }
+  }
+  return { kind, after, whenArmed, expired }
+}
+/** Calls a definition's table builder under `key`, on the definition, with what makes its entries, and freezes them. */
+const called = (def: object, key: string, helpers: unknown): Readonly<Record<string, unknown>> => {
+  const builder = declares(def, key)
+  return freezeDefinition(
+    typeof builder === 'function' ? ((builder.call(def, helpers) as Record<string, unknown>) ?? {}) : {},
+  )
+}
+const calledOf =
+  (kind: 'single' | 'each' | 'many') =>
+  (of: unknown, ask?: string, options?: object): object => ({ kind, ...entryOf(of, ask, options) })
+
+/**
+ * The `follows`, `loads`, `calls` and `arms` tables `def` declares, made once and frozen with everything plain they
+ * hold: each entry, and what its builder closes over and hands back, a `from` list or an `every` among them. A
+ * definition built by `state()(def)` has them made and frozen as it is built; one that was not, the first time they
+ * are read.
+ * @internal
+ */
+export const tablesOf = (def: object): Tables => {
+  let made = tables.get(def)
+  if (!made) {
+    // Each table is frozen through as it is made; what holds them is the kernel's alone.
+    made = Object.freeze({
+      follows: called(def, 'follows', (feature: string, view: string, options?: object) => ({
+        feature,
+        view,
+        ...options,
+      })),
+      loads: called(def, 'loads', entryOf),
+      calls: called(def, 'calls', { single: calledOf('single'), each: calledOf('each'), many: calledOf('many') }),
+      arms: called(def, 'arms', {
+        single: (options?: unknown) => armEntry('single', options),
+        each: (options?: unknown) => armEntry('each', options),
+      }),
+    })
+    tables.set(def, made)
+  }
+  return made
+}
+/**
+ * The `starts` table `def` declares, made the first time it is read and frozen then with everything plain it holds.
+ * It is not made as the definition is built, because a state may start itself: its builder names the state, which
+ * does not exist until the builder that makes it has returned.
+ * @internal
+ */
+export const startsOf = (def: object): Readonly<Record<string, unknown>> => {
+  let made = starting.get(def)
+  if (!made) {
+    made = called(def, 'starts', (state: unknown, options?: object) => ({ ...options, state }))
+    starting.set(def, made)
+  }
+  return made
+}
+/** Makes the tables of `def` and of every state inside it but their `starts`, as `state()(def)` builds it. */
+const build = (def: object): void => {
+  if (tables.has(def)) return
+  tablesOf(def)
+  const states = declares(def, 'states')
+  if (typeof states !== 'object' || states === null) return
+  for (const key of Object.keys(states)) {
+    const inner = declares(states, key)
+    if (typeof inner === 'object' && inner !== null) build(inner)
+  }
 }
 
 /** Defines a standalone state that reaches no external systems, surfaces, views, or peers by name. */

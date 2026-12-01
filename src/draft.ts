@@ -36,7 +36,8 @@ const fail = (message: string, from: (...args: never[]) => unknown): never => {
   ).captureStackTrace?.(error, from)
   throw error
 }
-const isPlain = (value: object): boolean => {
+/** Whether `value` is plain data: an array, or an object whose prototype is `Object.prototype` or none. @internal */
+export const isPlain = (value: object): boolean => {
   if (value === Object.prototype || value === Array.prototype) return false
   if (Array.isArray(value)) return true
   const prototype = Object.getPrototypeOf(value)

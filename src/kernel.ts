@@ -53,6 +53,9 @@ import {
   type Value,
   type ViewHost,
   type ViewUpdate,
+  holds,
+  startsOf,
+  tablesOf,
 } from './types.ts'
 import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
 
@@ -62,9 +65,15 @@ const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<str
   if (entries) for (const [k, v] of entries) out[k] = v
   return out
 }
-/** Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on `Object.prototype`. */
+/**
+ * Own-property lookup on an author-provided table, so names like `toString` or `__proto__` never resolve on
+ * `Object.prototype`, and one that is not enumerable, which nothing that reads the table sees, is not found either.
+ */
 const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
-  table && Object.hasOwn(table, key) ? table[key] : undefined
+  table && holds(table, key) ? table[key] : undefined
+/** What a definition declares under `key`, if it declares it itself: what it inherits is not a declaration. */
+const part = <K extends keyof DefParts>(def: LooseDef, key: K): DefParts[K] =>
+  holds(def, key) ? (def as DefParts)[key] : undefined
 const OWN_FILE = /^(?:kernel|draft)\.[cm]?[jt]s\b/
 /** Extracts this package's directory prefix from the running engine's stack trace. @internal */
 export const ownDirOf = (stack: string | undefined): string | undefined =>
@@ -242,7 +251,8 @@ type LooseCallBuilder<K extends LooseCall['kind']> = (
 ) => Extract<LooseCall, { kind: K }>
 /** What handles an event, an ask's args or a failure: given it and the handler's scope, it says what happens next. */
 type LooseHandler = (handled: unknown, scope: object) => unknown
-type LooseDef = {
+/** What a definition declares, by key: read with `part`, and never off the definition itself. */
+type DefParts = {
   data?: Plain
   initial?: string | ((data: Plain) => string)
   on?: Record<string, LooseHandler>
@@ -266,6 +276,20 @@ type LooseDef = {
     single: (options?: unknown) => LooseArm
     each: (options?: unknown) => LooseArm
   }) => Record<string, LooseArm>
+}
+declare const DEFINITION: unique symbol
+/**
+ * A definition, as the kernel holds it. It has no keys to read: each is read with `part`, which takes only what the
+ * definition has of its own, so that nothing it inherits is taken as a declaration.
+ */
+type LooseDef = { readonly [DEFINITION]?: never }
+
+/** A definition's tables but `starts`, as the kernel reads them: made by its builder as it was built, and frozen. */
+interface Declared {
+  readonly follows: Readonly<Record<string, LooseFollow>>
+  readonly loads: Readonly<Record<string, LooseLoad>>
+  readonly calls: Readonly<Record<string, LooseCall>>
+  readonly arms: Readonly<Record<string, LooseArm>>
 }
 
 interface Armed {
@@ -316,7 +340,14 @@ interface Live {
   /** Arms its next poll, for a load that polls. */
   again?: () => void
 }
+/** How often a load polls, and whether it waits out the first poll before it asks: its `every`, as its state started. */
+interface Poll {
+  readonly ms: number
+  readonly after: boolean
+}
 interface Running {
+  /** Each polling load its states declare, with its `every` as it was read when the state started. */
+  readonly polls: ReadonlyMap<LooseLoad, Poll>
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
   calls: Map<string, 'single' | 'each' | 'many'>
   /** Every imperative timer it can arm, whichever of its states declares it, and which kind each is. */
@@ -424,7 +455,14 @@ type Led = { since?: number | undefined }
 /** What comes of something a state holds: a view it follows, an ask it loads or called, a timer it armed, or a load's poll. */
 type Delivery = Extract<Item, { kind: 'view' | 'done' | 'progress' | 'expired' | 'poll' }>
 
-type Queued = Item | { kind: 'run'; fn: () => void; stopping: boolean }
+/** Work waiting outside a step: what a refusal may turn away. */
+type Work = Item | { kind: 'run'; fn: () => void }
+/**
+ * A stop waiting outside a step. It is not `Work`, so nothing that turns work away can take it: a system that takes no
+ * more steps still ends its states when it is told to.
+ */
+type Teardown = { kind: 'stop'; fn: () => void }
+type Queued = Work | Teardown
 
 /**
  * A database's `transact`, which is all the kernel knows of one: it runs a function as one unit, whose writes are kept
@@ -711,16 +749,6 @@ export function system<N extends Net = Net>(host: {
   /** This system's non-window peers, by name. */
   const peers = new Map<string, PeerPort>()
   /** What a definition declares, read from it once: each is a function of the helper its entries are made with. */
-  const declared = new WeakMap<
-    LooseDef,
-    {
-      starts: Record<string, LooseStart>
-      follows: Record<string, LooseFollow>
-      loads: Record<string, LooseLoad>
-      calls: Record<string, LooseCall>
-      arms: Record<string, LooseArm>
-    }
-  >()
   /** For each ask a state here was asked, which it was: what its answer is said to be to. */
   const askedOf = new WeakMap<Question, { readonly ref: string; readonly name: string; readonly id: number }>()
   /** The state answering each ask it answers later, until the answer is taken; and each ask it left unanswered. */
@@ -1566,7 +1594,7 @@ export function system<N extends Net = Net>(host: {
     }
     if (around) around.inside = active
     else top.root = active
-    const entries = Object.entries(def.data ?? {})
+    const entries = Object.entries(part(def, 'data') ?? {})
     if (entries.length) {
       const nextData: Plain = { ...top.data }
       for (const [field, initial] of entries)
@@ -1574,9 +1602,10 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
-    if (def.listen) {
+    const listen = part(def, 'listen')
+    if (listen) {
       let release: unknown
-      const listenNow = (): unknown => def.listen!(eventScopeOf(active))
+      const listenNow = (): unknown => listen.call(def, eventScopeOf(active))
       const before = sayings()
       try {
         release = host.transact ? host.transact(listenNow) : listenNow()
@@ -1596,7 +1625,8 @@ export function system<N extends Net = Net>(host: {
         defect(`${top.ref}${path ? ` in ${path}` : ''}'s listen returned a non-function value`, top.ref)
       }
     }
-    if (def.run && !active.controller.signal.aborted) {
+    const work = part(def, 'run')
+    if (work && !active.controller.signal.aborted) {
       const own = new AbortController()
       const began = activeStep
       const workSignal = AbortSignal.any([active.controller.signal, own.signal])
@@ -1606,7 +1636,7 @@ export function system<N extends Net = Net>(host: {
       // What `run` throws at once is a failure like any later one, taken up when the entering it is part of is done.
       // And what it wrote and said before it threw — or returned a refused change — is taken back whole.
       const runNow = (): void => {
-        made = def.run!(workScopeOf(active, active.controller.signal, own.signal, workSignal))
+        made = work.call(def, workScopeOf(active, active.controller.signal, own.signal, workSignal))
         if (made === undefined || made === null || made instanceof Promise) return
         const { at, data } = made as { at?: string; data?: unknown }
         if (at === undefined) {
@@ -1721,7 +1751,7 @@ export function system<N extends Net = Net>(host: {
       if (active.releases.delete(release)) safely(`a release of ${active.top.ref}`, release, active.top.ref)
     }
     const { ...rest } = active.top.data
-    for (const field of Object.keys(active.def.data ?? {})) delete rest[field]
+    for (const field of Object.keys(part(active.def, 'data') ?? {})) delete rest[field]
     active.top.data = Object.freeze(rest)
     if (active.around) active.around.inside = undefined
   }
@@ -1730,7 +1760,7 @@ export function system<N extends Net = Net>(host: {
     let active = under
     for (const [index, name] of names.entries()) {
       if (active.controller.signal.aborted) return
-      const def = own(active.def.states, name) ?? {}
+      const def = own(part(active.def, 'states'), name) ?? {}
       active = enter(active.top, def, name, active, entering, names.slice(index + 1))
     }
   }
@@ -1757,69 +1787,8 @@ export function system<N extends Net = Net>(host: {
     moved(top, was, from)
   }
 
-  /**
-   * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused: anything
-   * passed where they go that is not an object of them, and a `whenArmed` that is neither of the two it can be.
-   */
-  const armEntry = (kind: 'single' | 'each', options?: unknown): LooseArm => {
-    const given =
-      options === null
-        ? 'null'
-        : Array.isArray(options)
-          ? 'an array'
-          : typeof options === 'object' || options === undefined
-            ? undefined
-            : `a ${typeof options}`
-    if (given) return { kind, not: `${given} where its options go: a timer takes { after, whenArmed, expired }` }
-    const { after, whenArmed, expired } = (options ?? {}) as Pick<LooseArm, 'after' | 'whenArmed' | 'expired'>
-    if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore') {
-      return {
-        kind,
-        not: `whenArmed ${typeof whenArmed === 'string' ? `'${whenArmed as string}'` : String(whenArmed)}: it is 'restart' or 'ignore'`,
-      }
-    }
-    return { kind, after, whenArmed, expired }
-  }
-  /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
-  const entryOf = <T extends LooseLoad | Omit<LooseCall, 'kind'>>(
-    of: string | T,
-    ask?: string,
-    options?: Without<T, 'of' | 'ask'>,
-  ): T | ({ of: string; ask: string } & Without<T, 'of' | 'ask'>) =>
-    // A system and an ask always come with their options; only work of a state's own is given alone.
-    typeof of === 'object' ? of : { of, ask: ask!, ...options! }
-  const declaredBy = (def: LooseDef) => {
-    let found = declared.get(def)
-    if (!found) {
-      found = {
-        starts: def.starts?.((state, options) => ({ ...options, state })) ?? {},
-        follows: def.follows?.((feature, view, options) => ({ feature, view, ...options })) ?? {},
-        loads: def.loads?.((of, ask, options) => entryOf(of, ask, options)) ?? {},
-        calls:
-          def.calls?.({
-            single: (of, ask, options) => ({
-              kind: 'single',
-              ...entryOf(of, ask, options),
-            }),
-            each: (of, ask, options) => ({
-              kind: 'each',
-              ...entryOf(of, ask, options),
-            }),
-            many: (of, ask, options) => ({
-              kind: 'many',
-              ...entryOf(of, ask, options),
-            }),
-          }) ?? {},
-        arms:
-          def.arms?.({
-            single: (options) => armEntry('single', options),
-            each: (options) => armEntry('each', options),
-          }) ?? {},
-      }
-      declared.set(def, found)
-    }
-    return found
-  }
+  /** The tables a definition declares, as its builder made them and froze them: never its builders, called here. */
+  const declaredBy = (def: LooseDef): Declared => tablesOf(def) as unknown as Declared
   const keysOf = (held: unknown): string[] => [
     ...new Set(Array.isArray(held) ? (held as string[]) : Object.keys((held ?? {}) as object)),
   ]
@@ -1833,25 +1802,23 @@ export function system<N extends Net = Net>(host: {
     return found ? ` (${found[1]}:${found[2]})` : ''
   }
 
-  const invalidEvery = (every: unknown): string | undefined => {
+  /**
+   * A load's `every`, read once: how often it polls and whether it waits out the first, or why it cannot. Its `ms` and
+   * `first` are each read here and nowhere else, so what the state polls on is what they were as it started.
+   */
+  const pollOf = (every: unknown): Poll | string | undefined => {
     if (every === undefined) return undefined
     if (isPlainObject(every)) {
       const { ms, first } = every
       if (!Number.isFinite(ms) || (ms as number) < 1) return `invalid every ${String(ms)}: must be a finite number >= 1`
       if (first !== undefined && first !== 'immediately' && first !== 'after')
         return `invalid every first ${String(first)}: must be 'immediately' or 'after'`
-      return undefined
+      return { ms: ms as number, after: first === 'after' }
     }
     if (!Number.isFinite(every) || (every as number) < 1)
       return `invalid every ${String(every)}: must be a finite number >= 1`
-    return undefined
+    return { ms: every as number, after: false }
   }
-  const pollOf = (every: LooseLoad['every']): { readonly ms: number; readonly after: boolean } | undefined =>
-    every === undefined
-      ? undefined
-      : typeof every === 'number'
-        ? { ms: every, after: false }
-        : { ms: every.ms, after: every.first === 'after' }
   const schedulePoll = (
     at: Active,
     name: string,
@@ -2041,7 +2008,7 @@ export function system<N extends Net = Net>(host: {
     const looks = (field: string): boolean => touched === 'all' || touched.has(field)
     for (let active: Active | undefined = top.root; active; active = active.inside) {
       const at = active
-      for (const [name, declared] of Object.entries(declaredBy(at.def).starts)) {
+      for (const [name, declared] of Object.entries(startsOf(at.def) as Readonly<Record<string, LooseStart>>)) {
         const under = `${top.ref}/${name}`
         const start = (
           ref: string,
@@ -2063,7 +2030,7 @@ export function system<N extends Net = Net>(host: {
             return
           }
           at.started.add(ref)
-          begin(ref, def as LooseDef, check.initials, entering, { ref: top.ref, from }, resolve)
+          begin(ref, def as LooseDef, check.initials, check.polls, entering, { ref: top.ref, from }, resolve)
         }
         // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
         if (!('state' in declared)) {
@@ -2234,7 +2201,7 @@ export function system<N extends Net = Net>(host: {
         const of = declared.work ? undefined : resolveFor(top, declared.of!)
         if (!declared.work && of === undefined) continue
         const from = declared.from ?? []
-        const poll = pollOf(declared.every)
+        const poll = top.polls.get(declared)
         const awaited = (id: string, key: string | undefined, seen: readonly unknown[]): void => {
           if (poll?.after && !at.awaiting.has(id)) {
             const entry: Live = { seen, because: new Set(), stop: () => {} }
@@ -2270,6 +2237,15 @@ export function system<N extends Net = Net>(host: {
   type EntryCheck =
     | { readonly initials: readonly string[]; readonly problem?: undefined; readonly error?: undefined }
     | { readonly problem: string; readonly error?: unknown; readonly initials?: undefined }
+  /** A start's check, which also reads each polling load's `every`, once, for the state's life. */
+  type BeginCheck =
+    | {
+        readonly initials: readonly string[]
+        readonly polls: ReadonlyMap<LooseLoad, Poll>
+        readonly problem?: undefined
+        readonly error?: undefined
+      }
+    | Extract<EntryCheck, { readonly problem: string }>
 
   /**
    * The data an `initial` is given: the data as the state will hold it, copied so that a start or move it refuses leaves
@@ -2358,14 +2334,14 @@ export function system<N extends Net = Net>(host: {
     const after = new Set<string>()
     const simData: Plain = {}
     const keepFields = (node: LooseDef): void => {
-      for (const field of Object.keys(node.data ?? {})) {
+      for (const field of Object.keys(part(node, 'data') ?? {})) {
         after.add(field)
         put(simData, field, Object.hasOwn(entering, field) ? entering[field] : baseData[field])
       }
     }
     keepFields(def)
     const enters = (inner: LooseDef, path: string): string | undefined => {
-      for (const [field, initial] of Object.entries(inner.data ?? {})) {
+      for (const [field, initial] of Object.entries(part(inner, 'data') ?? {})) {
         after.add(field)
         if (initial === given && !Object.hasOwn(entering, field)) return `cannot enter ${path} without ${field}`
         put(simData, field, Object.hasOwn(entering, field) ? entering[field] : initial)
@@ -2373,7 +2349,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     for (const [index, name] of names.entries()) {
-      const inner = own(def.states, name)
+      const inner = own(part(def, 'states'), name)
       const path = names.slice(0, index + 1).join('.')
       if (!inner) return { problem: `has no state ${path} to go to` }
       // A state on the way that is already the case is kept, with its data. The last is entered afresh.
@@ -2386,15 +2362,15 @@ export function system<N extends Net = Net>(host: {
     }
     const initials: string[] = []
     let deferredDynamic = false
-    for (let path = at; def.initial !== undefined;) {
-      if (!resolveInitials && typeof def.initial === 'function') {
+    for (let path = at, initial = part(def, 'initial'); initial !== undefined; initial = part(def, 'initial')) {
+      if (!resolveInitials && typeof initial === 'function') {
         deferredDynamic = true
         break
       }
-      const picked = pickInitial(def.initial, path, simData)
+      const picked = pickInitial(initial, path, simData)
       if ('problem' in picked) return picked
       path = `${path}.${picked.name}`
-      const inner = own(def.states, picked.name)
+      const inner = own(part(def, 'states'), picked.name)
       if (!inner) return { problem: `has no state ${path} to go to` }
       const problem = enters(inner, path)
       if (problem) return { problem }
@@ -2409,12 +2385,13 @@ export function system<N extends Net = Net>(host: {
   }
 
   /** Why a state cannot start with what it is given, checked before anything registers or runs. */
-  const cannotBegin = (def: LooseDef, entering: unknown): EntryCheck => {
+  const cannotBegin = (def: LooseDef, entering: unknown): BeginCheck => {
     if (entering !== undefined && !isPlainObject(entering))
       return { problem: 'cannot start with non-object given data' }
+    const polls = new Map<LooseLoad, Poll>()
     const provided: Plain = entering ?? {}
     const simData: Plain = {}
-    for (const [field, initial] of Object.entries(def.data ?? {})) {
+    for (const [field, initial] of Object.entries(part(def, 'data') ?? {})) {
       if (initial === given && !Object.hasOwn(provided, field)) return { problem: `cannot start without ${field}` }
       put(simData, field, Object.hasOwn(provided, field) ? provided[field] : initial)
     }
@@ -2425,7 +2402,7 @@ export function system<N extends Net = Net>(host: {
       aboveArms: ReadonlySet<string>,
       path: string,
     ): string | undefined => {
-      const ownData = Object.keys(node.data ?? {})
+      const ownData = Object.keys(part(node, 'data') ?? {})
       for (const field of ownData)
         if (aboveData.has(field)) return `declares ${field} again at ${path}, shadowing an enclosing state`
       const ownCalls = Object.keys(declaredBy(node).calls)
@@ -2434,11 +2411,12 @@ export function system<N extends Net = Net>(host: {
       const ownArms = Object.keys(declaredBy(node).arms)
       for (const name of ownArms)
         if (aboveArms.has(name)) return `declares timer ${name} again at ${path}, shadowing an enclosing state`
-      if (!node.states) return undefined
+      const states = part(node, 'states')
+      if (!states) return undefined
       const nextData = new Set([...aboveData, ...ownData])
       const nextCalls = new Set([...aboveCalls, ...ownCalls])
       const nextArms = new Set([...aboveArms, ...ownArms])
-      for (const [name, inner] of Object.entries(node.states)) {
+      for (const [name, inner] of Object.entries(states)) {
         const problem = shadowed(inner, nextData, nextCalls, nextArms, path ? `${path}.${name}` : name)
         if (problem) return problem
       }
@@ -2462,7 +2440,7 @@ export function system<N extends Net = Net>(host: {
           return `declares timer ${name} with conflicting kinds (${prev} and ${entry.kind})`
         seenArms.set(name, entry.kind)
       }
-      for (const inner of Object.values(node.states ?? {})) {
+      for (const inner of Object.values(part(node, 'states') ?? {})) {
         const problem = conflicts(inner)
         if (problem) return problem
       }
@@ -2481,40 +2459,62 @@ export function system<N extends Net = Net>(host: {
         }
       }
       for (const [name, entry] of Object.entries(declaredBy(node).loads)) {
-        const problem = invalidEvery(entry.every)
-        if (problem) return `loads ${name}${path ? ` at ${path}` : ''} with ${problem}`
+        const poll = pollOf(entry.every)
+        if (typeof poll === 'string') return `loads ${name}${path ? ` at ${path}` : ''} with ${poll}`
+        if (poll) polls.set(entry, poll)
       }
-      for (const [name, inner] of Object.entries(node.states ?? {})) {
+      for (const [name, inner] of Object.entries(part(node, 'states') ?? {})) {
         const problem = twice(inner, path ? `${path}.${name}` : name)
         if (problem) return problem
       }
       return undefined
     }
+    // `starts` is built the first time a state declaring it is started, here: a builder that throws refuses the start
+    // before anything of it registers or runs.
+    const startsBroke = (node: LooseDef, path: string): BeginCheck | undefined => {
+      try {
+        startsOf(node)
+      } catch (error) {
+        return { problem: `could not build its starts${path ? ` at ${path}` : ''}: ${said(error)}`, error }
+      }
+      for (const [name, inner] of Object.entries(part(node, 'states') ?? {})) {
+        const broke = startsBroke(inner, path ? `${path}.${name}` : name)
+        if (broke) return broke
+      }
+      return undefined
+    }
+    const broke = startsBroke(def, '')
+    if (broke) return broke
     const named = twice(def, '')
     if (named) return { problem: named }
     const conflict = conflicts(def)
     if (conflict) return { problem: conflict }
     const initials: string[] = []
-    for (let cur = def, path = ''; cur.initial !== undefined;) {
-      const picked = pickInitial(cur.initial, path, simData)
+    for (
+      let cur = def, path = '', initial = part(cur, 'initial');
+      initial !== undefined;
+      initial = part(cur, 'initial')
+    ) {
+      const picked = pickInitial(initial, path, simData)
       if ('problem' in picked) return picked
       path = path ? `${path}.${picked.name}` : picked.name
-      const inner = own(cur.states, picked.name)
+      const inner = own(part(cur, 'states'), picked.name)
       if (!inner) return { problem: `has no state ${path} to start at` }
-      for (const [field, initial] of Object.entries(inner.data ?? {})) {
+      for (const [field, initial] of Object.entries(part(inner, 'data') ?? {})) {
         if (initial === given) return { problem: `cannot start at ${path} without ${field}` }
         put(simData, field, initial)
       }
       initials.push(picked.name)
       cur = inner
     }
-    return { initials }
+    return { initials, polls }
   }
 
   const begin = (
     ref: string,
     def: LooseDef,
     initials: readonly string[],
+    polls: ReadonlyMap<LooseLoad, Poll>,
     entering: Plain = {},
     starter?: Running['starter'],
     resolve?: (name: string) => string,
@@ -2524,7 +2524,7 @@ export function system<N extends Net = Net>(host: {
     const survey = (of: LooseDef): void => {
       for (const [name, called] of Object.entries(declaredBy(of).calls)) calls.set(name, called.kind)
       for (const [name, armed] of Object.entries(declaredBy(of).arms)) arms.set(name, armed.kind)
-      for (const inner of Object.values(of.states ?? {})) survey(inner)
+      for (const inner of Object.values(part(of, 'states') ?? {})) survey(inner)
     }
     survey(def)
     restarted.add(ref)
@@ -2536,6 +2536,7 @@ export function system<N extends Net = Net>(host: {
       starter,
       calls,
       arms,
+      polls,
       resolve,
       resolved: new Map(),
       reported: new Set(),
@@ -2668,7 +2669,7 @@ export function system<N extends Net = Net>(host: {
     }
     const where = `${active.top.ref}${active.path ? ` in ${active.path}` : ''}`
     trace(`${where} failed: ${said(error)}`)
-    const failed = active.def.failed
+    const failed = part(active.def, 'failed')
     if (!failed) {
       defect(`${where} says nowhere to go when its work fails, and stays as it is`, active.top.ref, error)
       return MADE
@@ -2707,7 +2708,7 @@ export function system<N extends Net = Net>(host: {
     name: string,
   ): { handler: LooseHandler; of: Active } | undefined => {
     for (let of: Active | undefined = innermost(top); of; of = of.around) {
-      const handler = own(of.def[table], name)
+      const handler = own(part(of.def, table), name)
       if (handler) return { handler, of }
     }
     return undefined
@@ -3125,7 +3126,7 @@ export function system<N extends Net = Net>(host: {
         // is nothing left of it to give up: stopping it later tells nobody.
         else {
           item.live.stop = () => {}
-          const poll = pollOf((declared as LooseLoad).every)
+          const poll = item.of.top.polls.get(declared as LooseLoad)
           if (poll) schedulePoll(item.of, item.name, item.id, item.key, item.live, poll.ms, activeStep)
         }
         try {
@@ -3197,7 +3198,7 @@ export function system<N extends Net = Net>(host: {
    * Answers every ask among what was waiting to be taken, and lets the rest go: for a system that takes no more
    * steps, so that nobody is left waiting on one.
    */
-  const turnAway = (items: Queued[], why: string): void => {
+  const turnAway = (items: readonly Work[], why: string): void => {
     for (const item of items)
       if (item.kind === 'ask')
         safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
@@ -3235,7 +3236,6 @@ export function system<N extends Net = Net>(host: {
       recordSent(told, leave.said, true)
     }
     turnAway(inside.drain(), STOPPED)
-    turnAway(outside.drain(), STOPPED)
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const refs = [...changed]
@@ -3248,7 +3248,6 @@ export function system<N extends Net = Net>(host: {
         recordSent(told, leave.said)
       }
       for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
-      turnAway(outside.drain(), STOPPED)
     }
   }
   const diffRestarted = (
@@ -3317,23 +3316,23 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
-  /** One step: something from outside, then everything it caused inside, then the commit. */
-  const step = (first: () => void, stopping = false): void => {
-    if (!stopping && host.limit !== undefined && steps >= host.limit) {
+  /**
+   * Why work is no longer taken, if it is not: the system could not keep a step's rows, or has taken every step it may.
+   * A stop is not work, and is not asked.
+   */
+  const refusing = (): string | undefined => {
+    if (broken) return STOPPED
+    if (host.limit !== undefined && steps >= host.limit) {
       if (!spent) {
         spent = true
         defect(`${called} took ${host.limit} steps and takes no more: something leads to something else without end`)
       }
-      // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
-      turnAway(inside.drain(), LIMIT_REACHED)
-      turnAway(outside.drain(), LIMIT_REACHED)
-      return
+      return LIMIT_REACHED
     }
-    if (broken) {
-      turnAway(inside.drain(), STOPPED)
-      turnAway(outside.drain(), STOPPED)
-      return
-    }
+    return undefined
+  }
+  /** One step: something from outside, then everything it caused inside, then the commit. */
+  const step = (first: () => void, stopping = false): void => {
     stepping = true
     const log = host.log
     // Whether everything was handled. A throw before that is the kernel's own; one after is the database not keeping it.
@@ -3472,9 +3471,23 @@ export function system<N extends Net = Net>(host: {
         outside.shift()
         continue
       }
+      if (next.kind === 'stop') {
+        outside.shift()
+        // A system that could not keep a step's rows has ended every state already, and has nothing left to stop.
+        if (!broken) step(next.fn, true)
+        continue
+      }
+      // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
+      const why = refusing()
+      if (why !== undefined) {
+        turnAway(inside.drain(), why)
+        outside.shift()
+        turnAway([next], why)
+        continue
+      }
       if (next.kind === 'run') {
         outside.shift()
-        step(next.fn, next.stopping)
+        step(next.fn)
       } else {
         step(() => {
           outside.shift()
@@ -3488,7 +3501,7 @@ export function system<N extends Net = Net>(host: {
       fn()
       return
     }
-    outside.push({ kind: 'run', fn, stopping })
+    outside.push(stopping ? { kind: 'stop', fn } : { kind: 'run', fn })
     pump()
   }
   const arrive = (item: Item): void => {
@@ -3551,7 +3564,7 @@ export function system<N extends Net = Net>(host: {
       try {
         run(() => {
           starting.delete(ref)
-          begin(ref, def, check.initials, initial, undefined, made.resolve)
+          begin(ref, def, check.initials, check.polls, initial, undefined, made.resolve)
         })
       } catch (error) {
         starting.delete(ref)

@@ -405,6 +405,74 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
+    'a stop queued behind a step the limit refuses still ends its state',
+    async () => {
+      const ended: string[] = []
+      const kept = state<{ data: { n: number } }, { type: 'PING' }>()({
+        data: { n: 0 },
+        on: { PING: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+        run: ({ onExit }) => {
+          onExit(() => {
+            ended.push('kept')
+          })
+        },
+      })
+      const traced: string[] = []
+      const sys = unlimited({ side: 'backend', limit: 2, trace: (line) => traced.push(line) })
+      const it = sys.start('kept', kept)
+      // The subscriber, told of the second and last step it may take, sends PING and then stops it: both wait for that
+      // step to finish leaving, and PING, the first of them, is refused.
+      let once = true
+      sys.subscribe(() => {
+        if (!once) return
+        once = false
+        sys.send(it, { type: 'PING' })
+        sys.stop(it)
+      })
+      sys.send(it, { type: 'PING' })
+      strictEqual(traced.filter((line) => line.startsWith('DEFECT')).length, 1)
+      deepStrictEqual(ended, ['kept'])
+      strictEqual(sys.read(it), undefined)
+      strictEqual(sys.idle(), true)
+    },
+  ],
+  [
+    'a stop sent to a system that could not keep a step takes no step: its states have ended already',
+    async () => {
+      let failing = false
+      let depth = 0
+      let kept = 0
+      const logs: StepLog[] = []
+      const sys = unlimited({
+        side: 'backend',
+        trace: () => {},
+        log: (step) => logs.push(step),
+        // The outermost is the step: a step that is not kept is the one whose rows the disk would not take.
+        transact: (fn) => {
+          depth++
+          try {
+            const value = fn()
+            if (depth === 1 && failing) throw new Error('the disk is full')
+            if (depth === 1) kept++
+            return value
+          } finally {
+            depth--
+          }
+        },
+      })
+      const it = sys.start('panel', panel([]))
+      failing = true
+      sys.send(it, { type: 'COUNT' })
+      failing = false
+      strictEqual(sys.read(it), undefined)
+      const [logged, made] = [logs.length, kept]
+      sys.stop()
+      sys.stop(it)
+      deepStrictEqual([logs.length, kept], [logged, made])
+      strictEqual(sys.idle(), true)
+    },
+  ],
+  [
     'a release that throws does not keep the others from running',
     async () => {
       const it = wired()

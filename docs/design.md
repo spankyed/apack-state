@@ -17,7 +17,9 @@ Data exists only while the state that declares it is the case. `threadId` is the
 
 ## What a state declares
 
-Its shape is a type. Its definition has the same keys at every depth.
+Its shape is a type. Its definition has the same keys at every depth, and is a value: frozen as `state()(def)` builds
+it, with every plain object and array it reaches and the tables its builders make, so that what runs is what was
+written. Its keys are read as its own, and nothing it inherits is a declaration.
 
 | Key | What it says |
 |---|---|
@@ -56,7 +58,10 @@ still starts or stops its own alone. `args` is given the key, and then the field
 is no `from`, and the key and an empty object where it is `from: []`. A `from` of `undefined` is no `from`, and one
 that may be `undefined` types the fields as perhaps `undefined` too. An `args` that throws is reported once for the
 values it threw for, and what it had live goes on as it was. A `load` may also pass **`every`** (finite milliseconds
-`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) for standing polling: once a read settles, the next read is
+`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`), read once, when the state starts, and polled on as it was
+then for the state's life: every key of an `each`, however late it comes, and every state inside, however late it is
+entered, waits and polls by the `ms` and `first` read then, and nothing written to `every` afterwards changes that.
+It is standing polling: once a read settles, the next read is
 scheduled after `ms` on `clock` without overlapping in-flight work, keeping `idle()` true while waiting between polls,
 and cancelling on `from` changes, removed `each` keys, state exit, or system stop. With `first: 'after'`, entering the
 state or adding a new `each` key waits `ms` before the first poll (no `args` call or request is made until then, and
@@ -340,6 +345,16 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   field holds cannot be changed in place. One that runs is reported with what to write. A component is
   handed these same objects, a field at a time, and runs again at least when a field it read was replaced. To be
   exact inside a field, give each of many a state of its own, or read the part through a `computed`.
+- **A definition is a value, frozen when it is built.** `state()(def)` freezes what it returns, and every plain object
+  and array reached from it, by the rule data is frozen with: functions and class instances are left as they are. A
+  write to it afterwards throws on the line that tried, whether it reaches it through `g.def`, through `this` in a
+  `listen` or `run`, or through an object it was spread from, and freezing walks on through what the author froze
+  shallowly. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
+  definition is, and frozen with what their entries hold; `starts` is built when a state declaring it is first
+  started, and frozen then, since a state may start itself and its builder names a state that does not exist until it
+  returns. That is the one window: what a `starts` builder closes over, between construction and the first start. The
+  kernel reads keys as its own enumerable properties, so nothing inherited is a declaration. What the kernel runs is
+  the table as written.
 - **A change is all of it or none.** What the compiler refuses, the kernel refuses too, whole, where it is tried.
 - **One message and everything it causes is one step.** Nothing leaves until the step commits, so nobody sees a
   half-made change, and what runs is matched to the data once, as the step ends.

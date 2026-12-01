@@ -43,7 +43,8 @@ network) that already ran.
   called for them again, so one defect is reported and not one at each later look: one of many is not asked again
   because another key came or went, or because what any of them delivered was written into the field their keys come
   from, and a single one is not asked again because some other field changed. On a polling `loads` entry (`every`,
-  finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`), a throw in `args` — whether on a `from`
+  finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`, read once when the state starts and polled on
+  as it was then for the state's life, for each key of an `each` too), a throw in `args` — whether on a `from`
   change or on a poll tick — likewise pauses further polling for those values (cancelling any waiting poll timer while
   letting a read already under way finish and be heard) so only one defect is reported. A named field changed by a
   delivery it led to, which is refused as a circle and asks nothing, still lets go of those values: polling goes on as
@@ -186,6 +187,10 @@ incarnation token:
   at compile time, and at runtime throws synchronously (or reports a `Defect` if deferred behind a queued start) without
   disturbing the starter or later queued work. `System` lifecycle methods (`start`, `stop`) are host-level imperatives
   outside handler transaction rollback (not `Scope` operations).
+- **A stop is never turned away.** A system that has taken every step `limit` allows refuses work — events, asks,
+  starts, deliveries — and still takes `stop()` and `stop(handle)`, whether called then or queued behind a step it
+  refuses. A queued stop is a kind of its own that nothing which turns work away accepts. A system that could not keep
+  a step's rows has ended every state already, and a stop sent to it takes no step.
 
 ## Name resolution (`forNet(resolve)` / `vueBinding(resolve)`)
 
@@ -239,6 +244,31 @@ Every callback supplied to `system(...)` has a defined failure contract:
   updates. Non-plain values (class instances, `Map`, `Date`) are left untouched. Freezing stops at objects that are
   already frozen, so external plain objects handed into state must either be unfrozen or already deeply frozen (never
   shallowly frozen with writable plain children).
+- **Frozen definitions.** `state()(def)` (and every `forNet` builder) deep-freezes what it returns before returning it:
+  the `State`, its `def`, and every plain object and array reached from it through its own enumerable keys — handler
+  tables, nested `states`, option objects, `data`'s starting values, and an object it shares with what it was spread
+  from or built beside, which is then frozen for every holder. Functions and class instances are not frozen (the rule
+  `data` is frozen with), and unlike data's freezing it walks on through an object that is already frozen, so a part
+  the author froze shallowly has its plain children frozen too. A write after construction throws in strict code,
+  wherever it is made: through `g.def`, through `this` in `listen` or `run` (a failure of that state, as any throw
+  there is), or through a spread source's shared nested object.
+- **Built tables, and when each is built.** The kernel never calls a table builder: it reads the tables the builder
+  made, each built once and frozen through with every plain value its entries hold, what the builder closes over and
+  hands back included (a `from` list, an `every`, option objects). `follows`, `loads`, `calls` and `arms`, at every
+  depth, are built as `state()(def)` builds the definition, before it returns. `starts` is built the first time a
+  state declaring it is started, in the check that start makes before anything registers or runs (a builder that
+  throws refuses that start), and frozen then; it cannot be built at construction, because
+  a state may start itself (a subflow), and its builder names a state that does not exist until the builder that
+  makes it has returned. So every entry is frozen when anything calls it, and `this` in a table-option method
+  (`given`, `args`, `updated`, `done`, `progress`, `expired`) is a frozen entry, whose write throws there. The one
+  window left: what a `starts` builder closes over and hands back, between the definition being built and its first
+  start, can still be written to; from the first start it is frozen. A definition made without the builder has every
+  table built and frozen the first time a system reads it.
+- **Own keys only.** The kernel reads
+  a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`,
+  `follows`, `loads`, `calls`, `arms`) and its tables' entries as own enumerable properties only, so a key inherited
+  from `Object.prototype` or any prototype, or held without being enumerated (which is not frozen with the rest), is not
+  a declaration. A key written as a getter is read through it, each time the kernel reads that key.
 - **Null-prototype runtime-keyed maps and own-property lookups.** Every record keyed by arbitrary runtime strings —
   `each` entries under `pending` and `armed` (on both kernel snapshots and Vue mirrors), `sys.snapshot()`,
   `StepLog.changed`, and the `fields`/`changes` maps passed to `sys.subscribe(...)` — is created with a `null` prototype
@@ -247,5 +277,5 @@ Every callback supplied to `system(...)` has a defined failure contract:
   plain indexed reads (`map[key]`) or `Object.hasOwn(map, key)` rather than `map.hasOwnProperty(key)`, and in tests using
   `deepStrictEqual` compare against a null-prototype object (`Object.assign(Object.create(null), { ... })`) or spread
   (`{ ...map }`) rather than a `{}` literal. Fixed schema records (`data`, outer `pending`, outer `armed`) keep
-  `Object.prototype` on both kernel snapshots and Vue mirrors, and author-provided definition tables (`on`, `internal`,
-  `answers`, `states`, `calls`, `arms`) resolve own properties only.
+  `Object.prototype` on both kernel snapshots and Vue mirrors, and a definition's keys and its author-provided tables
+  (`on`, `internal`, `answers`, `states`, `calls`, `arms`) resolve own enumerable properties only.
