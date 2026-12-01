@@ -155,14 +155,16 @@ export interface InspectorOptions {
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
    * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-   * resolver; running refs with no matching graph are left unchecked.
+   * resolver; running refs with no matching graph are left unchecked. A record with a value that is not a graph, or
+   * `apack-state-graph --json`'s `{ version, files }` output given as it is, is refused with a `TypeError`.
    */
   readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
-   * (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback
-   * run first; a single throw is rethrown as-is, and multiple throws are rethrown as an `AggregateError`.
+   * (reported with `from: ''` and `on: '(start)'`), once for each, a state's placement before a move it made from
+   * there. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
+   * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
    * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
    * `onUndeclared: (m) => { throw new Error(\`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
@@ -408,6 +410,34 @@ interface ResolvedGraphs {
   readonly entries: readonly (readonly [string, StateGraph])[]
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
+
+/**
+ * What keeps a value from being a graph the inspector can hold a state to, or `undefined` when nothing does: the parts
+ * a step is checked against and coverage is drawn from. Its title is only ever said, and is not asked for.
+ */
+const notAGraph = (value: unknown): string | undefined => {
+  if (!isObject(value)) return 'it is not an object'
+  if (!isNames(value.states)) return 'its states are not a list of names'
+  if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
+    return "its initials are not each a list of names or 'any'"
+  if (
+    !Array.isArray(value.moves) ||
+    !value.moves.every(
+      (move) => isObject(move) && typeof move.from === 'string' && typeof move.on === 'string' && isNames(move.to),
+    )
+  )
+    return 'its moves are not each { from, on, to: [names] }'
+  if (
+    !Array.isArray(value.unknown) ||
+    !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
+  )
+    return 'its unknown are not each { from, on }'
+  return undefined
+}
+
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   if (Array.isArray(graphs)) {
     throw new TypeError(
@@ -415,6 +445,17 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
     )
   }
   if (typeof graphs === 'function') return { resolve: graphs, entries: [] }
+  // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
+  const given: Readonly<Record<string, unknown>> = graphs
+  if (Object.hasOwn(given, 'version') && Array.isArray(given.files)) {
+    throw new TypeError(
+      "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
+    )
+  }
+  for (const [key, value] of Object.entries(given)) {
+    const why = notAGraph(value)
+    if (why) throw new TypeError(`graphs.${key} is not a StateGraph: ${why}`)
+  }
   const byRef = new Map<string, StateGraph>(Object.entries(graphs))
   return {
     resolve: (ref) => byRef.get(ref),
@@ -884,13 +925,49 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      const movedRefs = new Set<string>()
+      // What moved a state is what it handled that says so.
+      const moving = (h: Handled): h is Handled & { readonly at: string } =>
+        h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
+      const movedRefs = new Set(log.handled.filter(moving).map((h) => h.ref))
+      // Violations are said in the order what they are of happened. A state first seen here, neither started nor
+      // moved in the step, was where it is before the step began.
+      for (const [ref, change] of Object.entries(log.changed)) {
+        const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
+        if (!change.at) continue
+        if (!change.started && !wasRunning && !movedRefs.has(ref)) checkInitial(ref, change.at)
+      }
+      // Where each state started in the step was placed, in the order it was, and not yet said.
+      const unplaced = new Map<string, string[]>()
+      for (const [ref, change] of Object.entries(log.changed))
+        if (change.started?.length) unplaced.set(ref, [...change.started])
+      // Where each state is, as far as what has been said of the step goes.
+      const placedAt = new Map<string, string>()
+      /**
+       * Says where a state started in the step was placed, as far as it was before a move that left from `from`. One
+       * that was not running before the step was placed before anything moved it. One that was is said to be placed
+       * again before a move only when that move leaves from where it was placed and not from where it already was: a
+       * log says where a state was started, not when, and that is all it tells.
+       */
+      const placeBefore = (ref: string, from: string | undefined): void => {
+        const queue = unplaced.get(ref)
+        const stateKey = `${systemName}\0${ref}`
+        while (queue?.length) {
+          const fresh = !knownRunning.has(stateKey) && !placedAt.has(ref)
+          const was = placedAt.get(ref) ?? lastAt.get(stateKey)
+          if (!fresh && (from === was || from !== queue[0])) return
+          const at = queue.shift()!
+          placedAt.set(ref, at)
+          visit(ref, at)
+          checkInitial(ref, at)
+        }
+      }
       // A step may handle several things, and each that moved its state says where from and where to:
       // a move to the state it was in is a move: it left, and entered again.
       for (const h of log.handled) {
-        if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
+        if (!moving(h)) continue
         const stateKey = `${systemName}\0${h.ref}`
-        movedRefs.add(h.ref)
+        placeBefore(h.ref, h.from)
+        placedAt.set(h.ref, h.at)
         const from =
           h.from ?? lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
@@ -912,9 +989,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       }
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
-        const wasRunning = knownRunning.has(stateKey)
         lastAt.delete(stateKey)
-        for (const initAt of change.started ?? []) {
+        // Placed after every move it made in the step, or in a step it made none in.
+        for (const initAt of unplaced.get(ref) ?? []) {
           visit(ref, initAt)
           checkInitial(ref, initAt)
         }
@@ -926,7 +1003,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if (!change.started && !wasRunning && !movedRefs.has(ref)) checkInitial(ref, change.at)
       }
     }
 
