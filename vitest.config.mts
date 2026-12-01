@@ -24,6 +24,7 @@ const nodeOnly = [
   'checks/inspect-graph-check.mts',
   'checks/refusals-check.mts',
   'checks/mutants-check.mts',
+  'checks/mutants-graph-check.mts',
   'checks/master-status-check.mts',
 ]
 
