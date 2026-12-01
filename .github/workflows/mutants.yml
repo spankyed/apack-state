@@ -65,7 +65,7 @@ jobs:
         id: scope
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
-            node scripts/mutants-changed.mjs --scope "origin/${{ github.base_ref }}" >> "$GITHUB_OUTPUT"
+            node scripts/mutants-changed.mjs --scope "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
           else
             printf 'kernel=true\ngraph=false\ngraph_skipped=0\n' >> "$GITHUB_OUTPUT"
           fi
@@ -228,7 +228,7 @@ jobs:
         id: part
         # Assigned first, so that the script failing fails the step rather than leaving the shard empty.
         run: |
-          part="$(node scripts/mutants-changed.mjs "origin/${{ github.base_ref }}" ${{ matrix.shard }} 8)"
+          part="$(node scripts/mutants-changed.mjs "${{ github.event.pull_request.base.sha }}" ${{ matrix.shard }} 8)"
           echo "mutate=$part" >> "$GITHUB_OUTPUT"
       - name: Note an empty shard
         if: steps.part.outputs.mutate == ''
