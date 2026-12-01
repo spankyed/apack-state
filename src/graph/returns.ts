@@ -3780,10 +3780,6 @@ class InitialReader extends BodyReader<InitialMode> {
     }
     const helperParam = baseResolved ? this.#unmodifiedHelperParam(baseResolved.symbol, baseResolved.decl) : undefined
     if (baseResolved && helperParam) {
-      if (hasUnsafeAssertion(ts, rootInit)) {
-        this.#fail('cast binding source', expression)
-        return
-      }
       const baseSteps = base ? strictStepsOf(this.env, base, baseResolved.segs.length) : []
       this.#recordHelperParamRead({
         owner: helperParam.owner,
@@ -3991,10 +3987,6 @@ class InitialReader extends BodyReader<InitialMode> {
     // Frozen kernel state `data` parameter (unreassigned, no defaults): trust its declared property types.
     const initialParam = this.#unmodifiedInitialParam(symbol, decl)
     if (initialParam) {
-      if (hasUnsafeAssertion(ts, expression)) {
-        this.#fail('cast property access', expression)
-        return
-      }
       const { types, opaque } = this.#resolveInitialParamProps(
         initialParam,
         strictStepsOf(this.env, expression, props.length),
@@ -4005,10 +3997,6 @@ class InitialReader extends BodyReader<InitialMode> {
     }
     const helperParam = this.#unmodifiedHelperParam(symbol, decl)
     if (helperParam) {
-      if (hasUnsafeAssertion(ts, expression)) {
-        this.#fail('cast property access', expression)
-        return
-      }
       this.#recordHelperParamRead({
         owner: helperParam.owner,
         argIndex: helperParam.argIndex,
