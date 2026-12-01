@@ -14,6 +14,10 @@
 // With `--check-list`, it validates `mutants.allowed.json` directly against `src/` without running Stryker: every entry
 // must name its `original`, state its `why`, have no duplicates, and match an existing trimmed source line.
 //
+// What `--all` judges of the list is what the reports mutated (`judgedBy`, scripts/mutants-names.mjs): every entry
+// outside the graph analyser, where they are of the parts mutated whole, and of the analyser, which a pull request
+// mutates only where it changes it, an entry whose line they mutated or no longer have.
+//
 //   node scripts/mutants.mjs reports/mutation/mutation.json [summary.md]
 //   node scripts/mutants.mjs --all summary.md reports/*/mutation.json
 //   node scripts/mutants.mjs --prune [--expect-none] <mutate> <report.json> [...]
@@ -22,7 +26,7 @@
 // `npm run mutants:list` writes the list from a run's reports, for what this fails on.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { LIST, nameOf, root, survivorsOf } from './mutants-names.mjs'
+import { judgedBy, LIST, mutatedIn, nameOf, root, survivorsOf } from './mutants-names.mjs'
 
 const args = process.argv.slice(2)
 
@@ -251,9 +255,12 @@ const allowedKeys = new Map(allowed.map((entry) => [nameOf(entry.key, entry.orig
 const { survived: survivors, counts } = survivorsOf(reports)
 const seen = new Set(survivors.map((one) => nameOf(one.key, one.original)))
 const survived = survivors.map((one) => ({ ...one, listed: allowedKeys.has(nameOf(one.key, one.original)) }))
-// Every report of a run mutates every file there is: an entry none of them has, for a file that is gone as well as
-// for a mutant that is killed, is stale.
-const stale = all ? allowed.filter((entry) => !seen.has(nameOf(entry.key, entry.original))) : []
+// The reports of a run say of every entry they judge whether it still survives: one that survives in none of them, for
+// a mutant that is killed as well as for a line that is gone, is stale.
+const mutated = all ? mutatedIn(reports) : undefined
+const stale = mutated
+  ? allowed.filter((entry) => judgedBy(entry, mutated) && !seen.has(nameOf(entry.key, entry.original)))
+  : []
 const unlisted = survived.filter((one) => !one.listed)
 
 const lines = [

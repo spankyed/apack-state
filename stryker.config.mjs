@@ -1,6 +1,8 @@
 // Mutation testing of src/: each mutant is a small change to the code, and a spec has to fail for it. It runs on CI's
 // runners (.github/workflows/mutants.yml), a part of src/ a job, and never on a developer's machine. Which part is
-// given as MUTATE, a Stryker `mutate` pattern such as `src/kernel.ts:1-275`.
+// given as MUTATE, a Stryker `mutate` pattern such as `src/kernel.ts:1-275`. The graph analyser (`src/graph.ts` and
+// `src/graph/`) is left out unless MUTATE names it, and nothing else: it is held by the graph checks, which
+// vitest.mutants.mts runs for it alone, and mutated on a pull request where the pull request changes it.
 //
 // A mutant that hangs is ended by Stryker's own timeout: the specs give a case no time to finish in, and a change to
 // the kernel can make one wait forever. That timeout is the tool's, and decides nothing a spec says. It is the time
