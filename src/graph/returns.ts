@@ -6,7 +6,6 @@ import {
   directPropWrites,
   extractAccessSegments,
   hasCallOrAwait,
-  hasDirectEval,
   isAmbientDecl,
   isBindingEscaped,
   isExportedDecl,
@@ -1251,13 +1250,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     )
   }
 
-  #hasVisibleDirectEval(decl: TS.Node, owner: TS.Node | undefined, scopeFn: TS.Node | undefined): boolean {
-    const evalScope = owner ?? decl.getSourceFile()
-    if (hasDirectEval(this.env, evalScope)) return true
-    if (scopeFn && !isWithin(scopeFn, evalScope) && hasDirectEval(this.env, scopeFn)) return true
-    return !isWithin(this.fn, evalScope) && hasDirectEval(this.env, this.fn)
-  }
-
   #processReturned(expression: TS.Node, exprTypes: readonly TS.Type[], isChange: boolean, fromDeclared: boolean): void {
     const { ts, checker } = this.env
     // What a type that is no object says is all there is; any other may be said of a value that is more.
@@ -1554,8 +1546,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
       const owner = enclosingFunction(ts, kept)
       const initBase = unwrapAssertions(ts, kept.initializer)
       const immutablePrimitive = Boolean(initBase && isFreshPrimitive(this.env, initBase))
-      if (!immutablePrimitive && this.#hasVisibleDirectEval(kept, owner, scopeFn))
-        this.#fail('binding written by a direct eval', expression)
       // What it was given is read, and what is written into it through its name; what else may be written into it
       // is not.
       if (immutablePrimitive || (sym && !containerDiffers(this.env, { symbol: sym, decl: kept, segs: [] }, this.fn)))
@@ -1583,15 +1573,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     }
     if (kept) {
       const sym = resolveAlias(this.env, symbolOfExpr(this.env, expression))
-      if (sym) {
-        const declared = checker.getTypeOfSymbolAtLocation(sym, kept)
-        if (
-          !isPrimitiveOnlyType(this.env, declared) &&
-          this.#hasVisibleDirectEval(kept, enclosingFunction(ts, kept), scopeFn)
-        )
-          this.#fail('binding written by a direct eval', expression)
-        this.#declaredTypes.set(expression, [declared])
-      }
+      if (sym) this.#declaredTypes.set(expression, [checker.getTypeOfSymbolAtLocation(sym, kept)])
       return
     }
     if (ts.isIdentifier(expression)) this.#followVar(expression, scopeFn, mode)
@@ -1623,7 +1605,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const { ts, checker } = this.env
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
     const outerScope = owner ?? decl.getSourceFile()
-    if (outerScope && hasDirectEval(this.env, outerScope)) this.#fail('binding written by a direct eval', expression)
     if (!isPrimitiveOnlyType(this.env, declared))
       this.#readWritesPast(this.#writesAlong(symbol, decl, [], owner, scopeFn, false), expression, mode)
     if (isAmbientDecl(this.env, decl) || isExportedDecl(this.env, decl) || !outerScope) {
@@ -1805,7 +1786,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (!info) return
     const { rootDecl, props, defaults, isRest } = info
     const owner = enclosingFunction(ts, rootDecl)
-    if (this.#hasVisibleDirectEval(rootDecl, owner, scopeFn)) this.#fail('binding written by a direct eval', expression)
     const local = this.isLocalScope(owner, scopeFn)
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
     const freshAndSafe = Boolean(
@@ -1950,7 +1930,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const staticProps = asStaticProps(props)
     const owner = ownerFn ?? enclosingFunction(ts, decl)
     const local = this.isLocalScope(owner, scopeFn)
-    if (this.#hasVisibleDirectEval(decl, owner, scopeFn)) this.#fail('binding written by a direct eval', expression)
     // What may be written into it some other way is not read: what is, is read still, to list where it may go. A
     // value of type `any` is said so already.
     const differs = containerDiffers(this.env, resolved, this.fn)
@@ -2195,10 +2174,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
       )
       return
     }
-    const declOwner = enclosingFunction(ts, info.rootDecl)
-    if (this.#hasVisibleDirectEval(info.rootDecl, declOwner, scopeFn))
-      this.#fail('binding written by a direct eval', expr)
-    const owner = declOwner ?? scopeFn
+    const owner = enclosingFunction(ts, info.rootDecl) ?? scopeFn
     for (const defExpr of info.defaults) this.#recordAtExpr(defExpr, owner, seen, awaited)
     // What it holds is what is along its path in what is destructured, read where that was written.
     const staticProps = !info.isRest ? asStaticProps(info.props) : undefined
@@ -2450,7 +2426,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const { symbol, decl, ownerFn, segs: props } = resolved
     const propStatic = asStaticProps(props)
     const owner = ownerFn ?? enclosingFunction(ts, decl)
-    if (this.#hasVisibleDirectEval(decl, owner, scopeFn)) this.#fail('binding written by a direct eval', report)
     // What may be written into it some other way is not read: what is, is read still, to list where it may go.
     const differs = containerDiffers(this.env, resolved, this.fn)
     if (differs) this.#differs(differs, report)

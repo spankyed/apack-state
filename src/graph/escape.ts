@@ -734,24 +734,6 @@ const isSafeLocalRef = (
   return true
 }
 
-/** Whether `scope` contains a direct `eval(...)` call, which may read or mutate any binding or object visible there. */
-export const hasDirectEval = (env: GraphEnv, scope: TS.Node | undefined): boolean => {
-  const { ts } = env
-  const root = scopeRoot(scope)
-  if (!root) return false
-  let found = false
-  const walk = (node: TS.Node): void => {
-    if (found || isPureTypeNode(ts, node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
-    if (isDirectEvalCall(ts, node)) {
-      found = true
-      return
-    }
-    ts.forEachChild(node, walk)
-  }
-  walk(root)
-  return found
-}
-
 const isTailReturnedArg = (env: GraphEnv, start: TS.Node): boolean => {
   const { ts } = env
   let cur: TS.Node = start
