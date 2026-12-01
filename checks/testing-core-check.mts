@@ -548,6 +548,31 @@ await run([
     },
   ],
   [
+    "waitFor's default clock leaves no timer running once it settles, in whichever part of a long timeout it is",
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const [timeout, before] of [
+          [50, 0],
+          [2 ** 31, 0],
+          [2 ** 31, 2 ** 31 - 1],
+        ] as const) {
+          const target = sys.read(h).data.count + 1
+          const waiting = waitFor(sys, h, (value) => value.data.count === target, { timeout })
+          vi.advanceTimersByTime(before)
+          strictEqual(vi.getTimerCount(), 1, `${timeout} after ${before}`)
+          sys.send(h, { type: 'INC' })
+          strictEqual(((await waiting) as { data: { count: number } }).data.count, target)
+          strictEqual(vi.getTimerCount(), 0, `${timeout} after ${before}`)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  ],
+  [
     'defectGuard(inspector) captures live kernel defects via inspector.hooks and fails on dispose',
     () => {
       const faulty = state<{ data: { n: number } }, { type: 'OK' } | { type: 'BOOM' }>()({
