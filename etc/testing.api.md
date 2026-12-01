@@ -51,10 +51,12 @@ export interface DefectGuard {
     assertNone(): void;
     readonly defects: readonly Defect[];
     readonly onDefect: (defect: Defect) => void;
+    // Warning: (ae-forgotten-export) The symbol "Inspector" needs to be exported by the entry point testing.d.ts
+    watch(inspector: Pick<Inspector, 'subscribe'>): () => void;
 }
 
 // @public
-export function defectGuard(forward?: (defect: Defect) => void): DefectGuard;
+export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspector, 'subscribe'>): DefectGuard;
 
 export { everyOrder }
 
@@ -111,6 +113,18 @@ export type Makers<E extends AnyEvent> = {
     }>;
 };
 
+// Warning: (ae-forgotten-export) The symbol "Clock_2" needs to be exported by the entry point testing.d.ts
+//
+// @public
+export interface ManualClock extends Clock_2 {
+    advance(ms: number): void;
+    readonly pending: number;
+    run(ms: number): Promise<void>;
+}
+
+// @public
+export function manualClock(start?: number): ManualClock;
+
 // @public
 export function onSchedule(schedule: Schedule, name?: string): {
     later(lane: Lane, run: () => void): void;
@@ -142,7 +156,7 @@ export function waitFor<V>(sys: System, handle: Handle<V, never, Asks, any>, pre
 
 // @public
 export interface WaitForOptions {
-    readonly clock?: Pick<Clock, 'after'>;
+    readonly clock?: Pick<Clock_2, 'after'>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;
 }
