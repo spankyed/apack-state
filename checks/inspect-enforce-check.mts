@@ -56,6 +56,54 @@ const jumpy = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
   },
 })
 
+/** Started at `a`; `GO` and `GO2` move it on, and `LEAVE` moves it on and has its starter start it again. */
+const kid = state<
+  { states: { a: {}; b: {}; c: {} }; reports: { type: 'AGAIN' } },
+  { type: 'GO' } | { type: 'GO2' } | { type: 'LEAVE' }
+>()({
+  initial: 'a',
+  on: {
+    GO: () => ({ at: 'b' }),
+    GO2: () => ({ at: 'c' }),
+    LEAVE: (_, { report }) => {
+      report({ type: 'AGAIN' })
+      return { at: 'c' }
+    },
+  },
+  states: { a: {}, b: {}, c: {} },
+})
+/** Starts `kid` in `open`; `AGAIN` enters `open` again, which starts `kid` afresh, and `PUSH` has it told `GO` and `GO2` once it has. */
+const restarter = state<
+  { data: { pushed: boolean }; states: { open: { starts: { kid: typeof kid } } } },
+  { type: 'AGAIN' } | { type: 'PUSH' }
+>()({
+  data: { pushed: false },
+  initial: 'open',
+  on: { PUSH: () => ({ at: 'open', data: { pushed: true } }) },
+  states: {
+    open: {
+      starts: () => ({ kid }),
+      on: { AGAIN: () => ({ at: 'open' }) },
+      run: ({ tell, child, data }) => {
+        if (!data.pushed) return
+        tell(child('kid'), { type: 'GO' })
+        tell(child('kid'), { type: 'GO2' })
+      },
+    },
+  },
+})
+/** What a `restarter`'s `kid` is said to do, as onUndeclared hears it: its graph declares none of it. */
+const kidPlacements = (): { inspector: ReturnType<typeof createInspector>; said: string[] } => {
+  const said: string[] = []
+  const graph = graphOf({ title: 'Kid', states: ['a', 'b', 'c'], initials: { '': ['z'] } })
+  const inspector = createInspector({
+    graphs: (ref) => (ref.endsWith('/kid') ? graph : undefined),
+    onUndeclared: (move) =>
+      said.push(`#${move.step} ${move.on === '(start)' ? `start ${move.to}` : `${move.from}->${move.to}`}`),
+  })
+  return { inspector, said }
+}
+
 /** Where `r` is said to be placed and moved, in the order onUndeclared hears it: its graph declares none of it. */
 const placements = (): { hooks: ReturnType<ReturnType<typeof createInspector>['hooks']>; said: string[] } => {
   const said: string[] = []
@@ -66,11 +114,14 @@ const placements = (): { hooks: ReturnType<ReturnType<typeof createInspector>['h
   })
   return { hooks: inspector.hooks('one'), said }
 }
-/** A committed step of `r`, as a log says it: what moved it, from where to where, in order, and where it was started. */
+/**
+ * A committed step of `r`, as a log says it: what moved it, from where to where, in order, and where it was started,
+ * each after how many of those moves.
+ */
 const stepOf = (
   number: number,
   moves: ReadonlyArray<readonly [string, string]>,
-  started?: string[],
+  started?: ReadonlyArray<readonly [string, number]>,
   at?: string,
 ): StepLog => ({
   number,
@@ -80,10 +131,10 @@ const stepOf = (
     r: {
       fields: [],
       moved: moves.length > 0,
-      at: at ?? moves.at(-1)?.[1] ?? started!.at(-1)!,
+      at: at ?? moves.at(-1)?.[1] ?? started!.at(-1)![0],
       pending: false,
       armed: false,
-      ...(started ? { started } : {}),
+      ...(started ? { started: started.map(([placed, after]) => ({ at: placed, after })) } : {}),
     },
   },
   sent: [],
@@ -122,7 +173,7 @@ await run([
       const badEnvelope = () => ({ version: 1, files: [] }) as never
       const inspector = createInspector({ graphs: badEnvelope })
       const hooks = inspector.hooks('one')
-      throws(() => hooks.log(stepOf(1, [], ['a'])), {
+      throws(() => hooks.log(stepOf(1, [], [['a', 0]])), {
         name: 'TypeError',
         message: /graphs\(r, one\) is not a StateGraph:.*--json/s,
       })
@@ -237,6 +288,47 @@ await run([
     },
   ],
   [
+    "a resolver's value that is not a graph is one error naming the resolver, the ref and why, however often a step asks",
+    () => {
+      const inspector = createInspector({ graphs: () => ({ title: 'Jumpy' }) as never })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      // Placed at `a` and moved on to `b` in one step: the step asks for its graph for each.
+      sys.start('jumpy', jumpy)
+      sys.stop()
+      deepStrictEqual(
+        inspector.defects.map((defect) => defect.message),
+        ['the step log threw: graphs(jumpy, one) is not a StateGraph: its states are not a list of names'],
+      )
+      strictEqual(inspector.steps.length, 2)
+    },
+  ],
+  [
+    'a graphs record is read once, so the graph checked is the graph kept',
+    () => {
+      let reads = 0
+      const graphs = {
+        get mover() {
+          return reads++ === 0 ? moverGraph : { title: 'Mover' }
+        },
+      }
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: graphs as never,
+        onUndeclared: (move) => said.push(`${move.from} -> ${move.to} on ${move.on}`),
+      })
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('mover', mover)
+      sys.send(handle, { type: 'GO' })
+      sys.send(handle, { type: 'GO' })
+      sys.stop()
+      deepStrictEqual(
+        inspector.defects.map((defect) => defect.message),
+        ['Undeclared move on mover (Mover): busy -> busy on GO'],
+      )
+      deepStrictEqual(said, ['busy -> busy on GO'])
+    },
+  ],
+  [
     'a resolver for graphs is still taken as one',
     () => {
       const said: string[] = []
@@ -286,12 +378,65 @@ await run([
     },
   ],
   [
-    'a placement in a step is said where it falls among the moves of that step, as far as where each move left from tells',
+    'a state started again in a step is said to be placed before the moves it made after',
+    () => {
+      const { inspector, said } = kidPlacements()
+      const sys = system({ side: 'backend', ...inspector.hooks('one') })
+      const handle = sys.start('p', restarter)
+      // `open` is entered again, starting `kid` afresh at `a`, and then `kid` is told GO and GO2: one step.
+      sys.send(handle, { type: 'PUSH' })
+      sys.stop()
+      deepStrictEqual(said, ['#1 start a', '#2 start a', '#2 a->b', '#2 b->c'])
+    },
+  ],
+  [
+    'a state started again in a step is said to be placed after the moves it made before, though where it was is not known',
+    () => {
+      const { inspector, said } = kidPlacements()
+      const hooks = inspector.hooks('one')
+      // Attached once `kid` is running: where it was is not known when `LEAVE` moves it and its starter starts it again.
+      const sys = system({
+        side: 'backend',
+        onDefect: hooks.onDefect,
+        log: (step) => step.number > 1 && hooks.log(step),
+      })
+      const handle = sys.start('p', restarter)
+      sys.send(sys.child(handle, 'kid'), { type: 'LEAVE' })
+      sys.stop()
+      deepStrictEqual(said, ['#2 a->c', '#2 start a'])
+    },
+  ],
+  [
+    'a placement in a step is said where the log puts it among the moves of that step, whatever each move left from',
     () => {
       const cases: ReadonlyArray<readonly [string, StepLog[], string[]]> = [
-        ['started again after a move', [stepOf(1, [['a', 'b']], ['a', 'a'], 'a')], ['start a', 'a->b', 'start a']],
         [
-          'started again before a move from there',
+          'running at a, moved on and started again at a',
+          [stepOf(1, [], [['a', 0]]), stepOf(2, [['a', 'b']], [['a', 1]], 'a')],
+          ['start a', 'a->b', 'start a'],
+        ],
+        [
+          'running at a, started again at a and moved on',
+          [stepOf(1, [], [['a', 0]]), stepOf(2, [['a', 'b']], [['a', 0]])],
+          ['start a', 'start a', 'a->b'],
+        ],
+        [
+          'running at a, started at b and then at a before moving on from a',
+          [
+            stepOf(1, [], [['a', 0]]),
+            stepOf(
+              2,
+              [['a', 'b']],
+              [
+                ['b', 0],
+                ['a', 0],
+              ],
+            ),
+          ],
+          ['start a', 'start b', 'start a', 'a->b'],
+        ],
+        [
+          'started between two moves from where it was started',
           [
             stepOf(
               1,
@@ -299,61 +444,18 @@ await run([
                 ['a', 'b'],
                 ['a', 'c'],
               ],
-              ['a', 'a'],
+              [
+                ['a', 0],
+                ['a', 1],
+              ],
             ),
           ],
           ['start a', 'a->b', 'start a', 'a->c'],
         ],
-        ['started twice before a move', [stepOf(1, [['c', 'b']], ['a', 'c'])], ['start a', 'start c', 'c->b']],
         [
-          'running before, and started again after a move from where the log had not seen it',
-          [stepOf(1, [], ['x']), stepOf(2, [['w', 'y']], ['a'], 'a')],
-          ['start x', 'w->y', 'start a'],
-        ],
-        [
-          'already running, restarted twice before moving from the second placement',
-          [stepOf(1, [], ['x']), stepOf(2, [['b', 'c']], ['a', 'b'])],
-          ['start x', 'start a', 'start b', 'b->c'],
-        ],
-        [
-          'already running, restarted twice before a non-final move from the second placement',
-          [
-            stepOf(1, [], ['x']),
-            stepOf(
-              2,
-              [
-                ['b', 'c'],
-                ['c', 'd'],
-              ],
-              ['a', 'b'],
-            ),
-          ],
-          ['start x', 'start a', 'start b', 'b->c', 'c->d'],
-        ],
-        [
-          'fresh, started three times before moving from the third placement',
-          [stepOf(1, [['c', 'd']], ['a', 'b', 'c'])],
-          ['start a', 'start b', 'start c', 'c->d'],
-        ],
-        [
-          'already running, restarted into the same state before moving away',
-          [stepOf(1, [], ['a']), stepOf(2, [['a', 'b']], ['a'])],
-          ['start a', 'start a', 'a->b'],
-        ],
-        [
-          'already running, moved away then restarted into the same state',
-          [stepOf(1, [], ['a']), stepOf(2, [['a', 'b']], ['a'], 'a')],
+          'moved on, started again, and stopped',
+          [stepOf(1, [], [['a', 0]]), stepOf(2, [['a', 'b']], [['a', 1]], '')],
           ['start a', 'a->b', 'start a'],
-        ],
-        [
-          'already running, moved away, restarted into the same state, then stopped',
-          [stepOf(1, [], ['a']), stepOf(2, [['a', 'b']], ['a'], '')],
-          ['start a', 'a->b', 'start a'],
-        ],
-        [
-          'already running, moved to bad then restarted into x (Case B)',
-          [stepOf(1, [], ['a']), stepOf(2, [['a', 'bad']], ['x'], 'x')],
-          ['start a', 'a->bad', 'start x'],
         ],
       ]
       for (const [name, steps, expected] of cases) {
@@ -361,6 +463,49 @@ await run([
         for (const step of steps) hooks.log(step)
         deepStrictEqual(said, expected, name)
       }
+    },
+  ],
+  [
+    'the starts of several states in a step are said where each falls among what the step handled',
+    () => {
+      const said: string[] = []
+      const graph = graphOf({ title: 'R', states: ['a', 'b'], initials: { '': ['z'] } })
+      const inspector = createInspector({
+        graphs: { x: graph, y: graph },
+        onUndeclared: (move) => said.push(`${move.ref} ${move.on === '(start)' ? 'start' : move.from}->${move.to}`),
+      })
+      const still = { fields: [], pending: false, armed: false }
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: [
+          { kind: 'event', ref: 'x', name: 'E0', from: 'a', at: 'b' },
+          { kind: 'event', ref: 'y', name: 'E1', from: 'a', at: 'b' },
+        ],
+        changed: {
+          x: { ...still, moved: true, at: 'a', started: [{ at: 'a', after: 2 }] },
+          y: { ...still, moved: true, at: 'b', started: [{ at: 'a', after: 1 }] },
+        },
+        sent: [],
+      })
+      deepStrictEqual(said, ['x a->b', 'y start->a', 'y a->b', 'x start->a'])
+    },
+  ],
+  [
+    'a move a log says nothing of where from left from where the state was last started',
+    () => {
+      const { hooks, said } = placements()
+      hooks.log(stepOf(1, [], [['a', 0]]))
+      hooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'r', name: 'E0', at: 'c' }],
+        changed: {
+          r: { fields: [], moved: true, at: 'c', pending: false, armed: false, started: [{ at: 'b', after: 0 }] },
+        },
+        sent: [],
+      })
+      deepStrictEqual(said, ['start a', 'start b', 'b->c'])
     },
   ],
   [
@@ -372,7 +517,7 @@ await run([
         onUndeclared: (move) => said.push(`${move.ref} ${move.from || '(nowhere)'} -> ${move.to}`),
       })
       const hooks = inspector.hooks('one')
-      hooks.log(stepOf(1, [], ['a']))
+      hooks.log(stepOf(1, [], [['a', 0]]))
       const still = { fields: [], moved: false, pending: false, armed: false }
       hooks.log({
         number: 2,
@@ -390,7 +535,16 @@ await run([
       const inspector = createInspector({
         graphs: { r: graphOf({ title: 'R', states: ['a', 'b', 'c'], initials: { '': ['a', 'c'] } }) },
       })
-      inspector.hooks('one').log(stepOf(1, [['c', 'b']], ['a', 'c']))
+      inspector.hooks('one').log(
+        stepOf(
+          1,
+          [['c', 'b']],
+          [
+            ['a', 0],
+            ['c', 0],
+          ],
+        ),
+      )
       deepStrictEqual(inspector.coverage()[0]!.visitedStates, ['a', 'b', 'c'])
     },
   ],

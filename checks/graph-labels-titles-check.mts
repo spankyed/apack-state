@@ -1,5 +1,6 @@
 // What a graph says of a load's polling, and what it titles a state whose shape is written inline: a label says only
-// what the runtime may do, and two states are never given one title.
+// what the runtime may do, and two states whose shapes are written inline are never given one title. A shape that is
+// named is its name, which states sharing it share.
 //
 //   npx vitest run checks/graph-labels-titles-check.mts
 import { deepStrictEqual } from 'node:assert'
@@ -67,25 +68,13 @@ export function late() { later = 'after' }`
       const prelude = `
 declare const unsure: { ms: 1000; first?: 'after' | 'immediately' }
 declare const maybeAfter: { ms: 1000; first?: 'after' }
-declare const silent: { ms: 1000 }
-const waits = { ms: 1000, first: 'after' } as const
-const narrowed: { ms: 1000 } = waits`
+declare const silent: { ms: 1000 }`
       deepStrictEqual(
         pollingOf(
           prelude,
-          [
-            polling('unsure', 'unsure'),
-            polling('maybeAfter', 'maybeAfter'),
-            polling('silent', 'silent'),
-            polling('narrowed', 'narrowed'),
-          ].join('\n'),
+          [polling('unsure', 'unsure'), polling('maybeAfter', 'maybeAfter'), polling('silent', 'silent')].join('\n'),
         ),
-        [
-          'unsure: svc PING, every unsure',
-          'maybeAfter: svc PING, every maybeAfter',
-          'silent: svc PING, every silent',
-          'narrowed: svc PING, every narrowed',
-        ],
+        ['unsure: svc PING, every unsure', 'maybeAfter: svc PING, every maybeAfter', 'silent: svc PING, every silent'],
       )
     },
   ],
@@ -177,7 +166,7 @@ const firstOnly: { ms: number; first: 'after' } = { ms: 1, first: 'after' }`
           'stringKeys: svc PING, every 500ms, first after',
           'hex: svc PING, every 16ms',
           'constWithout: svc PING, every 2000ms',
-          'typedFirst: svc PING, every firstOnly, first after',
+          'typedFirst: svc PING, every 1ms, first after',
         ],
       )
     },
@@ -204,6 +193,68 @@ export const frozenExport = Object.freeze({ ms: 500 } as const)`
           'exported: svc PING, every exported',
           'frozenExport: svc PING, every 500ms',
         ],
+      )
+    },
+  ],
+  [
+    'a const every object written to after it is declared is shown as written, whatever its type says',
+    () => {
+      const prelude = `
+const toldAfter = { ms: 500, first: 'after' } as const
+Object.assign(toldAfter, { first: 'immediately', ms: 9000 })
+const msLater = { ms: 500, first: 'after' } as const
+Object.assign(msLater, { ms: 9000 })`
+      deepStrictEqual(
+        pollingOf(prelude, [polling('toldAfter', 'toldAfter'), polling('msLater', 'msLater')].join('\n')),
+        ['toldAfter: svc PING, every toldAfter', 'msLater: svc PING, every msLater'],
+      )
+    },
+  ],
+  [
+    'a const every object nothing writes is read as written, whatever its type leaves open',
+    () => {
+      const prelude = `
+const optional: { ms: 2000; first?: 'after' } = { ms: 2000 }
+const wide: { ms: number; first?: 'after' | 'immediately' } = { ms: 300, first: 'after' }
+const waits = { ms: 1000, first: 'after' } as const
+const narrowed: { ms: 1000 } = waits
+declare const poll: number
+const someMs = { ms: poll, first: 'after' } as const
+const gotMs = { get ms() { return 500 }, first: 'after' } as const`
+      deepStrictEqual(
+        pollingOf(
+          prelude,
+          [
+            polling('optional', 'optional'),
+            polling('wide', 'wide'),
+            polling('narrowed', 'narrowed'),
+            polling('someMs', 'someMs'),
+            polling('gotMs', 'gotMs'),
+          ].join('\n'),
+        ),
+        [
+          'optional: svc PING, every 2000ms',
+          'wide: svc PING, every 300ms, first after',
+          'narrowed: svc PING, every 1000ms, first after',
+          // Where its ms is not a number it is shown as the const, which is where it is read.
+          'someMs: svc PING, every someMs, first after',
+          'gotMs: svc PING, every gotMs, first after',
+        ],
+      )
+    },
+  ],
+  [
+    'inline states bound to nothing that share a title are numbered in source order, and named shapes keep their name',
+    () => {
+      deepStrictEqual(
+        titlesOf(`declare function keep<T>(made: T): T
+export const kept = keep(${S})
+keep(${S})
+keep(${S})
+type Shape = { states: { a: {} } }
+export const one = state<Shape>()({ initial: 'a', states: { a: {} } })
+export const two = state<Shape>()({ initial: 'a', states: { a: {} } })`),
+        [`${SHAPE} (1)`, `${SHAPE} (2)`, `${SHAPE} (3)`, 'Shape', 'Shape'],
       )
     },
   ],

@@ -1,6 +1,6 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { analyseFile } from './graph/analyse.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -69,15 +69,27 @@ export function formatGraphs(graphs: readonly StateGraph[]): string {
 /**
  * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by resolved file path).
  * Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`, `forNet<Net>()`,
- * or any alias all work identically.
+ * or any alias all work identically. Throws, naming each, for a path that is not there, is a directory, cannot be read,
+ * or is not a file TypeScript reads as source under the compiler options.
  */
 export function analyseGraphs(
   files: readonly string[],
   options?: GraphOptions,
 ): ReadonlyMap<string, readonly StateGraph[]> {
   const resolved = [...new Set(files.map((file) => resolve(file)))]
-  const missing = resolved.filter((file) => !existsSync(file))
-  if (missing.length) throw new Error(`No such file: ${missing.join(', ')}`)
+  // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
+  // pass for one.
+  const unread = resolved.flatMap((file) => {
+    if (!existsSync(file)) return [`No such file: ${file}`]
+    if (statSync(file).isDirectory()) return [`${file} is a directory`]
+    try {
+      accessSync(file, constants.R_OK)
+      return []
+    } catch (error) {
+      return [`${file} cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`]
+    }
+  })
+  if (unread.length) throw new Error(unread.join('\n'))
 
   const baseDir = options?.tsconfig
     ? dirname(resolve(options.tsconfig))
@@ -97,11 +109,13 @@ export function analyseGraphs(
   const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const env = createGraphEnv(ts, program)
 
+  const notSource = resolved.filter((file) => !program.getSourceFile(file))
+  if (notSource.length)
+    throw new Error(
+      notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
+    )
   const results = new Map<string, readonly StateGraph[]>()
-  for (const file of resolved) {
-    const source = program.getSourceFile(file)
-    results.set(file, source ? analyseFile(env, file, source, options) : [])
-  }
+  for (const file of resolved) results.set(file, analyseFile(env, file, program.getSourceFile(file)!, options))
   return results
 }
 

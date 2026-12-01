@@ -1,11 +1,22 @@
 // What the graph tool says when it fails: `--json` failing with something on stderr, a run that cannot read its files
-// writing no JSON, and `graph:check` failing on a recorded graph that is not what its source says. Needs Node: the
-// tool reads files, and `tools/graph.mts` is run as a process of its own.
+// as source (a path not there, a directory, a file it cannot read or that TypeScript does not read) writing no JSON,
+// and `graph:check` failing on a recorded graph that is not what its source says. Needs Node: the tool reads files,
+// and `tools/graph.mts` is run as a process of its own.
 //
 //   npx vitest run checks/graph-cli-exits-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { run } from './checks.mts'
@@ -77,6 +88,68 @@ await run([
       strictEqual(missing.status, 1)
       strictEqual(missing.out, '')
       ok(missing.err.includes('No such file'), missing.err)
+    },
+  ],
+  [
+    '--json given a path it cannot read as source writes nothing to stdout, and says which and why on stderr',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-unread-'))
+      try {
+        const notSource = join(work, 'notes.txt')
+        writeFileSync(notSource, 'type S = { states: { a: {} } }\n')
+        const cases: ReadonlyArray<readonly [string, string, RegExp]> = [
+          ['a directory', work, /is a directory/],
+          ['a file TypeScript does not read as source', notSource, /is not a file TypeScript reads as source/],
+        ]
+        for (const [name, path, why] of cases) {
+          const ran = runCli('--tsconfig', tsconfig, '--json', path)
+          strictEqual(ran.status, 1, name)
+          strictEqual(ran.out, '', name)
+          ok(ran.err.includes(path) && why.test(ran.err), `${name}: ${ran.err}`)
+        }
+        const missing = join(work, 'missing.ts')
+        const both = runCli('--tsconfig', tsconfig, '--json', missing, work)
+        strictEqual(both.out, '')
+        ok(both.err.includes(`No such file: ${missing}`) && both.err.includes(`${work} is a directory`), both.err)
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    '--json given a file it cannot read writes nothing to stdout, and says why on stderr, where a file can be unreadable',
+    () => {
+      written(cleanSrc, {}, (file) => {
+        chmodSync(file, 0o000)
+        try {
+          // Windows, and a user who reads every file, keep it readable: there is no unreadable file to give it there.
+          try {
+            readFileSync(file)
+            return
+          } catch {}
+          const ran = runCli('--tsconfig', tsconfig, '--json', file)
+          strictEqual(ran.status, 1)
+          strictEqual(ran.out, '')
+          ok(ran.err.includes(file) && /cannot be read/.test(ran.err), ran.err)
+        } finally {
+          chmodSync(file, 0o600)
+        }
+      })
+    },
+  ],
+  [
+    '--json given a source that declares no states writes the envelope with no graphs, and fails only under --strict',
+    () => {
+      const empty = written('export const n = 1', {}, (file) => [
+        runCli('--tsconfig', tsconfig, '--json', file),
+        runCli('--tsconfig', tsconfig, '--strict', '--json', file),
+      ])
+      const [plain, strict] = empty
+      strictEqual(plain!.status, 0, plain!.err)
+      deepStrictEqual((JSON.parse(plain!.out) as { files: Array<{ graphs: unknown[] }> }).files[0]!.graphs, [])
+      ok(/No state definitions found/.test(plain!.err), plain!.err)
+      strictEqual(strict!.status, 1)
+      deepStrictEqual((JSON.parse(strict!.out) as { files: Array<{ graphs: unknown[] }> }).files[0]!.graphs, [])
     },
   ],
   [

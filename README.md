@@ -87,9 +87,11 @@ npx apack-state-graph --json path/to/state.ts        # emit { version: 1, files:
 ```
 
 Under `--json`, a run that reads its files writes strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`
-to `stdout`, while warnings go to `stderr`. A run that cannot (an unknown option, a missing file or tsconfig) writes
-nothing to `stdout`, says why on `stderr`, and exits `1`: an envelope then would read as files read with nothing in
-them. When `--check` or `--strict` fails a run that was read, `stdout` is still the JSON and `stderr` ends with a
+to `stdout`, while warnings go to `stderr`. A run that cannot writes nothing to `stdout`, says why on `stderr`, and
+exits `1`: an unknown option, a missing tsconfig, or any path named that is not there, is a directory, cannot be read,
+or is not a file TypeScript reads as source (such as `.txt`, or `.js` without `allowJs`). An envelope then would read as
+files read with nothing in them. A source file that declares no states is read: it is in the envelope with
+`graphs: []`, with a warning on `stderr`, and fails only `--strict`. When `--check` or `--strict` fails a run that was read, `stdout` is still the JSON and `stderr` ends with a
 one-line failure summary, so a CI log of exit `1` is never blank.
 
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)

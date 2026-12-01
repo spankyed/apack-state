@@ -473,7 +473,10 @@ points at.
     / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
     exit 0 for empty or skipped-only files); `--json` emits `{ version: 1, files: [{ file, graphs }] }` JSON on
     `stdout` for a run that read its files (keeping warnings and, on a failing `--check` or `--strict` exit, a
-    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`.
+    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`
+    and exits 1: a path named that is not there, is a directory, cannot be read, or is not a file TypeScript reads as
+    source under the compiler options is a run that could not, since read as a file with no states it would pass for
+    one. A source file that declares no states was read, and is in the envelope with `graphs: []`.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
@@ -1406,6 +1409,11 @@ The design is the smaller half of the value. In the order they would pay:
      state took and the event it raised in taking it are one step: `changed` says the state moved, and only the
      handled thing can say which of them moved it. Read off the first thing handled, a move was given to an event
      that made none.
+   - Where a state was started in a step says when, among what the step handled (`changed[ref].started[].after`,
+     how many handled entries came before it). The kernel starts states only between two handled entries, so the
+     count is exact. Without it the inspector ordered a step's placements against its moves by where each move left
+     from, and a state started again before two moves, or moved before it was started again where the inspector did
+     not know where it had been, was said in an order the step did not take.
    - What an earlier step led to says which (`handled.since`), where no `id` does: a timer's expiry, what a state's
      work came to, and what work or a listener sent after its step was over. It is the number of the step, kept as
      the timer is armed, the work begun, the scope made. Without it a chain of causes ended at every timer and at

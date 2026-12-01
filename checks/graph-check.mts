@@ -1868,7 +1868,7 @@ export const s = net<Shape, never>()({
         'objAfter: svc PING, every 1000ms, first after',
         'objAfterDynamic: svc PING, every poll, first after',
         'constObj: svc PING, every 2000ms, first after',
-        'typedObj: svc PING, every pollCfg, first after',
+        'typedObj: svc PING, every 2000ms, first after',
         'perKey: svc GET, one for each key of ids, every 1000ms',
         'perKeyFrom: svc GET, one for each key of ids, each from rev, every 750ms, first after',
         'local: its own work, every 250ms',
@@ -2333,7 +2333,7 @@ export default function () {
       deepStrictEqual(
         gs.map((g) => g.title),
         [
-          '{ states: { a: {} } }',
+          '{ states: { a: {} } } (1)',
           'parenShape',
           'satisfiesDef',
           'fromLet',
@@ -2343,7 +2343,7 @@ export default function () {
           'getterDef',
           'fnExpr',
           'namedOnly',
-          '{ states: { a: {} } }',
+          '{ states: { a: {} } } (2)',
           'default',
         ],
       )
@@ -2434,7 +2434,7 @@ const bag = {
 void bag`)
       deepStrictEqual(
         gs.map((g) => g.title),
-        ['def', '{ states: { a: {} } }', '{ states: { a: {} } }'],
+        ['def', '{ states: { a: {} } } (1)', '{ states: { a: {} } } (2)'],
       )
       strictEqual(gs[0]!.text.split('\n')[0], 'def')
     },
