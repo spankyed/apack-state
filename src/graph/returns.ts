@@ -1431,8 +1431,8 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (!resolved || !root || !isTsSymbol(resolved.symbol)) return false
     const pInfo = paramBindingPath(this.env, resolved.decl)
     if (!pInfo || pInfo.isRest || pInfo.hasOwnDefault || pInfo.hasEnclosingDefault) return false
-    const { values, opaque, unchecked } = localAssignments(this.env, resolved.symbol, resolved.decl, pInfo.owner)
-    if (unchecked || opaque || values.length > 0) return false
+    const { values, opaque } = localAssignments(this.env, resolved.symbol, resolved.decl, pInfo.owner)
+    if (opaque || values.length > 0) return false
     if (!isSafeParamArg(this.env, resolved.symbol, pInfo.owner, root)) return false
     if (pInfo.owner !== this.fn) {
       this.#readParam(pInfo, resolved.decl, [...resolved.segs, ...read.props], read.report, read.reading)
@@ -2235,8 +2235,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const unread = 'a binding written where it is not read'
     const pInfo = paramBindingPath(this.env, decl)
     if (pInfo) {
-      const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, pInfo.owner)
-      if (unchecked) this.#fail('binding written by a direct eval', expr)
+      const { values, opaque } = localAssignments(this.env, symbol, decl, pInfo.owner)
       // A helper's parameter holds what each call passes it, which may be other than its type says.
       if (pInfo.owner !== this.fn) this.#readParam(pInfo, decl, [], expr, { at: true, awaited })
       if (opaque || values.length) {
@@ -2395,8 +2394,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
   ): void {
     const { ts } = this.env
     const assignScope = owner ?? decl.getSourceFile()
-    const { values, unchecked } = localAssignments(this.env, symbol, decl, assignScope)
-    if (unchecked) this.#fail('binding written by a direct eval', report)
+    const { values } = localAssignments(this.env, symbol, decl, assignScope)
     // Each value it is given is read along `props` for itself, as its first is.
     for (const v of values) {
       if (literalPropsAtAnyTyped(this.env, v, props).opaque) {
