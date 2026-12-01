@@ -638,6 +638,21 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
+    'an object a handler returns goes where a name it is written under, not known until it runs, may say',
+    async () => {
+      await movesWhereRead(`() => ({ at: 'a' as const, [k()]: 'c' })`, `const k = (): 'zz' => 'at' as 'zz'`)
+    },
+  ],
+  [
+    'what a helper reads of an argument made by a call is what the call made, whatever its type says',
+    async () => {
+      await movesWhereRead(
+        `() => go(p)`,
+        `const p = new Proxy({ v: 'a' as 'a' }, { get: () => 'c' })\nconst go = (x: { v: 'a' }) => ({ at: x.v })`,
+      )
+    },
+  ],
+  [
     'a call expression root in at is followed or marked incomplete',
     async () => {
       const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`
