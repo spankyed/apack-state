@@ -94,6 +94,11 @@ const ALIAS_STATE = `export const other = state<{ states: { a: {} } }>()({ initi
 const ARMED_THROUGH = `.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU`
 /** `g` written in a namespace, spreading `sub`, which is written outside it. */
 const IN_NAMESPACE = `export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })`
+/** A key that says it is `other` and is `to`: changed through a name of a wider type, which TypeScript allows. */
+const lyingKey = (to: string, says = 'other'): string => `const keys: { k: '${says}' } = { k: '${says}' }
+const wider: { k: string } = keys
+wider.k = '${to}'
+`
 /** A net with a view to follow and a system that answers `X` with progress, for the table options that hear them. */
 const OPTIONS_NET = `import { forNet } from '${INDEX}'
 type Heard = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: number } } } }
@@ -781,6 +786,55 @@ ${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} stat
     async () => {
       const source = `${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })\n`
       read(await seen(source, { pick: (m) => m.default as G }))
+    },
+  ],
+  [
+    'a table read by a key whose type says another property is the table, and leaves',
+    async () => {
+      const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }
+${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
+;(leaked as On).GO = armsU
+`
+      notDenied(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a table read by a key written as a literal, of a property that is a number, is read',
+    async () => {
+      const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }\nconst count: number = sub['n']\nvoid count\n`
+      read(await seen(source + stateWith('{ ...sub }')))
+    },
+  ],
+  [
+    'a method under a computed name whose type says another is the listen it is, and changes the table',
+    async () => {
+      const a = `{ on: { GO: ${QUIET} }, [keys.k](this: Tabled) { this.on.GO = armsU } }`
+      notDenied(await seen(lyingKey('listen') + stateWith(a)))
+    },
+  ],
+  [
+    'a method under the name of a const exported from a namespace is under the name the namespace then holds',
+    async () => {
+      const a = `{ on: { GO: ${QUIET} }, [k](this: Tabled) { this.on.GO = armsU } }`
+      const source = `export namespace N {
+  export const k = 'other'
+}
+const wider: { k: string } = N
+wider.k = 'listen'
+export namespace N {
+  export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: ${a} } })
+}
+`
+      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
+      notDenied(result)
+      strictEqual(result.graph.complete, false)
+    },
+  ],
+  [
+    'a listen under a computed name written as a const of its name is read',
+    async () => {
+      const source = `const LISTEN = 'listen' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
+      read(await seen(source))
     },
   ],
   [

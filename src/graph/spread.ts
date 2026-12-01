@@ -16,9 +16,9 @@ import {
   members,
   propName,
   resolveAlias,
-  staticPropName,
   symbolOfExpr,
   unwrapAssertions,
+  writtenKey,
   type GraphEnv,
 } from './types.ts'
 
@@ -397,6 +397,9 @@ const isSafePropertyRead = (
 ): boolean => {
   const { ts, checker } = env
   if (isWriteTarget(env, propAccess)) return false
+  // A key not written as one may be any key, whatever its type says, so what is read is not known by its type.
+  const keyKnown =
+    !ts.isElementAccessExpression(propAccess) || writtenKey(env, propAccess.argumentExpression) !== undefined
   let outer: TS.Node = propAccess
   while (
     outer.parent &&
@@ -415,7 +418,10 @@ const isSafePropertyRead = (
       (ts.isTaggedTemplateExpression(gp) && gp.tag === outer))
   )
     return false
-  return isStrictPrimitiveType(env, checker.getTypeAtLocation(propAccess)) || isStrictlyNonEscapingTest(env, propAccess)
+  return (
+    (keyKnown && isStrictPrimitiveType(env, checker.getTypeAtLocation(propAccess))) ||
+    isStrictlyNonEscapingTest(env, propAccess)
+  )
 }
 
 const hasUnfrozenNestedValue = (
@@ -500,11 +506,7 @@ const destructuringKeys = (env: GraphEnv, pattern: TS.ObjectBindingPattern): rea
   const keys: string[] = []
   for (const el of pattern.elements) {
     if (el.dotDotDotToken) return undefined
-    const key = el.propertyName
-      ? staticPropName(env, el.propertyName)
-      : ts.isIdentifier(el.name)
-        ? el.name.text
-        : undefined
+    const key = el.propertyName ? propName(env, el.propertyName) : ts.isIdentifier(el.name) ? el.name.text : undefined
     if (key === undefined) return undefined
     keys.push(key)
   }
