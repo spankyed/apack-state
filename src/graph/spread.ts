@@ -218,6 +218,32 @@ const isStrictNonCoercingBinary = (ts: TsModule, p: TS.BinaryExpression, cur: TS
   )
 }
 
+/** Whether `p`, the parent of a use `cur` of an object, only tests it, which runs none of its code and keeps none of it. */
+const isTestOf = (ts: TsModule, p: TS.Node, cur: TS.Node): boolean =>
+  ts.isVoidExpression(p) ||
+  ts.isTypeOfExpression(p) ||
+  (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
+
+/** Whether `p`, the parent of a use `cur` of an object, reads it and keeps nothing of it: a safe property read, or a test. */
+const isReadOf = (env: GraphEnv, p: TS.Node, cur: TS.Node): boolean =>
+  (env.ts.isPropertyAccessExpression(p) || env.ts.isElementAccessExpression(p)) && p.expression === cur
+    ? isSafePropertyRead(env, p)
+    : isTestOf(env.ts, p, cur)
+
+/** Whether `p` is a `const` that `cur` is given to whole, under a name, with no type said of it that hides what it is. */
+const isConstGiven = (env: GraphEnv, p: TS.Node, cur: TS.Node): p is TS.VariableDeclaration =>
+  env.ts.isVariableDeclaration(p) &&
+  p.initializer === cur &&
+  env.ts.isIdentifier(p.name) &&
+  Boolean(env.ts.getCombinedNodeFlags(p) & env.ts.NodeFlags.Const) &&
+  !hasOpaqueTypeAnnotation(env, p)
+
+/** Where all that can see a `const` is: the body of the function it is in, or its file. */
+const scopeOfDecl = (env: GraphEnv, decl: TS.VariableDeclaration): TS.Node => {
+  const owner = enclosingFunction(env.ts, decl)
+  return (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
+}
+
 const hasAccessor = (ts: TsModule, obj: TS.ObjectLiteralExpression): boolean =>
   obj.properties.some((prop) => ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop))
 
@@ -570,30 +596,42 @@ const isSafeContainerDecl = (
   kind: ContainerKind,
   cache: SpreadCache,
   ctx: CheckCtx,
+): boolean =>
+  isSafeDeclBy(env, decl, cache.safeContainer[kind], cache, ctx, (node, subCtx) =>
+    isSafeContainerRef(env, node, kind, cache, subCtx),
+  )
+
+/**
+ * Whether every reference to `decl` in its scope holds (`refHolds`), kept in `known`. A `const` whose references are
+ * being followed already, met again, is answered `false` and not kept (`stopsAt`).
+ */
+const isSafeDeclBy = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  known: Map<TS.VariableDeclaration, boolean>,
+  cache: SpreadCache,
+  ctx: CheckCtx,
+  refHolds: (node: TS.Node, subCtx: CheckCtx) => boolean,
 ): boolean => {
-  const kindCache = cache.safeContainer[kind]
-  const cached = kindCache.get(decl)
+  const cached = known.get(decl)
   if (cached !== undefined) return cached
   if (stopsAt(ctx, decl)) return false
   const { ts, checker } = env
-  if (!decl.initializer || !ts.isIdentifier(decl.name) || isExportedDecl(env, decl)) {
-    kindCache.set(decl, false)
-    return false
-  }
-  const symbol = checker.getSymbolAtLocation(decl.name)
+  const symbol =
+    decl.initializer && ts.isIdentifier(decl.name) && !isExportedDecl(env, decl)
+      ? checker.getSymbolAtLocation(decl.name)
+      : undefined
   if (!symbol) {
-    kindCache.set(decl, false)
+    known.set(decl, false)
     return false
   }
   ctx.checking.add(decl)
   const localCycle = { hit: false }
   const subCtx: CheckCtx = { checking: ctx.checking, cycle: localCycle }
-  const owner = enclosingFunction(ts, decl)
-  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
-  const result = checkScopeRefs(env, root, symbol, cache, (node) => isSafeContainerRef(env, node, kind, cache, subCtx))
+  const result = checkScopeRefs(env, scopeOfDecl(env, decl), symbol, cache, (node) => refHolds(node, subCtx))
   ctx.checking.delete(decl)
   if (localCycle.hit) ctx.cycle.hit = true
-  else kindCache.set(decl, result)
+  else known.set(decl, result)
   return result
 }
 
@@ -641,14 +679,7 @@ const isSafeContainer = (
     return isSafePropContainer(env, p, p.parent, kind, cache, ctx)
   if (ts.isSpreadAssignment(p) && p.expression === cur && ts.isObjectLiteralExpression(p.parent))
     return isSafeContainer(env, p.parent, kind, cache, ctx)
-  if (
-    ts.isVariableDeclaration(p) &&
-    p.initializer === cur &&
-    ts.isIdentifier(p.name) &&
-    Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
-    !hasOpaqueTypeAnnotation(env, p)
-  )
-    return isSafeContainerDecl(env, p, kind, cache, ctx)
+  if (isConstGiven(env, p, cur)) return isSafeContainerDecl(env, p, kind, cache, ctx)
   if (ts.isArrowFunction(p) && p.body === cur && kind === 'any-slot') return tableBuilderDefReach(env, p, cache, ctx)
   if (ts.isCallExpression(p)) {
     if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeContainer(env, p, kind, cache, ctx)
@@ -678,21 +709,8 @@ const isSafeContainerRef = (
   if (ts.isSpreadAssignment(p) && p.expression === cur && ts.isObjectLiteralExpression(p.parent))
     return isSafeContainer(env, p.parent, kind, cache, ctx)
   if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeContainerRef(env, p, kind, cache, ctx)
-  if (
-    ts.isVariableDeclaration(p) &&
-    p.initializer === cur &&
-    ts.isIdentifier(p.name) &&
-    Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
-    !hasOpaqueTypeAnnotation(env, p)
-  )
-    return isSafeContainerDecl(env, p, kind, cache, ctx)
-  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
-    return isSafePropertyRead(env, p) ? true : false
-  return ts.isVoidExpression(p) ||
-    ts.isTypeOfExpression(p) ||
-    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
-    ? true
-    : false
+  if (isConstGiven(env, p, cur)) return isSafeContainerDecl(env, p, kind, cache, ctx)
+  return isReadOf(env, p, cur)
 }
 
 /**
@@ -716,23 +734,11 @@ const isSafeSpreadRef = (
   if (!p) return false
   if (ts.isSpreadAssignment(p) && p.expression === cur) return true
   if (isObjectFreeze(env, p) && p.arguments[0] === cur) return isSafeSpreadRef(env, p, false, cache, ctx, deps)
-  if (
-    ts.isVariableDeclaration(p) &&
-    p.initializer === cur &&
-    ts.isIdentifier(p.name) &&
-    Boolean(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) &&
-    !hasOpaqueTypeAnnotation(env, p)
-  ) {
+  if (isConstGiven(env, p, cur)) {
     deps.push(p)
     return true
   }
-  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
-    return isSafePropertyRead(env, p) ? true : false
-  return ts.isVoidExpression(p) ||
-    ts.isTypeOfExpression(p) ||
-    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
-    ? true
-    : false
+  return isReadOf(env, p, cur)
 }
 
 /**
@@ -771,11 +777,9 @@ const expandSafeNode = (
   const symbol = checker.getSymbolAtLocation(decl.name)
   if (!symbol) return NOT_SAFE
   const unfrozenNested = hasUnfrozenNestedValue(env, decl, cache)
-  const owner = enclosingFunction(ts, decl)
-  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
   const deps: SafeNode[] = []
   const ctx = checkCtxFrom(decl)
-  const reach = checkScopeRefs(env, root, symbol, cache, (ref) =>
+  const reach = checkScopeRefs(env, scopeOfDecl(env, decl), symbol, cache, (ref) =>
     isSafeSpreadRef(env, ref, unfrozenNested, cache, ctx, deps),
   )
   return reach ? { ok: true, deps } : NOT_SAFE
@@ -845,32 +849,10 @@ const isSafeOptionDecl = (
   propKey: TableOptionProp,
   cache: SpreadCache,
   ctx: CheckCtx,
-): boolean => {
-  const declCache = cache.safeOptionDecl[propKey]
-  const cached = declCache.get(decl)
-  if (cached !== undefined) return cached
-  if (stopsAt(ctx, decl)) return false
-  const { ts, checker } = env
-  if (!decl.initializer || !ts.isIdentifier(decl.name) || isExportedDecl(env, decl)) {
-    declCache.set(decl, false)
-    return false
-  }
-  const symbol = checker.getSymbolAtLocation(decl.name)
-  if (!symbol) {
-    declCache.set(decl, false)
-    return false
-  }
-  ctx.checking.add(decl)
-  const localCycle = { hit: false }
-  const subCtx: CheckCtx = { checking: ctx.checking, cycle: localCycle }
-  const owner = enclosingFunction(ts, decl)
-  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
-  const result = checkScopeRefs(env, root, symbol, cache, (node) => isSafeOptionRef(env, node, propKey, cache, subCtx))
-  ctx.checking.delete(decl)
-  if (localCycle.hit) ctx.cycle.hit = true
-  else declCache.set(decl, result)
-  return result
-}
+): boolean =>
+  isSafeDeclBy(env, decl, cache.safeOptionDecl[propKey], cache, ctx, (node, subCtx) =>
+    isSafeOptionRef(env, node, propKey, cache, subCtx),
+  )
 
 const checkOptionCastParent = (
   env: GraphEnv,
@@ -903,14 +885,7 @@ const checkOptionCastParent = (
   )
     return true
   if (isObjectFreeze(env, cp) && cp.arguments[0] === castUp) return isSafeOptionRef(env, cp, propKey, cache, ctx)
-  if (
-    ts.isVariableDeclaration(cp) &&
-    cp.initializer === castUp &&
-    ts.isIdentifier(cp.name) &&
-    Boolean(ts.getCombinedNodeFlags(cp) & ts.NodeFlags.Const) &&
-    !hasOpaqueTypeAnnotation(env, cp)
-  )
-    return isSafeOptionDecl(env, cp, propKey, cache, ctx)
+  if (isConstGiven(env, cp, castUp)) return isSafeOptionDecl(env, cp, propKey, cache, ctx)
   return undefined
 }
 
@@ -928,13 +903,7 @@ const isSafeOptionRef = (
   if (castResult !== undefined) return castResult
   const p = cur.parent as TS.Node | undefined
   if (!p) return false
-  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === cur)
-    return isSafePropertyRead(env, p) ? true : false
-  return ts.isVoidExpression(p) ||
-    ts.isTypeOfExpression(p) ||
-    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
-    ? true
-    : false
+  return isReadOf(env, p, cur)
 }
 
 /**
@@ -953,10 +922,10 @@ const computeImmutableConstOption = (
   if (isExportedDecl(env, decl)) return false
   const symbol = checker.getSymbolAtLocation(decl.name)
   if (!symbol) return false
-  const owner = enclosingFunction(ts, decl)
-  const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
   const ctx = checkCtxFrom(decl)
-  return checkScopeRefs(env, root, symbol, cache, (node) => isSafeOptionRef(env, node, propKey, cache, ctx))
+  return checkScopeRefs(env, scopeOfDecl(env, decl), symbol, cache, (node) =>
+    isSafeOptionRef(env, node, propKey, cache, ctx),
+  )
 }
 
 const isImmutableConstOption = (
@@ -1004,11 +973,7 @@ const isUnwrittenEveryRef = (env: GraphEnv, ref: TS.Node, cache: SpreadCache, ct
     ts.isPropertyAccessExpression(p) ||
     (ts.isElementAccessExpression(p) && writtenKey(env, p.argumentExpression) !== undefined)
   if (keyed && p.expression === cur) return isSafePropertyRead(env, p) ? true : isUnwrittenEveryRef(env, p, cache, ctx)
-  return ts.isVoidExpression(p) ||
-    ts.isTypeOfExpression(p) ||
-    (ts.isBinaryExpression(p) && isStrictNonCoercingBinary(ts, p, cur))
-    ? true
-    : false
+  return isTestOf(ts, p, cur)
 }
 
 /**
@@ -1026,12 +991,10 @@ export const isUnwrittenConstEvery = (env: GraphEnv, decl: TS.VariableDeclaratio
     if (isDeeplyFrozenValue(env, decl.initializer, cache)) result = true
     else if (!isExportedDecl(env, decl)) {
       const symbol = checker.getSymbolAtLocation(decl.name)
-      const owner = enclosingFunction(ts, decl)
-      const root = (owner ? bodyOf(owner) : undefined) ?? decl.getSourceFile()
       const ctx = checkCtxFrom(decl)
       result =
         symbol !== undefined &&
-        checkScopeRefs(env, root, symbol, cache, (node) => isUnwrittenEveryRef(env, node, cache, ctx))
+        checkScopeRefs(env, scopeOfDecl(env, decl), symbol, cache, (node) => isUnwrittenEveryRef(env, node, cache, ctx))
     }
   }
   cache.unwrittenEvery.set(decl, result)
