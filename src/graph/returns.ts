@@ -190,6 +190,30 @@ type Returned = {
   readonly calls: Array<{ readonly call: TS.CallExpression; readonly helper: TS.FunctionLikeDeclaration }>
 }
 
+/** Each value a function returns, not counting what a function inside it returns, and each `return` with none. */
+const eachReturned = (
+  ts: GraphEnv['ts'],
+  fn: TS.FunctionLikeDeclaration,
+  visit: (value: TS.Node) => void,
+  onEmpty?: (node: TS.ReturnStatement) => void,
+): void => {
+  if (!fn.body) return
+  if (!ts.isBlock(fn.body)) {
+    visit(fn.body)
+    return
+  }
+  const walk = (node: TS.Node): void => {
+    if (ts.isReturnStatement(node)) {
+      if (node.expression) visit(node.expression)
+      else onEmpty?.(node)
+      return
+    }
+    if (ts.isFunctionLike(node)) return
+    ts.forEachChild(node, walk)
+  }
+  ts.forEachChild(fn.body, walk)
+}
+
 /** What `targetFn` returns, through the calls of helpers it returns: each is what that helper returns. */
 const returnedExprsOf = (
   env: GraphEnv,
@@ -230,16 +254,7 @@ const returnedExprsOf = (
     }
     returned.exprs.push({ expr: base, fn: targetFn })
   }
-  const walkBody = (node: TS.Node): void => {
-    if (ts.isReturnStatement(node)) {
-      if (node.expression) collect(node.expression)
-      return
-    }
-    if (ts.isFunctionLike(node)) return
-    ts.forEachChild(node, walkBody)
-  }
-  if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, walkBody)
-  else collect(targetFn.body)
+  eachReturned(ts, targetFn, collect)
   return returned
 }
 
@@ -331,19 +346,12 @@ abstract class BodyReader<M extends number> {
   }
 
   protected gatherFrom(targetFn: TS.FunctionLikeDeclaration, mode: M): void {
-    const { ts } = this.env
-    if (!targetFn.body) return
-    const gather = (node: TS.Node): void => {
-      if (ts.isReturnStatement(node)) {
-        if (node.expression) this.visitValue(node.expression, targetFn, mode)
-        else this.onEmptyReturn(node, mode)
-        return
-      }
-      if (ts.isFunctionLike(node)) return
-      ts.forEachChild(node, gather)
-    }
-    if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, gather)
-    else this.visitValue(targetFn.body, targetFn, mode)
+    eachReturned(
+      this.env.ts,
+      targetFn,
+      (value) => this.visitValue(value, targetFn, mode),
+      (node) => this.onEmptyReturn(node, mode),
+    )
   }
 
   protected followHelperCall(callExpr: TS.CallExpression, mode: M, recordArgs = true): boolean {
@@ -2096,16 +2104,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (!this.#firstAtRead('gather', [targetFn], [], awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(targetFn)
-    const walk = (node: TS.Node): void => {
-      if (ts.isReturnStatement(node)) {
-        if (node.expression) this.#recordAtExpr(node.expression, targetFn, nextSeen, awaited)
-        return
-      }
-      if (ts.isFunctionLike(node)) return
-      ts.forEachChild(node, walk)
-    }
-    if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, walk)
-    else this.#recordAtExpr(targetFn.body, targetFn, nextSeen, awaited)
+    eachReturned(ts, targetFn, (value) => this.#recordAtExpr(value, targetFn, nextSeen, awaited))
   }
 
   #recordAtDeclaredProps(
@@ -2268,16 +2267,7 @@ class ReturnReader extends BodyReader<ReturnMode> {
     if (!this.#firstAtRead('gatherPath', [targetFn, report], props, awaited)) return
     const nextSeen = new Set(seen)
     nextSeen.add(targetFn)
-    const walk = (node: TS.Node): void => {
-      if (ts.isReturnStatement(node)) {
-        if (node.expression) this.#recordAtPath(node.expression, props, report, targetFn, nextSeen, awaited)
-        return
-      }
-      if (ts.isFunctionLike(node)) return
-      ts.forEachChild(node, walk)
-    }
-    if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, walk)
-    else this.#recordAtPath(targetFn.body, props, report, targetFn, nextSeen, awaited)
+    eachReturned(ts, targetFn, (value) => this.#recordAtPath(value, props, report, targetFn, nextSeen, awaited))
   }
 
   #recordAtCallRoot(
@@ -2820,6 +2810,14 @@ type HelperParamRead = {
   readonly mode: InitialMode
 }
 
+/** What a check asks of each value it reaches: as an expression, and as a type a parameter is declared with. */
+type ValueCheck = {
+  /** The mode a missing argument is read in: where it must be a name, a missing one fails. */
+  readonly mode: InitialMode
+  readonly expr: (expr: TS.Node, seen: Set<TS.Node>) => boolean
+  readonly type: (type: TS.Type) => boolean
+}
+
 type KeyHelperParam = {
   readonly owner: TS.FunctionLikeDeclaration
   readonly argIndex: number
@@ -3011,125 +3009,101 @@ class InitialReader extends BodyReader<InitialMode> {
     return false
   }
 
-  #helperArgPropsMayBeFalsy(
-    arg: TS.Node,
-    props: readonly StrictPropStep[],
-    mode: InitialMode,
+  /** What a key or falsiness check asks of each value it reaches, as an expression and as a declared type. */
+  #notFalsy(mode: InitialMode): ValueCheck {
+    return {
+      mode,
+      expr: (expr, seen) => !this.#exprMayBeFalsy(expr, mode, seen),
+      type: (type) => !this.#typeMayBeFalsy(type, mode),
+    }
+  }
+
+  /** Whether every declared type a path along the initial's own parameter may hold passes `check`. */
+  #paramTypesHold(pInfo: ParamBindingPath, steps: readonly StrictPropStep[], check: ValueCheck): boolean {
+    const { types, opaque } = this.#resolveInitialParamProps(pInfo, steps)
+    return !opaque && types.length > 0 && types.every(check.type)
+  }
+
+  /**
+   * Whether what is along `steps` under a binding passes `check`, where the binding is the initial's own parameter or a
+   * helper's, neither given another value: `undefined` where it is neither, or, `bounded`, where the helper's path would
+   * grow past `MAX_HELPER_PROP_CHAIN`.
+   */
+  #paramPathHolds(
+    symbol: TS.Symbol | TS.Node,
+    decl: TS.Node,
+    steps: readonly StrictPropStep[],
+    check: ValueCheck,
     seen: Set<TS.Node>,
-  ): boolean {
+    bounded = false,
+  ): boolean | undefined {
+    const initialParam = this.#unmodifiedInitialParam(symbol, decl)
+    if (initialParam) return this.#paramTypesHold(initialParam, steps, check)
+    const helperParam = this.#unmodifiedHelperParam(symbol, decl)
+    if (!helperParam) return undefined
+    const props = [...toStrictSteps(helperParam.props), ...steps]
+    if (bounded && props.length > MAX_HELPER_PROP_CHAIN) return undefined
+    return this.#helperParamHolds(
+      { owner: helperParam.owner, argIndex: helperParam.argIndex, props, hasOwnDefault: false },
+      check,
+      seen,
+    )
+  }
+
+  /** Whether what is along `props` in a helper's argument passes `check`, read where the argument was written. */
+  #helperArgPropsHold(arg: TS.Node, props: readonly StrictPropStep[], check: ValueCheck, seen: Set<TS.Node>): boolean {
     const { ts } = this.env
-    if (hasUnsafeAssertion(ts, arg) || seen.has(arg)) return true
+    if (hasUnsafeAssertion(ts, arg) || seen.has(arg)) return false
     const nextSeen = new Set(seen)
     nextSeen.add(arg)
     const cur = stripSafeWrappers(ts, arg)
-    if (ts.isConditionalExpression(cur)) {
+    if (ts.isConditionalExpression(cur))
       return (
-        this.#helperArgPropsMayBeFalsy(cur.whenTrue, props, mode, nextSeen) ||
-        this.#helperArgPropsMayBeFalsy(cur.whenFalse, props, mode, nextSeen)
+        this.#helperArgPropsHold(cur.whenTrue, props, check, nextSeen) &&
+        this.#helperArgPropsHold(cur.whenFalse, props, check, nextSeen)
       )
-    }
     const { root, segs } = extractAccessSegments(this.env, cur)
     const resolved = resolveAccessRoot(this.env, root, segs)
-    if (!resolved) return true
-    const combinedProps = [...strictStepsOf(this.env, cur, resolved.segs.length), ...props]
-    const initialParam = this.#unmodifiedInitialParam(resolved.symbol, resolved.decl)
-    if (initialParam) {
-      const { types, opaque } = this.#resolveInitialParamProps(initialParam, combinedProps)
-      return opaque || !types.length || types.some((t) => this.#typeMayBeFalsy(t, mode))
-    }
-    const nextHelper = this.#unmodifiedHelperParam(resolved.symbol, resolved.decl)
-    if (nextHelper && combinedProps.length + nextHelper.props.length <= MAX_HELPER_PROP_CHAIN) {
-      return this.#helperParamMayBeFalsy(
-        {
-          owner: nextHelper.owner,
-          argIndex: nextHelper.argIndex,
-          props: [...toStrictSteps(nextHelper.props), ...combinedProps],
-          hasOwnDefault: false,
-        },
-        mode,
-        nextSeen,
-      )
-    }
+    if (!resolved) return false
+    const combined = [...strictStepsOf(this.env, cur, resolved.segs.length), ...props]
+    const held = this.#paramPathHolds(resolved.symbol, resolved.decl, combined, check, nextSeen, true)
+    if (held !== undefined) return held
     const kept = constOf(this.env, cur)
-    if (kept?.initializer) return this.#helperArgPropsMayBeFalsy(kept.initializer, props, mode, nextSeen)
-    return true
+    return Boolean(kept?.initializer) && this.#helperArgPropsHold(kept!.initializer!, props, check, nextSeen)
   }
 
-  #helperParamMayBeFalsy(info: KeyHelperParam, mode: InitialMode, seen: Set<TS.Node>): boolean {
+  /** Whether what each call of a helper passes along a parameter's path passes `check`. */
+  #helperParamHolds(info: KeyHelperParam, check: ValueCheck, seen: Set<TS.Node>): boolean {
     const { ts } = this.env
     const calls = this.#helperCalls.get(info.owner)
-    if (!calls?.length) return true
+    if (!calls?.length) return false
     for (const { call } of calls) {
-      if (hasSpreadUpTo(ts, call, info.argIndex)) return true
+      if (hasSpreadUpTo(ts, call, info.argIndex)) return false
       const arg = call.arguments[info.argIndex]
       if (!arg) {
         if (info.props.length === 0 && info.hasOwnDefault) continue
-        if (info.props.length > 0 || mode === INITIAL_EXACT) return true
+        if (info.props.length > 0 || check.mode === INITIAL_EXACT) return false
         continue
       }
-      if (hasUnsafeAssertion(ts, arg)) return true
-      const mayBeFalsy =
-        info.props.length === 0
-          ? this.#exprMayBeFalsy(arg, mode, seen)
-          : this.#helperArgPropsMayBeFalsy(arg, info.props, mode, seen)
-      if (mayBeFalsy) return true
-    }
-    return false
-  }
-
-  #identMayBeFalsy(cur: TS.Identifier, mode: InitialMode, seen: Set<TS.Node>): boolean {
-    const symbol = resolveAlias(this.env, symbolOfExpr(this.env, cur))
-    const decl = symbol?.valueDeclaration
-    if (!symbol || !decl) return true
-    const initialParam = this.#unmodifiedInitialParam(symbol, decl)
-    if (initialParam) {
-      const { types, opaque } = this.#resolveInitialParamProps(initialParam)
-      return opaque || !types.length || types.some((t) => this.#typeMayBeFalsy(t, mode))
-    }
-    const helperParam = this.#unmodifiedHelperParam(symbol, decl)
-    if (helperParam) {
-      return this.#helperParamMayBeFalsy(
-        {
-          owner: helperParam.owner,
-          argIndex: helperParam.argIndex,
-          props: toStrictSteps(helperParam.props),
-          hasOwnDefault: false,
-        },
-        mode,
-        seen,
-      )
+      if (hasUnsafeAssertion(ts, arg)) return false
+      const held =
+        info.props.length === 0 ? check.expr(arg, seen) : this.#helperArgPropsHold(arg, info.props, check, seen)
+      if (!held) return false
     }
     return true
   }
 
-  #propMayBeFalsy(
+  /** Whether what a property access reads passes `check`, where it is along a parameter. */
+  #propHolds(
     cur: TS.PropertyAccessExpression | TS.ElementAccessExpression,
-    mode: InitialMode,
+    check: ValueCheck,
     seen: Set<TS.Node>,
   ): boolean {
     const { root, segs } = extractAccessSegments(this.env, cur)
     const resolved = resolveAccessRoot(this.env, root, segs)
-    if (!resolved || !resolved.segs.length) return true
+    if (!resolved || !resolved.segs.length) return false
     const steps = strictStepsOf(this.env, cur, resolved.segs.length)
-    const initialParam = this.#unmodifiedInitialParam(resolved.symbol, resolved.decl)
-    if (initialParam) {
-      const { types, opaque } = this.#resolveInitialParamProps(initialParam, steps)
-      return opaque || !types.length || types.some((t) => this.#typeMayBeFalsy(t, mode))
-    }
-    const helperParam = this.#unmodifiedHelperParam(resolved.symbol, resolved.decl)
-    if (helperParam) {
-      return this.#helperParamMayBeFalsy(
-        {
-          owner: helperParam.owner,
-          argIndex: helperParam.argIndex,
-          props: [...toStrictSteps(helperParam.props), ...steps],
-          hasOwnDefault: false,
-        },
-        mode,
-        seen,
-      )
-    }
-    return true
+    return this.#paramPathHolds(resolved.symbol, resolved.decl, steps, check, seen) ?? false
   }
 
   #exprMayBeFalsy(expr: TS.Node, mode: InitialMode, seen = new Set<TS.Node>()): boolean {
@@ -3184,9 +3158,13 @@ class InitialReader extends BodyReader<InitialMode> {
     const kept = constOf(this.env, cur)
     if (kept?.initializer) return this.#exprMayBeFalsy(kept.initializer, mode, nextSeen)
     if (kept) return true
-    if (ts.isIdentifier(cur)) return this.#identMayBeFalsy(cur, mode, nextSeen)
+    if (ts.isIdentifier(cur)) {
+      const symbol = resolveAlias(this.env, symbolOfExpr(this.env, cur))
+      const decl = symbol?.valueDeclaration
+      return !symbol || !decl || !this.#paramPathHolds(symbol, decl, [], this.#notFalsy(mode), nextSeen)
+    }
     if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))
-      return this.#propMayBeFalsy(cur, mode, nextSeen)
+      return !this.#propHolds(cur, this.#notFalsy(mode), nextSeen)
     return true
   }
 
@@ -3493,84 +3471,12 @@ class InitialReader extends BodyReader<InitialMode> {
     return false
   }
 
-  #keyHelperArgPropsSafe(
-    arg: TS.Node,
-    props: readonly StrictPropStep[],
-    keys: ReadonlySet<string>,
-    mode: InitialMode,
-    isArray: boolean,
-    keyMode: InitialMode,
-    seen: Set<TS.Node>,
-  ): boolean {
-    const { ts } = this.env
-    if (hasUnsafeAssertion(ts, arg) || seen.has(arg)) return false
-    const nextSeen = new Set(seen)
-    nextSeen.add(arg)
-    const cur = stripSafeWrappers(ts, arg)
-    if (ts.isConditionalExpression(cur)) {
-      return (
-        this.#keyHelperArgPropsSafe(cur.whenTrue, props, keys, mode, isArray, keyMode, nextSeen) &&
-        this.#keyHelperArgPropsSafe(cur.whenFalse, props, keys, mode, isArray, keyMode, nextSeen)
-      )
+  #keySafe(keys: ReadonlySet<string>, mode: InitialMode, isArray: boolean, keyMode: InitialMode): ValueCheck {
+    return {
+      mode: keyMode,
+      expr: (expr, seen) => this.#keyExprSafe(expr, keys, mode, isArray, keyMode, seen),
+      type: (type) => this.#keyTypeSafe(type, keys, mode, isArray, keyMode),
     }
-    const { root, segs } = extractAccessSegments(this.env, cur)
-    const resolved = resolveAccessRoot(this.env, root, segs)
-    if (!resolved) return false
-    const combinedProps = [...strictStepsOf(this.env, cur, resolved.segs.length), ...props]
-    const initialParam = this.#unmodifiedInitialParam(resolved.symbol, resolved.decl)
-    if (initialParam) {
-      const { types, opaque } = this.#resolveInitialParamProps(initialParam, combinedProps)
-      return !opaque && types.length > 0 && types.every((t) => this.#keyTypeSafe(t, keys, mode, isArray, keyMode))
-    }
-    const nextHelper = this.#unmodifiedHelperParam(resolved.symbol, resolved.decl)
-    if (nextHelper && combinedProps.length + nextHelper.props.length <= MAX_HELPER_PROP_CHAIN) {
-      return this.#keyHelperParamSafe(
-        {
-          owner: nextHelper.owner,
-          argIndex: nextHelper.argIndex,
-          props: [...toStrictSteps(nextHelper.props), ...combinedProps],
-          hasOwnDefault: false,
-        },
-        keys,
-        mode,
-        isArray,
-        keyMode,
-        nextSeen,
-      )
-    }
-    const kept = constOf(this.env, cur)
-    if (kept?.initializer)
-      return this.#keyHelperArgPropsSafe(kept.initializer, props, keys, mode, isArray, keyMode, nextSeen)
-    return false
-  }
-
-  #keyHelperParamSafe(
-    info: KeyHelperParam,
-    keys: ReadonlySet<string>,
-    mode: InitialMode,
-    isArray: boolean,
-    keyMode: InitialMode,
-    seen: Set<TS.Node>,
-  ): boolean {
-    const { ts } = this.env
-    const calls = this.#helperCalls.get(info.owner)
-    if (!calls?.length) return false
-    for (const { call } of calls) {
-      if (hasSpreadUpTo(ts, call, info.argIndex)) return false
-      const arg = call.arguments[info.argIndex]
-      if (!arg) {
-        if (info.props.length === 0 && info.hasOwnDefault) continue
-        if (info.props.length > 0 || keyMode === INITIAL_EXACT) return false
-        continue
-      }
-      if (hasUnsafeAssertion(ts, arg)) return false
-      const ok =
-        info.props.length === 0
-          ? this.#keyExprSafe(arg, keys, mode, isArray, keyMode, seen)
-          : this.#keyHelperArgPropsSafe(arg, info.props, keys, mode, isArray, keyMode, seen)
-      if (!ok) return false
-    }
-    return true
   }
 
   #keyIdentSafe(
@@ -3594,17 +3500,14 @@ class InitialReader extends BodyReader<InitialMode> {
         const { types, opaque: propOpaque } = this.#resolveInitialParamProps(pInfo)
         if (propOpaque || !types.every((t) => this.#keyTypeSafe(t, keys, mode, isArray, keyMode))) return false
       } else if (
-        !this.#keyHelperParamSafe(
+        !this.#helperParamHolds(
           {
             owner: pInfo.owner,
             argIndex: pInfo.argIndex,
             props: toStrictSteps(pInfo.props),
             hasOwnDefault: pInfo.hasOwnDefault,
           },
-          keys,
-          mode,
-          isArray,
-          keyMode,
+          this.#keySafe(keys, mode, isArray, keyMode),
           seen,
         )
       ) {
@@ -3675,36 +3578,8 @@ class InitialReader extends BodyReader<InitialMode> {
       return this.#keyTypeSafe(t, keys, mode, isArray, keyMode)
     }
     if (ts.isIdentifier(cur)) return this.#keyIdentSafe(cur, keys, mode, isArray, keyMode, nextSeen)
-    if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
-      if (hasUnsafeAssertion(ts, cur)) return false
-      const { root, segs } = extractAccessSegments(this.env, cur)
-      const resolved = resolveAccessRoot(this.env, root, segs)
-      if (resolved && resolved.segs.length) {
-        const steps = strictStepsOf(this.env, cur, resolved.segs.length)
-        const initialParam = this.#unmodifiedInitialParam(resolved.symbol, resolved.decl)
-        if (initialParam) {
-          const { types, opaque } = this.#resolveInitialParamProps(initialParam, steps)
-          return !opaque && types.length > 0 && types.every((t) => this.#keyTypeSafe(t, keys, mode, isArray, keyMode))
-        }
-        const helperParam = this.#unmodifiedHelperParam(resolved.symbol, resolved.decl)
-        if (helperParam) {
-          return this.#keyHelperParamSafe(
-            {
-              owner: helperParam.owner,
-              argIndex: helperParam.argIndex,
-              props: [...toStrictSteps(helperParam.props), ...steps],
-              hasOwnDefault: false,
-            },
-            keys,
-            mode,
-            isArray,
-            keyMode,
-            nextSeen,
-          )
-        }
-      }
-      return false
-    }
+    if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))
+      return !hasUnsafeAssertion(ts, cur) && this.#propHolds(cur, this.#keySafe(keys, mode, isArray, keyMode), nextSeen)
     return false
   }
 
@@ -4052,7 +3927,11 @@ class InitialReader extends BodyReader<InitialMode> {
     this.#queueDynamicKeyChecks(props, walked.dynamicKeys, expression, mode)
     if (!this.markPropSeen(decl, props, mode)) return
     // A key not known until it runs may be the one any write along it names.
-    this.visitAssigned([...walked.nodes, ...directPropWrites(this.env, symbol, props, scanScope)], owner ?? scopeFn, mode)
+    this.visitAssigned(
+      [...walked.nodes, ...directPropWrites(this.env, symbol, props, scanScope)],
+      owner ?? scopeFn,
+      mode,
+    )
   }
 }
 
