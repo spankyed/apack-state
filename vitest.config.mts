@@ -20,6 +20,7 @@ const nodeOnly = [
   'checks/graph-labels-titles-check.mts',
   'checks/graph-initial-soundness-check.mts',
   'checks/graph-spread-escapes-check.mts',
+  'checks/graph-oracle-check.mts',
   'checks/inspect-graph-check.mts',
   'checks/refusals-check.mts',
   'checks/mutants-check.mts',
