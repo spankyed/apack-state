@@ -301,6 +301,10 @@ interface Live {
   readonly because: ReadonlySet<string>
   stop: () => void
   done?: () => void
+  /** Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the same values. */
+  threw?: true
+  /** Cancels a pending poll timer without cancelling an in-flight read or followed view. */
+  cancelPoll?: () => void
 }
 interface Running {
   /** Every imperative ask it can call, whichever of its states declares it, and which kind each is. */
@@ -382,6 +386,7 @@ type Item = Led &
     | { kind: 'arm'; of: Active; name: string; key: string | undefined; ms: number | undefined }
     | { kind: 'disarm'; of: Active; name: string; key: string | undefined }
     | { kind: 'expired'; of: Active; name: string; id: string; key: string | undefined; live: Armed }
+    | { kind: 'poll'; made?: false; of: Active; name: string; id: string; key: string | undefined; live: Live }
     | { kind: 'answer'; question: Question; outcome: AnyOutcome; change?: { of: Active; next: unknown } }
     | { kind: 'out'; leave: () => void; said?: Said }
   )
@@ -389,8 +394,8 @@ type Item = Led &
 /** What is queued, and the earlier step that led to it, where it was queued outside any step by something a step began. */
 type Led = { since?: number | undefined }
 
-/** What comes of something a state holds: a view it follows, an ask it loads or called, a timer it armed. */
-type Delivery = Extract<Item, { kind: 'view' | 'done' | 'progress' | 'expired' }>
+/** What comes of something a state holds: a view it follows, an ask it loads or called, a timer it armed, or a load's poll. */
+type Delivery = Extract<Item, { kind: 'view' | 'done' | 'progress' | 'expired' | 'poll' }>
 
 type Queued = Item | { kind: 'run'; fn: () => void; stopping: boolean }
 
@@ -415,6 +420,7 @@ export interface Handled {
     | 'arm'
     | 'disarm'
     | 'expired'
+    | 'poll'
     | 'answer'
   readonly ref: string
   /** An event's type, an ask's name, what is followed, loaded, called, or armed, as the state declares it. */
@@ -434,8 +440,9 @@ export interface Handled {
   readonly at?: string
   /**
    * The earlier step of this system that led to this, where one did and no `id` says so: the step a timer was armed
-   * in, the step a state's work began in, and for what work or a listener sent once its step was over, the step that
-   * began it. What came from outside any step, or was sent in the step that handled it, says nothing.
+   * in, the step that scheduled a load's poll, the step a state's work began in, and for what work or a
+   * listener sent once its step was over, the step that began it. What came from outside any step, or was sent in the
+   * step that handled it, says nothing.
    */
   readonly since?: number
   /** Where an event or ask came from, when it came through this system's port: a window, on a backend, or the backend, in a window. One sent, raised or asked here says nothing. */
@@ -1757,6 +1764,194 @@ export function system<N extends Net = Net>(host: {
     return found ? ` (${found[1]}:${found[2]})` : ''
   }
 
+  const invalidEvery = (every: unknown): string | undefined => {
+    if (every === undefined) return undefined
+    if (isPlainObject(every)) {
+      const { ms, first } = every
+      if (!Number.isFinite(ms) || (ms as number) < 1) return `invalid every ${String(ms)}: must be a finite number >= 1`
+      if (first !== undefined && first !== 'immediately' && first !== 'after')
+        return `invalid every first ${String(first)}: must be 'immediately' or 'after'`
+      return undefined
+    }
+    if (!Number.isFinite(every) || (every as number) < 1)
+      return `invalid every ${String(every)}: must be a finite number >= 1`
+    return undefined
+  }
+  const pollOf = (every: LooseLoad['every']): { readonly ms: number; readonly after: boolean } | undefined =>
+    every === undefined
+      ? undefined
+      : typeof every === 'number'
+        ? { ms: every, after: false }
+        : { ms: every.ms, after: every.first === 'after' }
+  const schedulePoll = (
+    at: Active,
+    name: string,
+    id: string,
+    key: string | undefined,
+    live: Live,
+    ms: number,
+    since: number | undefined,
+  ): void => {
+    const top = at.top
+    const arm = (): void => {
+      if (at.awaiting.get(id) !== live || live.threw) return
+      if (!host.clock) {
+        defect(`${top.ref} cannot poll ${id}: ${called} was given no clock; pass clock to system()`, top.ref)
+        return
+      }
+      let fired = false
+      let cancel: () => void
+      try {
+        cancel = host.clock.after(ms, () => {
+          fired = true
+          live.cancelPoll = undefined
+          if (at.awaiting.get(id) !== live || live.threw) return
+          live.stop = () => {}
+          arrive({ kind: 'poll', of: at, name, id, key, live, since })
+        })
+      } catch (error) {
+        defect(`${top.ref} could not poll ${id}: ${said(error)}`, top.ref, error)
+        return
+      }
+      if (!fired) {
+        const stopPoll = (): void => {
+          live.cancelPoll = undefined
+          live.stop = () => {}
+          safely(`cancelling ${top.ref}'s poll ${id}`, cancel, top.ref)
+        }
+        live.stop = stopPoll
+        live.cancelPoll = stopPoll
+      }
+    }
+    leaving.push(Object.assign(arm, { anyway: true as const }))
+  }
+  /**
+   * One of what a state follows or loads, as it should be now. `seen` is the values of the fields it named,
+   * after its key where it is one of many: the data is never changed in place, so a field that changed is a
+   * different value, and comparing the two says whether to ask again without working anything out.
+   */
+  const settle = (
+    top: Running,
+    live: Map<string, Live>,
+    id: string,
+    seen: readonly unknown[],
+    args: () => unknown,
+    begin: (what: unknown, entry: Live) => (() => void) | undefined,
+    force = false,
+  ): void => {
+    const now = live.get(id)
+    if (!force) {
+      if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index])))
+        return
+    }
+    let what: unknown
+    try {
+      what = args()
+    } catch (error) {
+      defect(`${top.ref} could not say what to ask ${id} for: ${said(error)}`, top.ref, error)
+      // What it could not say for is what it has now seen: it is not asked to say again until one of those values
+      // changes. What was asked before goes on as it was, and where nothing was, nothing is.
+      if (now) {
+        now.seen = seen
+        now.threw = true
+        now.cancelPoll?.()
+      } else live.set(id, { seen, because: new Set(), stop: () => {} })
+      return
+    }
+    // There is nothing to ask for now: what was asked is given up, and nothing can come round.
+    if (what === null || what === undefined || what === false) {
+      now?.stop()
+      live.set(id, { seen, because: new Set(), stop: () => {} })
+      return
+    }
+    const here = `${top.ref}#${id}`
+    // A circle would be asked again, deliver again, and never come to rest, each round a read. It is refused
+    // where it closes: this one goes on as it was.
+    if (now && hearing && (hearing.id === here || hearing.because.has(here))) {
+      defect(
+        hearing.id === here
+          ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
+          : `what ${hearing.id} delivered changed a field ${here} is asked from, and ${here} is what led to ${hearing.id} being asked. ${here} goes on as it was`,
+        top.ref,
+      )
+      // What it was refused for is what it has now seen: it is not asked again for these values at some later look.
+      now.seen = seen
+      delete now.threw
+      return
+    }
+    now?.stop()
+    live.delete(id)
+    const because: ReadonlySet<string> = hearing ? new Set([...hearing.because, hearing.id]) : new Set()
+    // In place before it begins, so that whatever it delivers can be told from what an earlier one did.
+    const entry: Live = { seen, because, stop: () => {} }
+    live.set(id, entry)
+    const stop = begin(what, entry)
+    if (stop) entry.stop = stop
+    else live.delete(id)
+  }
+  const picked = (top: Running, from: readonly string[]): Plain =>
+    Object.fromEntries(from.map((field) => [field, top.data[field]]))
+  const loadArgs = (top: Running, declared: LooseLoad, key: string | undefined, from: readonly string[]): unknown =>
+    declared.args
+      ? declared.each !== undefined
+        ? declared.from
+          ? declared.args(key!, picked(top, from))
+          : declared.args(key!)
+        : declared.args(picked(top, from))
+      : {}
+  const beginLoad = (
+    at: Active,
+    name: string,
+    declared: LooseLoad,
+    of: string | undefined,
+    id: string,
+    key: string | undefined,
+    what: unknown,
+    live: Live,
+  ): (() => void) => {
+    const opId = ++causalSeq
+    const given = new AbortController()
+    const signal = AbortSignal.any([at.controller.signal, given.signal])
+    const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
+    const hears =
+      declared.progress &&
+      ((updates: unknown[]): void => {
+        if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId })
+      })
+    const made = declared.work
+      ? doing(declared.work, what, signal, at.top.ref, name, opId, live)
+      : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
+    // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
+    made.then(
+      (outcome) => {
+        if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId })
+      },
+      () => {},
+    )
+    return () => given.abort()
+  }
+  const launchLoad = (
+    at: Active,
+    name: string,
+    declared: LooseLoad,
+    of: string | undefined,
+    id: string,
+    key: string | undefined,
+    from: readonly string[],
+    seen: readonly unknown[],
+    force = false,
+  ): void => {
+    settle(
+      at.top,
+      at.awaiting,
+      id,
+      seen,
+      () => loadArgs(at.top, declared, key, from),
+      (what, entry) => beginLoad(at, name, declared, of, id, key, what, entry),
+      force,
+    )
+  }
+
   /**
    * Makes what a running state has started, and the views it follows, match what it declares and the data it holds
    * now. This is all that ever starts or stops either. `touched` is which of its fields changed since last time:
@@ -1819,64 +2014,6 @@ export function system<N extends Net = Net>(host: {
             start(ref, declared.state.def, key, () => declared.given(key, top.data), declared.state.resolve)
       }
 
-      /**
-       * One of what this state follows or loads, as it should be now. `seen` is the values of the fields it named,
-       * after its key where it is one of many: the data is never changed in place, so a field that changed is a
-       * different value, and comparing the two says whether to ask again without working anything out.
-       */
-      const settle = (
-        live: Map<string, Live>,
-        id: string,
-        seen: readonly unknown[],
-        args: () => unknown,
-        begin: (what: unknown, entry: Live) => (() => void) | undefined,
-      ): void => {
-        const now = live.get(id)
-        if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index])))
-          return
-        let what: unknown
-        try {
-          what = args()
-        } catch (error) {
-          defect(`${top.ref} could not say what to ask ${id} for: ${said(error)}`, top.ref, error)
-          // What it could not say for is what it has now seen: it is not asked to say again until one of those values
-          // changes. What was asked before goes on as it was, and where nothing was, nothing is.
-          if (now) now.seen = seen
-          else live.set(id, { seen, because: new Set(), stop: () => {} })
-          return
-        }
-        // There is nothing to ask for now: what was asked is given up, and nothing can come round.
-        if (what === null || what === undefined || what === false) {
-          now?.stop()
-          live.set(id, { seen, because: new Set(), stop: () => {} })
-          return
-        }
-        const here = `${top.ref}#${id}`
-        // A circle would be asked again, deliver again, and never come to rest, each round a read. It is refused
-        // where it closes: this one goes on as it was.
-        if (now && hearing && (hearing.id === here || hearing.because.has(here))) {
-          defect(
-            hearing.id === here
-              ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
-              : `what ${hearing.id} delivered changed a field ${here} is asked from, and ${here} is what led to ${hearing.id} being asked. ${here} goes on as it was`,
-            top.ref,
-          )
-          // What it was refused for is what it has now seen: it is not asked again for these values at some later look.
-          now.seen = seen
-          return
-        }
-        now?.stop()
-        live.delete(id)
-        const because: ReadonlySet<string> = hearing ? new Set([...hearing.because, hearing.id]) : new Set()
-        // In place before it begins, so that whatever it delivers can be told from what an earlier one did.
-        const entry: Live = { seen, because, stop: () => {} }
-        live.set(id, entry)
-        const stop = begin(what, entry)
-        if (stop) entry.stop = stop
-        else live.delete(id)
-      }
-      const picked = (from: readonly string[]): Plain =>
-        Object.fromEntries(from.map((field) => [field, top.data[field]]))
       /**
        * For one declared with `each`: the keys to look at now. Where the field changed, those are its keys, with what
        * went stopped. Where only a field named in `from` did, they are the keys there already were, each to be asked
@@ -1977,7 +2114,7 @@ export function system<N extends Net = Net>(host: {
             seen: readonly unknown[],
             args: () => unknown,
           ): void => {
-            settle(at.following, id, seen, args, (what, live) => {
+            settle(top, at.following, id, seen, args, (what, live) => {
               const opId = ++causalSeq
               let runningView: () => void
               try {
@@ -2003,11 +2140,11 @@ export function system<N extends Net = Net>(host: {
           if (declared.each !== undefined) {
             for (const key of keysNow(at.following, name, declared.each, from, 'follow'))
               followed(`${name}/${key}`, key, [key, ...read], () =>
-                declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {},
+                declared.args ? (declared.from ? declared.args(key, picked(top, from)) : declared.args(key)) : {},
               )
           } else {
             if (!from.some(looks) && at.following.has(name)) continue
-            followed(name, undefined, read, () => (declared.args ? declared.args(picked(from)) : {}))
+            followed(name, undefined, read, () => (declared.args ? declared.args(picked(top, from)) : {}))
           }
         }
       }
@@ -2016,41 +2153,25 @@ export function system<N extends Net = Net>(host: {
       for (const [name, declared] of Object.entries(declaredBy(at.def).loads)) {
         const of = declared.work ? undefined : resolveFor(top, declared.of!)
         if (!declared.work && of === undefined) continue
-        const awaited = (id: string, key: string | undefined, seen: readonly unknown[], args: () => unknown): void => {
-          // Nothing to ask for is nothing asked, and it is still looked at again when its fields change.
-          settle(at.awaiting, id, seen, args, (what, live) => {
-            const opId = ++causalSeq
-            const given = new AbortController()
-            const signal = AbortSignal.any([at.controller.signal, given.signal])
-            const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
-            const hears =
-              declared.progress &&
-              ((updates: unknown[]): void => {
-                if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId })
-              })
-            const made = declared.work
-              ? doing(declared.work, what, signal, top.ref, name, opId, live)
-              : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
-            // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
-            made.then(
-              (outcome) => {
-                if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId })
-              },
-              () => {},
-            )
-            return () => given.abort()
-          })
-        }
         const from = declared.from ?? []
+        const poll = pollOf(declared.every)
+        const awaited = (id: string, key: string | undefined, seen: readonly unknown[]): void => {
+          if (poll?.after && !at.awaiting.has(id)) {
+            const entry: Live = { seen, because: new Set(), stop: () => {} }
+            at.awaiting.set(id, entry)
+            schedulePoll(at, name, id, key, entry, poll.ms, activeStep)
+            return
+          }
+          // Nothing to ask for is nothing asked, and it is still looked at again when its fields change.
+          launchLoad(at, name, declared, of, id, key, from, seen)
+        }
         const read = from.map((field) => top.data[field])
         if (declared.each !== undefined) {
           for (const key of keysNow(at.awaiting, name, declared.each, from, 'await'))
-            awaited(`${name}/${key}`, key, [key, ...read], () =>
-              declared.args ? (declared.from ? declared.args(key, picked(from)) : declared.args(key)) : {},
-            )
+            awaited(`${name}/${key}`, key, [key, ...read])
         } else {
           if (!from.some(looks) && at.awaiting.has(name)) continue
-          awaited(name, undefined, read, () => (declared.args ? declared.args(picked(from)) : {}))
+          awaited(name, undefined, read)
         }
       }
     }
@@ -2174,6 +2295,10 @@ export function system<N extends Net = Net>(host: {
           if (entry.from?.includes(entry.each!))
             return `${kind} ${name}${path ? ` at ${path}` : ''} for each key of ${entry.each} and again from ${entry.each}: name it once`
         }
+      }
+      for (const [name, entry] of Object.entries(declaredBy(node).loads)) {
+        const problem = invalidEvery(entry.every)
+        if (problem) return `loads ${name}${path ? ` at ${path}` : ''} with ${problem}`
       }
       for (const [name, inner] of Object.entries(node.states ?? {})) {
         const problem = twice(inner, path ? `${path}.${name}` : name)
@@ -2420,6 +2545,7 @@ export function system<N extends Net = Net>(host: {
       case 'arm':
       case 'disarm':
       case 'expired':
+      case 'poll':
         return {
           kind: item.kind,
           ref: item.of.top.ref,
@@ -2753,6 +2879,13 @@ export function system<N extends Net = Net>(host: {
           return NOT_MADE
         }
       }
+      case 'poll': {
+        note(item)
+        const declared = declaredBy(item.of.def).loads[item.name]!
+        const of = declared.work ? undefined : resolveFor(item.of.top, declared.of!)
+        launchLoad(item.of, item.name, declared, of, item.id, item.key, declared.from ?? [], item.live.seen, true)
+        return MADE
+      }
       case 'done':
       case 'progress': {
         note(item)
@@ -2781,7 +2914,11 @@ export function system<N extends Net = Net>(host: {
         }
         // A read that has ended stays as what was asked, so that it is not asked again until its fields change. There
         // is nothing left of it to give up: stopping it later tells nobody.
-        else item.live.stop = () => {}
+        else {
+          item.live.stop = () => {}
+          const poll = pollOf((declared as LooseLoad).every)
+          if (poll) schedulePoll(item.of, item.name, item.id, item.key, item.live, poll.ms, activeStep)
+        }
         try {
           return apply(item.of, declared.done(item.outcome, given))
         } catch (error) {
@@ -3097,7 +3234,8 @@ export function system<N extends Net = Net>(host: {
   }
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
-   * or has armed it, or has begun it again, so that what is held under its name is another.
+   * or has armed it, or has begun it again, so that what is held under its name is another — or a queued poll
+   * whose load already threw in `args`.
    */
   const isStale = (item: Delivery): boolean => {
     const kept: ReadonlyMap<string, Live | Armed> =
@@ -3108,7 +3246,7 @@ export function system<N extends Net = Net>(host: {
           : item.made
             ? item.of.pending
             : item.of.awaiting
-    return kept.get(item.id) !== item.live
+    return kept.get(item.id) !== item.live || (item.kind === 'poll' && Boolean(item.live.threw))
   }
   const pump = (): void => {
     while (!stepping && !flushing && outside.any) {

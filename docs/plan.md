@@ -307,12 +307,20 @@ points at.
 
     **An ask that is loaded is a read.** With `from`, it is asked for what `args` makes of the fields it names, and
     asked again when one of them changes, the one before cancelled. Where `args` gives nothing, nothing is asked. A
-    field that only counts has it asked again. With `each`, one is asked for each key of a field, and what it found
-    stays. With both, each key's is asked again when a field in `from` changes, and what the one before finds is
-    not heard: the app's commit surface reads a diff for each file open and all of them again when the repository
-    changes, which without this is a write called by hand for each key from every handler that knows the
-    repository changed. How one finishes goes to `done`, and what it says before that to `progress`, as a list at
-    most once a frame.
+    field that only counts has it asked again. With `every` (a finite number of milliseconds `>= 1`, or
+    `{ ms, first?: 'immediately' | 'after' }`; values `< 1`, `NaN`, non-finite, or invalid `first` are refused on
+    start), a read polls on `clock` without overlapping: once a read settles (whether `ok`, refused, failed,
+    unavailable, or even if `done` throws), and that load entry is still active after the step commits, the next read is
+    scheduled via `clock.after(ms, ...)` with fresh `args` (if no `clock` was given, a defect is reported, as with
+    `arms`). Passing `first: 'after'` skips the initial fetch on entry or new `each` key and waits `ms` before the first
+    poll (while a `from` change cancels the waiting timer and asks immediately). Waiting between polls does not block
+    `sys.idle()`, and any `from` change, removed `each` key, state exit, or `stop()` cancels pending poll timers
+    cleanly. With `each`,
+    one is asked for each key of a field, and what it found stays (each key polling independently when `every` is set).
+    With both, each key's is asked again when a field in `from` changes, and what the one before finds is not heard:
+    the app's commit surface reads a diff for each file open and all of them again when the repository changes, which
+    without this is a write called by hand for each key from every handler that knows the repository changed. How one
+    finishes goes to `done`, and what it says before that to `progress`, as a list at most once a frame.
 
     **A write is not standing, and is not declared as if it were.** The three above go on for as long as the data
     says so. A write is fired once, because a handler said so, and nothing in the data stands for it. So it is

@@ -868,6 +868,73 @@ const analyseState = (
 
   const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
     !prop || ts.isSpreadAssignment(prop) ? undefined : ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
+  const exprType = (node: TS.Node): TS.Type => {
+    const locType = checker.getTypeAtLocation(node)
+    if (!locType.isNumberLiteral() && !locType.isStringLiteral()) {
+      const parent = node.parent as TS.Node | undefined
+      const sym =
+        parent && ts.isShorthandPropertyAssignment(parent) && parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(parent)
+          : undefined
+      if (sym) {
+        const symType = checker.getTypeOfSymbolAtLocation(sym, node)
+        if (symType.isNumberLiteral() || symType.isStringLiteral()) return symType
+      }
+    }
+    return locType
+  }
+  const formatMs = (expr: TS.Node): string => {
+    const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
+    const type = exprType(inner)
+    if (type.isNumberLiteral()) return `${type.value}ms`
+    return ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)
+  }
+  const formatEvery = (expr: TS.Node): string => {
+    const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
+    if (ts.isObjectLiteralExpression(inner)) {
+      const everyEntries = flattenObjectLiteral(env, inner, spreadCache)
+      const msFound = findFlattenedOption(everyEntries, 'ms')
+      const firstFound = findFlattenedOption(everyEntries, 'first')
+      const msEntry = msFound && !msFound.overwrittenByUnread ? msFound.entry : undefined
+      const firstEntry = firstFound && !firstFound.overwrittenByUnread ? firstFound.entry : undefined
+      const msLabel = !msEntry
+        ? shown(inner)
+        : msEntry.kind === 'accessor' || (msEntry.kind === 'prop' && ts.isMethodDeclaration(msEntry.node))
+          ? nodeText(ts, msEntry.node.name)
+          : formatMs(propValue(msEntry.node)!)
+      const firstRaw =
+        firstEntry && firstEntry.kind === 'prop' && !ts.isMethodDeclaration(firstEntry.node)
+          ? propValue(firstEntry.node)
+          : undefined
+      const firstNode = firstRaw && (unwrapTransparentOrFreeze(env, firstRaw) ?? firstRaw)
+      const firstType = firstNode && exprType(firstNode)
+      const firstAfter = Boolean(
+        (firstType?.isStringLiteral() && firstType.value === 'after') ||
+        (firstNode && ts.isStringLiteralLike(firstNode) && firstNode.text === 'after'),
+      )
+      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
+    }
+    const type = exprType(inner)
+    if (type.isNumberLiteral()) return `every ${type.value}ms`
+    const msProp = type.getProperty('ms')
+    if (msProp) {
+      const msType = typeOf(env, msProp)
+      const firstProp = type.getProperty('first')
+      const firstType = firstProp && typeOf(env, firstProp)
+      const firstAfter = Boolean(firstType?.isStringLiteral() && firstType.value === 'after')
+      const msLabel = msType.isNumberLiteral() ? `${msType.value}ms` : shown(inner)
+      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
+    }
+    return `every ${ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)}`
+  }
+  const readEveryLabel = (everyFound: ReturnType<typeof findFlattenedOption>): string | undefined => {
+    if (!everyFound) return undefined
+    const item = everyFound.entry
+    if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node)))
+      return `every ${nodeText(ts, item.node.name)}`
+    const raw = unwrapTransparentOrFreeze(env, propValue(item.node))
+    return raw && !isUndefined(env, raw) ? formatEvery(raw) : undefined
+  }
 
   const readFromLabel = (fromFound: ReturnType<typeof findFlattenedOption>, ownerLabel: string): string | undefined => {
     if (!fromFound) return undefined
@@ -1054,6 +1121,7 @@ const analyseState = (
       name === 'calls'
         ? undefined
         : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`))
+    const interval = name === 'loads' ? readEveryLabel(findFlattenedOption(entries, 'every')) : undefined
     const depends =
       name === 'calls'
         ? helper === 'each'
@@ -1062,8 +1130,10 @@ const analyseState = (
             ? 'many at once'
             : 'one at a time'
         : each
-          ? `one for each key of ${nodeText(ts, each)}${named ? `, each ${named}` : ''}`
-          : (named ?? 'from nothing: once')
+          ? `one for each key of ${nodeText(ts, each)}${named ? `, each ${named}` : ''}${interval ? `, ${interval}` : ''}`
+          : named
+            ? `${named}${interval ? `, ${interval}` : ''}`
+            : (interval ?? 'from nothing: once')
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
       `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
     )

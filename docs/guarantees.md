@@ -28,9 +28,9 @@ network) that already ran.
 - **Commit-time ordering.** Nothing leaves until the step commits. Commit flush runs with reentrancy deferred (`flushing`):
   if a subscriber or named peer synchronously calls `send()` or `ask()`, that call queues behind the current flush and runs
   as a separate subsequent step.
-- **A stale delivery takes no step.** A view's update, how a load or a call ended, a batch of its progress, and a
-  timer's expiry each belong to one thing a state holds: the view it follows, the ask it awaits or has pending, the
-  timer it armed. One is stale when, as its turn comes, the state no longer holds that thing: it left, stopped
+- **A stale delivery takes no step.** A view's update, how a load or a call ended, a batch of its progress, a
+  timer's expiry, and a load's poll tick each belong to one thing a state holds: the view it follows, the ask it awaits
+  or has pending, the timer it armed. One is stale when, as its turn comes, the state no longer holds that thing: it left, stopped
   following or awaiting it, cancelled or disarmed it, or began it again, so that what is held under the name is
   another. A stale delivery is dropped before a step opens: no handler runs, no `StepLog` is written, the step numbers
   have no gap for it, and it does not count against `limit`. That holds whether it went stale before it arrived or
@@ -42,8 +42,15 @@ network) that already ran.
   heard, and where nothing was live nothing is asked. The values it threw for are what it has then seen. `args` is not
   called for them again, so one defect is reported and not one at each later look: one of many is not asked again
   because another key came or went, or because what any of them delivered was written into the field their keys come
-  from, and a single one is not asked again because some other field changed. It is asked again when a field it names
-  changes, when its key goes and comes back, or when its state is left and entered again.
+  from, and a single one is not asked again because some other field changed. On a polling `loads` entry (`every`,
+  finite milliseconds `>= 1` or `{ ms, first?: 'immediately' | 'after' }`), a throw in `args` — whether on a `from`
+  change or on a poll tick — likewise pauses further polling for those values (cancelling any waiting poll timer while
+  letting a read already under way finish and be heard) so only one defect is reported. With `first: 'after'`, entering
+  the state or adding a new `each` key skips the initial fetch and schedules the first poll after `ms` (keeping `idle()`
+  true and `inFlight()` empty while waiting, and cancelling with zero requests if the state exits or the key is removed
+  before `ms` elapses); if a watched `from` field changes before that first poll fires, the waiting timer is cancelled
+  and a fresh load runs immediately for the new inputs. It is asked again when a field it names changes, when its key
+  goes and comes back, or when its state is left and entered again.
 - **Windows vs. named peers.** Broadcasts and answers to windows wait for any affected views' `caughtUp()` hold (when wired
   through `@apackdev/link` or a `ViewHost`) so a window never sees a message ahead of the rows it reflects. Named peer tells
   (`tell({ peer }, event)`) are delivered after commit with no view hold.

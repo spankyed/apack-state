@@ -6,7 +6,8 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { connect, reached, rest, run, system } from './checks.mts'
 import { commit, git, type CommitEvent } from '../examples/commit.mts'
 import { explore, sample, type Schedule } from '@apackdev/orderings'
-import { forNet, type Handled, type PortOutcome, type StepLog } from '../src/index.ts'
+import { forNet, type Clock, type Defect, type Handled, type PortOutcome, type StepLog } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { onSchedule } from '../src/testing.ts'
 import { nextTurn } from '../src/turn.ts'
 
@@ -1402,7 +1403,2029 @@ const rereading = (schedule: Schedule): (() => void) => {
   }
 }
 
-await run([...checks, ...staleChecks], async (tally) => {
+// ── standing polling via `every` ────────────────────────────────────────────────────────────────────────────────────
+
+const manualClock = (initial = 1_000) => {
+  let time = initial
+  const timers: Array<{ id: number; ms: number; at: number; run: () => void; cancelled: boolean }> = []
+  let nextId = 0
+  let afterCalls = 0
+  let cancelCalls = 0
+  let throwOnAfter: Error | undefined
+  let throwOnCancel: Error | undefined
+  let syncFireNext = false
+  const clock: Clock = {
+    now: () => time,
+    after: (ms, cb) => {
+      afterCalls++
+      if (throwOnAfter) {
+        const err = throwOnAfter
+        throwOnAfter = undefined
+        throw err
+      }
+      const entry = { id: ++nextId, ms, at: time + ms, run: cb, cancelled: false }
+      timers.push(entry)
+      if (syncFireNext) {
+        syncFireNext = false
+        entry.cancelled = true
+        cb()
+      }
+      return () => {
+        cancelCalls++
+        entry.cancelled = true
+        if (throwOnCancel) {
+          const err = throwOnCancel
+          throwOnCancel = undefined
+          throw err
+        }
+      }
+    },
+  }
+  const advance = (ms: number): void => {
+    time += ms
+    for (const entry of timers.filter((t) => !t.cancelled && t.at <= time).sort((a, b) => a.at - b.at)) {
+      entry.cancelled = true
+      entry.run()
+    }
+  }
+  return {
+    clock,
+    advance,
+    timers,
+    afterCalls: () => afterCalls,
+    cancelCalls: () => cancelCalls,
+    activeCount: () => timers.filter((t) => !t.cancelled).length,
+    failNextAfter: (err: Error) => {
+      throwOnAfter = err
+    },
+    failNextCancel: (err: Error) => {
+      throwOnCancel = err
+    },
+    fireNextSync: () => {
+      syncFireNext = true
+    },
+  }
+}
+
+const pollChecks: Array<[string, () => Promise<void>]> = [
+  [
+    'a load with every fetches immediately, polls after settling without overlapping slow reads, and stays idle between polls',
+    async () => {
+      type PollAsks = { PING: { args: {}; answer: string } }
+      const pollState = forNet<{ systems: { svc: { events: never; asks: PollAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const resolvers: Array<(v: string) => void> = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        pollState<{}, never, PollAsks>()({
+          answers: {
+            PING: () =>
+              new Promise<string>((resolve) => {
+                resolvers.push(resolve)
+              }),
+          },
+        }),
+      )
+      const poller = pollState<{ data: { seen: string[] } }>()({
+        data: { seen: [] },
+        loads: (load) => ({
+          ping: load('svc', 'PING', {
+            every: 100,
+            done: (o) =>
+              o.ok
+                ? {
+                    data: (d) => {
+                      d.seen.push(o.value)
+                    },
+                  }
+                : undefined,
+          }),
+        }),
+      })
+      const h = sys.start('p', poller)
+      strictEqual(resolvers.length, 1)
+      strictEqual(sys.idle(), false)
+      strictEqual(manual.afterCalls(), 0)
+      // Advancing past `every` while fetch #1 is still in flight must NOT overlap a second fetch.
+      manual.advance(250)
+      strictEqual(resolvers.length, 1)
+      resolvers[0]!('v1')
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(sys.read(h).data.seen, ['v1'])
+      strictEqual(manual.afterCalls(), 1)
+      strictEqual(manual.activeCount(), 1)
+      // 99ms is too early; 1ms more fires poll #2.
+      manual.advance(99)
+      strictEqual(resolvers.length, 1)
+      manual.advance(1)
+      strictEqual(resolvers.length, 2)
+      strictEqual(sys.idle(), false)
+      // Slow fetch #2 takes 300ms: no poll #3 until 100ms after #2 settles.
+      manual.advance(300)
+      strictEqual(resolvers.length, 2)
+      resolvers[1]!('v2')
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, ['v1', 'v2'])
+      manual.advance(100)
+      strictEqual(resolvers.length, 3)
+      sys.stop()
+    },
+  ],
+  [
+    'exiting the state or stopping the system cancels pending poll timers cleanly',
+    async () => {
+      type PollAsks = { PING: { args: {}; answer: number } }
+      const pollState = forNet<{ systems: { svc: { events: never; asks: PollAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      let calls = 0
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start('svc', pollState<{}, never, PollAsks>()({ answers: { PING: () => ++calls } }))
+      const poller = pollState<{ data: { n: number }; states: { on: {}; off: {} } }, { type: 'TO'; on: boolean }>()({
+        data: { n: 0 },
+        initial: 'on',
+        on: { TO: ({ on }) => ({ at: on ? 'on' : 'off' }) },
+        states: {
+          on: {
+            loads: (load) => ({
+              ping: load('svc', 'PING', {
+                every: 100,
+                done: (o) => (o.ok ? { data: { n: o.value } } : undefined),
+              }),
+            }),
+          },
+          off: {},
+        },
+      })
+      const h = sys.start('p', poller)
+      await rest()
+      strictEqual(calls, 1)
+      strictEqual(manual.activeCount(), 1)
+      sys.send(h, { type: 'TO', on: false })
+      strictEqual(manual.activeCount(), 0)
+      strictEqual(manual.cancelCalls(), 1)
+      manual.advance(500)
+      await rest()
+      strictEqual(calls, 1)
+      // Re-entering starts polling again; stopping the system cancels the pending timer.
+      sys.send(h, { type: 'TO', on: true })
+      await rest()
+      strictEqual(calls, 2)
+      strictEqual(manual.activeCount(), 1)
+      sys.stop()
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(500)
+      strictEqual(calls, 2)
+    },
+  ],
+  [
+    'own-work load with every polls repeatedly and cancels cleanly on exit',
+    async () => {
+      const manual = manualClock()
+      let count = 0
+      const argKeys: string[][] = []
+      const local = forNet()<{ data: { vals: number[] }; states: { on: {}; off: {} } }, { type: 'LEAVE' }>()({
+        data: { vals: [] },
+        initial: 'on',
+        states: {
+          on: {
+            on: { LEAVE: () => ({ at: 'off' }) },
+            loads: (load) => ({
+              tick: load({
+                every: 50,
+                args: (from) => {
+                  argKeys.push(Object.keys(from))
+                  return {}
+                },
+                work: () => ++count,
+                done: (o) =>
+                  o.ok
+                    ? {
+                        data: (d) => {
+                          d.vals.push(o.value)
+                        },
+                      }
+                    : undefined,
+              }),
+            }),
+          },
+          off: {},
+        },
+      })
+      const sys = system({ side: 'window', clock: manual.clock })
+      const h = sys.start('w', local)
+      await rest()
+      deepStrictEqual(sys.read(h).data.vals, [1])
+      manual.advance(50)
+      await rest()
+      deepStrictEqual(sys.read(h).data.vals, [1, 2])
+      manual.advance(50)
+      await rest()
+      deepStrictEqual(sys.read(h).data.vals, [1, 2, 3])
+      deepStrictEqual(argKeys, [[], [], []])
+      sys.send(h, { type: 'LEAVE' })
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(200)
+      await rest()
+      deepStrictEqual(sys.read(h).data.vals, [1, 2, 3])
+      sys.stop()
+    },
+  ],
+  [
+    'load with from and every cancels pending poll on from change, fetches fresh args, and handles falsy or throwing args on poll',
+    async () => {
+      type QueryAsks = { GET: { args: { q: string; seq: number }; answer: string } }
+      const qState = forNet<{ systems: { svc: { events: never; asks: QueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const asked: string[] = []
+      let seq = 0
+      let mode: 'ok' | 'false' | 'null' | 'undefined' | 'throw' = 'ok'
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start(
+        'svc',
+        qState<{}, never, QueryAsks>()({
+          answers: {
+            GET: ({ q, seq: s }) => {
+              asked.push(`${q}#${s}`)
+              return `${q}#${s}`
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        qState<{ data: { q: string; last: string } }, { type: 'SET'; q: string }>()({
+          data: { q: 'a', last: '' },
+          on: { SET: ({ q }) => ({ data: { q } }) },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['q'],
+              every: 100,
+              args: ({ q }) => {
+                if (mode === 'throw') throw new Error('bad args on poll')
+                if (mode === 'false' || !q) return false
+                if (mode === 'null') return null
+                if (mode === 'undefined') return undefined
+                return { q, seq: ++seq }
+              },
+              done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      await rest()
+      deepStrictEqual(asked, ['a#1'])
+      // Mid-interval from change cancels pending timer and fetches immediately.
+      manual.advance(50)
+      sys.send(h, { type: 'SET', q: 'b' })
+      await rest()
+      strictEqual(manual.cancelCalls(), 1)
+      deepStrictEqual(asked, ['a#1', 'b#2'])
+      // Advancing past original t=100 deadline does not trigger stale poll; t=150 triggers fresh poll of 'b'.
+      manual.advance(60)
+      await rest()
+      deepStrictEqual(asked, ['a#1', 'b#2'])
+      manual.advance(40)
+      await rest()
+      deepStrictEqual(asked, ['a#1', 'b#2', 'b#3'])
+      // Changing from to falsy cancels pending timer and stops polling.
+      sys.send(h, { type: 'SET', q: '' })
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(300)
+      await rest()
+      deepStrictEqual(asked, ['a#1', 'b#2', 'b#3'])
+      // Returning false, null, or undefined during a poll tick pauses polling without error until from changes.
+      for (const skip of ['false', 'null', 'undefined'] as const) {
+        mode = 'ok'
+        sys.send(h, { type: 'SET', q: `skip-${skip}` })
+        await rest()
+        mode = skip
+        const countBefore = asked.length
+        manual.advance(100)
+        await rest()
+        strictEqual(manual.activeCount(), 0)
+        strictEqual(asked.length, countBefore)
+      }
+      // Throwing during a poll tick reports exact defect and pauses until from changes.
+      mode = 'ok'
+      sys.send(h, { type: 'SET', q: 'd' })
+      await rest()
+      mode = 'throw'
+      manual.advance(100)
+      await rest()
+      strictEqual(manual.activeCount(), 0)
+      deepStrictEqual(
+        defects.map((d) => ({ message: d.message, ref: d.ref })),
+        [{ message: 'r could not say what to ask item for: bad args on poll', ref: 'r' }],
+      )
+      sys.stop()
+    },
+  ],
+  [
+    'load with each and every keeps independent per-key timers, cancels only removed keys, and resets all keys on from change',
+    async () => {
+      type KeyAsks = { READ: { args: { id: string; rev: number }; answer: string } }
+      const kState = forNet<{ systems: { svc: { events: never; asks: KeyAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const asked: string[] = []
+      const pending = new Map<string, () => void>()
+      let onDone = (): void => {}
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        log: (step) => {
+          if (step.handled.some((x) => x.kind === 'done')) onDone()
+        },
+      })
+      const settleKey = async (tag: string): Promise<void> => {
+        const done = reached(
+          new Promise<void>((resolve) => {
+            onDone = resolve
+          }),
+        )
+        pending.get(tag)!()
+        await done
+      }
+      sys.start(
+        'svc',
+        kState<{}, never, KeyAsks>()({
+          answers: {
+            READ: ({ id, rev }) => {
+              const tag = `${id}@${rev}#${asked.length + 1}`
+              asked.push(tag)
+              return new Promise<string>((resolve) => {
+                pending.set(tag, () => resolve(tag))
+              })
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'm',
+        kState<
+          { data: { ids: string[]; rev: number; out: Record<string, string> } },
+          { type: 'IDS'; ids: string[] } | { type: 'BUMP' }
+        >()({
+          data: { ids: ['a', 'b'], rev: 0, out: {} },
+          on: {
+            IDS: ({ ids }) => ({ data: { ids } }),
+            BUMP: (_, { data }) => ({ data: { rev: data.rev + 1 } }),
+          },
+          loads: (load) => ({
+            item: load('svc', 'READ', {
+              each: 'ids',
+              from: ['rev'],
+              every: 100,
+              args: (id, { rev }) => ({ id, rev }),
+              done: (o, { key }) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.out[key] = o.value
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      deepStrictEqual(asked, ['a@0#1', 'b@0#2'])
+      // Settle 'a' at t=0 (while 'b' is still in flight), settle 'b' at t=40.
+      await settleKey('a@0#1')
+      manual.advance(40)
+      await settleKey('b@0#2')
+      await rest()
+      // At t=100 only 'a' polls.
+      manual.advance(60)
+      deepStrictEqual(asked, ['a@0#1', 'b@0#2', 'a@0#3'])
+      await settleKey('a@0#3')
+      // Removing 'a' cancels only 'a''s timer; 'b' still polls at t=140.
+      const cancelsBefore = manual.cancelCalls()
+      sys.send(h, { type: 'IDS', ids: ['b'] })
+      strictEqual(manual.cancelCalls(), cancelsBefore + 1)
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(40)
+      deepStrictEqual(asked, ['a@0#1', 'b@0#2', 'a@0#3', 'b@0#4'])
+      await settleKey('b@0#4')
+      // Bumping rev cancels 'b''s pending timer and fetches immediately with rev=1.
+      sys.send(h, { type: 'BUMP' })
+      deepStrictEqual(asked, ['a@0#1', 'b@0#2', 'a@0#3', 'b@0#4', 'b@1#5'])
+      await settleKey('b@1#5')
+      await rest()
+      strictEqual(sys.read(h).data.out.b, 'b@1#5')
+      sys.stop()
+    },
+  ],
+  [
+    'refusal, failure, and throwing done still schedule the next poll, while a done that exits cancels polling',
+    async () => {
+      type TryAsks = { TRY: { args: {}; refuses: 'busy'; answer: string } }
+      const tState = forNet<{ systems: { svc: { events: never; asks: TryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      let attempt = 0
+      let throwInDone = false
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start(
+        'svc',
+        tState<{}, never, TryAsks>()({
+          answers: {
+            TRY: (_, { refuse }) => {
+              attempt++
+              if (attempt === 1) throw refuse('busy', 'try later')
+              if (attempt === 2) throw new Error('boom')
+              return `ok-${attempt}`
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        tState<{ data: { log: string[] }; states: { active: {}; stopped: {} } }, { type: 'STOP' }>()({
+          data: { log: [] },
+          initial: 'active',
+          states: {
+            active: {
+              on: { STOP: () => ({ at: 'stopped' }) },
+              loads: (load) => ({
+                probe: load('svc', 'TRY', {
+                  every: 50,
+                  done: (o, { raise }) => {
+                    if (throwInDone) {
+                      throwInDone = false
+                      throw new Error('done exploded')
+                    }
+                    const entry = o.ok ? o.value : o.failure.kind
+                    if (entry === 'ok-4') raise({ type: 'STOP' })
+                    return {
+                      data: (d) => {
+                        d.log.push(entry)
+                      },
+                    }
+                  },
+                }),
+              }),
+            },
+            stopped: {},
+          },
+        }),
+      )
+      await rest()
+      deepStrictEqual(sys.read(h).data.log, ['busy'])
+      manual.advance(50)
+      await rest()
+      deepStrictEqual(sys.read(h).data.log, ['busy', 'failed'])
+      // Throwing inside done reports defect AND still schedules the next poll!
+      throwInDone = true
+      manual.advance(50)
+      await rest()
+      strictEqual(defects.length, 1)
+      strictEqual(manual.activeCount(), 1)
+      // Attempt 4 raises STOP in done -> exits in same step -> NO poll timer scheduled!
+      const afterBefore = manual.afterCalls()
+      manual.advance(50)
+      await rest()
+      strictEqual(sys.read(h).at, 'stopped')
+      deepStrictEqual(sys.read(h).data.log, ['busy', 'failed', 'ok-4'])
+      strictEqual(manual.afterCalls(), afterBefore)
+      strictEqual(manual.activeCount(), 0)
+      sys.stop()
+    },
+  ],
+  [
+    'invalid every fails fast on start, and missing clock, throwing clock.after, throwing cancel, and sync fire are handled cleanly',
+    async () => {
+      type PingAsks = { PING: { args: {}; answer: string } }
+      const pState = forNet<{ systems: { svc: { events: never; asks: PingAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start('svc', pState<{}, never, PingAsks>()({ answers: { PING: () => 'pong' } }))
+      const makeBad = (every: unknown) => ({
+        def: { loads: (load: Function) => ({ ping: load('svc', 'PING', { every, done: () => {} }) }) },
+      })
+      for (const bad of [0.5, 0, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '100', null, []]) {
+        throws(() => sys.start(`bad-${String(bad)}`, makeBad(bad) as never), {
+          message: `bad-${String(bad)} loads ping with invalid every ${String(bad)}: must be a finite number >= 1`,
+        })
+      }
+      for (const badMs of [0.5, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, '100']) {
+        throws(() => sys.start(`bad-obj-${String(badMs)}`, makeBad({ ms: badMs, first: 'after' }) as never), {
+          message: `bad-obj-${String(badMs)} loads ping with invalid every ${String(badMs)}: must be a finite number >= 1`,
+        })
+      }
+      for (const badFirst of ['later', 123, null]) {
+        throws(() => sys.start(`bad-first-${String(badFirst)}`, makeBad({ ms: 100, first: badFirst }) as never), {
+          message: `bad-first-${String(badFirst)} loads ping with invalid every first ${String(badFirst)}: must be 'immediately' or 'after'`,
+        })
+      }
+      // Nested state invalid `every` includes its path.
+      throws(
+        () =>
+          sys.start('nested', {
+            def: {
+              initial: 'a',
+              states: { a: { initial: 'b', states: { b: makeBad(0).def } } },
+            },
+          } as never),
+        { message: 'nested loads ping at a.b with invalid every 0: must be a finite number >= 1' },
+      )
+      // `every: 1` and valid object forms at the 1ms floor pass validation.
+      const hFloor = sys.start('floor-num', makeBad(1) as never)
+      const hFloorObj = sys.start('floor-obj', makeBad({ ms: 1 }) as never)
+      const hFloorImm = sys.start('floor-imm', makeBad({ ms: 1, first: 'immediately' }) as never)
+      const hFloorAfter = sys.start('floor-after', makeBad({ ms: 1, first: 'after' }) as never)
+      await rest()
+      sys.stop(hFloor)
+      sys.stop(hFloorObj)
+      sys.stop(hFloorImm)
+      sys.stop(hFloorAfter)
+      const afterBeforeNone = manual.afterCalls()
+      // `every: undefined` is accepted as non-polling.
+      sys.start('none', makeBad(undefined) as never)
+      await rest()
+      strictEqual(manual.afterCalls(), afterBeforeNone)
+
+      // Missing clock reports exact defect when trying to schedule poll.
+      const noClockDefects: Defect[] = []
+      const noClock = system({ side: 'backend', name: 'headless', onDefect: (d) => noClockDefects.push(d) })
+      noClock.start('svc', pState<{}, never, PingAsks>()({ answers: { PING: () => 'pong' } }))
+      noClock.start(
+        'm',
+        pState<{}>()({
+          loads: (load) => ({ ping: load('svc', 'PING', { every: 100, done: () => {} }) }),
+        }),
+      )
+      await rest()
+      deepStrictEqual(
+        noClockDefects.map((d) => ({ message: d.message, ref: d.ref })),
+        [{ message: 'm cannot poll ping: headless was given no clock; pass clock to system()', ref: 'm' }],
+      )
+      noClock.stop()
+
+      // clock.after throwing reports exact defect with error.
+      const afterErr = new Error('after boom')
+      manual.failNextAfter(afterErr)
+      const h1 = sys.start(
+        'm1',
+        pState<{}>()({ loads: (load) => ({ ping: load('svc', 'PING', { every: 100, done: () => {} }) }) }),
+      )
+      await rest()
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.message, 'm1 could not poll ping: after boom')
+      strictEqual(defects[0]!.ref, 'm1')
+      strictEqual(defects[0]!.error, afterErr)
+      sys.stop(h1)
+
+      // cancel throwing on exit is isolated with exact defect.
+      defects.length = 0
+      const cancelErr = new Error('cancel boom')
+      const h2 = sys.start(
+        'm2',
+        pState<{ states: { on: {}; off: {} } }, { type: 'OFF' }>()({
+          initial: 'on',
+          states: {
+            on: {
+              on: { OFF: () => ({ at: 'off' }) },
+              loads: (load) => ({ ping: load('svc', 'PING', { every: 100, done: () => {} }) }),
+            },
+            off: {},
+          },
+        }),
+      )
+      await rest()
+      manual.failNextCancel(cancelErr)
+      sys.send(h2, { type: 'OFF' })
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.message, "cancelling m2's poll ping threw: cancel boom")
+      strictEqual(defects[0]!.ref, 'm2')
+      strictEqual(defects[0]!.error, cancelErr)
+
+      // Synchronous firing inside clock.after queues poll cleanly without double-cancelling on exit.
+      defects.length = 0
+      let syncCount = 0
+      manual.fireNextSync()
+      const h3 = sys.start(
+        'm3',
+        pState<{ states: { on: {}; off: {} } }, { type: 'OFF' }>()({
+          initial: 'on',
+          states: {
+            on: {
+              on: { OFF: () => ({ at: 'off' }) },
+              loads: (load) => ({
+                ping: load('svc', 'PING', {
+                  every: 100,
+                  done: () => {
+                    syncCount++
+                    if (syncCount >= 2) return { at: 'off' }
+                  },
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      await rest()
+      strictEqual(syncCount, 2)
+      strictEqual(sys.read(h3).at, 'off')
+      deepStrictEqual(defects, [])
+
+      // Sync clock.after firing where args returns undefined on the poll tick must NOT overwrite item.live.stop
+      // and must NOT call cancel during the poll tick or on later state exit.
+      let syncPollArgsCalls = 0
+      const cancelsBeforeH4 = manual.cancelCalls()
+      manual.fireNextSync()
+      const h4 = sys.start(
+        'm4',
+        pState<{ states: { on: {}; off: {} } }, { type: 'OFF' }>()({
+          initial: 'on',
+          states: {
+            on: {
+              on: { OFF: () => ({ at: 'off' }) },
+              loads: (load) => ({
+                ping: load('svc', 'PING', {
+                  every: 100,
+                  args: () => (++syncPollArgsCalls === 1 ? {} : undefined),
+                  done: () => {},
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      await rest()
+      strictEqual(syncPollArgsCalls, 2)
+      sys.send(h4, { type: 'OFF' })
+      strictEqual(manual.cancelCalls(), cancelsBeforeH4)
+      deepStrictEqual(defects, [])
+
+      // Sync clock.after firing where args throws on the poll tick keeps live in awaiting, yet must NOT overwrite
+      // live.stop or call cancel during the poll tick or on later state exit.
+      let syncThrowArgsCalls = 0
+      const cancelsBeforeH5 = manual.cancelCalls()
+      manual.fireNextSync()
+      const h5 = sys.start(
+        'm5',
+        pState<{ states: { on: {}; off: {} } }, { type: 'OFF' }>()({
+          initial: 'on',
+          states: {
+            on: {
+              on: { OFF: () => ({ at: 'off' }) },
+              loads: (load) => ({
+                ping: load('svc', 'PING', {
+                  every: 100,
+                  args: () => {
+                    if (++syncThrowArgsCalls === 1) return {}
+                    throw new Error('sync poll args boom')
+                  },
+                  done: () => {},
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      await rest()
+      strictEqual(syncThrowArgsCalls, 2)
+      strictEqual(defects.length, 1)
+      sys.send(h5, { type: 'OFF' })
+      strictEqual(manual.cancelCalls(), cancelsBeforeH5)
+      sys.stop()
+    },
+  ],
+  [
+    'args throwing on from change during in-flight load or pending poll reports once and cancels any pending poll without double-cancelling',
+    async () => {
+      type QueryAsks = { GET: { args: { q: string }; answer: string } }
+      const qState = forNet<{ systems: { svc: { events: never; asks: QueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const pending = new Map<string, () => void>()
+      const asked: string[] = []
+      let argsCalls = 0
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start(
+        'svc',
+        qState<{}, never, QueryAsks>()({
+          answers: {
+            GET: ({ q }) => {
+              const tag = `${q}#${asked.length + 1}`
+              asked.push(tag)
+              return new Promise<string>((resolve) => {
+                pending.set(tag, () => resolve(tag))
+              })
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        qState<
+          { data: { q: string; last: string; note: string }; states: { on: {}; off: {} } },
+          { type: 'SET'; q: string } | { type: 'NOTE'; note: string } | { type: 'OFF' }
+        >()({
+          data: { q: 'a', last: '', note: '' },
+          initial: 'on',
+          states: {
+            on: {
+              on: {
+                SET: ({ q }) => ({ data: { q } }),
+                NOTE: ({ note }) => ({ data: { note } }),
+                OFF: () => ({ at: 'off' }),
+              },
+              loads: (load) => ({
+                item: load('svc', 'GET', {
+                  from: ['q'],
+                  every: 100,
+                  args: ({ q }) => {
+                    argsCalls++
+                    if (q.startsWith('bad')) throw new Error(`bad ${q}`)
+                    if (q === 'skip-on-poll' && asked.some((tag) => tag.startsWith('skip-on-poll#'))) return undefined
+                    return { q }
+                  },
+                  done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      // Case A: read 'a#1' is still in flight; SET q='bad1' throws once, keeps 'a#1' running, and when 'a#1' finishes
+      // done is heard and NO poll timer is scheduled for 'bad1'.
+      deepStrictEqual(asked, ['a#1'])
+      sys.send(h, { type: 'SET', q: 'bad1' })
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.message, 'r could not say what to ask item for: bad bad1')
+      pending.get('a#1')!()
+      await rest()
+      strictEqual(sys.read(h).data.last, 'a#1')
+      strictEqual(manual.activeCount(), 0)
+      const callsAfterA = argsCalls
+      manual.advance(500)
+      sys.send(h, { type: 'NOTE', note: 'unrelated' })
+      await rest()
+      strictEqual(argsCalls, callsAfterA)
+      strictEqual(defects.length, 1)
+
+      // Case B: read 'b#2' settles and arms a poll timer; SET q='bad2' cancels that pending timer once (not again on
+      // a second throwing value 'bad3' or on later state exit) and reports once per distinct bad value.
+      sys.send(h, { type: 'SET', q: 'b' })
+      deepStrictEqual(asked, ['a#1', 'b#2'])
+      pending.get('b#2')!()
+      await rest()
+      strictEqual(manual.activeCount(), 1)
+      const cancelsBeforeBad2 = manual.cancelCalls()
+      sys.send(h, { type: 'SET', q: 'bad2' })
+      strictEqual(manual.activeCount(), 0)
+      strictEqual(manual.cancelCalls(), cancelsBeforeBad2 + 1)
+      strictEqual(defects.length, 2)
+      manual.advance(500)
+      await rest()
+      strictEqual(defects.length, 2)
+      sys.send(h, { type: 'SET', q: 'bad3' })
+      strictEqual(manual.cancelCalls(), cancelsBeforeBad2 + 1)
+      strictEqual(defects.length, 3)
+
+      // Case C: after a poll tick fires normally and args returns undefined, a subsequent throwing from-change must not
+      // call cancel on the already-fired poll timer.
+      sys.send(h, { type: 'SET', q: 'skip-on-poll' })
+      pending.get('skip-on-poll#3')!()
+      await rest()
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(100)
+      await rest()
+      strictEqual(manual.activeCount(), 0)
+      const cancelsBeforeBad4 = manual.cancelCalls()
+      sys.send(h, { type: 'SET', q: 'bad4' })
+      strictEqual(manual.cancelCalls(), cancelsBeforeBad4)
+      strictEqual(defects.length, 4)
+
+      // Exiting after cancelled/fired poll timers must not call cancel again.
+      sys.send(h, { type: 'OFF' })
+      strictEqual(manual.cancelCalls(), cancelsBeforeBad4)
+      sys.stop()
+    },
+  ],
+  [
+    'poll ticks record Handled poll with since in StepLog and stitch causal edges in createInspector, flushing buffered progress first',
+    async () => {
+      type StreamAsks = {
+        PING: { args: {}; answer: string }
+        GET: { args: { id: string }; answer: string }
+        STREAM: { args: {}; progress: string; answer: void }
+      }
+      const sState = forNet<{ systems: { svc: { events: never; asks: StreamAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock(1_000)
+      const inspector = createInspector()
+      const frames: Array<() => void> = []
+      const order: string[] = []
+      let emitProgress!: (p: string) => void
+      let finishStream!: () => void
+      let pings = 0
+      let localRuns = 0
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        frame: (run) => {
+          frames.push(run)
+        },
+        ...inspector.hooks('backend'),
+      })
+      sys.start(
+        'svc',
+        sState<{}, never, StreamAsks>()({
+          answers: {
+            PING: () => `p${++pings}`,
+            GET: ({ id }) => `got:${id}`,
+            STREAM: (_, { progress }) =>
+              new Promise<void>((resolve) => {
+                emitProgress = progress
+                finishStream = resolve
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'p',
+        sState<
+          { data: { ids: string[]; last: string; local: number; batches: string[][] }; calls: { stream: 'single' } },
+          { type: 'STREAM' }
+        >()({
+          data: { ids: ['k1'], last: '', local: 0, batches: [] },
+          calls: ({ single }) => ({
+            stream: single('svc', 'STREAM', {
+              progress: (updates) => {
+                order.push(`progress:${updates.join(',')}`)
+                return {
+                  data: (d) => {
+                    d.batches.push([...updates])
+                  },
+                }
+              },
+              done: () => {},
+            }),
+          }),
+          on: {
+            STREAM: (_, { call }) => {
+              call('stream')
+            },
+          },
+          loads: (load) => ({
+            ping: load('svc', 'PING', {
+              every: 100,
+              args: () => {
+                order.push('poll-args')
+                return {}
+              },
+              done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+            }),
+            perKey: load('svc', 'GET', {
+              each: 'ids',
+              every: 200,
+              args: (id) => ({ id }),
+              done: () => {},
+            }),
+            local: load({
+              every: 300,
+              work: () => ++localRuns,
+              done: (o) => (o.ok ? { data: { local: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      await rest()
+      order.length = 0
+      // Start stream and emit progress that sits buffered on `frame` before the poll timer fires.
+      sys.send(h, { type: 'STREAM' })
+      emitProgress('u1')
+      deepStrictEqual(order, [])
+      // Advancing 100ms fires `ping` poll: handOver() MUST flush buffered progress BEFORE the poll step runs.
+      manual.advance(100)
+      deepStrictEqual(order, ['progress:u1', 'poll-args'])
+      finishStream()
+      for (const f of frames.splice(0)) f()
+      await rest()
+
+      // Advance to trigger `perKey` (at t=200) and `local` own-work poll (at t=300).
+      manual.advance(100)
+      await rest()
+      manual.advance(100)
+      await rest()
+      strictEqual(sys.read(h).data.local, 2)
+
+      // Check StepLog & Inspector causal stitching for ask poll, keyed each poll, and own-work poll.
+      const pingDone1 = inspector.steps.find((s) => s.log.handled.some((x) => x.kind === 'done' && x.name === 'ping'))!
+      const pingPoll1 = inspector.steps.find((s) => s.log.handled.some((x) => x.kind === 'poll' && x.name === 'ping'))!
+      const progressStep = inspector.steps.find((s) => s.log.handled.some((x) => x.kind === 'progress'))!
+      ok(progressStep.log.number < pingPoll1.log.number, 'progress step must precede poll step')
+      deepStrictEqual(pingPoll1.log.handled[0], {
+        kind: 'poll',
+        ref: 'p',
+        name: 'ping',
+        since: pingDone1.log.number,
+      })
+      ok(
+        pingPoll1.causes.some(
+          (c) => c.kind === 'poll' && c.fromStep === pingDone1.log.number && c.toStep === pingPoll1.log.number,
+        ),
+      )
+
+      const keyDone1 = inspector.steps.find((s) =>
+        s.log.handled.some((x) => x.kind === 'done' && x.name === 'perKey' && x.key === 'k1'),
+      )!
+      const keyPoll1 = inspector.steps.find((s) =>
+        s.log.handled.some((x) => x.kind === 'poll' && x.name === 'perKey' && x.key === 'k1'),
+      )!
+      deepStrictEqual(keyPoll1.log.handled[0], {
+        kind: 'poll',
+        ref: 'p',
+        name: 'perKey',
+        key: 'k1',
+        since: keyDone1.log.number,
+      })
+
+      const localDone1 = inspector.steps.find((s) =>
+        s.log.handled.some((x) => x.kind === 'done' && x.name === 'local'),
+      )!
+      const localPoll1 = inspector.steps.find((s) =>
+        s.log.handled.some((x) => x.kind === 'poll' && x.name === 'local'),
+      )!
+      deepStrictEqual(localPoll1.log.handled, [{ kind: 'poll', ref: 'p', name: 'local', since: localDone1.log.number }])
+      // explain() walks cleanly across the own-work poll cycle back to step #1.
+      const explanation = inspector.explain('p', { field: 'local' })
+      ok(explanation.edges.some((e) => e.kind === 'poll' && e.name === 'local'))
+      ok(explanation.text.includes('◀ poll p local'))
+      ok(explanation.text.includes(`← backend#${localDone1.log.number} (poll)`))
+      sys.stop()
+    },
+  ],
+  [
+    'a poll tick preserves seen values so adding sibling keys or unchanged from fields after a poll never triggers a redundant reload',
+    async () => {
+      type ReadAsks = { READ: { args: { tag: string }; answer: string } }
+      const rState = forNet<{ systems: { svc: { events: never; asks: ReadAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const asked: string[] = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        rState<{}, never, ReadAsks>()({
+          answers: {
+            READ: ({ tag }) => {
+              asked.push(tag)
+              return tag
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'm',
+        rState<
+          { data: { ids: string[]; rev: number; q: string; note: string }; internal: { type: 'RESTORE'; q: string } },
+          { type: 'IDS'; ids: string[] } | { type: 'BOUNCE' } | { type: 'NOTE'; note: string }
+        >()({
+          data: { ids: ['a'], rev: 1, q: 'x', note: '' },
+          internal: {
+            RESTORE: ({ q }) => ({ data: { q } }),
+          },
+          on: {
+            IDS: ({ ids }) => ({ data: { ids } }),
+            // Changes q away and back within one step so `touched` contains 'q' while its settled value stays 'x'.
+            BOUNCE: (_, { data, raise }) => {
+              raise({ type: 'RESTORE', q: data.q })
+              return { data: { q: 'temp' } }
+            },
+            NOTE: ({ note }) => ({ data: { note } }),
+          },
+          loads: (load) => ({
+            perKey: load('svc', 'READ', {
+              each: 'ids',
+              from: ['rev'],
+              every: 100,
+              args: (id, { rev }) => ({ tag: `key:${id}@${rev}` }),
+              done: () => {},
+            }),
+            single: load('svc', 'READ', {
+              from: ['q'],
+              every: 100,
+              args: ({ q }) => ({ tag: `single:${q}` }),
+              done: () => {},
+            }),
+          }),
+        }),
+      )
+      await rest()
+      deepStrictEqual(asked, ['key:a@1', 'single:x'])
+      // Fire one poll tick for both loads.
+      manual.advance(100)
+      await rest()
+      deepStrictEqual(asked, ['key:a@1', 'single:x', 'key:a@1', 'single:x'])
+      // Adding key 'b' re-checks 'a' in settle(): preserving `live.seen` means 'a' is NOT reloaded!
+      sys.send(h, { type: 'IDS', ids: ['a', 'b'] })
+      await rest()
+      deepStrictEqual(asked, ['key:a@1', 'single:x', 'key:a@1', 'single:x', 'key:b@1'])
+      // Bouncing 'q' back to 'x' in one step and updating an unrelated field must NOT reload `single`.
+      sys.send(h, { type: 'BOUNCE' })
+      sys.send(h, { type: 'NOTE', note: 'hello' })
+      await rest()
+      deepStrictEqual(asked, ['key:a@1', 'single:x', 'key:a@1', 'single:x', 'key:b@1'])
+      sys.stop()
+    },
+  ],
+  [
+    'stale poll callbacks from a buggy clock or queued behind a leave take no step and do not flush gathered progress',
+    async () => {
+      type StreamAsks = {
+        PING: { args: {}; answer: string }
+        STREAM: { args: {}; progress: string; answer: void }
+      }
+      const sState = forNet<{ systems: { svc: { events: never; asks: StreamAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const logs: StepLog[] = []
+      let emitProgress!: (p: string) => void
+      let finishStream!: () => void
+      let pings = 0
+      const sys = system({ side: 'backend', clock: manual.clock, log: (s) => logs.push(s) })
+      sys.start(
+        'svc',
+        sState<{}, never, StreamAsks>()({
+          answers: {
+            PING: () => `p${++pings}`,
+            STREAM: (_, { progress }) =>
+              new Promise<void>((resolve) => {
+                emitProgress = progress
+                finishStream = resolve
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'm',
+        sState<
+          { data: { batches: string[][] }; calls: { stream: 'single' }; states: { on: {}; off: {} } },
+          { type: 'OFF' } | { type: 'ON' } | { type: 'STREAM' }
+        >()({
+          data: { batches: [] },
+          initial: 'on',
+          calls: ({ single }) => ({
+            stream: single('svc', 'STREAM', {
+              progress: (updates) => ({
+                data: (d) => {
+                  d.batches.push([...updates])
+                },
+              }),
+              done: () => {},
+            }),
+          }),
+          on: {
+            OFF: () => ({ at: 'off' }),
+            ON: () => ({ at: 'on' }),
+            STREAM: (_, { call }) => {
+              call('stream')
+            },
+          },
+          states: {
+            on: {
+              loads: (load) => ({ ping: load('svc', 'PING', { every: 100, done: () => {} }) }),
+            },
+            off: {},
+          },
+        }),
+      )
+      await rest()
+      // Case A: buggy clock fires cancelled poll callback after state exit -> no step, no early handOver.
+      const firstCb = manual.timers[0]!.run
+      sys.send(h, { type: 'STREAM' })
+      sys.send(h, { type: 'OFF' })
+      emitProgress('u1')
+      const logsBeforeA = logs.length
+      firstCb()
+      strictEqual(logs.length, logsBeforeA)
+      strictEqual(pings, 1)
+      deepStrictEqual(sys.read(h).data.batches, [])
+      finishStream()
+      await rest()
+      deepStrictEqual(sys.read(h).data.batches, [['u1']])
+
+      // Case B: subscriber queues OFF and then fires poll callback during flush -> stale queued poll takes no step.
+      sys.send(h, { type: 'ON' })
+      await rest()
+      strictEqual(pings, 2)
+      const secondCb = manual.timers[1]!.run
+      const trig = sys.start(
+        't',
+        forNet()<{ data: { n: number } }, { type: 'GO' }>()({
+          data: { n: 0 },
+          on: { GO: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+        }),
+      )
+      let ran = false
+      const unsub = sys.subscribe(() => {
+        if (ran) return
+        ran = true
+        sys.send(h, { type: 'OFF' })
+        secondCb()
+      })
+      const logsBeforeB = logs.length
+      sys.send(trig, { type: 'GO' })
+      unsub()
+      await rest()
+      strictEqual(sys.read(h).at, 'off')
+      strictEqual(pings, 2)
+      strictEqual(logs.length, logsBeforeB + 2)
+      sys.stop()
+    },
+  ],
+  [
+    'a poll timer firing while stepping behind a SET whose from change makes args throw runs args once, reports one defect, and takes no poll step',
+    async () => {
+      type QueryAsks = { GET: { args: { q: string }; answer: string } }
+      const qState = forNet<{ systems: { svc: { events: never; asks: QueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const logs: StepLog[] = []
+      let argsCalls = 0
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        log: (s) => logs.push(s),
+        onDefect: (d) => defects.push(d),
+      })
+      sys.start(
+        'svc',
+        qState<{}, never, QueryAsks>()({
+          answers: { GET: ({ q }) => q },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        qState<{ data: { q: string; last: string } }, { type: 'SET'; q: string }>()({
+          data: { q: 'ok', last: '' },
+          on: { SET: ({ q }) => ({ data: { q } }) },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['q'],
+              every: 100,
+              args: ({ q }) => {
+                argsCalls++
+                if (q === 'bad') throw new Error('bad q')
+                return { q }
+              },
+              done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      await rest()
+      strictEqual(sys.read(h).data.last, 'ok')
+      strictEqual(manual.activeCount(), 1)
+      const pollCb = manual.timers[0]!.run
+
+      const trig = sys.start(
+        't',
+        forNet()<{ data: { n: number } }, { type: 'GO' }>()({
+          data: { n: 0 },
+          on: {
+            GO: (_, { data }) => {
+              // While `stepping` is true, queue SET (whose from-change will make args throw) and fire the poll timer behind it.
+              sys.send(h, { type: 'SET', q: 'bad' })
+              pollCb()
+              return { data: { n: data.n + 1 } }
+            },
+          },
+        }),
+      )
+      const argsCallsBefore = argsCalls
+      const logsBefore = logs.length
+      sys.send(trig, { type: 'GO' })
+      await rest()
+      strictEqual(argsCalls, argsCallsBefore + 1)
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.message, 'r could not say what to ask item for: bad q')
+      strictEqual(
+        logs.some((s) => s.handled.some((x) => x.kind === 'poll')),
+        false,
+      )
+      strictEqual(logs.length, logsBefore + 2)
+      sys.stop()
+    },
+  ],
+  [
+    'a buggy clock firing a cancelled poll timer after args threw does not re-run args or flush buffered progress',
+    async () => {
+      type StreamQueryAsks = {
+        GET: { args: { q: string }; answer: string }
+        STREAM: { args: {}; progress: string; answer: void }
+      }
+      const sqState = forNet<{ systems: { svc: { events: never; asks: StreamQueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const logs: StepLog[] = []
+      let emitProgress!: (p: string) => void
+      let finishStream!: () => void
+      let argsCalls = 0
+      let throwOnPollSeen = false
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        log: (s) => logs.push(s),
+        onDefect: (d) => defects.push(d),
+      })
+      sys.start(
+        'svc',
+        sqState<{}, never, StreamQueryAsks>()({
+          answers: {
+            GET: ({ q }) => q,
+            STREAM: (_, { progress }) =>
+              new Promise<void>((resolve) => {
+                emitProgress = progress
+                finishStream = resolve
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        sqState<
+          { data: { q: string; batches: string[][] }; calls: { stream: 'single' } },
+          { type: 'SET'; q: string } | { type: 'STREAM' }
+        >()({
+          data: { q: 'ok', batches: [] },
+          calls: ({ single }) => ({
+            stream: single('svc', 'STREAM', {
+              progress: (updates) => ({
+                data: (d) => {
+                  d.batches.push([...updates])
+                },
+              }),
+              done: () => {},
+            }),
+          }),
+          on: {
+            SET: ({ q }) => ({ data: { q } }),
+            STREAM: (_, { call }) => {
+              call('stream')
+            },
+          },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['q'],
+              every: 100,
+              args: ({ q }) => {
+                argsCalls++
+                if (q === 'bad') throw new Error('bad from')
+                if (q === 'throw-on-poll') {
+                  if (throwOnPollSeen) throw new Error('bad poll')
+                  throwOnPollSeen = true
+                }
+                return { q }
+              },
+              done: () => {},
+            }),
+          }),
+        }),
+      )
+      await rest()
+      strictEqual(manual.activeCount(), 1)
+      const firstCb = manual.timers[0]!.run
+
+      // Case A: args throws on a `from` change, cancelling the poll timer; a buggy clock firing it anyway must not
+      // re-run args or flush buffered progress.
+      sys.send(h, { type: 'STREAM' })
+      sys.send(h, { type: 'SET', q: 'bad' })
+      strictEqual(defects.length, 1)
+      emitProgress('u1')
+      const argsCallsBeforeA = argsCalls
+      const logsBeforeA = logs.length
+      firstCb()
+      strictEqual(argsCalls, argsCallsBeforeA)
+      strictEqual(defects.length, 1)
+      strictEqual(logs.length, logsBeforeA)
+      deepStrictEqual(sys.read(h).data.batches, [])
+      finishStream()
+      await rest()
+      deepStrictEqual(sys.read(h).data.batches, [['u1']])
+
+      // Case B: args throws inside pollLoad on a poll tick; a buggy clock firing that poll callback again must not
+      // re-run args or flush buffered progress.
+      sys.send(h, { type: 'SET', q: 'throw-on-poll' })
+      await rest()
+      strictEqual(manual.activeCount(), 1)
+      const secondCb = manual.timers[1]!.run
+      secondCb()
+      strictEqual(defects.length, 2)
+      strictEqual(defects[1]!.message, 'r could not say what to ask item for: bad poll')
+      sys.send(h, { type: 'STREAM' })
+      emitProgress('u2')
+      const argsCallsBeforeB = argsCalls
+      const logsBeforeB = logs.length
+      secondCb()
+      strictEqual(argsCalls, argsCallsBeforeB)
+      strictEqual(defects.length, 2)
+      strictEqual(logs.length, logsBeforeB)
+      deepStrictEqual(sys.read(h).data.batches, [['u1']])
+      finishStream()
+      await rest()
+      deepStrictEqual(sys.read(h).data.batches, [['u1'], ['u2']])
+      sys.stop()
+    },
+  ],
+  [
+    'every with first: after waits ms before the first poll, keeps idle true and inFlight empty, and stitches causal logs',
+    async () => {
+      type PingAsks = { PING: { args: {}; answer: string } }
+      const pState = forNet<{ systems: { svc: { events: never; asks: PingAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock(1_000)
+      const inspector = createInspector()
+      const resolvers: Array<(v: string) => void> = []
+      let argsCalls = 0
+      const sys = system({ side: 'backend', clock: manual.clock, ...inspector.hooks('backend') })
+      sys.start(
+        'svc',
+        pState<{}, never, PingAsks>()({
+          answers: {
+            PING: () =>
+              new Promise<string>((resolve) => {
+                resolvers.push(resolve)
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'p',
+        pState<{ data: { seen: string[] } }>()({
+          data: { seen: [] },
+          loads: (load) => ({
+            ping: load('svc', 'PING', {
+              every: { ms: 100, first: 'after' },
+              args: () => {
+                argsCalls++
+                return {}
+              },
+              done: (o) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.seen.push(o.value)
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      // On entry and at t=99ms: 0 requests, 0 args calls, idle, and nothing inFlight.
+      strictEqual(resolvers.length, 0)
+      strictEqual(argsCalls, 0)
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(inspector.inFlight(), [])
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(99)
+      strictEqual(resolvers.length, 0)
+      strictEqual(argsCalls, 0)
+      deepStrictEqual(inspector.inFlight(), [])
+      // At t=100ms: first poll fires, referencing the entry step in `since`.
+      manual.advance(1)
+      strictEqual(resolvers.length, 1)
+      strictEqual(argsCalls, 1)
+      strictEqual(sys.idle(), false)
+      const poll1 = inspector.steps.find((s) => s.log.handled.some((x) => x.kind === 'poll' && x.name === 'ping'))!
+      const entryStep = inspector.steps.find((s) => Object.hasOwn(s.log.changed, 'p'))!
+      deepStrictEqual(poll1.log.handled[0], { kind: 'poll', ref: 'p', name: 'ping', since: entryStep.log.number })
+      ok(poll1.causes.some((c) => c.kind === 'poll' && c.fromStep === entryStep.log.number))
+      // After #1 settles, poll #2 fires 100ms later.
+      resolvers[0]!('v1')
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, ['v1'])
+      strictEqual(sys.idle(), true)
+      manual.advance(99)
+      strictEqual(resolvers.length, 1)
+      manual.advance(1)
+      strictEqual(resolvers.length, 2)
+      resolvers[1]!('v2')
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, ['v1', 'v2'])
+      sys.stop()
+    },
+  ],
+  [
+    'every with first: immediately or omitted first fetches immediately just like numeric every',
+    async () => {
+      type PingAsks = { PING: { args: {}; answer: number } }
+      const pState = forNet<{ systems: { svc: { events: never; asks: PingAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      let calls = 0
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start('svc', pState<{}, never, PingAsks>()({ answers: { PING: () => ++calls } }))
+      const h = sys.start(
+        'p',
+        pState<{ data: { a: number[]; b: number[] } }>()({
+          data: { a: [], b: [] },
+          loads: (load) => ({
+            imm: load('svc', 'PING', {
+              every: { ms: 100, first: 'immediately' },
+              done: (o) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.a.push(o.value)
+                      },
+                    }
+                  : undefined,
+            }),
+            def: load('svc', 'PING', {
+              every: { ms: 100 },
+              done: (o) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.b.push(o.value)
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      await rest()
+      strictEqual(calls, 2)
+      deepStrictEqual(sys.read(h).data, { a: [1], b: [2] })
+      manual.advance(100)
+      await rest()
+      strictEqual(calls, 4)
+      deepStrictEqual(sys.read(h).data, { a: [1, 3], b: [2, 4] })
+      sys.stop()
+    },
+  ],
+  [
+    'leaving the state or removing an each key before first: after elapses cancels the timer with zero requests',
+    async () => {
+      type ReadAsks = { READ: { args: { id: string }; answer: string } }
+      const rState = forNet<{ systems: { svc: { events: never; asks: ReadAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const asked: string[] = []
+      let argsCalls = 0
+      let workCalls = 0
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        rState<{}, never, ReadAsks>()({
+          answers: {
+            READ: ({ id }) => {
+              asked.push(id)
+              return id
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'p',
+        rState<
+          { data: { ids: string[] }; states: { on: {}; off: {} } },
+          { type: 'OFF' } | { type: 'IDS'; ids: string[] }
+        >()({
+          data: { ids: ['a', 'b'] },
+          initial: 'on',
+          states: {
+            on: {
+              on: {
+                OFF: () => ({ at: 'off' }),
+                IDS: ({ ids }) => ({ data: { ids } }),
+              },
+              loads: (load) => ({
+                perKey: load('svc', 'READ', {
+                  each: 'ids',
+                  every: { ms: 100, first: 'after' },
+                  args: (id) => {
+                    argsCalls++
+                    return { id }
+                  },
+                  done: () => {},
+                }),
+                local: load({
+                  every: { ms: 100, first: 'after' },
+                  work: () => ++workCalls,
+                  done: () => {},
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      strictEqual(manual.activeCount(), 3)
+      // Remove key 'a' before first poll fires -> cancels 'a' only.
+      manual.advance(50)
+      sys.send(h, { type: 'IDS', ids: ['b'] })
+      strictEqual(manual.activeCount(), 2)
+      // Exit state before t=100 -> cancels remaining timers; 0 requests ever made.
+      sys.send(h, { type: 'OFF' })
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(500)
+      await rest()
+      deepStrictEqual(asked, [])
+      strictEqual(argsCalls, 0)
+      strictEqual(workCalls, 0)
+      sys.stop()
+    },
+  ],
+  [
+    'changing a from field before first: after fires cancels the waiting timer and loads immediately',
+    async () => {
+      type QueryAsks = { GET: { args: { q: string }; answer: string } }
+      const qState = forNet<{ systems: { svc: { events: never; asks: QueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const asked: string[] = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        qState<{}, never, QueryAsks>()({
+          answers: {
+            GET: ({ q }) => {
+              asked.push(q)
+              return q
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        qState<
+          { data: { q: string; note: string; last: string } },
+          { type: 'SET'; q: string } | { type: 'NOTE'; note: string }
+        >()({
+          data: { q: 'a', note: '', last: '' },
+          on: {
+            SET: ({ q }) => ({ data: { q } }),
+            NOTE: ({ note }) => ({ data: { note } }),
+          },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['q'],
+              every: { ms: 100, first: 'after' },
+              args: ({ q }) => ({ q }),
+              done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      // Unrelated field change at t=40 leaves waiting timer intact with 0 requests.
+      manual.advance(40)
+      sys.send(h, { type: 'NOTE', note: 'hi' })
+      deepStrictEqual(asked, [])
+      strictEqual(manual.cancelCalls(), 0)
+      // Watched `from` change at t=50 cancels waiting timer and loads 'b' immediately.
+      manual.advance(10)
+      sys.send(h, { type: 'SET', q: 'b' })
+      await rest()
+      strictEqual(manual.cancelCalls(), 1)
+      deepStrictEqual(asked, ['b'])
+      strictEqual(sys.read(h).data.last, 'b')
+      // Original t=100 deadline does not fire; next poll for 'b' fires at t=150 (100ms after settlement).
+      manual.advance(60)
+      await rest()
+      deepStrictEqual(asked, ['b'])
+      manual.advance(40)
+      await rest()
+      deepStrictEqual(asked, ['b', 'b'])
+      sys.stop()
+    },
+  ],
+  [
+    'progress emitted during an in-flight poll updates state data just like an initial load',
+    async () => {
+      type StreamAsks = { FETCH: { args: {}; progress: string; answer: string } }
+      const sState = forNet<{ systems: { svc: { events: never; asks: StreamAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const frames: Array<() => void> = []
+      const emit: Array<(p: string) => void> = []
+      const done: Array<(v: string) => void> = []
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        frame: (run) => {
+          frames.push(run)
+        },
+      })
+      sys.start(
+        'svc',
+        sState<{}, never, StreamAsks>()({
+          answers: {
+            FETCH: (_, { progress }) =>
+              new Promise<string>((resolve) => {
+                emit.push(progress)
+                done.push(resolve)
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'p',
+        sState<{ data: { chunks: string[]; last: string } }>()({
+          data: { chunks: [], last: '' },
+          loads: (load) => ({
+            feed: load('svc', 'FETCH', {
+              every: 100,
+              progress: (updates) => ({
+                data: (d) => {
+                  d.chunks.push(...updates)
+                },
+              }),
+              done: (o) => (o.ok ? { data: { last: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      emit[0]!('init-1')
+      done[0]!('r1')
+      for (const f of frames.splice(0)) f()
+      await rest()
+      deepStrictEqual(sys.read(h).data, { chunks: ['init-1'], last: 'r1' })
+      // Trigger poll #2 and stream progress while it is in flight.
+      manual.advance(100)
+      strictEqual(emit.length, 2)
+      emit[1]!('poll-1')
+      emit[1]!('poll-2')
+      for (const f of frames.splice(0)) f()
+      deepStrictEqual(sys.read(h).data, { chunks: ['init-1', 'poll-1', 'poll-2'], last: 'r1' })
+      done[1]!('r2')
+      await rest()
+      deepStrictEqual(sys.read(h).data, { chunks: ['init-1', 'poll-1', 'poll-2'], last: 'r2' })
+      sys.stop()
+    },
+  ],
+  [
+    'leaving the state while a poll is in flight aborts its signal and ignores late progress and settlement',
+    async () => {
+      type StreamAsks = { FETCH: { args: {}; progress: string; answer: string } }
+      const sState = forNet<{ systems: { svc: { events: never; asks: StreamAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const signals: AbortSignal[] = []
+      const emit: Array<(p: string) => void> = []
+      const done: Array<(v: string) => void> = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        sState<{}, never, StreamAsks>()({
+          answers: {
+            FETCH: (_, { signal, progress }) =>
+              new Promise<string>((resolve) => {
+                signals.push(signal)
+                emit.push(progress)
+                done.push(resolve)
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'p',
+        sState<{ data: { seen: string[] }; states: { on: {}; off: {} } }, { type: 'OFF' }>()({
+          data: { seen: [] },
+          initial: 'on',
+          states: {
+            on: {
+              on: { OFF: () => ({ at: 'off' }) },
+              loads: (load) => ({
+                feed: load('svc', 'FETCH', {
+                  every: 100,
+                  progress: (updates) => ({
+                    data: (d) => {
+                      d.seen.push(...updates)
+                    },
+                  }),
+                  done: (o) =>
+                    o.ok
+                      ? {
+                          data: (d) => {
+                            d.seen.push(o.value)
+                          },
+                        }
+                      : undefined,
+                }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      done[0]!('v1')
+      await rest()
+      manual.advance(100)
+      strictEqual(signals.length, 2)
+      strictEqual(signals[1]!.aborted, false)
+      // Leave while poll #2 is in flight -> poll #2's AbortSignal aborts and late progress/settlement are ignored.
+      sys.send(h, { type: 'OFF' })
+      strictEqual(signals[1]!.aborted, true)
+      emit[1]!('late-p')
+      done[1]!('late-v2')
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, ['v1'])
+      strictEqual(manual.activeCount(), 0)
+      sys.stop()
+    },
+  ],
+  [
+    'changing a from field while a poll is in flight aborts the poll and starts a fresh load',
+    async () => {
+      type QueryAsks = { GET: { args: { q: string }; answer: string } }
+      const qState = forNet<{ systems: { svc: { events: never; asks: QueryAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const reqs: Array<{ q: string; signal: AbortSignal; resolve: (v: string) => void }> = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        qState<{}, never, QueryAsks>()({
+          answers: {
+            GET: ({ q }, { signal }) =>
+              new Promise<string>((resolve) => {
+                reqs.push({ q, signal, resolve })
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        qState<{ data: { q: string; seen: string[] } }, { type: 'SET'; q: string }>()({
+          data: { q: 'a', seen: [] },
+          on: { SET: ({ q }) => ({ data: { q } }) },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['q'],
+              every: 100,
+              args: ({ q }) => ({ q }),
+              done: (o) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.seen.push(o.value)
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      reqs[0]!.resolve('a#1')
+      await rest()
+      manual.advance(100)
+      strictEqual(reqs.length, 2)
+      strictEqual(reqs[1]!.q, 'a')
+      strictEqual(reqs[1]!.signal.aborted, false)
+      // Change `q` while poll #2 is in flight -> poll #2 aborts, fresh load for 'b' starts immediately.
+      sys.send(h, { type: 'SET', q: 'b' })
+      strictEqual(reqs[1]!.signal.aborted, true)
+      strictEqual(reqs.length, 3)
+      strictEqual(reqs[2]!.q, 'b')
+      // Late settlement of aborted poll #2 is ignored; 'b' settles cleanly.
+      reqs[1]!.resolve('a#2-late')
+      reqs[2]!.resolve('b#3')
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, ['a#1', 'b#3'])
+      sys.stop()
+    },
+  ],
+  [
+    'each with every removes one key cleanly whether its poll timer is waiting or its poll request is in flight',
+    async () => {
+      type ReadAsks = { READ: { args: { id: string }; answer: string } }
+      const rState = forNet<{ systems: { svc: { events: never; asks: ReadAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const reqs: Array<{ id: string; signal: AbortSignal; resolve: (v: string) => void }> = []
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start(
+        'svc',
+        rState<{}, never, ReadAsks>()({
+          answers: {
+            READ: ({ id }, { signal }) =>
+              new Promise<string>((resolve) => {
+                reqs.push({ id, signal, resolve })
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'm',
+        rState<{ data: { ids: string[]; log: string[] } }, { type: 'IDS'; ids: string[] }>()({
+          data: { ids: ['a', 'b'], log: [] },
+          on: { IDS: ({ ids }) => ({ data: { ids } }) },
+          loads: (load) => ({
+            item: load('svc', 'READ', {
+              each: 'ids',
+              every: 100,
+              args: (id) => ({ id }),
+              done: (o, { key }) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.log.push(`${key}:${o.value}`)
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      // Initial requests for 'a' and 'b' settle -> both now have active poll timers waiting.
+      strictEqual(reqs.length, 2)
+      reqs[0]!.resolve('a1')
+      reqs[1]!.resolve('b1')
+      await rest()
+      strictEqual(manual.activeCount(), 2)
+      // Case 1: remove 'a' while 'a' has an active poll timer waiting -> 'a' never polls again, 'b' keeps polling.
+      const cancelsBefore1 = manual.cancelCalls()
+      sys.send(h, { type: 'IDS', ids: ['b'] })
+      strictEqual(manual.cancelCalls(), cancelsBefore1 + 1)
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(100)
+      strictEqual(reqs.length, 3)
+      strictEqual(reqs[2]!.id, 'b')
+      reqs[2]!.resolve('b2')
+      await rest()
+      // Re-add 'a', settle its initial load, and trigger polls for both 'a' and 'b' so both are in flight.
+      sys.send(h, { type: 'IDS', ids: ['a', 'b'] })
+      strictEqual(reqs.length, 4)
+      strictEqual(reqs[3]!.id, 'a')
+      reqs[3]!.resolve('a2')
+      await rest()
+      manual.advance(100)
+      strictEqual(reqs.length, 6)
+      const inFlightB = reqs[4]!
+      const inFlightA = reqs[5]!
+      strictEqual(inFlightB.id, 'b')
+      strictEqual(inFlightA.id, 'a')
+      strictEqual(inFlightA.signal.aborted, false)
+      strictEqual(inFlightB.signal.aborted, false)
+      // Case 2: remove 'a' while 'a' has an in-flight poll -> 'a' aborts & late resolve ignored; 'b' finishes and keeps polling.
+      sys.send(h, { type: 'IDS', ids: ['b'] })
+      strictEqual(inFlightA.signal.aborted, true)
+      strictEqual(inFlightB.signal.aborted, false)
+      inFlightA.resolve('a3-late')
+      inFlightB.resolve('b3')
+      await rest()
+      deepStrictEqual(sys.read(h).data.log, ['a:a1', 'b:b1', 'b:b2', 'a:a2', 'b:b3'])
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(100)
+      strictEqual(reqs.length, 7)
+      strictEqual(reqs[6]!.id, 'b')
+      reqs[6]!.resolve('b4')
+      await rest()
+      deepStrictEqual(sys.read(h).data.log, ['a:a1', 'b:b1', 'b:b2', 'a:a2', 'b:b3', 'b:b4'])
+      sys.stop()
+    },
+  ],
+  [
+    'a load whose args threw while in flight resumes polling when done changes from to a valid value hitting the cycle guard',
+    async () => {
+      type NumAsks = { GET: { args: { x: number }; answer: number } }
+      const nState = forNet<{ systems: { svc: { events: never; asks: NumAsks } }; surfaces: {}; views: {} }>()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      const reqs: { x: number; resolve: (v: number) => void }[] = []
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start(
+        'svc',
+        nState<{}, never, NumAsks>()({
+          answers: {
+            GET: ({ x }) =>
+              new Promise<number>((resolve) => {
+                reqs.push({ x, resolve })
+              }),
+          },
+        }),
+      )
+      const h = sys.start(
+        'r',
+        nState<{ data: { x: number; seen: number[] } }, { type: 'SET'; x: number }>()({
+          data: { x: 0, seen: [] },
+          on: { SET: ({ x }) => ({ data: { x } }) },
+          loads: (load) => ({
+            item: load('svc', 'GET', {
+              from: ['x'],
+              every: 100,
+              args: ({ x }) => {
+                if (x === 1) throw new Error('bad x')
+                return { x }
+              },
+              done: (o, { data }) => {
+                if (!o.ok) return
+                const seen = [...data.seen, o.value]
+                return o.value === 0 ? { data: { x: 2, seen } } : { data: { seen } }
+              },
+            }),
+          }),
+        }),
+      )
+      strictEqual(reqs.length, 1)
+      strictEqual(reqs[0]!.x, 0)
+      sys.send(h, { type: 'SET', x: 1 })
+      strictEqual(defects.length, 1)
+      ok(defects[0]!.message.includes('bad x'))
+      reqs[0]!.resolve(0)
+      await rest()
+      strictEqual(defects.length, 2)
+      ok(defects[1]!.message.includes('r#item delivered changed a field it is itself asked from'))
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(100)
+      strictEqual(reqs.length, 2)
+      strictEqual(reqs[1]!.x, 2)
+      reqs[1]!.resolve(2)
+      await rest()
+      deepStrictEqual(sys.read(h).data.seen, [0, 2])
+      strictEqual(manual.activeCount(), 1)
+      sys.stop()
+    },
+  ],
+]
+
+/** Polling load racing a `from` change and a state exit under every ordering. */
+const makePollingRace =
+  (onPoll: () => void, onRepeatedQuery: () => void) =>
+  (schedule: Schedule): (() => void) => {
+    type RaceAsks = { FETCH: { args: { q: string }; answer: string } }
+    const raceState = forNet<{ systems: { svc: { events: never; asks: RaceAsks } }; surfaces: {}; views: {} }>()
+    const sys = system({
+      side: 'backend',
+      ...onSchedule(schedule, 'the backend'),
+      log: (step) => {
+        if (step.handled.some((h) => h.kind === 'poll')) onPoll()
+      },
+    })
+    sys.start(
+      'svc',
+      raceState<{}, never, RaceAsks>()({
+        answers: {
+          FETCH: async ({ q }) => {
+            await schedule.work(`fetch ${q}`, null)
+            return q
+          },
+        },
+      }),
+    )
+    let delivered = 0
+    let deliveredAtLeave = -1
+    let lastQuery: string | undefined
+    const h = sys.start(
+      'poller',
+      raceState<
+        { data: { q: string; polls: number; astray: string[] }; states: { on: {}; off: {} } },
+        { type: 'SET'; q: string } | { type: 'LEAVE' }
+      >()({
+        data: { q: 'a', polls: 0, astray: [] },
+        initial: 'on',
+        states: {
+          on: {
+            on: {
+              SET: ({ q }) => ({ data: { q } }),
+              LEAVE: () => ({ at: 'off' }),
+            },
+            loads: (load) => ({
+              item: load('svc', 'FETCH', {
+                from: ['q'],
+                every: 50,
+                args: ({ q }) => ({ q }),
+                done: (o, { data }) => {
+                  delivered++
+                  if (o.ok) {
+                    if (lastQuery === o.value) onRepeatedQuery()
+                    lastQuery = o.value
+                  }
+                  const polls = data.polls + 1
+                  const astray = !o.ok || o.value === data.q ? data.astray : [...data.astray, o.value]
+                  return polls >= 2 ? { at: 'off', data: { polls, astray } } : { data: { polls, astray } }
+                },
+              }),
+            }),
+          },
+          off: {},
+        },
+      }),
+    )
+    schedule.does(
+      'the user',
+      ['change query', () => sys.send(h, { type: 'SET', q: 'b' })],
+      [
+        'leave',
+        () => {
+          sys.send(h, { type: 'LEAVE' })
+          deliveredAtLeave = delivered
+        },
+      ],
+    )
+    return () => {
+      strictEqual(sys.idle(), true)
+      strictEqual(sys.read(h).at, 'off')
+      deepStrictEqual(sys.read(h).data.astray, [])
+      strictEqual(delivered, deliveredAtLeave)
+    }
+  }
+
+await run([...checks, ...staleChecks, ...pollChecks], async (tally) => {
   await tally.every(
     'each open diff ends as its last read says and no read given up is heard, however the reads race the changes',
     () => explore(rereading),
@@ -1410,6 +3433,26 @@ await run([...checks, ...staleChecks], async (tally) => {
   await tally.every(
     'a read asked again while it and what asks it again are on their way shows the last, and takes a step only for what it awaits',
     () => explore(suggesting),
+  )
+  await tally.every(
+    'a polling load racing from changes and state exit never delivers stale results or polls after exit',
+    async () => {
+      let pollsSeen = 0
+      let repeatedQueries = 0
+      const explored = await explore(
+        makePollingRace(
+          () => {
+            pollsSeen++
+          },
+          () => {
+            repeatedQueries++
+          },
+        ),
+      )
+      ok(pollsSeen > 0, 'expected at least one poll tick to be explored')
+      ok(repeatedQueries > 0, 'expected at least one poll-triggered repeat delivery for an unchanged query')
+      return explored
+    },
   )
   await tally.every(
     'the diff shown is of the file selected last, whichever read ends first',

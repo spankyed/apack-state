@@ -259,6 +259,9 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `eachOutrightAloneRead: load<'svc', 'BATCH', never, 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type '(id: any, from: any) => { ids: string[]; }' is not assignable to type '(key: string) => false \| { readonly ids: readonly string[]; } \| null \| undefined'. | given its type arguments outright with no fields to name, it has none to be given |
 | `eachOutrightUndefined: load<'svc', 'BATCH', 'rev', 'ids'>('svc', 'BATCH', { each: 'ids'…` | TS2322: Type 'undefined' is not assignable to type 'readonly "rev"[]'. | given the fields it names outright, it is written with them: a `from` of `undefined` would be given none |
 | `maybeRead: load('svc', 'BATCH', { from: some ? ['rev'] : undefined, args: ({ rev }) => …` | TS18048: 'rev' is possibly 'undefined'. | fields whose `from` may be `undefined` may each not be there |
+| `pollBadEvery: load('svc', 'PING', { every: '1000', done: () => {} }),` | TS2322: Type 'string' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every must be a number of milliseconds or `{ ms, first? }` |
+| `pollBadFirst: load('svc', 'PING', { every: { ms: 1000, first: 'later' }, done: () => {}…` | TS2820: Type '"later"' is not assignable to type '"after" \| "immediately" \| undefined'. Did you mean '"after"'? | every.first must be `'immediately'` or `'after'` |
+| `pollMissingMs: load('svc', 'PING', { every: { first: 'after' }, done: () => {} }),` | TS2322: Type '{ first: "after"; }' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every object requires `ms` |
 
 ## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
 
@@ -274,6 +277,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `loads: (load) => ({ bad: load({ from: ['box'], args: ({ box }) => box, work: (box) => {…` | TS2540: Cannot assign to 'n' because it is a read-only property. | readonly object property from data cannot be assigned |
 | `calls: ({ single }) => ({ save: single({ work: (input) => { input.text = 'x' }, done: (…` | TS2540: Cannot assign to 'text' because it is a read-only property. | readonly input property cannot be assigned |
 | `calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} …` | TS2339: Property 'push' does not exist on type '{ readonly [x: number]: string; readonly length: number; readonly toString: () => string; readonly toLocaleString: { (): string; (locales… | readonly string[] input does not allow push |
+| `loads: (load) => ({ bad: load({ every: '500', work: () => 1, done: () => {} }) }),` | TS2769: No overload matches this call. | every must be a number of milliseconds on own-work loads |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 
