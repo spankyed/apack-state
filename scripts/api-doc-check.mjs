@@ -2,8 +2,10 @@
 //   1. Every exported symbol in every etc/*.api.md report must appear as a documented code identifier in docs/api.md.
 //   2. Top-level fields of StateGraph and GraphOptions (etc/graph.api.md) and InspectorOptions (etc/inspect.api.md)
 //      must match the fields documented in their respective sections of docs/api.md with no missing or stale entries.
-//   3. Every Def key (etc/index.api.md + src/types.ts) must match the documented Def keys table in docs/api.md.
-//   4. Every Load option (Load / Loaded in etc/index.api.md + src/types.ts) must match the documented loads options.
+//   3. Every Def key and its signature shape (function, object/record, value/name) in etc/index.api.md + src/types.ts
+//      must match the documented Def keys table in docs/api.md.
+//   4. Every Load option (Load / Loaded in etc/index.api.md + src/types.ts) and any object/union option shape and
+//      nested object properties (e.g. every?: number | { ms, first? }) must match the documented loads options.
 //   5. Every CLI flag accepted by runGraphCli (src/graph.ts) must match the documented CLI section in docs/api.md.
 //
 //   npm run api:docs:check
@@ -24,6 +26,24 @@ const GRAPH_SRC = path.join(ROOT, 'src', 'graph.ts')
 const LOADED_INTERNAL_KEYS = new Set(['of', 'ask', '_'])
 const CLI_FLAG_EXACT_RE = /^(?:--|-[A-Za-z][A-Za-z0-9-]*|--[A-Za-z][A-Za-z0-9-]*)$/
 const CLI_FLAG_PREFIX_RE = /^(--?[A-Za-z][A-Za-z0-9-]*)=$/
+const WRAPPER_BUILTINS = new Set(['Readonly', 'Partial', 'Required'])
+const OBJECT_BUILTINS = new Set(['Record', 'Pick', 'Omit'])
+const NON_OBJECT_BUILTINS = new Set([
+  'Array',
+  'ReadonlyArray',
+  'Promise',
+  'PromiseLike',
+  'Map',
+  'Set',
+  'ReadonlyMap',
+  'ReadonlySet',
+])
+const SHAPE_LABELS = {
+  function: 'function (=>)',
+  object: 'object ({ ... })',
+  value: 'value/name',
+  array: 'array',
+}
 
 /** Recursively collect every `*.api.md` report under `dir`, sorted by relative path. */
 function findApiReports(dir) {
@@ -119,71 +139,97 @@ function indexTypeDecls(...sourceFiles) {
   return map
 }
 
-/** Recursively collect top-level object property/method names from a TS TypeNode, resolving referenced declarations. */
-function collectObjectKeys(typeNode, typeDecls, out, visited = new Set()) {
+/** Record a property/method type entry under `name` in a Map<string, Array<{ typeNode, isMethod }>>. */
+function addMemberEntry(out, name, entry) {
+  let list = out.get(name)
+  if (!list) {
+    list = []
+    out.set(name, list)
+  }
+  list.push(entry)
+}
+
+/** Add all identifier/string-literal property and method entries from a TS TypeElement NodeArray to `out`. */
+function collectMemberEntries(members, out) {
+  for (const member of members) {
+    if (
+      (ts.isPropertySignature(member) || ts.isMethodSignature(member)) &&
+      member.name &&
+      (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
+    ) {
+      addMemberEntry(out, member.name.text, {
+        typeNode: ts.isPropertySignature(member) ? (member.type ?? null) : null,
+        isMethod: ts.isMethodSignature(member),
+      })
+    }
+  }
+}
+
+/** Recursively collect top-level object property/method type entries from a TS TypeNode, resolving referenced decls. */
+function collectObjectMembers(typeNode, typeDecls, out, visited = new Set()) {
   if (!typeNode) return
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.type, typeDecls, out, visited)
+    collectObjectMembers(typeNode.type, typeDecls, out, visited)
     return
   }
   if (ts.isIntersectionTypeNode(typeNode) || ts.isUnionTypeNode(typeNode)) {
-    for (const part of typeNode.types) collectObjectKeys(part, typeDecls, out, visited)
+    for (const part of typeNode.types) collectObjectMembers(part, typeDecls, out, visited)
     return
   }
   if (ts.isConditionalTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.trueType, typeDecls, out, visited)
-    collectObjectKeys(typeNode.falseType, typeDecls, out, visited)
+    collectObjectMembers(typeNode.trueType, typeDecls, out, visited)
+    collectObjectMembers(typeNode.falseType, typeDecls, out, visited)
     return
   }
   if (ts.isTypeLiteralNode(typeNode)) {
-    collectMemberKeys(typeNode.members, out)
+    collectMemberEntries(typeNode.members, out)
     return
   }
   if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
     const name = typeNode.typeName.text
-    if ((name === 'Readonly' || name === 'Partial' || name === 'Required') && typeNode.typeArguments?.[0]) {
-      collectObjectKeys(typeNode.typeArguments[0], typeDecls, out, visited)
+    if (WRAPPER_BUILTINS.has(name) && typeNode.typeArguments?.[0]) {
+      collectObjectMembers(typeNode.typeArguments[0], typeDecls, out, visited)
       return
     }
     const decl = typeDecls.get(name)
-    if (decl) collectDeclKeys(decl, typeDecls, out, visited)
+    if (decl) collectDeclMembers(decl, typeDecls, out, visited)
   }
 }
 
-/** Collect top-level property/method names from an interface or type alias declaration. */
-function collectDeclKeys(decl, typeDecls, out, visited = new Set()) {
+/** Collect top-level property/method type entries from an interface or type alias declaration. */
+function collectDeclMembers(decl, typeDecls, out, visited = new Set()) {
   const name = decl.name.text
   if (visited.has(name)) return
   visited.add(name)
   if (ts.isTypeAliasDeclaration(decl)) {
-    collectObjectKeys(decl.type, typeDecls, out, visited)
+    collectObjectMembers(decl.type, typeDecls, out, visited)
   } else if (ts.isInterfaceDeclaration(decl)) {
-    collectMemberKeys(decl.members, out)
+    collectMemberEntries(decl.members, out)
     for (const clause of decl.heritageClauses ?? []) {
       for (const expr of clause.types) {
         if (ts.isIdentifier(expr.expression)) {
           const base = typeDecls.get(expr.expression.text)
-          if (base) collectDeclKeys(base, typeDecls, out, visited)
+          if (base) collectDeclMembers(base, typeDecls, out, visited)
         }
       }
     }
   }
 }
 
-/** Collect option keys from every `options` parameter of call/function signatures reachable from `typeNode`. */
-function collectCallOptionKeys(typeNode, typeDecls, out, visited = new Set()) {
+/** Collect option entries from every `options` parameter of call/function signatures reachable from `typeNode`. */
+function collectCallOptionMembers(typeNode, typeDecls, out, visited = new Set()) {
   if (!typeNode) return
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    collectCallOptionKeys(typeNode.type, typeDecls, out, visited)
+    collectCallOptionMembers(typeNode.type, typeDecls, out, visited)
     return
   }
   if (ts.isIntersectionTypeNode(typeNode) || ts.isUnionTypeNode(typeNode)) {
-    for (const part of typeNode.types) collectCallOptionKeys(part, typeDecls, out, visited)
+    for (const part of typeNode.types) collectCallOptionMembers(part, typeDecls, out, visited)
     return
   }
   const inspectParams = (params) => {
     const optParam = params.find((p) => ts.isIdentifier(p.name) && p.name.text === 'options') ?? params.at(-1)
-    if (optParam?.type) collectObjectKeys(optParam.type, typeDecls, out)
+    if (optParam?.type) collectObjectMembers(optParam.type, typeDecls, out)
   }
   if (ts.isFunctionTypeNode(typeNode)) {
     inspectParams(typeNode.parameters)
@@ -202,13 +248,230 @@ function collectCallOptionKeys(typeNode, typeDecls, out, visited = new Set()) {
     if (!decl) return
     visited.add(name)
     if (ts.isTypeAliasDeclaration(decl)) {
-      collectCallOptionKeys(decl.type, typeDecls, out, visited)
+      collectCallOptionMembers(decl.type, typeDecls, out, visited)
     } else if (ts.isInterfaceDeclaration(decl)) {
       for (const member of decl.members) {
         if (ts.isCallSignatureDeclaration(member)) inspectParams(member.parameters)
       }
     }
   }
+}
+
+/** Unwrap nested parentheses around a TS TypeNode. */
+function unwrapParens(typeNode) {
+  let node = typeNode
+  while (node && ts.isParenthesizedTypeNode(node)) node = node.type
+  return node
+}
+
+/** Classify a TS TypeNode into high-level signature shapes: `'function'`, `'object'`, `'value'`, `'array'`. */
+function classifyTypeShapes(typeNode, typeDecls, out, visited = new Set()) {
+  const node = unwrapParens(typeNode)
+  if (!node) return
+  if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+    for (const part of node.types) classifyTypeShapes(part, typeDecls, out, visited)
+    return
+  }
+  if (ts.isConditionalTypeNode(node)) {
+    classifyTypeShapes(node.trueType, typeDecls, out, visited)
+    classifyTypeShapes(node.falseType, typeDecls, out, visited)
+    return
+  }
+  if (ts.isFunctionTypeNode(node) || ts.isConstructorTypeNode(node)) {
+    out.add('function')
+    return
+  }
+  if (ts.isMappedTypeNode(node)) {
+    out.add('object')
+    return
+  }
+  if (ts.isTypeLiteralNode(node)) {
+    const hasCall = node.members.some((m) => ts.isCallSignatureDeclaration(m))
+    const hasNonCall = node.members.some((m) => !ts.isCallSignatureDeclaration(m))
+    if (hasCall) out.add('function')
+    if (hasNonCall || node.members.length === 0) out.add('object')
+    return
+  }
+  if (ts.isArrayTypeNode(node) || ts.isTupleTypeNode(node)) {
+    out.add('array')
+    return
+  }
+  if (ts.isTypeOperatorNode(node)) {
+    if (node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+      classifyTypeShapes(node.type, typeDecls, out, visited)
+    } else {
+      out.add('value')
+    }
+    return
+  }
+  if (ts.isIndexedAccessTypeNode(node)) {
+    const obj = unwrapParens(node.objectType)
+    if (obj && ts.isMappedTypeNode(obj)) {
+      const paramName = obj.typeParameter.name.text
+      const val = unwrapParens(obj.type)
+      if (val && ts.isTypeReferenceNode(val) && ts.isIdentifier(val.typeName) && val.typeName.text === paramName) {
+        if (obj.typeParameter.constraint) classifyTypeShapes(obj.typeParameter.constraint, typeDecls, out, visited)
+        else out.add('value')
+      } else if (val) {
+        classifyTypeShapes(val, typeDecls, out, visited)
+      } else {
+        out.add('value')
+      }
+      return
+    }
+    if (
+      obj &&
+      ts.isTypeLiteralNode(obj) &&
+      ts.isLiteralTypeNode(node.indexType) &&
+      ts.isStringLiteral(node.indexType.literal)
+    ) {
+      const target = node.indexType.literal.text
+      const prop = obj.members.find(
+        (m) =>
+          (ts.isPropertySignature(m) || ts.isMethodSignature(m)) &&
+          m.name &&
+          (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) &&
+          m.name.text === target,
+      )
+      if (prop && ts.isMethodSignature(prop)) out.add('function')
+      else if (prop && ts.isPropertySignature(prop) && prop.type) classifyTypeShapes(prop.type, typeDecls, out, visited)
+      else out.add('value')
+      return
+    }
+    out.add('value')
+    return
+  }
+  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+    const name = node.typeName.text
+    if (OBJECT_BUILTINS.has(name)) {
+      out.add('object')
+      return
+    }
+    if (WRAPPER_BUILTINS.has(name) && node.typeArguments?.[0]) {
+      classifyTypeShapes(node.typeArguments[0], typeDecls, out, visited)
+      return
+    }
+    if (name === 'Array' || name === 'ReadonlyArray') {
+      out.add('array')
+      return
+    }
+    if (NON_OBJECT_BUILTINS.has(name)) {
+      out.add('value')
+      return
+    }
+    const decl = typeDecls.get(name)
+    if (decl) {
+      classifyDeclShapes(decl, typeDecls, out, visited)
+      return
+    }
+    out.add('value')
+    return
+  }
+  if (ts.isLiteralTypeNode(node) || ts.isTemplateLiteralTypeNode(node) || ts.isTypeQueryNode(node)) {
+    out.add('value')
+    return
+  }
+  if (
+    node.kind === ts.SyntaxKind.NeverKeyword ||
+    node.kind === ts.SyntaxKind.UndefinedKeyword ||
+    node.kind === ts.SyntaxKind.VoidKeyword
+  ) {
+    return
+  }
+  if (node.kind === ts.SyntaxKind.ObjectKeyword) {
+    out.add('object')
+    return
+  }
+  out.add('value')
+}
+
+/** Classify a type alias or interface declaration (and its heritage chain) into high-level shapes. */
+function classifyDeclShapes(decl, typeDecls, out, visited) {
+  const name = decl.name.text
+  if (visited.has(name)) return
+  visited.add(name)
+  if (ts.isTypeAliasDeclaration(decl)) {
+    classifyTypeShapes(decl.type, typeDecls, out, visited)
+  } else if (ts.isInterfaceDeclaration(decl)) {
+    const hasCall = decl.members.some((m) => ts.isCallSignatureDeclaration(m))
+    const hasNonCall = decl.members.some((m) => !ts.isCallSignatureDeclaration(m))
+    if (hasCall) out.add('function')
+    if (hasNonCall || (!hasCall && !(decl.heritageClauses?.length > 0))) out.add('object')
+    for (const clause of decl.heritageClauses ?? []) {
+      for (const expr of clause.types) {
+        if (ts.isIdentifier(expr.expression)) {
+          const base = typeDecls.get(expr.expression.text)
+          if (base) classifyDeclShapes(base, typeDecls, out, visited)
+        }
+      }
+    }
+  }
+}
+
+/** Collect nested object property names from any object literal or non-callable interface reachable in `typeNode`. */
+function collectNestedObjectKeys(typeNode, typeDecls, out, visited = new Set()) {
+  const node = unwrapParens(typeNode)
+  if (!node) return
+  if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+    for (const part of node.types) collectNestedObjectKeys(part, typeDecls, out, visited)
+    return
+  }
+  if (ts.isConditionalTypeNode(node)) {
+    collectNestedObjectKeys(node.trueType, typeDecls, out, visited)
+    collectNestedObjectKeys(node.falseType, typeDecls, out, visited)
+    return
+  }
+  if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    collectNestedObjectKeys(node.type, typeDecls, out, visited)
+    return
+  }
+  if (ts.isTypeLiteralNode(node)) {
+    collectMemberKeys(node.members, out)
+    return
+  }
+  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+    const name = node.typeName.text
+    if (WRAPPER_BUILTINS.has(name) && node.typeArguments?.[0]) {
+      collectNestedObjectKeys(node.typeArguments[0], typeDecls, out, visited)
+      return
+    }
+    if (NON_OBJECT_BUILTINS.has(name) || OBJECT_BUILTINS.has(name)) return
+    const decl = typeDecls.get(name)
+    if (decl) collectDeclNestedKeys(decl, typeDecls, out, visited)
+  }
+}
+
+/** Collect nested property names from a type alias or non-callable interface declaration and its heritage chain. */
+function collectDeclNestedKeys(decl, typeDecls, out, visited) {
+  const name = decl.name.text
+  if (visited.has(name)) return
+  visited.add(name)
+  if (ts.isTypeAliasDeclaration(decl)) {
+    collectNestedObjectKeys(decl.type, typeDecls, out, visited)
+  } else if (ts.isInterfaceDeclaration(decl) && !decl.members.some((m) => ts.isCallSignatureDeclaration(m))) {
+    collectMemberKeys(decl.members, out)
+    for (const clause of decl.heritageClauses ?? []) {
+      for (const expr of clause.types) {
+        if (ts.isIdentifier(expr.expression)) {
+          const base = typeDecls.get(expr.expression.text)
+          if (base) collectDeclNestedKeys(base, typeDecls, out, visited)
+        }
+      }
+    }
+  }
+}
+
+/** Classify all member entries collected for a key into `{ shapes: Set<string>, nestedKeys: Set<string> }`. */
+function inspectMemberEntries(entries, typeDecls, shapes = new Set(), nestedKeys = new Set()) {
+  for (const entry of entries) {
+    if (entry.isMethod) {
+      shapes.add('function')
+    } else if (entry.typeNode) {
+      classifyTypeShapes(entry.typeNode, typeDecls, shapes)
+      collectNestedObjectKeys(entry.typeNode, typeDecls, nestedKeys)
+    }
+  }
+  return { shapes, nestedKeys }
 }
 
 /** Extract all CLI flag literals checked in `runGraphCli` from `src/graph.ts`. */
@@ -348,9 +611,36 @@ function extractDocumentedFields(section, interfaceName) {
   return fields.size > 0 ? fields : null
 }
 
-/** Extract all backticked identifiers from column 1 of the first markdown table in `section`. */
-function extractTableFirstColKeys(section) {
-  const keys = new Set()
+/** Split a GFM markdown table row into cell strings, respecting escaped `\|` pipes and unescaping them in cells. */
+function splitMarkdownTableRow(line) {
+  const trimmed = line.trim()
+  const start = trimmed.startsWith('|') ? 1 : 0
+  let end = trimmed.length
+  if (trimmed.endsWith('|')) {
+    let backslashes = 0
+    for (let i = end - 2; i >= start && trimmed[i] === '\\'; i--) backslashes++
+    if (backslashes % 2 === 0) end--
+  }
+  const cells = []
+  let current = ''
+  for (let i = start; i < end; i++) {
+    if (trimmed[i] === '\\' && i + 1 < end && trimmed[i + 1] === '|') {
+      current += '|'
+      i++
+    } else if (trimmed[i] === '|') {
+      cells.push(current)
+      current = ''
+    } else {
+      current += trimmed[i]
+    }
+  }
+  cells.push(current)
+  return cells
+}
+
+/** Extract data rows (each an array of cell strings) from the first markdown table in `section`. */
+function extractFirstTableRows(section) {
+  const rows = []
   let fence = null
   let inTable = false
   let pastSeparator = false
@@ -371,16 +661,57 @@ function extractTableFirstColKeys(section) {
       if (/^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(line)) pastSeparator = true
       continue
     }
-    const firstCell = line.split('|')[1] ?? ''
-    for (const match of firstCell.matchAll(/`([A-Za-z0-9_$]+)`/g)) {
-      keys.add(match[1])
-    }
+    rows.push(splitMarkdownTableRow(line))
   }
-  return keys.size > 0 ? keys : null
+  return rows
 }
 
-/** Extract option property names from `{ ... }` object shapes inside `load(...)` code spans in `text`. */
-function extractLoadCallOptionsFromText(text) {
+/** Extract key names and their documented signature strings from the `#### Def keys` table in `section`. */
+function extractTableKeySignatures(section) {
+  const keys = new Set()
+  const signatures = new Map()
+  for (const cells of extractFirstTableRows(section)) {
+    const firstCell = cells[0] ?? ''
+    const sigCell = cells[1] ?? ''
+    const rowKeys = [...firstCell.matchAll(/`([A-Za-z0-9_$]+)`/g)].map((m) => m[1])
+    const sigSpans = [...sigCell.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim())
+    for (const key of rowKeys) keys.add(key)
+    if (rowKeys.length === 1) {
+      const key = rowKeys[0]
+      const labeledRe = new RegExp(`^${escapeRegExp(key)}\\??\\s*:\\s*([\\s\\S]+)$`)
+      const labeled = sigSpans.map((s) => labeledRe.exec(s)).find(Boolean)
+      if (labeled) signatures.set(key, labeled[1].trim())
+      else if (sigSpans.length > 0) signatures.set(key, sigSpans[0])
+    } else if (rowKeys.length > 1) {
+      for (const key of rowKeys) {
+        const labeledRe = new RegExp(`^${escapeRegExp(key)}\\??\\s*:\\s*([\\s\\S]+)$`)
+        const labeled = sigSpans.map((s) => labeledRe.exec(s)).find(Boolean)
+        if (labeled) signatures.set(key, labeled[1].trim())
+      }
+    }
+  }
+  return keys.size > 0 ? { keys, signatures } : null
+}
+
+/** Normalize doc shorthand placeholders (`Promise<...>`, `Called*`, `\|`) into parseable TypeScript type syntax. */
+function normalizeDocTypeText(text) {
+  return text
+    .replaceAll('\\|', '|')
+    .replace(/(?<![A-Za-z0-9_$.])\.\.\.(?![A-Za-z0-9_$])/g, 'unknown')
+    .replace(/([A-Za-z0-9_$]+)\*/g, '$1_')
+}
+
+/** Parse a documented TypeScript type expression into a TS TypeNode, or null if not parseable. */
+function parseDocTypeNode(text, fileName = 'doc-type.ts') {
+  const normalized = normalizeDocTypeText(text.trim())
+  if (!normalized) return null
+  const sf = ts.createSourceFile(fileName, `type __T = ${normalized}`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const stmt = sf.statements[0]
+  return stmt && ts.isTypeAliasDeclaration(stmt) ? stmt.type : null
+}
+
+/** Extract option names and any inline typed option signatures from `{ ... }` inside `load(...)` spans in `text`. */
+function extractLoadCallOptionsFromText(text, optionTypes) {
   const options = new Set()
   for (const match of text.matchAll(/`([^`\n]+)`/g)) {
     const span = match[1]
@@ -394,7 +725,7 @@ function extractLoadCallOptionsFromText(text) {
       } else if (span[i] === '}') {
         depth--
         if (depth === 0 && braceStart !== -1) {
-          const objText = span.slice(braceStart, i + 1).replaceAll('\\|', '|')
+          const objText = normalizeDocTypeText(span.slice(braceStart, i + 1))
           const sf = ts.createSourceFile(
             'load-opt.ts',
             `type __O = ${objText}`,
@@ -404,7 +735,20 @@ function extractLoadCallOptionsFromText(text) {
           )
           const stmt = sf.statements[0]
           if (stmt && ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
-            collectMemberKeys(stmt.type.members, options)
+            for (const member of stmt.type.members) {
+              if (
+                (ts.isPropertySignature(member) || ts.isMethodSignature(member)) &&
+                member.name &&
+                (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
+              ) {
+                options.add(member.name.text)
+                if (ts.isMethodSignature(member)) {
+                  addMemberEntry(optionTypes, member.name.text, { typeNode: null, isMethod: true })
+                } else if (member.type) {
+                  addMemberEntry(optionTypes, member.name.text, { typeNode: member.type, isMethod: false })
+                }
+              }
+            }
           }
           braceStart = -1
         }
@@ -414,16 +758,63 @@ function extractLoadCallOptionsFromText(text) {
   return options
 }
 
-/** Extract documented `Load` options from a dedicated `loads` section or the `loads` row in `#### Def keys`. */
+/** Extract standalone `opt?: Type` / `opt: Type` option signatures from inline code spans (outside fences) in `text`. */
+function extractInlineOptionSignatures(text, optionTypes) {
+  let fence = null
+  for (const line of text.split('\n')) {
+    const state = stepFence(line, fence)
+    fence = state.fence
+    if (state.inFence) continue
+    for (const match of line.matchAll(/`([^`\n]+)`/g)) {
+      const span = match[1].trim()
+      if (/\bload\s*\(/.test(span)) continue
+      if (!/^(?:readonly\s+)?[A-Za-z0-9_$]+\??\s*:/.test(span)) continue
+      const normalized = normalizeDocTypeText(span)
+      const sf = ts.createSourceFile(
+        'load-prop.ts',
+        `type __P = { ${normalized} }`,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS,
+      )
+      const stmt = sf.statements[0]
+      if (stmt && ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
+        for (const member of stmt.type.members) {
+          if (
+            (ts.isPropertySignature(member) || ts.isMethodSignature(member)) &&
+            member.name &&
+            (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
+          ) {
+            if (ts.isMethodSignature(member)) {
+              addMemberEntry(optionTypes, member.name.text, { typeNode: null, isMethod: true })
+            } else if (member.type) {
+              addMemberEntry(optionTypes, member.name.text, { typeNode: member.type, isMethod: false })
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Extract documented `Load` options and option type signatures from a dedicated `loads` section or the `loads` row. */
 function extractDocumentedLoadOptions(markdown, defSection) {
+  const optionTypes = new Map()
   const dedicated =
     extractSection(markdown, /^###\s+`(?:loads|Load)`(?:\s|$)/, 3) ??
     extractSection(markdown, /^####\s+`(?:loads|Load)`(?:\s|$)/, 4)
   if (dedicated) {
-    const fromCode = extractLoadCallOptionsFromText(dedicated)
-    const fromTable = extractTableFirstColKeys(dedicated)
-    if (fromTable) for (const k of fromTable) fromCode.add(k)
-    return fromCode.size > 0 ? fromCode : null
+    const options = extractLoadCallOptionsFromText(dedicated, optionTypes)
+    const fromTable = extractTableKeySignatures(dedicated)
+    if (fromTable) {
+      for (const k of fromTable.keys) options.add(k)
+      for (const [k, sig] of fromTable.signatures) {
+        const typeNode = parseDocTypeNode(sig, `load-table-${k}.ts`)
+        if (typeNode) addMemberEntry(optionTypes, k, { typeNode, isMethod: false })
+      }
+    }
+    extractInlineOptionSignatures(dedicated, optionTypes)
+    return options.size > 0 ? { options, optionTypes } : null
   }
   if (!defSection) return null
   let fence = null
@@ -438,8 +829,11 @@ function extractDocumentedLoadOptions(markdown, defSection) {
     }
   }
   if (!loadsRow) return null
-  const options = extractLoadCallOptionsFromText(loadsRow)
-  return options.size > 0 ? options : null
+  const cells = splitMarkdownTableRow(loadsRow)
+  const semanticsCell = cells[2] ?? loadsRow
+  const options = extractLoadCallOptionsFromText(semanticsCell, optionTypes)
+  extractInlineOptionSignatures(semanticsCell, optionTypes)
+  return options.size > 0 ? { options, optionTypes } : null
 }
 
 /** Extract documented CLI flags from the `Flag` table and all long `--...` flags in code spans/fences of `section`. */
@@ -493,6 +887,28 @@ function compareFieldSets(label, expected, actual, errors, unit = 'field(s)', so
   const extra = [...actual].filter((f) => !expected.has(f)).sort()
   if (missing.length) errors.push(`${label}: missing documented ${unit}: ${missing.join(', ')}`)
   if (extra.length) errors.push(`${label}: stale documented ${unit} not in ${source}: ${extra.join(', ')}`)
+}
+
+function formatShapes(shapes) {
+  return [...shapes]
+    .sort()
+    .map((s) => SHAPE_LABELS[s] ?? s)
+    .join(', ')
+}
+
+function compareTypeShapes(label, expected, actual, errors, source = 'Def type') {
+  const missing = [...expected].filter((s) => !actual.has(s)).sort()
+  const extra = [...actual].filter((s) => !expected.has(s)).sort()
+  if (missing.length) {
+    errors.push(
+      `${label}: missing documented shape(s): ${formatShapes(missing)} (expected: ${formatShapes(expected)}; documented: ${formatShapes(actual)})`,
+    )
+  }
+  if (extra.length) {
+    errors.push(
+      `${label}: stale documented shape(s) not in ${source}: ${formatShapes(extra)} (expected: ${formatShapes(expected)}; documented: ${formatShapes(actual)})`,
+    )
+  }
 }
 
 if (!fs.existsSync(API_DOC)) {
@@ -576,56 +992,138 @@ const typesSrcSf = fs.existsSync(TYPES_SRC)
 const indexReportSf = reportSources.get('index.api.md')
 const defSection = extractSection(apiDoc, /^####\s+`Def`\s+keys(?:\s|$)/, 4)
 
-// Def keys: union keys from etc/index.api.md and src/types.ts (resolving unexported helper types like Work).
+// Def keys & signature shapes: union keys and shapes from etc/index.api.md and src/types.ts.
 const expectedDefKeys = new Set()
 if (!indexReportSf) {
   errors.push('Def keys: report etc/index.api.md not found')
 } else if (!typesSrcSf) {
   errors.push('Def keys: source src/types.ts not found')
 } else {
-  for (const decls of [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]) {
+  const declOrders = [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]
+  const expectedDefShapes = new Map()
+  for (const decls of declOrders) {
     const defDecl = decls.get('Def')
-    if (defDecl) collectDeclKeys(defDecl, decls, expectedDefKeys)
+    if (!defDecl) continue
+    const members = new Map()
+    collectDeclMembers(defDecl, decls, members)
+    for (const [key, entries] of members) {
+      expectedDefKeys.add(key)
+      let shapes = expectedDefShapes.get(key)
+      if (!shapes) {
+        shapes = new Set()
+        expectedDefShapes.set(key, shapes)
+      }
+      inspectMemberEntries(entries, decls, shapes)
+    }
   }
   if (expectedDefKeys.size === 0) {
     errors.push('Def keys: type Def not found in etc/index.api.md or src/types.ts')
   } else if (!defSection) {
     errors.push('Def keys: documented section `#### \\`Def\\` keys` not found in docs/api.md')
   } else {
-    const actualDefKeys = extractTableFirstColKeys(defSection)
-    if (!actualDefKeys) {
+    const documentedDef = extractTableKeySignatures(defSection)
+    if (!documentedDef) {
       errors.push('Def keys: no keys found in `#### \\`Def\\` keys` table of docs/api.md')
     } else {
-      compareFieldSets('Def keys', expectedDefKeys, actualDefKeys, errors, 'key(s)', 'Def type')
+      compareFieldSets('Def keys', expectedDefKeys, documentedDef.keys, errors, 'key(s)', 'Def type')
+      const docDecls = declOrders[1]
+      for (const key of [...expectedDefKeys].sort()) {
+        if (!documentedDef.keys.has(key)) continue
+        const expectedShapes = expectedDefShapes.get(key)
+        if (!expectedShapes || expectedShapes.size === 0) continue
+        const sigText = documentedDef.signatures.get(key)
+        if (!sigText) {
+          errors.push(
+            `Def key '${key}': missing documented signature in \`#### \\\`Def\\\` keys\` table of docs/api.md`,
+          )
+          continue
+        }
+        const typeNode = parseDocTypeNode(sigText, `def-${key}.ts`)
+        const actualShapes = new Set()
+        if (typeNode) classifyTypeShapes(typeNode, docDecls, actualShapes)
+        if (actualShapes.size === 0) {
+          errors.push(`Def key '${key}': could not parse documented signature \`${sigText}\` in docs/api.md`)
+          continue
+        }
+        compareTypeShapes(`Def key '${key}'`, expectedShapes, actualShapes, errors, 'Def type')
+      }
     }
   }
 }
 
-// Load options: union options from Load (LoadWork & LoadAsk) and Loaded (excluding internal descriptor keys).
+// Load options & option signature shapes: union options from Load (LoadWork & LoadAsk) and Loaded.
 const expectedLoadOptions = new Set()
 if (indexReportSf && typesSrcSf) {
-  for (const decls of [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]) {
+  const declOrders = [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]
+  const expectedLoadInfo = new Map()
+  const recordLoadOption = (key, entries, decls) => {
+    expectedLoadOptions.add(key)
+    let info = expectedLoadInfo.get(key)
+    if (!info) {
+      info = { shapes: new Set(), nestedKeys: new Set() }
+      expectedLoadInfo.set(key, info)
+    }
+    inspectMemberEntries(entries, decls, info.shapes, info.nestedKeys)
+  }
+  for (const decls of declOrders) {
     const loadDecl = decls.get('Load')
     if (loadDecl && ts.isTypeAliasDeclaration(loadDecl)) {
-      collectCallOptionKeys(loadDecl.type, decls, expectedLoadOptions)
+      const loadMembers = new Map()
+      collectCallOptionMembers(loadDecl.type, decls, loadMembers)
+      for (const [key, entries] of loadMembers) recordLoadOption(key, entries, decls)
     }
     const loadedDecl = decls.get('Loaded')
     if (loadedDecl) {
-      const loadedKeys = new Set()
-      collectDeclKeys(loadedDecl, decls, loadedKeys)
-      for (const key of loadedKeys) {
-        if (!LOADED_INTERNAL_KEYS.has(key)) expectedLoadOptions.add(key)
+      const loadedMembers = new Map()
+      collectDeclMembers(loadedDecl, decls, loadedMembers)
+      for (const [key, entries] of loadedMembers) {
+        if (!LOADED_INTERNAL_KEYS.has(key)) recordLoadOption(key, entries, decls)
       }
     }
   }
   if (expectedLoadOptions.size === 0) {
     errors.push('Load options: types Load / Loaded not found in etc/index.api.md or src/types.ts')
   } else {
-    const actualLoadOptions = extractDocumentedLoadOptions(apiDoc, defSection)
-    if (!actualLoadOptions) {
+    const documentedLoad = extractDocumentedLoadOptions(apiDoc, defSection)
+    if (!documentedLoad) {
       errors.push('Load options: no documented load(...) options found in docs/api.md')
     } else {
-      compareFieldSets('Load options', expectedLoadOptions, actualLoadOptions, errors, 'option(s)', 'Load / Loaded')
+      compareFieldSets(
+        'Load options',
+        expectedLoadOptions,
+        documentedLoad.options,
+        errors,
+        'option(s)',
+        'Load / Loaded',
+      )
+      const docDecls = declOrders[1]
+      for (const opt of [...expectedLoadOptions].sort()) {
+        if (!documentedLoad.options.has(opt)) continue
+        const expected = expectedLoadInfo.get(opt)
+        const docEntries = documentedLoad.optionTypes.get(opt) ?? []
+        const actual = inspectMemberEntries(docEntries, docDecls)
+        const expectsObject = expected.shapes.has('object') || expected.nestedKeys.size > 0
+        const documentsObject = actual.shapes.has('object') || actual.nestedKeys.size > 0
+        if (!expectsObject && !documentsObject) continue
+        if (expectsObject && docEntries.length === 0) {
+          const nestedList = [...expected.nestedKeys].sort().join(', ')
+          errors.push(
+            `Load option '${opt}': missing documented signature showing object form { ${nestedList} } in docs/api.md`,
+          )
+          continue
+        }
+        compareTypeShapes(`Load option '${opt}'`, expected.shapes, actual.shapes, errors, 'Load / Loaded')
+        if (expected.nestedKeys.size > 0 || actual.nestedKeys.size > 0) {
+          compareFieldSets(
+            `Load option '${opt}'`,
+            expected.nestedKeys,
+            actual.nestedKeys,
+            errors,
+            'nested property(ies)',
+            'Load / Loaded',
+          )
+        }
+      }
     }
   }
 }
@@ -677,5 +1175,5 @@ if (errors.length) {
   process.exit(1)
 }
 console.log(
-  `docs/api.md in sync with ${reports.length} API reports (${totalExports} exports, ${INTERFACE_CHECKS.map((c) => c.name).join(', ')} fields, ${expectedDefKeys.size} Def keys, ${expectedLoadOptions.size} Load options, ${expectedCliFlagCount} CLI flags verified)`,
+  `docs/api.md in sync with ${reports.length} API reports (${totalExports} exports, ${INTERFACE_CHECKS.map((c) => c.name).join(', ')} fields, ${expectedDefKeys.size} Def keys & signatures, ${expectedLoadOptions.size} Load options & shapes, ${expectedCliFlagCount} CLI flags verified)`,
 )
