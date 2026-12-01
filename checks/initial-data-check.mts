@@ -95,7 +95,99 @@ const afterChild = (where: 'root' | 'p', change: () => object, async: boolean) =
   })
 }
 
+/**
+ * The `run` is the state's own and states are entered after it, as the state starts at `idle`: what no data decides
+ * is checked as it returns, and the move it returns is to `target`, or to `p` with data that is no object.
+ */
+const refusedBeforeChild = (target: 'static' | 'none' | 'not an object', store: ReturnType<typeof memory>) =>
+  netState<Shape>()({
+    data: { n: 0 },
+    initial: 'idle',
+    run: ((scope: Parameters<ReturnType<typeof refusedRun>>[0]) => {
+      const made = (refusedRun(target === 'not an object' ? 'none' : target, store) as (s: unknown) => object)(scope)
+      return target === 'not an object' ? { at: 'p', data: 5 } : made
+    }) as never,
+    failed: () => {},
+    internal: bump,
+    states: { idle: {}, p: {}, ...targets },
+  } as never)
+
+/** Whoever asks it `PEEK` is answered, and the refusal its scope makes is kept here, as a value code can hold. */
+let held: Error | undefined
+const peeking = forNet()<{}, never, { PEEK: { args: {}; answer: 'ok'; refuses: { no: {} } } }>()({
+  answers: {
+    PEEK: (_, { refuse }) => {
+      held = refuse('no', 'held back')
+      return 'ok' as const
+    },
+  },
+})
+
 const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
+  [
+    'a synchronous run with states entered after it, whose move nothing in the data can make, has written and said nothing',
+    async () => {
+      const said = {
+        static: 'a cannot enter static.x without g',
+        none: 'a has no state none to go to',
+        'not an object': 'a cannot change data with a non-object value',
+      }
+      for (const target of ['static', 'none', 'not an object'] as const) {
+        const store = memory()
+        const defects: Defect[] = []
+        const sys = system<Net>({ side: 'backend', transact: store.transact, onDefect: (d) => defects.push(d) })
+        const other = sys.start('peer', peer)
+        const h = sys.start('a', refusedBeforeChild(target, store))
+        await rest()
+        strictEqual(sys.read(h).data.n, 0, target)
+        strictEqual(sys.read(other).data.got, 0, target)
+        strictEqual(store.get('thread', 't'), undefined, target)
+        deepStrictEqual(
+          defects.map((d) => d.message),
+          [said[target]],
+          target,
+        )
+      }
+    },
+  ],
+  [
+    "a refusal thrown by a synchronous run's edit is a defect of its state, not a failure of its run",
+    async () => {
+      const failures: unknown[] = []
+      const defects: Defect[] = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      await sys.ask(sys.start('peek', peeking), 'PEEK', {})
+      const h = sys.start(
+        'm',
+        netState<{ data: { c: number }; states: { idle: {}; p: {}; q: {} } }, { type: 'GO' }>()({
+          data: { c: 0 },
+          initial: 'idle',
+          on: { GO: () => ({ at: 'p' }) },
+          states: {
+            idle: {},
+            p: {
+              run: () => ({
+                at: 'q',
+                data: () => {
+                  throw held
+                },
+              }),
+              failed: ({ error }: { error: unknown }) => void failures.push(error),
+            },
+            q: {},
+          },
+        } as never),
+      )
+      sys.send(h, { type: 'GO' })
+      await rest()
+      strictEqual(sys.read(h).at, 'p')
+      deepStrictEqual(failures, [])
+      deepStrictEqual(
+        defects.map((d) => d.message.split(' (')[0]),
+        ['m: held back'],
+      )
+    },
+  ],
   [
     'a synchronous run whose move an initial refuses has written and said nothing, whichever initial refuses',
     async () => {
@@ -213,15 +305,17 @@ const given_: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
     async () => {
       class Items<T> extends Array<T> {}
       const value = Items.from([1, 2, 3])
+      delete value[0]
       delete value[1]
       const read = (o: unknown): unknown => [
         o instanceof Items,
         Array.isArray(o),
+        0 in (o as unknown[]),
         1 in (o as unknown[]),
         (o as unknown[]).length,
       ]
       const [seen, held] = await seenAndHeld(value, read)
-      deepStrictEqual(seen, [true, true, false, 3])
+      deepStrictEqual(seen, [true, true, false, false, 3])
       deepStrictEqual(seen, held)
     },
   ],

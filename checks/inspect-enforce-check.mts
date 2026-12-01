@@ -105,7 +105,9 @@ await run([
         ['initials', { initials: [] }],
         ['moves', { moves: [{ from: 'idle', on: 'GO', to: 'busy' }] }],
         ['moves', { moves: [{ from: 'idle', to: ['busy'] }] }],
+        ['moves', { moves: [{ from: 1, on: 'GO', to: ['busy'] }] }],
         ['unknown', { unknown: [{ on: 'GO' }] }],
+        ['unknown', { unknown: [{ from: 'idle', on: 1 }] }],
         ['unknown', { unknown: {} }],
       ]
       for (const [part, overrides] of broken) {
@@ -116,6 +118,7 @@ await run([
         })
       }
       throws(() => createInspector({ graphs: { bad: null } as never }), { message: /graphs\.bad .*not an object/ })
+      throws(() => createInspector({ graphs: { bad: 'Mover' } as never }), { message: /graphs\.bad .*not an object/ })
       // What it does not read is not asked of it.
       createInspector({ graphs: { good: { ...moverGraph, initials: { '': 'any' }, text: undefined } as never } })
     },
@@ -144,6 +147,42 @@ await run([
         inspector.steps.flatMap((step) => step.defects.map((defect) => [step.log.number, defect.message])),
         [[3, 'Undeclared move on mover (Mover): busy -> busy on GO']],
       )
+    },
+  ],
+  [
+    'a state that runs under the ref version, or files, is given its graph like any other',
+    () => {
+      for (const ref of ['version', 'files']) {
+        const said: string[] = []
+        const inspector = createInspector({
+          graphs: { [ref]: moverGraph },
+          onUndeclared: (move) => said.push(`${move.from} -> ${move.to} on ${move.on}`),
+        })
+        const sys = system({ side: 'backend', ...inspector.hooks('one') })
+        const handle = sys.start(ref, mover)
+        sys.send(handle, { type: 'GO' })
+        sys.send(handle, { type: 'GO' })
+        sys.stop()
+        deepStrictEqual(said, ['busy -> busy on GO'], ref)
+      }
+    },
+  ],
+  [
+    'a state first seen in a step, which handled something there without moving, is said to be where it is',
+    () => {
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { q: graphOf({ title: 'Q', initials: { '': ['z'] } }) },
+        onUndeclared: (move) => said.push(`${move.ref} ${move.from || '(nowhere)'} -> ${move.to}`),
+      })
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'q', name: 'E0', from: 'x' }],
+        changed: { q: { fields: ['n'], moved: false, pending: false, armed: false, at: 'x' } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['q (nowhere) -> x'])
     },
   ],
   [
