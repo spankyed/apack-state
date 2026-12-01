@@ -186,6 +186,10 @@ incarnation token:
   at compile time, and at runtime throws synchronously (or reports a `Defect` if deferred behind a queued start) without
   disturbing the starter or later queued work. `System` lifecycle methods (`start`, `stop`) are host-level imperatives
   outside handler transaction rollback (not `Scope` operations).
+- **A stop is never turned away.** A system that has taken every step `limit` allows refuses work — events, asks,
+  starts, deliveries — and still takes `stop()` and `stop(handle)`, whether called then or queued behind a step it
+  refuses. A queued stop is a kind of its own that nothing which turns work away accepts. A system that could not keep
+  a step's rows has ended every state already, and a stop sent to it takes no step.
 
 ## Name resolution (`forNet(resolve)` / `vueBinding(resolve)`)
 

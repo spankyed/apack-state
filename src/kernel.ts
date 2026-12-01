@@ -424,7 +424,14 @@ type Led = { since?: number | undefined }
 /** What comes of something a state holds: a view it follows, an ask it loads or called, a timer it armed, or a load's poll. */
 type Delivery = Extract<Item, { kind: 'view' | 'done' | 'progress' | 'expired' | 'poll' }>
 
-type Queued = Item | { kind: 'run'; fn: () => void; stopping: boolean }
+/** Work waiting outside a step: what a refusal may turn away. */
+type Work = Item | { kind: 'run'; fn: () => void }
+/**
+ * A stop waiting outside a step. It is not `Work`, so nothing that turns work away can take it: a system that takes no
+ * more steps still ends its states when it is told to.
+ */
+type Teardown = { kind: 'stop'; fn: () => void }
+type Queued = Work | Teardown
 
 /**
  * A database's `transact`, which is all the kernel knows of one: it runs a function as one unit, whose writes are kept
@@ -3197,7 +3204,7 @@ export function system<N extends Net = Net>(host: {
    * Answers every ask among what was waiting to be taken, and lets the rest go: for a system that takes no more
    * steps, so that nobody is left waiting on one.
    */
-  const turnAway = (items: Queued[], why: string): void => {
+  const turnAway = (items: readonly Work[], why: string): void => {
     for (const item of items)
       if (item.kind === 'ask')
         safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
@@ -3235,7 +3242,6 @@ export function system<N extends Net = Net>(host: {
       recordSent(told, leave.said, true)
     }
     turnAway(inside.drain(), STOPPED)
-    turnAway(outside.drain(), STOPPED)
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const refs = [...changed]
@@ -3248,7 +3254,6 @@ export function system<N extends Net = Net>(host: {
         recordSent(told, leave.said)
       }
       for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
-      turnAway(outside.drain(), STOPPED)
     }
   }
   const diffRestarted = (
@@ -3317,23 +3322,23 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
-  /** One step: something from outside, then everything it caused inside, then the commit. */
-  const step = (first: () => void, stopping = false): void => {
-    if (!stopping && host.limit !== undefined && steps >= host.limit) {
+  /**
+   * Why work is no longer taken, if it is not: the system could not keep a step's rows, or has taken every step it may.
+   * A stop is not work, and is not asked.
+   */
+  const refusing = (): string | undefined => {
+    if (broken) return STOPPED
+    if (host.limit !== undefined && steps >= host.limit) {
       if (!spent) {
         spent = true
         defect(`${called} took ${host.limit} steps and takes no more: something leads to something else without end`)
       }
-      // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
-      turnAway(inside.drain(), LIMIT_REACHED)
-      turnAway(outside.drain(), LIMIT_REACHED)
-      return
+      return LIMIT_REACHED
     }
-    if (broken) {
-      turnAway(inside.drain(), STOPPED)
-      turnAway(outside.drain(), STOPPED)
-      return
-    }
+    return undefined
+  }
+  /** One step: something from outside, then everything it caused inside, then the commit. */
+  const step = (first: () => void, stopping = false): void => {
     stepping = true
     const log = host.log
     // Whether everything was handled. A throw before that is the kernel's own; one after is the database not keeping it.
@@ -3472,9 +3477,23 @@ export function system<N extends Net = Net>(host: {
         outside.shift()
         continue
       }
+      if (next.kind === 'stop') {
+        outside.shift()
+        // A system that could not keep a step's rows has ended every state already, and has nothing left to stop.
+        if (!broken) step(next.fn, true)
+        continue
+      }
+      // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
+      const why = refusing()
+      if (why !== undefined) {
+        turnAway(inside.drain(), why)
+        outside.shift()
+        turnAway([next], why)
+        continue
+      }
       if (next.kind === 'run') {
         outside.shift()
-        step(next.fn, next.stopping)
+        step(next.fn)
       } else {
         step(() => {
           outside.shift()
@@ -3488,7 +3507,7 @@ export function system<N extends Net = Net>(host: {
       fn()
       return
     }
-    outside.push({ kind: 'run', fn, stopping })
+    outside.push(stopping ? { kind: 'stop', fn } : { kind: 'run', fn })
     pump()
   }
   const arrive = (item: Item): void => {
