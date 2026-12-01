@@ -1,16 +1,27 @@
 // Holds docs/api.md to the API Extractor reports under etc/*.api.md and to the source:
 //   1. Each entry point has a row in the `## Entry points` table and a `## \`<entry>\`` section, and every symbol its
 //      report exports is named in code (a code span or a fence) in that entry's own section.
-//   2. Every type an entry's section declares in a `ts` fence, where its report declares it with readable members,
-//      has exactly the report's members.
+//   2. Every type an entry's section declares in a `ts` fence that its report exports (and MEMBER_CHECKS does not
+//      list) has exactly the report's members, and is a type in the report too. A member is a property, method,
+//      accessor or index signature (`[key: string]`), read through intersections, unions, the branches of a
+//      conditional type, `Readonly`/`Partial`/`Required`, `Pick`/`Omit` of named keys, what an interface extends, and
+//      the types the section's fences declare, then the reports. What has no members to read that way (a function or
+//      mapped type, a literal, a type parameter, a call signature) is held to the report's text, part for part, and so
+//      is what a conditional type tests, each as the TypeScript printer writes it.
 //   3. The members tables and blocks listed in MEMBER_CHECKS have exactly the members of their report's type (or of
-//      `system`'s `host` parameter), and the scopes table says which scopes have each member, as `EventScope`'s `Omit`
-//      and `AskScope` say.
+//      `system`'s `host` parameter), and each row of the scopes table's "Available on" column is exactly `All scopes`
+//      or a list of scopes, each named once, in any order: the ones that have that member, as `EventScope`'s `Omit`
+//      and `AskScope` say. A Member cell's code span is read past a `readonly`, `get` or `set` before the name.
 //   4. The `Def` keys table names every key of `Def` (etc/index.api.md + src/types.ts).
 //   5. The `load(...)` options documented are every key of the options `Load` takes (src/types.ts).
 //   6. The CLI flag table names every flag spelling `runGraphCli` accepts (src/graph.ts), `--x` and `--x=` apart, and
-//      every long flag written anywhere in the graph entry's section is one it accepts.
-// A type this check cannot read the keys of is refused by name, not passed over.
+//      every long flag written anywhere in the graph entry's section is one it accepts. What it accepts is read from
+//      its `if` chains and `switch (arg)`, a branch that only says why and returns non-zero refusing what it tests;
+//      the branch testing `arg.startsWith('--')` must be such a refusal, and a test an earlier one takes is never
+//      reached. Every other use of `argv` or of an argument, and every flag-shaped string in src/graph.ts and the
+//      modules under src/ it imports, a template starting as a flag there, and a regex in src/graph.ts that could
+//      match a `-`, is refused by name (`readRunGraphCli`).
+// A type, member or use this check cannot read is refused by name, not passed over.
 //
 //   npm run api:docs:check
 //   node scripts/api-doc-check.mjs [directory]
@@ -122,14 +133,40 @@ function memberName(name) {
   return undefined
 }
 
-/** Add the property and method names of a type literal's or interface's members to `out`. */
-function collectMemberKeys(members, out) {
+/**
+ * Add the names of a type literal's or interface's members to `out`: its properties, methods and accessors by name,
+ * and each index signature as the page writes it, `[key: string]`. A member with no name (a call or construct
+ * signature) and a computed name it cannot print are handed to `unreadable`.
+ */
+function collectMemberKeys(members, out, unreadable) {
   for (const member of members) {
-    if (ts.isPropertySignature(member) || ts.isMethodSignature(member)) {
+    if (
+      ts.isPropertySignature(member) ||
+      ts.isMethodSignature(member) ||
+      ts.isGetAccessorDeclaration(member) ||
+      ts.isSetAccessorDeclaration(member)
+    ) {
       const name = memberName(member.name)
       if (name !== undefined) out.add(name)
+      else unreadable(member)
+    } else if (ts.isIndexSignatureDeclaration(member)) {
+      const [param] = member.parameters
+      out.add(`[${param.name.getText()}: ${normalizedText(param.type)}]`)
+    } else {
+      unreadable(member)
     }
   }
+}
+
+const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed })
+
+/** A node's text as the TypeScript printer writes it, on one line: the same for two spellings of one declaration. */
+function normalizedText(node) {
+  return printer
+    .printNode(ts.EmitHint.Unspecified, node, node.getSourceFile())
+    .replace(/\s+/g, ' ')
+    .replace(/;\s*}/g, ' }')
+    .trim()
 }
 
 /** Index top-level `interface` and `type` declarations across SourceFiles (earlier files win on duplicate names). */
@@ -163,82 +200,131 @@ function literalKeys(typeNode) {
 }
 
 /**
- * Collect the top-level property and method names of an object type, resolving the aliases and interfaces `typeDecls`
- * holds. A part whose keys cannot be read this way (a mapped type, a type parameter, a wrapper it does not know) is
- * handed to `unreadable` with its text, so a key it hides is a failure and never a silent pass.
+ * Collect the top-level member names of an object type, resolving the aliases and interfaces `typeDecls` holds. A part
+ * whose keys cannot be read this way (a mapped type, a type parameter, a function type, a wrapper it does not know) is
+ * handed to `unreadable` as its node, so a key it hides is a failure and never a silent pass. A conditional type's keys
+ * are those of its two branches; what it tests is handed to `tested`, which a caller comparing two declarations reads
+ * and one listing keys has no use for.
  */
-function collectObjectKeys(typeNode, typeDecls, out, unreadable, visited = new Set()) {
+function collectObjectKeys(typeNode, typeDecls, out, unreadable, visited = new Set(), tested = () => {}) {
   if (!typeNode) return
+  const recur = (node, into = out) => collectObjectKeys(node, typeDecls, into, unreadable, visited, tested)
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.type, typeDecls, out, unreadable, visited)
+    recur(typeNode.type)
     return
   }
   if (ts.isIntersectionTypeNode(typeNode) || ts.isUnionTypeNode(typeNode)) {
-    for (const part of typeNode.types) collectObjectKeys(part, typeDecls, out, unreadable, visited)
+    for (const part of typeNode.types) recur(part)
     return
   }
   if (ts.isConditionalTypeNode(typeNode)) {
-    collectObjectKeys(typeNode.trueType, typeDecls, out, unreadable, visited)
-    collectObjectKeys(typeNode.falseType, typeDecls, out, unreadable, visited)
+    tested(typeNode.checkType)
+    tested(typeNode.extendsType)
+    recur(typeNode.trueType)
+    recur(typeNode.falseType)
     return
   }
   if (ts.isTypeLiteralNode(typeNode)) {
-    collectMemberKeys(typeNode.members, out)
+    collectMemberKeys(typeNode.members, out, unreadable)
     return
   }
   if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
-    const name = typeNode.typeName.text
-    const [first, second] = typeNode.typeArguments ?? []
-    if (SAME_KEYS.has(name) && first) {
-      collectObjectKeys(first, typeDecls, out, unreadable, visited)
-      return
-    }
-    if ((name === 'Pick' || name === 'Omit') && first && second) {
-      const named = literalKeys(second)
-      if (!named) {
-        unreadable(typeNode.getText())
-        return
-      }
-      const inner = new Set()
-      collectObjectKeys(first, typeDecls, inner, unreadable, visited)
-      for (const key of inner) if (named.includes(key) === (name === 'Pick')) out.add(key)
-      return
-    }
-    const decl = typeDecls.get(name)
-    if (decl) {
-      collectDeclKeys(decl, typeDecls, out, unreadable, visited)
-      return
-    }
+    if (
+      !collectReferenceKeys(
+        typeNode,
+        typeNode.typeName.text,
+        typeNode.typeArguments,
+        recur,
+        typeDecls,
+        out,
+        unreadable,
+        visited,
+        tested,
+      )
+    )
+      unreadable(typeNode)
+    return
   }
-  unreadable(typeNode.getText())
+  unreadable(typeNode)
 }
 
-/** Collect the top-level property and method names of an interface (with what it extends) or a type alias. */
-function collectDeclKeys(decl, typeDecls, out, unreadable, visited = new Set()) {
+/**
+ * The keys of a reference to `name` with `typeArguments`, written as a type (`Pick<A, 'x'>`) or as what an interface
+ * extends: a wrapper that keeps its first argument's keys, `Pick` or `Omit` of named keys, or a declaration
+ * `typeDecls` holds. Returns whether it could read it.
+ */
+function collectReferenceKeys(node, name, typeArguments, recur, typeDecls, out, unreadable, visited, tested) {
+  const [first, second] = typeArguments ?? []
+  if (SAME_KEYS.has(name) && first) {
+    recur(first)
+    return true
+  }
+  if ((name === 'Pick' || name === 'Omit') && first && second) {
+    const named = literalKeys(second)
+    if (!named) return false
+    const inner = new Set()
+    recur(first, inner)
+    for (const key of inner) if (named.includes(key) === (name === 'Pick')) out.add(key)
+    return true
+  }
+  const decl = typeDecls.get(name)
+  if (!decl) return false
+  collectDeclKeys(decl, typeDecls, out, unreadable, visited, tested)
+  return true
+}
+
+/** Collect the top-level member names of an interface (with what it extends) or a type alias. */
+function collectDeclKeys(decl, typeDecls, out, unreadable, visited = new Set(), tested = () => {}) {
   const name = decl.name.text
   if (visited.has(name)) return
   const nextVisited = new Set(visited)
   nextVisited.add(name)
   if (ts.isTypeAliasDeclaration(decl)) {
-    collectObjectKeys(decl.type, typeDecls, out, unreadable, nextVisited)
+    collectObjectKeys(decl.type, typeDecls, out, unreadable, nextVisited, tested)
     return
   }
-  collectMemberKeys(decl.members, out)
+  collectMemberKeys(decl.members, out, unreadable)
   for (const clause of decl.heritageClauses ?? []) {
     for (const expr of clause.types) {
-      const base = ts.isIdentifier(expr.expression) ? typeDecls.get(expr.expression.text) : undefined
-      if (base) collectDeclKeys(base, typeDecls, out, unreadable, nextVisited)
-      else unreadable(expr.getText())
+      const recur = (node, into = out) => collectObjectKeys(node, typeDecls, into, unreadable, nextVisited, tested)
+      const read =
+        ts.isIdentifier(expr.expression) &&
+        collectReferenceKeys(
+          expr,
+          expr.expression.text,
+          expr.typeArguments,
+          recur,
+          typeDecls,
+          out,
+          unreadable,
+          nextVisited,
+          tested,
+        )
+      if (!read) unreadable(expr)
     }
   }
 }
 
-/** The keys of a declaration, or `null` with what made them unreadable. */
+/** What `unreadable` was handed, as text: a node as the printer writes it, a description as it is. */
+const partText = (part) => (typeof part === 'string' ? part : normalizedText(part))
+
+/**
+ * The keys of a declaration, the parts of it whose keys could not be read (`hidden`), and the types its conditional
+ * types test (`tested`), each part and type as the printer writes it.
+ */
 function readDeclKeys(decl, typeDecls) {
   const keys = new Set()
   const hidden = []
-  collectDeclKeys(decl, typeDecls, keys, (text) => hidden.push(text))
-  return { keys, hidden }
+  const tested = []
+  collectDeclKeys(
+    decl,
+    typeDecls,
+    keys,
+    (part) => hidden.push(partText(part)),
+    new Set(),
+    (part) => tested.push(partText(part)),
+  )
+  return { keys, hidden, tested }
 }
 
 /** Collect option keys from the `options` parameter (or the last) of every call signature `typeNode` resolves to. */
@@ -254,7 +340,7 @@ function collectCallOptionKeys(typeNode, typeDecls, out, unreadable, visited = n
   }
   const inspectParams = (params) => {
     const optParam = params.find((p) => ts.isIdentifier(p.name) && p.name.text === 'options') ?? params.at(-1)
-    if (optParam?.type) collectObjectKeys(optParam.type, typeDecls, out, unreadable)
+    if (optParam?.type) collectObjectKeys(optParam.type, typeDecls, out, (part) => unreadable(partText(part)))
     else unreadable('a call signature with no typed options parameter')
   }
   if (ts.isFunctionTypeNode(typeNode)) {
@@ -282,7 +368,7 @@ function collectCallOptionKeys(typeNode, typeDecls, out, unreadable, visited = n
       return
     }
   }
-  unreadable(typeNode.getText())
+  unreadable(partText(typeNode))
 }
 
 /** Follow an expression through parentheses, `as`, `satisfies` and `!` to what it is. */
@@ -300,20 +386,73 @@ function unwrapExpression(node) {
   return cur
 }
 
-/** Extract every flag spelling `runGraphCli` accepts in `src/graph.ts`, and any flag-shaped literal it does not read. */
-function extractRunGraphCliFlags(sf) {
-  let fnBody = null
+const EQUALS = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken])
+
+/**
+ * Whether a branch refuses what it was taken for: it calls what it calls (to say why) and returns a number other than
+ * 0, and does nothing else.
+ */
+function refuses(statement) {
+  return refusesWith(ts.isBlock(statement) ? statement.statements : [statement])
+}
+function refusesWith(statements) {
+  const last = statements.at(-1)
+  if (!last || !ts.isReturnStatement(last) || !last.expression) return false
+  const code = unwrapExpression(last.expression)
+  const value = ts.isNumericLiteral(code)
+    ? Number(code.text)
+    : ts.isPrefixUnaryExpression(code) &&
+        code.operator === ts.SyntaxKind.MinusToken &&
+        ts.isNumericLiteral(code.operand)
+      ? -Number(code.operand.text)
+      : 0
+  return (
+    value !== 0 &&
+    statements.slice(0, -1).every((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression))
+  )
+}
+
+/**
+ * What `runGraphCli` (src/graph.ts) does with its arguments, read from the source without running it.
+ *
+ * Its arguments are `argv` and each `arg` read from it (`const arg = argv[i]`, `for (const arg of argv)`), and the
+ * only things it may do with one are those this reads: test it in an `if`'s condition (or a `||` of tests) with
+ * `arg === 'x'`, `arg.startsWith('x')` or `X.has(arg)` / `X.includes(arg)` over an array or `Set` of strings, or in the
+ * cases of `switch (arg)`; and use it as a value: in a template, pushed onto a list (the files), `arg.slice(...)` for
+ * the value after a `--x=` it has just tested, `argv[++i]` for the value after a flag, `argv.length` and
+ * `...argv.slice(...)` pushed onto a list. Each other use is a problem, named with its line, since a flag could be
+ * accepted there unseen (a `Map`, an `in`, a helper, a regex).
+ *
+ * A branch whose body only says why and returns a number other than 0 refuses what it tests; any other accepts it.
+ * The branch testing `arg.startsWith('--')` (or `'-'`) is the refusal of every option not accepted before it, and it
+ * must be one; a test that an earlier one in its `if` chain already takes is never reached and is a problem.
+ *
+ * Then every literal in src/graph.ts and the modules under src/ it imports that could name a flag has to be one of
+ * the tests above: a string that is a flag, a template that starts as one, and, in src/graph.ts, a regex that could
+ * match a `-` or a `RegExp` built at run time.
+ */
+function readRunGraphCli(sf, importedFiles) {
   const constants = new Map()
+  let fn = null
   const visitDecls = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const list = node.parent
       if (ts.isVariableDeclarationList(list) && list.flags & ts.NodeFlags.Const) constants.set(node.name.text, node)
     }
-    if (ts.isFunctionDeclaration(node) && node.name?.text === 'runGraphCli' && node.body) fnBody = node.body
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'runGraphCli' && node.body) fn = node
     ts.forEachChild(node, visitDecls)
   }
   visitDecls(sf)
-  if (!fnBody) return null
+  if (!fn) return null
+  const argvName = fn.parameters[0] && ts.isIdentifier(fn.parameters[0].name) ? fn.parameters[0].name.text : undefined
+  const problems = []
+  const at = (node) => {
+    const text = node.getText().replace(/\s+/g, ' ')
+    const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1
+    return `\`${text.length > 80 ? `${text.slice(0, 77)}...` : text}\` (src/graph.ts:${line})`
+  }
+  if (!argvName) return { flags: new Set(), problems: ['runGraphCli has no `argv` parameter this check can read'] }
+
   /** What an expression is, following a `const` it names to that constant's initializer. */
   const resolve = (node, seen = new Set()) => {
     const cur = unwrapExpression(node)
@@ -323,68 +462,349 @@ function extractRunGraphCliFlags(sf) {
     }
     return cur
   }
+  const read = new Set()
   const stringOf = (node) => {
     const cur = resolve(node)
-    return ts.isStringLiteral(cur) || ts.isNoSubstitutionTemplateLiteral(cur) ? cur.text : undefined
+    if (!ts.isStringLiteral(cur) && !ts.isNoSubstitutionTemplateLiteral(cur)) return undefined
+    read.add(cur)
+    return cur.text
   }
-  const flags = new Set()
-  const read = new Set()
-  const addExact = (node) => {
-    const text = stringOf(node)
-    if (text !== undefined && FLAG_RE.test(text) && !text.endsWith('=')) {
-      flags.add(text)
-      read.add(text)
-    }
-  }
-  const addPrefix = (node) => {
-    const text = stringOf(node)
-    if (text === undefined || !FLAG_RE.test(text)) return
-    read.add(text)
-    if (!CATCH_ALL_PREFIXES.has(text)) flags.add(text)
-  }
-  const addElements = (node) => {
+  /** The strings an array literal or `new Set([...])` holds, or `undefined` where it holds anything else. */
+  const stringsOf = (node) => {
     const cur = resolve(node)
-    if (ts.isArrayLiteralExpression(cur)) for (const el of cur.elements) addExact(el)
-    else if (ts.isNewExpression(cur) && ts.isIdentifier(cur.expression) && cur.expression.text === 'Set') {
-      if (cur.arguments?.[0]) addElements(cur.arguments[0])
-    }
-  }
-  const visit = (node) => {
     if (
-      ts.isBinaryExpression(node) &&
-      (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-        node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken ||
-        node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-        node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken)
-    ) {
-      addExact(node.left)
-      addExact(node.right)
-    } else if (ts.isCaseClause(node)) {
-      addExact(node.expression)
-    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.arguments[0]) {
+      ts.isNewExpression(cur) &&
+      ts.isIdentifier(cur.expression) &&
+      cur.expression.text === 'Set' &&
+      cur.arguments?.length === 1
+    )
+      return stringsOf(cur.arguments[0])
+    if (!ts.isArrayLiteralExpression(cur)) return undefined
+    const texts = cur.elements.map((el) => stringOf(el))
+    return texts.every((t) => t !== undefined) ? texts : undefined
+  }
+
+  // The names an argument is held under: `const arg = argv[i]` and `for (const arg of argv)`.
+  const args = new Set()
+  const isArgv = (node) => ts.isIdentifier(node) && node.text === argvName
+  const findArgs = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapExpression(node.initializer)
+      if (ts.isElementAccessExpression(init) && isArgv(init.expression) && ts.isIdentifier(init.argumentExpression))
+        args.add(node.name.text)
+    }
+    if (ts.isForOfStatement(node) && isArgv(unwrapExpression(node.expression))) {
+      const decl = node.initializer
+      if (
+        ts.isVariableDeclarationList(decl) &&
+        decl.declarations.length === 1 &&
+        ts.isIdentifier(decl.declarations[0].name)
+      )
+        args.add(decl.declarations[0].name.text)
+    }
+    ts.forEachChild(node, findArgs)
+  }
+  findArgs(fn.body)
+  const isArg = (node) => ts.isIdentifier(unwrapExpression(node)) && args.has(unwrapExpression(node).text)
+
+  /** The tests of an `if` condition: `null` where it is not a `||` of tests of an argument, `[]` where it tests none. */
+  const testsOf = (cond) => {
+    const cur = unwrapExpression(cond)
+    if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+      const left = testsOf(cur.left)
+      const right = testsOf(cur.right)
+      // A `||` of tests of the argument and of something else takes the branch for more than the tests say.
+      if (!left || !right || (left.length === 0) !== (right.length === 0)) return null
+      return [...left, ...right]
+    }
+    const test = testOf(cur)
+    if (test) return test
+    return mentionsArg(cur) ? null : []
+  }
+  /** One test of an argument, as the flags it takes (`exact` or `prefix`), or `undefined` if it is none. */
+  const testOf = (node) => {
+    if (ts.isBinaryExpression(node) && EQUALS.has(node.operatorToken.kind)) {
+      const [subject, other] = isArg(node.left) ? [node.left, node.right] : [node.right, node.left]
+      const text = isArg(subject) ? stringOf(other) : undefined
+      return text === undefined ? undefined : [{ kind: 'exact', text, node }]
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.arguments.length === 1) {
       const method = node.expression.name.text
-      if (method === 'startsWith') addPrefix(node.arguments[0])
-      else if (method === 'includes' || method === 'indexOf' || method === 'has') {
-        addElements(node.expression.expression)
-        addExact(node.arguments[0])
+      if (method === 'startsWith' && isArg(node.expression.expression)) {
+        const text = stringOf(node.arguments[0])
+        return text === undefined ? undefined : [{ kind: 'prefix', text, node }]
+      }
+      if ((method === 'has' || method === 'includes') && isArg(node.arguments[0])) {
+        const texts = stringsOf(node.expression.expression)
+        return texts?.map((text) => ({ kind: 'exact', text, node }))
       }
     }
-    ts.forEachChild(node, visit)
+    return undefined
   }
-  visit(fnBody)
-  // A flag-shaped string in runGraphCli that none of the forms above read is one this check cannot see accepted.
-  const unread = new Set()
-  const scan = (node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      if (FLAG_RE.test(node.text) && !read.has(node.text) && !flags.has(node.text)) unread.add(node.text)
-    } else if (ts.isIdentifier(node) && constants.has(node.text)) {
-      const text = stringOf(node)
-      if (text !== undefined && FLAG_RE.test(text) && !read.has(text) && !flags.has(text)) unread.add(text)
+  const mentionsArg = (node) => {
+    let found = false
+    const look = (n) => {
+      if (found) return
+      if (ts.isIdentifier(n) && args.has(n.text)) found = true
+      else ts.forEachChild(n, look)
     }
-    ts.forEachChild(node, scan)
+    look(node)
+    return found
   }
-  scan(fnBody)
-  return { flags, unread }
+
+  // Each `if` chain and each `switch (arg)`, in order: what it accepts, what it refuses, and what is never reached.
+  const flags = new Set()
+  const unreadConditions = new Set()
+  let refusesUnknown = false
+  const takeTest = (test, refused, before) => {
+    const coveredBy = before.find((b) =>
+      b.kind === 'prefix' ? test.text.startsWith(b.text) : test.kind === 'exact' && test.text === b.text,
+    )
+    before.push(test)
+    if (coveredBy) {
+      problems.push(`${at(test.node)} is never reached: ${at(coveredBy.node)} takes it first`)
+      return
+    }
+    const catchAll = test.kind === 'prefix' && CATCH_ALL_PREFIXES.has(test.text)
+    if (!catchAll && !FLAG_RE.test(test.text)) {
+      problems.push(`${at(test.node)} tests the argument for something that is not a flag`)
+      return
+    }
+    if (catchAll) {
+      if (refused) refusesUnknown = true
+      else
+        problems.push(
+          `${at(test.node)} takes every other option and does not refuse it (end with \`return <non-zero>\`)`,
+        )
+    } else if (!refused) {
+      flags.add(test.text)
+    }
+  }
+  const walkChains = (node) => {
+    if (ts.isIfStatement(node) && !(ts.isIfStatement(node.parent) && node.parent.elseStatement === node)) {
+      const before = []
+      for (
+        let link = node;
+        link;
+        link = link.elseStatement && ts.isIfStatement(link.elseStatement) ? link.elseStatement : undefined
+      ) {
+        const tests = testsOf(link.expression)
+        if (tests === null) {
+          unreadConditions.add(link.expression)
+          problems.push(`${at(link.expression)} is a condition on the argument this check cannot read`)
+        } else for (const test of tests) takeTest(test, refuses(link.thenStatement), before)
+      }
+    }
+    if (ts.isSwitchStatement(node) && isArg(node.expression)) {
+      const before = []
+      const clauses = node.caseBlock.clauses
+      clauses.forEach((clause, i) => {
+        if (!ts.isCaseClause(clause)) return
+        const text = stringOf(clause.expression)
+        if (text === undefined) {
+          problems.push(`${at(clause.expression)} is a case of the argument this check cannot read`)
+          return
+        }
+        // A case with no statements falls through to the next one's.
+        let j = i
+        while (j < clauses.length - 1 && !clauses[j].statements.length) j++
+        takeTest({ kind: 'exact', text, node: clause.expression }, refusesWith(clauses[j].statements), before)
+      })
+    }
+    ts.forEachChild(node, walkChains)
+  }
+  walkChains(fn.body)
+  if (!refusesUnknown)
+    problems.push(
+      "runGraphCli has no branch this check reads as refusing an unknown option: `if (arg.startsWith('--')) { ...; return <non-zero> }`",
+    )
+
+  // Every use of `argv` and of an argument is one of the forms above.
+  const isCondition = (test) => {
+    let cur = test
+    while (
+      ts.isParenthesizedExpression(cur.parent) ||
+      (ts.isBinaryExpression(cur.parent) && cur.parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    )
+      cur = cur.parent
+    return ts.isIfStatement(cur.parent) && cur.parent.expression === cur
+  }
+  const pushedOnto = (node) => {
+    const call = node.parent
+    return (
+      ts.isCallExpression(call) &&
+      call.arguments.length === 1 &&
+      call.arguments[0] === node &&
+      ts.isPropertyAccessExpression(call.expression) &&
+      call.expression.name.text === 'push'
+    )
+  }
+  const declaresConst = (node) => {
+    const decl = outerOf(node).parent
+    return (
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer === outerOf(node) &&
+      ts.isIdentifier(decl.name) &&
+      ts.isVariableDeclarationList(decl.parent) &&
+      decl.parent.flags & ts.NodeFlags.Const
+    )
+  }
+  const allowedArgvUse = (ref) => {
+    const p = ref.parent
+    if (ts.isPropertyAccessExpression(p) && p.expression === ref && p.name.text === 'length') return true
+    if (ts.isElementAccessExpression(p) && p.expression === ref) return declaresConst(p)
+    if (ts.isForOfStatement(p) && p.expression === ref) return true
+    if (ts.isPropertyAccessExpression(p) && p.expression === ref && p.name.text === 'slice') {
+      const call = p.parent
+      return (
+        ts.isCallExpression(call) && call.expression === p && ts.isSpreadElement(call.parent) && pushedOnto(call.parent)
+      )
+    }
+    return false
+  }
+  const allowedArgUse = (ref) => {
+    const p = ref.parent
+    if (ts.isVariableDeclaration(p) && p.name === ref) return true
+    if (ts.isTemplateSpan(p) && p.expression === ref) return true
+    if (pushedOnto(ref)) return true
+    if (ts.isSwitchStatement(p) && p.expression === ref) return true
+    if (ts.isCaseClause(p)) return false
+    if (ts.isBinaryExpression(p) && EQUALS.has(p.operatorToken.kind)) return Boolean(testOf(p)) && isCondition(p)
+    if (
+      ts.isPropertyAccessExpression(p) &&
+      p.expression === ref &&
+      ts.isCallExpression(p.parent) &&
+      p.parent.expression === p
+    ) {
+      const call = p.parent
+      if (p.name.text === 'startsWith') return Boolean(testOf(call)) && isCondition(call)
+      if (p.name.text === 'slice') {
+        // The value after a `--x=` the branch it is in has just tested for.
+        if (!declaresConst(call)) return false
+        const block = outerOf(call).parent.parent.parent.parent
+        const branch = block?.parent
+        if (!ts.isBlock(block) || !ts.isIfStatement(branch) || branch.thenStatement !== block) return false
+        const tests = testOf(unwrapExpression(branch.expression))
+        return Boolean(tests?.length === 1 && tests[0].kind === 'prefix' && tests[0].text.endsWith('='))
+      }
+      return false
+    }
+    const call = p
+    if (ts.isCallExpression(call) && call.arguments[0] === ref && ts.isPropertyAccessExpression(call.expression)) {
+      const method = call.expression.name.text
+      if (method === 'has' || method === 'includes') return Boolean(testOf(call)) && isCondition(call)
+    }
+    return false
+  }
+  /** A name that is not a reference: a property's, after a `.` or before a `:`. */
+  const isPropertyName = (node) =>
+    (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) ||
+    (ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+  /** The whole expression a use is part of, for naming it. */
+  const useOf = (node) => {
+    let cur = node
+    while (
+      ts.isPropertyAccessExpression(cur.parent) ||
+      ts.isElementAccessExpression(cur.parent) ||
+      ts.isCallExpression(cur.parent) ||
+      ts.isParenthesizedExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent) ||
+      ts.isBinaryExpression(cur.parent) ||
+      ts.isPrefixUnaryExpression(cur.parent)
+    )
+      cur = cur.parent
+    return ts.isVariableDeclaration(cur.parent) ? cur.parent : cur
+  }
+  const checkUses = (node) => {
+    // A condition already named as unreadable is not named again for each use inside it.
+    if (unreadConditions.has(node)) return
+    if (ts.isIdentifier(node) && !isPropertyName(node)) {
+      if (node.text === argvName && !allowedArgvUse(node))
+        problems.push(`${at(useOf(node))} reads argv in a way this check cannot`)
+      else if (args.has(node.text) && !allowedArgUse(node))
+        problems.push(`${at(useOf(node))} uses an argument in a way this check cannot read`)
+    }
+    ts.forEachChild(node, checkUses)
+  }
+  checkUses(fn.body)
+
+  // Every literal that could name a flag is one of the tests read above, or only measured (`'--x='.length`).
+  const isLengthOf = (node) => {
+    const p = outerOf(node).parent
+    return ts.isPropertyAccessExpression(p) && p.name.text === 'length'
+  }
+  const unread = new Set()
+  const scanLiterals = (file, inGraph) => {
+    const name = path.relative(ROOT, file.fileName)
+    const where = (node) => `${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+    const scan = (node) => {
+      if (
+        (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+        FLAG_RE.test(node.text) &&
+        !read.has(node) &&
+        !isLengthOf(node)
+      )
+        unread.add(`${JSON.stringify(node.text)} (${where(node)})`)
+      else if (ts.isTemplateExpression(node) && /^-[^\s]*$/.test(node.head.text))
+        problems.push(
+          `a flag built from a template, \`${node.getText()}\` (${where(node)}), which this check cannot read`,
+        )
+      else if (
+        inGraph &&
+        ts.isRegularExpressionLiteral(node) &&
+        REGEX_MATCHES_DASH.test(node.text.slice(1, node.text.lastIndexOf('/')))
+      )
+        problems.push(`a regex that could match a \`-\`, ${node.text} (${where(node)}), which this check cannot read`)
+      else if (
+        inGraph &&
+        (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'RegExp'
+      )
+        problems.push(`a regex built at run time, \`${node.getText()}\` (${where(node)}), which this check cannot read`)
+      ts.forEachChild(node, scan)
+    }
+    scan(file)
+  }
+  scanLiterals(sf, true)
+  for (const file of importedFiles) scanLiterals(file, false)
+  if (unread.size)
+    problems.push(
+      `flag-shaped string(s) runGraphCli does not test as a flag it accepts or refuses: ${[...unread].sort().join(', ')}`,
+    )
+  return { flags, problems }
+}
+
+/** An expression with the parentheses, `as`, `satisfies` and `!` around it. */
+function outerOf(node) {
+  let cur = node
+  while (cur.parent && unwrapExpression(cur.parent) === node) cur = cur.parent
+  return cur
+}
+
+/**
+ * What in a regex's source could match a `-`: one written as itself or escaped (in a class or out), `.`, a negated
+ * class, `\W`, `\D`, `\S`, a code point (`\x2d`, `\u002d`, `\u{2d}`), a property (`\p{...}`) or an octal escape.
+ */
+const REGEX_MATCHES_DASH = /-|\.|\[\^|\\[WDSPpxu0-7]/
+
+/** The modules under src/ that `sf` imports, and theirs, parsed. */
+function localImports(sf) {
+  const found = new Map([[path.resolve(sf.fileName), sf]])
+  const visit = (file) => {
+    for (const stmt of file.statements) {
+      if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue
+      const spec = stmt.moduleSpecifier
+      if (!spec || !ts.isStringLiteral(spec) || !spec.text.startsWith('.')) continue
+      const target = path.resolve(path.dirname(file.fileName), spec.text)
+      if (found.has(target) || !target.startsWith(path.join(ROOT, 'src') + path.sep) || !fs.existsSync(target)) continue
+      const parsed = parseTs(target, fs.readFileSync(target, 'utf8').replaceAll('\r\n', '\n'))
+      found.set(target, parsed)
+      visit(parsed)
+    }
+  }
+  visit(sf)
+  return [...found.values()].slice(1)
 }
 
 /** Strip JS/TS comments from a code snippet using the TypeScript scanner so prose comments never mask missing symbols. */
@@ -523,11 +943,15 @@ function splitRow(line) {
   return cells.map((cell) => cell.trim())
 }
 
-/** The member each code span in a first cell leads with: `name` of `name(args)`, or `[Symbol.dispose]`. */
+/**
+ * The member each code span in a first cell leads with: `name` of `name(args)`, `readonly name` or `get name()`, or
+ * `[Symbol.dispose]`. A modifier is one only when a name follows it, so a member named `readonly` is still read.
+ */
 function cellMembers(cell) {
   const names = []
   for (const span of cell.matchAll(/`([^`\n]+)`/g)) {
-    const match = /^(\[[^\]]+\]|[A-Za-z_$][\w$]*)/.exec(span[1].trim())
+    const text = span[1].trim().replace(/^(?:readonly|get|set)\s+(?=[A-Za-z_$[])/, '')
+    const match = /^(\[[^\]]+\]|[A-Za-z_$][\w$]*)/.exec(text)
     if (match) names.push(match[1])
   }
   return names
@@ -560,7 +984,7 @@ function extractLoadCallOptionsFromText(text) {
           const objText = span.slice(braceStart, i + 1).replaceAll('\\|', '|')
           const stmt = parseTs('load-opt.ts', `type __O = ${objText}`).statements[0]
           if (stmt && ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
-            collectMemberKeys(stmt.type.members, options)
+            collectMemberKeys(stmt.type.members, options, () => {})
           }
           braceStart = -1
         }
@@ -634,6 +1058,11 @@ for (const reportPath of reportPaths) {
   packageName = pkg
   reports.set(key, { rel, name: key.replace(/\.api\.md$/, ''), sf: parseTs(rel, extractReportTs(markdown, rel)) })
 }
+/**
+ * The types a page's fences declare, then those the reports declare: a fence that names a type it does not declare
+ * (`extends Pick<Clock, 'now'>`) means the package's type of that name.
+ */
+const withReportDecls = (docDecls, reportDecls) => new Map([...reportDecls, ...docDecls])
 /** Every report's declarations, the given one's first: a type one entry leaves unexported, another may export. */
 const declsFor = (reportKey) =>
   indexTypeDecls(reports.get(reportKey)?.sf, ...[...reports].filter(([k]) => k !== reportKey).map(([, r]) => r.sf))
@@ -681,19 +1110,28 @@ for (const check of MEMBER_CHECKS) {
   const decls = declsFor(check.report)
   const expected = new Set()
   const hidden = []
+  const tested = []
   if (check.type) {
     for (const name of check.type) {
       checkedTypes.add(`${report.name}:${name}`)
       const decl = decls.get(name)
       if (!decl) hidden.push(`${name} (not declared in etc/${check.report})`)
-      else collectDeclKeys(decl, decls, expected, (text) => hidden.push(text))
+      else
+        collectDeclKeys(
+          decl,
+          decls,
+          expected,
+          (part) => hidden.push(partText(part)),
+          new Set(),
+          (part) => tested.push(partText(part)),
+        )
     }
   } else {
     const [fnName, paramName] = check.param
     const fn = report.sf.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === fnName)
     const param = fn?.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === paramName)
     if (!param?.type) hidden.push(`${fnName}(${paramName}) (not declared in etc/${check.report})`)
-    else collectObjectKeys(param.type, decls, expected, (text) => hidden.push(text))
+    else collectObjectKeys(param.type, decls, expected, (part) => hidden.push(partText(part)))
   }
   if (hidden.length) {
     errors.push(`${label}: cannot read the members of ${hidden.join(', ')}`)
@@ -720,11 +1158,9 @@ for (const check of MEMBER_CHECKS) {
       errors.push(`${label}: no \`ts\` fence declaring it in its section of docs/api.md`)
       continue
     }
-    const read = readDeclKeys(decl, docDecls)
-    if (read.hidden.length) {
-      errors.push(`${label}: cannot read the documented members of ${read.hidden.join(', ')}`)
-      continue
-    }
+    const read = readDeclKeys(decl, withReportDecls(docDecls, decls))
+    compareParts(label, 'part(s) whose members cannot be read', [], read.hidden, errors)
+    compareParts(label, 'conditional test(s)', tested, read.tested, errors)
     actual = read.keys
   }
   memberChecks++
@@ -744,21 +1180,40 @@ function checkScopeAvailability(rows, decls, errors) {
       : null
   const askOwn = new Set()
   const askScope = decls.get('AskScope')
-  if (askScope && ts.isInterfaceDeclaration(askScope)) collectMemberKeys(askScope.members, askOwn)
+  if (askScope && ts.isInterfaceDeclaration(askScope)) collectMemberKeys(askScope.members, askOwn, () => {})
   if (!omitted || !askOwn.size) {
     errors.push('Scope members: cannot read EventScope as Omit<Scope, ...> or AskScope as an interface')
     return
   }
-  const all = 'EventScope, Scope, AskScope'
+  const all = ['EventScope', 'Scope', 'AskScope']
+  const named = (scopes) => (scopes.length === all.length ? 'all scopes' : scopes.join(', '))
   for (const row of rows) {
-    const cell = row[1] ?? ''
-    const said = /\bAll scopes\b/.test(cell) ? all : [...cell.matchAll(/`([A-Za-z]+)`/g)].map((m) => m[1]).join(', ')
+    const cell = (row[1] ?? '').trim()
+    const said = scopesSaid(cell, all)
+    if (!said) {
+      errors.push(
+        `Scope members: "${cell}" is not \`All scopes\` or a list of \`EventScope\`, \`Scope\` and \`AskScope\` each named once`,
+      )
+      continue
+    }
     for (const member of cellMembers(row[0])) {
-      const on = askOwn.has(member) ? 'AskScope' : omitted.includes(member) ? 'Scope, AskScope' : all
-      if (said !== on)
-        errors.push(`Scope members: ${member} is on ${on === all ? 'all scopes' : on}, not ${said || 'none'}`)
+      const on = askOwn.has(member) ? ['AskScope'] : omitted.includes(member) ? ['Scope', 'AskScope'] : all
+      if (said.length !== on.length || !on.every((scope) => said.includes(scope)))
+        errors.push(`Scope members: ${member} is on ${named(on)}, not ${named(said)}`)
     }
   }
+}
+
+/**
+ * The scopes an "Available on" cell names: all of them for exactly `All scopes`, or those of a comma-separated list of
+ * code spans, in any order, each a scope named once; `null` for anything else.
+ */
+function scopesSaid(cell, all) {
+  if (cell === 'All scopes') return all
+  const parts = cell.split(',').map((part) => part.trim())
+  const scopes = parts.map((part) => /^`([A-Za-z]+)`$/.exec(part)?.[1])
+  if (scopes.some((scope) => scope === undefined || !all.includes(scope))) return null
+  return new Set(scopes).size === scopes.length ? scopes : null
 }
 
 let blockChecks = 0
@@ -768,23 +1223,37 @@ for (const [, report] of reports) {
   const decls = declsFor(`${report.name}.api.md`)
   const exported = new Set(extractExportedSymbols(report.sf))
   const docDecls = indexTypeDecls(...tsFences(section, report.name))
+  const readable = withReportDecls(docDecls, decls)
   for (const [name, decl] of docDecls) {
     if (!exported.has(name) || checkedTypes.has(`${report.name}:${name}`)) continue
+    const label = `${name} (ts fence in ${report.name}'s section)`
     const reportDecl = decls.get(name)
-    if (!reportDecl) continue
-    const want = readDeclKeys(reportDecl, decls)
-    const have = readDeclKeys(decl, docDecls)
-    // A type whose members are not an object's (a function, a mapped or conditional type) has no members to list.
-    if (want.hidden.length || !want.keys.size) continue
-    if (have.hidden.length) {
-      errors.push(
-        `${name} (ts fence in ${report.name}'s section): cannot read the keys of ${[...new Set(have.hidden)].join(', ')}`,
-      )
+    if (!reportDecl) {
+      errors.push(`${label}: declared as a type, but etc/${report.name}.api.md exports ${name} as something else`)
       continue
     }
+    const want = readDeclKeys(reportDecl, decls)
+    const have = readDeclKeys(decl, readable)
     blockChecks++
-    compareFieldSets(`${name} (ts fence in ${report.name}'s section)`, want.keys, have.keys, errors, 'member(s)')
+    compareFieldSets(label, want.keys, have.keys, errors, 'member(s)')
+    // What has no members to read (a function type, a mapped type, a literal, a type parameter) is held to the
+    // report's text instead, part for part, and so is what a conditional type tests.
+    compareParts(label, 'part(s) whose members cannot be read', want.hidden, have.hidden, errors)
+    compareParts(label, 'conditional test(s)', want.tested, have.tested, errors)
   }
+}
+
+/** Two lists of printed parts, as multisets: what only the report has is missing, what only the page has is stale. */
+function compareParts(label, what, expected, actual, errors) {
+  const left = [...actual]
+  const missing = []
+  for (const part of expected) {
+    const at = left.indexOf(part)
+    if (at === -1) missing.push(part)
+    else left.splice(at, 1)
+  }
+  if (missing.length) errors.push(`${label}: ${what} in the API report but not the page: ${missing.join(' ; ')}`)
+  if (left.length) errors.push(`${label}: ${what} on the page but not in the API report: ${left.join(' ; ')}`)
 }
 
 const typesSrcSf = fs.existsSync(TYPES_SRC)
@@ -804,7 +1273,7 @@ if (!indexReportSf) {
   const hidden = []
   for (const decls of [indexTypeDecls(indexReportSf, typesSrcSf), indexTypeDecls(typesSrcSf, indexReportSf)]) {
     const defDecl = decls.get('Def')
-    if (defDecl) collectDeclKeys(defDecl, decls, expectedDefKeys, (text) => hidden.push(text))
+    if (defDecl) collectDeclKeys(defDecl, decls, expectedDefKeys, (part) => hidden.push(partText(part)))
   }
   if (hidden.length) {
     errors.push(`Def keys: cannot read the keys of ${[...new Set(hidden)].join(', ')}`)
@@ -852,21 +1321,15 @@ let expectedCliFlagCount = 0
 if (!fs.existsSync(GRAPH_SRC)) {
   errors.push('runGraphCli flags: source src/graph.ts not found')
 } else {
-  const graphSrcSf = parseTs(
-    path.relative(ROOT, GRAPH_SRC),
-    fs.readFileSync(GRAPH_SRC, 'utf8').replaceAll('\r\n', '\n'),
-  )
-  const accepted = extractRunGraphCliFlags(graphSrcSf)
+  const graphSrcSf = parseTs(GRAPH_SRC, fs.readFileSync(GRAPH_SRC, 'utf8').replaceAll('\r\n', '\n'))
+  const accepted = readRunGraphCli(graphSrcSf, localImports(graphSrcSf))
   if (!accepted || accepted.flags.size === 0) {
     errors.push('runGraphCli flags: runGraphCli or its CLI flags not found in src/graph.ts')
-  } else {
+  }
+  for (const problem of accepted?.problems ?? []) errors.push(`runGraphCli flags: ${problem}`)
+  if (accepted && accepted.flags.size > 0) {
     const expectedCliFlags = accepted.flags
     expectedCliFlagCount = expectedCliFlags.size
-    if (accepted.unread.size) {
-      errors.push(
-        `runGraphCli flags: flag-shaped string(s) in runGraphCli this check cannot see accepted or refused: ${[...accepted.unread].sort().join(', ')}`,
-      )
-    }
     const cliSection = extractSection(apiDoc, /^####\s+`apack-state-graph`\s+CLI(?:\s|$)/)
     const graphSection = entrySections.get('graph') ?? ''
     if (!cliSection) {

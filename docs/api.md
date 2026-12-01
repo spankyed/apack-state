@@ -4,13 +4,25 @@ Terse reference for every public entry point and its exports, every `Def` key an
 `apack-state-graph` CLI flag. For conceptual design and rationale see [design.md](design.md); for runtime invariants and
 failure contracts see [guarantees.md](guarantees.md).
 
-`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source: each entry
-point has a row in the table below and a section of its own, which names every export its report lists; each object
-type a `ts` block declares, and each members table the script lists (`System`, `system`'s host options, the scopes and
-which scopes have each member, `Inspector`, `GraphOptions`, `ManualClock`, `DefectGuard`), has exactly the members its
-report gives; the `Def` keys and `load` options are those of `Def` and `Load`; and the CLI table names every flag
-spelling `runGraphCli` accepts, while every long flag written in the graph section is one it accepts. Descriptions are
-not checked.
+`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source:
+
+- Each entry point has a row in the table below and a section of its own, which names every export its report lists.
+- Each type a `ts` block in an entry's section declares, where that entry exports it, has exactly the members its
+  report gives: properties, methods, accessors and index signatures, read through intersections, unions, `Pick`,
+  `Omit`, `Readonly`, `Partial`, `Required`, what an interface extends and the branches of a conditional type. What has
+  no members to read that way (a function or mapped type, a literal, a type parameter) is held to the report's text
+  instead, as the TypeScript printer writes both, and so is what a conditional type tests.
+- Each members table the script lists (`System`, `system`'s host options, the scopes, `Inspector`, `GraphOptions`,
+  `ManualClock`, `DefectGuard`) has exactly the members its report gives, and each row of the scopes table says
+  exactly which scopes have that member: `All scopes`, or the scopes named once each, in any order.
+- The `Def` keys and `load` options are those of `Def` and `Load`.
+- The CLI table names every flag spelling `runGraphCli` accepts, and every long flag written in the graph section is
+  one it accepts. What it accepts is read from its `if` chains and `switch` on each argument; its unknown-option
+  branch must refuse, a test an earlier one already takes is refused as never reached, and so is any other use of its
+  arguments, any flag-shaped string in `src/graph.ts` or a module under `src/` it imports that it does not test, and
+  any regex in `src/graph.ts` that could match a `-`.
+
+What the script cannot read is a failure that names it, never a pass. Descriptions are not checked.
 
 ## Entry points
 
@@ -256,7 +268,7 @@ function system<N extends Net = Net>(host: {
 | `onDefect` | Receives structured `Defect` (`{ message, ref?, error?, step? }`) for handler throws, refused edits, cycles, runaway steps, or lost transactions. Exceptions are ignored. |
 | `log` | Receives payload-free `StepLog` after every finished step (`number`, `now?`, `status`, `handled`, `changed`, `sent`). Each `changed[ref]` entry records `{ fields, moved, at, pending, armed, started? }`, where `started?: readonly string[]` lists initial state paths entered when `ref` was started or restarted in that step. |
 | `clock` | `Clock` (`{ now(): number; after(ms: number, run: () => void): () => void }`). Required for `scope.now`, `scope.sleep`, `arms`, and `loads` with `every`. |
-| `limit` | How many steps the system takes. Once it has taken that many, every later step is refused: the first refusal reports a `Defect`, asks waiting to be taken are answered `unavailable`, and `start` throws. For checks; the app gives none. |
+| `limit` | How many steps the system takes. Once it has taken that many, every later step but a stop's is refused: the first refusal reports a `Defect`, asks waiting to be taken are answered `unavailable`, and `start` throws. `stop()` and `stop(handle)` called then still end their states, running their `onExit` cleanups, in a step that is logged (and counted); a stop queued behind a refused step is dropped with it, and its states keep running. For checks; the app gives none. |
 
 #### `System<N>` members
 
@@ -329,7 +341,7 @@ const { state: thread } = useState(() => child('thread', props.threadId))
 
 - **`resolve`**: optional pure deterministic mapper applied to string `useState(name)` refs (never to `Started` handles); memoized per binding instance and throws in `setup()` if it returns an empty/non-string value.
 - **`provide`**: `useState` throws in `setup()` when no system was provided to the app with `provide(app, system)`.
-- **Mirror reactivity**: one ref-counted shallow reactive mirror per running ref is shared across all components reading it (created on first reader, released on Vue scope disposal). `state.value` is a read-only shallow reactive object (`undefined` while a `Started` state is not running); its `data`, `pending` and `armed` are read-only Vue proxies, and what each `data` field holds is the kernel's own frozen value, neither copied nor wrapped. Reads re-run when `at`, a replaced top-level `data` field, or a specific `pending`/`armed` key changes. For per-item granularity inside a field, use `computed(...)` or give items their own child state via `starts`. Components read and `send`; they do not `ask`.
+- **Mirror reactivity**: one ref-counted shallow reactive mirror per running ref is shared across all components reading it (created on first reader, released on Vue scope disposal). `state.value` is Vue's `shallowReadonly` of the mirror (`undefined` while a `Started` state is not running), so Vue ignores a write to it, with a warning in development. Its `data`, `pending` and `armed`, and each keyed entry of `pending` and `armed`, are not Vue proxies but the mirror's own `Proxy`s over a Vue `shallowReactive` `Map`: `isReactive` is `true` of them and `isReadonly` `false`, and setting or deleting a property of one throws a `TypeError` in strict-mode code (a module, `<script setup>`) and does nothing otherwise. What each `data` field holds is the kernel's own frozen value, neither copied nor wrapped. Reads re-run when `at`, a replaced top-level `data` field, or a specific `pending`/`armed` key changes. For per-item granularity inside a field, use `computed(...)` or give items their own child state via `starts`. Components read and `send`; they do not `ask`.
 - **Exported types**: `Bound<V, E, C>` (composable return `{ state: ComputedRef<V>, send, child }`), `BoundTo<X>` (maps a `State` to its `Bound` return type), and `Child<C>` (typed `child(name, key?)` accessor).
 
 ---
@@ -422,7 +434,7 @@ Zero-dependency testing helpers with no optional peer dependencies (`@apackdev/o
 | Export | Signature | Semantics |
 |---|---|---|
 | `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` whose time is `start` until it is advanced. Throws `RangeError` for a non-finite `start`. |
-| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Checks `options.signal?.aborted` before reading the current value (rejecting with `signal.reason`), then checks the current value; rejects with a `RangeError` at once if `timeout` is given and is not a finite number 0 or more (whichever clock schedules it), and rejects if not running, stopped before matching, `predicate` throws, `timeout` elapses (uses `options.clock.after` or `setTimeout`), or `options.signal` aborts. Cleans up listeners and timers on settlement (including if `clock.after` throws). |
+| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Rejects at once with a `RangeError` if `timeout` is given and is not a finite number 0 or more, whichever clock would schedule it; then with `signal.reason` if `options.signal` has already aborted; then reads the current value, rejecting if the state is not running and resolving if it matches. After that it rejects if the state stops before matching, `predicate` throws, `options.signal` aborts, `timeout` elapses, or `clock.after` throws (with what it threw). `timeout` is scheduled with `options.clock.after`, or without a clock with `setTimeout`, which waits out a timeout longer than a timer holds (2^31 - 1 ms) in parts rather than firing at once. Once it settles it holds no subscription, abort listener or timer: it cancels its timer, including when it settled while the timer was being set. |
 | `defectGuard` | `defectGuard(forward?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Makes a `DefectGuard`. Given a function, it also passes each defect it records to that function; given an inspector, it watches it, as `guard.watch(inspector)` does. |
 
 Exported types: `Defect`, `DefectGuard`, `ManualClock`, `WaitForOptions`.
@@ -451,7 +463,7 @@ using sys = system({ side: 'backend', clock, ...inspector.hooks('backend') })
 ```ts
 interface WaitForOptions {
   readonly timeout?: number             // reject when the predicate has not matched within this many ms (finite, >= 0)
-  readonly clock?: Pick<Clock, 'after'> // what schedules `timeout` (defaults to `setTimeout`, waiting out one past its limit in full)
+  readonly clock?: Pick<Clock, 'after'> // what schedules `timeout` (defaults to `setTimeout`, in parts past its 2^31 - 1 ms limit)
   readonly signal?: AbortSignal         // reject with `signal.reason` when it aborts
 }
 ```
@@ -464,7 +476,7 @@ interface WaitForOptions {
 | `defects` | `readonly defects: readonly Defect[]` | Every defect recorded so far, in order, allowed ones included. |
 | `watch` | `watch(inspector: Pick<Inspector, 'subscribe'>): () => void` | Records each `{ kind: 'defect' }` update the inspector emits (undeclared moves included) until the returned function, or `[Symbol.dispose]()`, stops watching it. Watching an inspector already watched returns the same function and records nothing twice. |
 | `allow` | `allow(pattern: string \| RegExp \| ((defect: Defect) => boolean)): void` | Allows defects matching `pattern`: a string as a substring of `message`, a `RegExp` searched in `message`, a function given the whole `Defect`. |
-| `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches, with the first such defect's `error` as its `cause`. |
+| `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches. Its `cause` is the `error` of the first of those defects that has one, and it has none when none of them does. |
 | `[Symbol.dispose]` | `[Symbol.dispose](): void` | Runs `assertNone()`, then stops watching every inspector, whether or not it threw. |
 
 ---
