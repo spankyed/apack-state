@@ -171,15 +171,22 @@ const asUnfollowedCall = (
   return undefined
 }
 
+/** What a function returns, with the function each is written in and the calls of helpers it returns through. */
+type Returned = {
+  readonly exprs: Array<{ readonly expr: TS.Node; readonly fn: TS.FunctionLikeDeclaration }>
+  readonly calls: Array<{ readonly call: TS.CallExpression; readonly helper: TS.FunctionLikeDeclaration }>
+}
+
+/** What `targetFn` returns, through the calls of helpers it returns: each is what that helper returns. */
 const returnedExprsOf = (
   env: GraphEnv,
   targetFn: TS.FunctionLikeDeclaration | undefined,
   seen = new Set<TS.Node>(),
-): TS.Node[] => {
+  returned: Returned = { exprs: [], calls: [] },
+): Returned => {
   const { ts } = env
-  if (!targetFn?.body || seen.has(targetFn)) return []
+  if (!targetFn?.body || seen.has(targetFn)) return returned
   seen.add(targetFn)
-  const out: TS.Node[] = []
   const collect = (expr: TS.Node): void => {
     const { base } = unwrapCallBase(env, expr)
     if (!base) return
@@ -203,11 +210,12 @@ const returnedExprsOf = (
     if (ts.isCallExpression(base)) {
       const inner = calledFunction(env, base.expression)
       if (inner) {
-        out.push(...returnedExprsOf(env, inner, seen))
+        returned.calls.push({ call: base, helper: inner })
+        returnedExprsOf(env, inner, seen, returned)
         return
       }
     }
-    out.push(base)
+    returned.exprs.push({ expr: base, fn: targetFn })
   }
   const walkBody = (node: TS.Node): void => {
     if (ts.isReturnStatement(node)) {
@@ -219,7 +227,7 @@ const returnedExprsOf = (
   }
   if (ts.isBlock(targetFn.body)) ts.forEachChild(targetFn.body, walkBody)
   else collect(targetFn.body)
-  return out
+  return returned
 }
 
 const stricterMode = <M extends number>(prev: M | undefined, next: M): M =>
@@ -1027,9 +1035,13 @@ class ReturnReader extends BodyReader<ReturnMode> {
   ): void {
     const { ts } = this.env
     if (!this.markPropSeen(helper, props, mode)) return
-    for (const ret of returnedExprsOf(this.env, helper)) {
+    const returned = returnedExprsOf(this.env, helper)
+    // What a helper it returns through is passed there is what that helper's parameters hold.
+    for (const { call, helper: inner } of returned.calls)
+      this.#recordHelperCall(inner, call, enclosingFunction(ts, call))
+    for (const { expr: ret, fn } of returned.exprs) {
       const lit = staticProps ? literalPropsAt(this.env, ret, staticProps) : []
-      for (const p of lit) this.visitValue(p, helper, mode)
+      for (const p of lit) this.visitValue(p, fn, mode)
       const { base: retBase } = unwrapCallBase(this.env, ret)
       if (!retBase) continue
       if (!lit.length && (ts.isCallExpression(retBase) || ts.isNewExpression(retBase))) {
@@ -1038,10 +1050,14 @@ class ReturnReader extends BodyReader<ReturnMode> {
       }
       const retSegs = extractAccessSegments(this.env, retBase)
       const retResolved = resolveAccessRoot(this.env, retSegs.root, retSegs.segs)
-      if (!retResolved || retResolved.segs.length) continue
+      if (!retResolved) continue
+      // What a helper returns of one of its parameters is what each call passes there.
+      const pInfo = lit.length || retResolved.ownerFn ? undefined : paramBindingPath(this.env, retResolved.decl)
+      if (pInfo && pInfo.owner !== this.fn)
+        this.#readParam(pInfo, retResolved.decl, [...retResolved.segs, ...props], expression, { at: false, mode })
+      if (retResolved.segs.length) continue
       if (staticProps) {
-        for (const w of directPropWrites(this.env, retResolved.symbol, staticProps, helper))
-          this.visitValue(w, helper, mode)
+        for (const w of directPropWrites(this.env, retResolved.symbol, staticProps, fn)) this.visitValue(w, fn, mode)
       }
       if (lit.length) continue
       if (isAmbientDecl(this.env, retResolved.decl)) {
@@ -1176,6 +1192,9 @@ class ReturnReader extends BodyReader<ReturnMode> {
       return
     }
     if (!isMutableDecl(this.env, decl)) return
+    // A helper's parameter holds what each call passes it, which may be other than its type says, wherever it is read.
+    const pInfo = paramBindingPath(this.env, decl)
+    if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, [], expression, { at: false, mode })
     const owner = enclosingFunction(ts, decl)
     if (!this.isLocalScope(owner, scopeFn)) {
       this.#followOuterVar(expression, symbol, decl, owner)
@@ -1184,9 +1203,6 @@ class ReturnReader extends BodyReader<ReturnMode> {
     const declared = checker.getTypeOfSymbolAtLocation(symbol, decl)
     const { values, opaque, unchecked } = localAssignments(this.env, symbol, decl, owner)
     if (unchecked) this.#fail('binding written by a direct eval', expression)
-    // A helper's parameter holds what each call passes it, which may be other than its type says.
-    const pInfo = paramBindingPath(this.env, decl)
-    if (pInfo && pInfo.owner !== this.fn) this.#readParam(pInfo, decl, [], expression, { at: false, mode })
     const freshInit = Boolean(
       ts.isVariableDeclaration(decl) && decl.initializer && isFreshContainer(this.env, decl.initializer, []),
     )

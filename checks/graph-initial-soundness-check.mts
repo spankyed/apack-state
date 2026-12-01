@@ -557,6 +557,41 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
+    'a helper another returns through holds what that other passes it, and one returning its parameter what it is passed',
+    async () => {
+      const CAST = `'c' as string as 'a'`
+      await movesWhereRead(
+        `() => outer().next`,
+        `const inner = (x: { at: 'a' }) => ({ next: x })\nconst outer = () => inner({ at: ${CAST} })`,
+      )
+      await movesWhereRead(
+        `(_, { data }) => (data.f ? inner('a').next : outer().next)`,
+        `const inner = (x: 'a') => ({ next: { at: x } })\nconst outer = () => inner(${CAST})`,
+      )
+      await movesWhereRead(
+        `() => outer().next`,
+        `const inner = (x: { next: { at: 'a' } }) => x\nconst outer = () => inner({ next: { at: ${CAST} } })`,
+      )
+      await movesWhereRead(`() => id({ next: { at: ${CAST} } }).next`, `const id = (p: { next: { at: 'a' } }) => p`)
+    },
+  ],
+  [
+    'a parameter of a function a handler is made in, returned whole, holds what its callers pass it',
+    async () => {
+      const made = `function make(r: { at: 'a' }) {\n  return state<S, { type: 'GO' }>()({ data: { ...D }, initial: 'a', on: { GO: () => r }, states: { a: {}, b: {}, c: {} } })\n}`
+      const { graph, went } = await readAndRun(
+        `${DATA}${made}\nexport const g = make({ at: 'c' as string as 'a' })`,
+        true,
+      )
+      strictEqual(went, 'c', 'the kernel goes where the types do not say')
+      if (graph.complete)
+        ok(
+          graph.moves.some((m) => m.to.includes('c')),
+          'complete, and reads no move to c',
+        )
+    },
+  ],
+  [
     'a call expression root in at is followed or marked incomplete',
     async () => {
       const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`
