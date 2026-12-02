@@ -155,14 +155,16 @@ export interface InspectorOptions {
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
    * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-   * resolver; running refs with no matching graph are left unchecked.
+   * resolver; running refs with no matching graph are left unchecked. A record with a value that is not a graph, or
+   * `apack-state-graph --json`'s `{ version, files }` output given as it is, is refused with a `TypeError`.
    */
   readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
-   * (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback
-   * run first; a single throw is rethrown as-is, and multiple throws are rethrown as an `AggregateError`.
+   * (reported with `from: ''` and `on: '(start)'`), once for each, in the order the step made them: a placement where
+   * the log's `started[].after` puts it among the step's handled entries. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
+   * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
    * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
    * `onUndeclared: (m) => { throw new Error(\`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
@@ -408,14 +410,71 @@ interface ResolvedGraphs {
   readonly entries: readonly (readonly [string, StateGraph])[]
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
+
+const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
+  Object.hasOwn(value, 'version') && Array.isArray(value.files)
+
+/**
+ * What keeps a value from being a graph the inspector can hold a state to, or `undefined` when nothing does: the parts
+ * a step is checked against and coverage is drawn from. Its title is only ever said, and is not asked for.
+ */
+const notAGraph = (value: unknown): string | undefined => {
+  if (!isObject(value)) return 'it is not an object'
+  if (isJsonEnvelope(value))
+    return "it is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }"
+  if (!isNames(value.states)) return 'its states are not a list of names'
+  if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
+    return "its initials are not each a list of names or 'any'"
+  if (
+    !Array.isArray(value.moves) ||
+    !value.moves.every(
+      (move) => isObject(move) && typeof move.from === 'string' && typeof move.on === 'string' && isNames(move.to),
+    )
+  )
+    return 'its moves are not each { from, on, to: [names] }'
+  if (
+    !Array.isArray(value.unknown) ||
+    !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
+  )
+    return 'its unknown are not each { from, on }'
+  return undefined
+}
+
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
-  if (Array.isArray(graphs)) {
+  if (typeof graphs === 'function') {
+    return {
+      resolve: (ref, system) => {
+        const value = graphs(ref, system)
+        if (value === undefined) return undefined
+        const why = notAGraph(value)
+        if (why) throw new TypeError(`graphs(${ref}, ${system}) is not a StateGraph: ${why}`)
+        return value
+      },
+      entries: [],
+    }
+  }
+  if (!isObject(graphs)) {
     throw new TypeError(
-      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array',
+      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array or primitive',
     )
   }
-  if (typeof graphs === 'function') return { resolve: graphs, entries: [] }
-  const byRef = new Map<string, StateGraph>(Object.entries(graphs))
+  // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
+  // Each is read once, so the value checked is the value kept, whatever reading it again would give.
+  const given: Readonly<Record<string, unknown>> = graphs
+  if (isJsonEnvelope(given)) {
+    throw new TypeError(
+      "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
+    )
+  }
+  const read = Object.entries(given)
+  for (const [key, value] of read) {
+    const why = notAGraph(value)
+    if (why) throw new TypeError(`graphs.${key} is not a StateGraph: ${why}`)
+  }
+  const byRef = new Map(read as Array<[string, StateGraph]>)
   return {
     resolve: (ref) => byRef.get(ref),
     entries: [...byRef],
@@ -499,7 +558,7 @@ export function formatCausalTrace(steps: readonly InspectedStep[], defects: read
 export function createInspector(options: InspectorOptions = {}): Inspector {
   const limit = countOf(options.limit ?? 500, 1)
   const captureSnapshots = options.captureSnapshots ?? false
-  const configuredGraphs = options.graphs ? makeGraphResolver(options.graphs) : undefined
+  const configuredGraphs = options.graphs !== undefined ? makeGraphResolver(options.graphs) : undefined
   const onUndeclared = options.onUndeclared
 
   let seq = 0
@@ -821,6 +880,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     // in any step; that they ended is not said, since nothing of the step was kept, and they are nowhere now.
     const undeclared: UndeclaredMove[] = []
     const undeclaredDefects: InspectedDefect[] = []
+    const errors: unknown[] = []
     if (log.status === 'lost') {
       const mine = `${systemName}\0`
       for (const key of [...lastAt.keys()]) if (key.startsWith(mine)) lastAt.delete(key)
@@ -871,10 +931,23 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         undeclaredDefects.push(entry)
         undeclared.push(violation)
       }
+      // Each state's graph is asked for once in a step, so a resolver's value that is not one is one error.
+      const graphsOf = new Map<string, StateGraph | undefined>()
+      const resolveGraph = (ref: string): StateGraph | undefined => {
+        if (graphsOf.has(ref)) return graphsOf.get(ref)
+        let graph: StateGraph | undefined
+        try {
+          graph = configuredGraphs?.resolve(ref, systemName)
+        } catch (error) {
+          errors.push(error)
+        }
+        graphsOf.set(ref, graph)
+        return graph
+      }
       const checkInitial = (ref: string, at: string): void => {
         const { initials } = seenOf(ref)
         if (!initials.includes(at)) pushBounded(initials, at)
-        const graph = configuredGraphs?.resolve(ref, systemName)
+        const graph = resolveGraph(ref)
         if (graph && !matchesInitial(at, graph.initials)) {
           recordUndeclared(
             ref,
@@ -884,13 +957,37 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      const movedRefs = new Set<string>()
+      // What moved a state is what it handled that says so.
+      const moving = (h: Handled): h is Handled & { readonly at: string } =>
+        h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
+      const movedIn = new Set(log.handled.filter(moving).map((h) => h.ref))
+      // Violations are said in the order what they are of happened. A state first seen here, neither started nor
+      // moved in the step, was where it is before the step began.
+      for (const [ref, change] of Object.entries(log.changed)) {
+        const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
+        if (!change.at) continue
+        if (!change.started && !wasRunning && !movedIn.has(ref)) checkInitial(ref, change.at)
+      }
+      // Each start in the step, where it falls among what the step handled: the log says how many came before it.
+      const starts = Object.entries(log.changed)
+        .flatMap(([ref, change]) => (change.started ?? []).map((start) => ({ ref, ...start })))
+        .sort((one, other) => one.after - other.after)
+      let placed = 0
+      /** Says where each state started before the handled entry at `index` was placed. */
+      const placeBefore = (index: number): void => {
+        for (; placed < starts.length && starts[placed]!.after <= index; placed++) {
+          const { ref, at } = starts[placed]!
+          lastAt.set(`${systemName}\0${ref}`, at)
+          visit(ref, at)
+          checkInitial(ref, at)
+        }
+      }
       // A step may handle several things, and each that moved its state says where from and where to:
       // a move to the state it was in is a move: it left, and entered again.
-      for (const h of log.handled) {
-        if (h.at === undefined || !Object.hasOwn(log.changed, h.ref) || !log.changed[h.ref]!.moved) continue
+      for (const [index, h] of log.handled.entries()) {
+        placeBefore(index)
+        if (!moving(h)) continue
         const stateKey = `${systemName}\0${h.ref}`
-        movedRefs.add(h.ref)
         const from =
           h.from ?? lastAt.get(stateKey) ?? (h.kind === 'result' || h.kind === 'failure' ? h.name : undefined)
         lastAt.set(stateKey, h.at)
@@ -900,7 +997,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         const move = { from, on: graphTriggerOf(h), to: h.at }
         const { moves } = seenOf(h.ref)
         if (!moves.some((m) => m.from === move.from && m.on === move.on && m.to === move.to)) pushBounded(moves, move)
-        const graph = configuredGraphs?.resolve(h.ref, systemName)
+        const graph = resolveGraph(h.ref)
         if (graph && classifyMove(move, graph) === 'undeclared') {
           recordUndeclared(
             h.ref,
@@ -910,14 +1007,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
+      placeBefore(Infinity)
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
-        const wasRunning = knownRunning.has(stateKey)
         lastAt.delete(stateKey)
-        for (const initAt of change.started ?? []) {
-          visit(ref, initAt)
-          checkInitial(ref, initAt)
-        }
         if (!change.at) {
           knownRunning.delete(stateKey)
           continue
@@ -926,7 +1019,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         lastAt.set(stateKey, change.at)
         capMap(lastAt, limit * 4)
         visit(ref, change.at)
-        if (!change.started && !wasRunning && !movedRefs.has(ref)) checkInitial(ref, change.at)
       }
     }
 
@@ -950,7 +1042,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
     emit({ kind: 'step', step: record })
     for (const defect of undeclaredDefects) emit({ kind: 'defect', defect })
-    const errors: unknown[] = []
     for (const violation of undeclared) {
       try {
         onUndeclared?.(violation)

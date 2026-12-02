@@ -329,7 +329,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
         deepStrictEqual(top(`on: { GO: () => ${named} }`), gone, named)
       deepStrictEqual(top(`on: { GO: () => importedPlain }`), neither)
       // A name of another file that is no const may be given another value since, and is read by its type.
-      deepStrictEqual(top(`on: { GO: () => importedLet }`), neither)
+      deepStrictEqual(top(`on: { GO: () => importedLet }`), [])
       // One only declared goes where its type says it does, and anywhere where its type does not say.
       deepStrictEqual(top(`on: { GO: () => declaredGoing }`), gone)
       deepStrictEqual(top(`on: { GO: () => declaredConst }`), [])
@@ -571,7 +571,9 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
         `declare function mutate(x: Record<string, { at: 'a' } | { at: 'b' }>): void`,
       )
       deepStrictEqual(dynamicReturned.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(dynamicReturned)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(dynamicReturned)), [])
+      strictEqual(dynamicReturned.complete, false)
 
       const unknownFallback = readLetGraph(
         `let box: unknown = { next: { at: 'a' } }; const flip = () => { box = other }; if (isBox(box)) { flip(); return box.next }`,
@@ -607,13 +609,17 @@ export const s = state<Shape, { type: 'GO' }>()({
         `const flip = () => { importedBox.next = { at: 'b' } }; if (importedBox.next.at === 'a') { flip(); return importedBox.next }`,
       )
       deepStrictEqual(importedMut.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(importedMut)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(importedMut)), [])
+      strictEqual(importedMut.complete, false)
 
       const thirdModuleMut = run(
         `if (thirdPartyBox.next.at === 'a') { writeFromThirdModule(); return thirdPartyBox.next }`,
       )
       deepStrictEqual(thirdModuleMut.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(thirdModuleMut)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(thirdModuleMut)), [])
+      strictEqual(thirdModuleMut.complete, false)
     },
   ],
   [
@@ -716,14 +722,18 @@ export const s = state<Shape, { type: 'GO' }>()({
         `declare function mutate(x: Box): void; class Box { next: { at: 'a' } | { at: 'b' } = { at: 'a' }; isA(): this is { next: { at: 'a' } } { return this.next.at === 'a' }; go() { if (this.isA()) { mutate(this); return this.next } return undefined } }; const inst = new Box()`,
       )
       deepStrictEqual(classGuard.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(classGuard)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(classGuard)), [])
+      strictEqual(classGuard.complete, false)
 
       const classExprGuard = readLetGraph(
         `return inst.go()`,
         `const Box = class { next: { at: 'a' } | { at: 'b' } = { at: 'a' }; isA(): this is { next: { at: 'a' } } { return this.next.at === 'a' }; go() { if (this.isA()) { mutate(this); return this.next } return undefined } }; declare function mutate(x: InstanceType<typeof Box>): void; const inst = new Box()`,
       )
       deepStrictEqual(classExprGuard.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(classExprGuard)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(classExprGuard)), [])
+      strictEqual(classExprGuard.complete, false)
     },
   ],
   [
@@ -1041,7 +1051,9 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         ok(g.moves.some((m) => m.on === on && m.to.includes(to)))
         ok(!messages(g).some((msg) => msg.includes(`${to} is never entered`)))
       }
-      strictEqual(g.complete, true)
+      // A box another name is given, or a helper or `Object.assign` is given, may be written with anything its type
+      // does not say: those handlers' moves are listed, and not read as all there are.
+      strictEqual(g.complete, false)
     },
   ],
   [
@@ -1130,11 +1142,13 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
         deepStrictEqual(g.unknown, [{ from: 'anywhere', on: 'GO' }], g.title)
         deepStrictEqual(dead(messages(g)), [], g.title)
       }
-      strictEqual(recLit!.complete, true)
+      // `mutate` may write anything into what it is given, which its type does not say.
+      strictEqual(recLit!.complete, false)
       deepStrictEqual(recLit!.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(recLit!)), ['c is never entered'])
-      strictEqual(recNum!.complete, true)
-      deepStrictEqual(recNum!.unknown, [])
+      deepStrictEqual(dead(messages(recLit!)), [])
+      // `mutate` may write anything into what it is given, which its type does not say.
+      strictEqual(recNum!.complete, false)
+      deepStrictEqual(recNum!.unknown, [{ from: 'anywhere', on: 'GET (answering)' }])
     },
   ],
   [
@@ -1156,7 +1170,9 @@ export const callAlias = state<Shape, { type: 'GO' }>()({
 })`
       const [alias, callAlias] = graphsIn(source)
       deepStrictEqual(alias!.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(alias!)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(alias!)), [])
+      strictEqual(alias!.complete, false)
       strictEqual(callAlias!.complete, false)
       const strictCall = strictGraphsIn(source)[1]!
       deepStrictEqual(strictCall.unknown, [{ from: 'anywhere', on: 'GO' }])
@@ -1205,7 +1221,9 @@ export const callDestr = state<Shape, { type: 'GO' }>()({
         { from: 'anywhere', on: 'MUT', to: ['a', 'b'] },
         { from: 'anywhere', on: 'LOOP', to: ['a', 'b'] },
       ])
-      deepStrictEqual(dead(messages(escapedDestr!)), ['c is never entered'])
+      // What else holds the object may write anything into it, which its type does not say: the move is not read.
+      deepStrictEqual(dead(messages(escapedDestr!)), [])
+      strictEqual(escapedDestr!.complete, false)
       strictEqual(callDestr!.complete, false)
       const strictCall = strictGraphsIn(source)[2]!
       deepStrictEqual(strictCall.unknown, [{ from: 'anywhere', on: 'GO' }])
@@ -1236,9 +1254,11 @@ export const paramMut = state<Shape, { type: 'GO' }>()({
   on: { GO: () => pick({ at: 'a' }) },
   states: { a: {}, b: {}, c: {} },
 })`)
+      // `Object.assign` may write anything into what it is given, which its type does not say: the move is not read.
       for (const g of [localLet!, outerLet!, paramMut!]) {
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }], g.title)
-        deepStrictEqual(dead(messages(g)), ['c is never entered'], g.title)
+        deepStrictEqual(dead(messages(g)), [], g.title)
+        strictEqual(g.complete, false, g.title)
       }
     },
   ],
@@ -1265,7 +1285,8 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
       const [overridden, concrete, mutatedProp] = graphsIn(source)
       strictEqual(overridden!.complete, false)
       strictEqual(mutatedProp!.complete, false)
-      strictEqual(concrete!.complete, true)
+      // What it returns is also what `helpers.fn` returns, which anything that calls it may write into.
+      strictEqual(concrete!.complete, false)
       deepStrictEqual(concrete!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       const [strictOver, , strictMut] = strictGraphsIn(source)
       deepStrictEqual(strictOver!.unknown, [{ from: 'anywhere', on: 'GO' }])
@@ -1446,7 +1467,7 @@ export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property-read leaks, non-builder State wrappers, .def writes, shallow-frozen nested mutations, and unfrozen exports remain unread soundly',
+    'property-read leaks, non-builder State wrappers, shallow-frozen nested mutations, and unfrozen exports remain unread soundly, and a .def write after a state is made does not',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -1546,6 +1567,9 @@ export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', s
       // Note: decorateReal and mutatedHolder also produce StateGraph entries before the 15 exported states.
       const exportedGraphs = graphs.slice(2)
       strictEqual(exportedGraphs.length, 15)
+      // mutatedHolder is frozen as it is made, so the write through its def after that throws: gDefMut is read.
+      const [defMut] = exportedGraphs.splice(5, 1)
+      strictEqual(defMut!.complete, true, messages(defMut!).join('; '))
       for (const g of exportedGraphs) {
         strictEqual(g.complete, false, messages(g).join('; '))
         deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
@@ -1711,7 +1735,7 @@ export const sUnreadBranch = state<S>()({
     },
   ],
   [
-    'coercing comparison operators, frozen table-builder traps, aliased/escaped state holders, void-typed values, and non-null casts stay sound',
+    'coercing comparison operators, frozen table-builder traps, void-typed values, and non-null casts stay sound, and aliased/escaped state holders are read',
     () => {
       const beside = {
         'frozen-traps.ts': `
@@ -1828,9 +1852,14 @@ export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', state
 `,
         beside,
       )
-      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs, all unread soundly.
+      // 4 local holder states + 2 dualExport states + 12 exported states = 18 graphs.
       strictEqual(graphs.length, 18)
-      for (const g of graphs) {
+      // Each holder's definition is frozen as it is made: a write through it, or through whatever it is given to, comes
+      // after and throws, so the holders, the dual exports and the four states sharing with a holder are read.
+      for (const g of [...graphs.slice(0, 6), ...graphs.slice(12, 16)]) {
+        strictEqual(g.complete, true, messages(g).join('; '))
+      }
+      for (const g of [...graphs.slice(6, 12), ...graphs.slice(16)]) {
         strictEqual(g.complete, false, messages(g).join('; '))
         deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
       }
@@ -1914,7 +1943,7 @@ export const gMutElem = state<Shape>()({
     },
   ],
   [
-    'mutated/escaping factory-local templates and outer unfrozen templates returned from factories stay sound',
+    'mutated/escaping factory-local templates stay sound, and an outer template returned from factories is read',
     () => {
       const graphs = graphsIn(`
 type K = 'q' | 'm'
@@ -1963,7 +1992,10 @@ export function localEscaped() {
   })
 }`)
       strictEqual(graphs.length, 3)
-      for (const g of graphs) {
+      // The outer template lands in the loads the first state made builds, and is frozen with it: it is read.
+      const [fromOuter, ...local] = graphs
+      strictEqual(fromOuter!.complete, true, messages(fromOuter!).join('; '))
+      for (const g of local) {
         strictEqual(g.complete, false, messages(g).join('; '))
       }
     },
@@ -2145,7 +2177,7 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
     },
   ],
   [
-    'non-arrow run, listen, nested-arrow, named function, and table callbacks referencing this reject unfrozen spreads soundly',
+    'run, listen, nested-arrow, named function, handler and done callbacks referencing this see a frozen definition, and leave unfrozen spreads read',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2233,15 +2265,8 @@ export const gDoneThisFrom = state<LoadShape>()({
   },
 })`)
       strictEqual(graphs.length, 6)
-      for (const g of graphs.slice(0, 5)) {
-        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
-        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
-      }
-      strictEqual(graphs[5]!.complete, false, messages(graphs[5]!).join('; '))
-      ok(
-        messages(graphs[5]!).some((m) => m.includes('could not statically read from in loads.got in a')),
-        messages(graphs[5]!).join('; '),
-      )
+      // Each runs once the definition and its built tables are frozen, where a write through this throws.
+      for (const g of graphs) strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
     },
   ],
   [
@@ -2571,7 +2596,7 @@ export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'runtime class extends clauses are walked by fnUsesOwnThis, checkScopeRefs, and isHelperParamSafe without false positives',
+    'runtime class extends clauses are walked by checkScopeRefs and isHelperParamSafe without false positives, and one using this in a run sees the frozen definition',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2631,7 +2656,9 @@ export const gExtendsClean = state<Shape, { type: 'GO' }>()({
 })`)
       strictEqual(graphs.length, 5)
       const [extThis, extSpread, extFrom, extHelper, extClean] = graphs
-      for (const g of [extThis!, extSpread!, extHelper!]) {
+      // extThis's run writes the frozen definition, and throws.
+      strictEqual(extThis!.complete, true, `${extThis!.title}: ${messages(extThis!).join('; ')}`)
+      for (const g of [extSpread!, extHelper!]) {
         strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
         deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
       }
@@ -3454,7 +3481,7 @@ export const sGenHelper = state<S>()({
     },
   ],
   [
-    'structural starts entries with given() using this and nested class parameter decorators using this reject unfrozen spreads',
+    'a structural starts entry whose given uses this, and a class parameter decorator using this in a run, see what they write frozen',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -3517,10 +3544,9 @@ export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
       )
       strictEqual(graphs.length, 3)
       const [gStartsThis, gStartsClean, gParamDec] = graphs
-      for (const g of [gStartsThis!, gParamDec!]) {
-        strictEqual(g.complete, false, `${g.title}: ${messages(g).join('; ')}`)
-        deepStrictEqual(dead(messages(g)), [], `${g.title}: ${messages(g).join('; ')}`)
-      }
+      // A given runs once its starts entry is built and frozen, and the child's definition it writes is frozen too.
+      strictEqual(gStartsThis!.complete, true, `${gStartsThis!.title}: ${messages(gStartsThis!).join('; ')}`)
+      strictEqual(gParamDec!.complete, true, `${gParamDec!.title}: ${messages(gParamDec!).join('; ')}`)
       strictEqual(gStartsClean!.complete, true)
       deepStrictEqual(dead(messages(gStartsClean!)), ['b is never entered'])
     },

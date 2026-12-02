@@ -95,11 +95,6 @@
     "why": "Not unsubscribing when the last reader goes leaves a listener that finds nothing mirrored and does nothing; acquiring again reuses it. Only the cost of a lookup per step differs, which no spec reads"
   },
   {
-    "key": "src/kernel.ts | OptionalChaining | kept = index < names.length - 1 && kept?.inside?.name === name ? kept.inside : undefined | kept?.inside.name",
-    "original": "kept?.inside?.name",
-    "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
-  },
-  {
     "key": "src/kernel.ts | OptionalChaining | while (shared < names.length - 1 && kept.inside?.name === names[shared]) { | kept.inside.name",
     "original": "kept.inside?.name",
     "why": "Every state with states inside it has an initial, so a state that is the case and has a state named below it in the path always has one inside it: what is read through the optional chain is never missing"
@@ -250,11 +245,6 @@
     "why": "A state that is left is always followed by another entered in its place, which sets inside again (go enters at least the last name of its path), and a top's root has nothing around it"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (!found) { | true",
-    "original": "!found",
-    "why": "Declarations read afresh each time are the same ones, made by the same functions from the same definition: only what it costs differs"
-  },
-  {
     "key": "src/kernel.ts | ArrayDeclaration | const frames = error instanceof Error && error.stack ? error.stack.split('\\n').slice(1) : [] | [\"Stryker was here\"]",
     "original": "[]",
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
@@ -370,7 +360,7 @@
     "why": "When the asker of a handler that was itself asking has gone, the refusal it would get reaches nobody: the asker's own end has already been rejected with Cancelled, here or across the link"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (!stopping && host.limit !== undefined && steps >= host.limit) { | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (host.limit !== undefined && steps >= host.limit) { | true",
     "original": "host.limit !== undefined",
     "why": "With no limit, counting steps compares a number with undefined, which is never greater, so the first half of the test decides nothing the second does not"
   },
@@ -465,11 +455,6 @@
     "why": "Where a DEFECT says what threw: it names the place in its report and nothing else, so its words are wording"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred, draft: deferredDraft }) | true",
-    "original": "deferred !== undefined",
-    "why": "Work that returns no deferred move pushes a result of undefined, which apply takes as no change, the same as pushing nothing"
-  },
-  {
     "key": "src/kernel.ts | StringLiteral | safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED))) | \"\"",
     "original": "'answering an ask that will not be taken'",
     "why": "The label passed to safely is traced only if Question.end throws; Question.end only resolves a promise and never throws"
@@ -495,7 +480,7 @@
     "why": "Skipping the shallow copy when a state declares no data fields only avoids an allocation; copying produces an identical data object"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | const { value, touched } = produce(before, data, { fixed: true, topLevel: true, freeze: true }) | false",
+    "key": "src/kernel.ts | BooleanLiteral | const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' }) | false",
     "original": "true",
     "why": "topLevel only skips deep path construction and JSON.stringify; the kernel only reads path[0], so touched fields are identical either way"
   },
@@ -513,5 +498,15 @@
     "key": "src/inspect.ts | EqualityOperator | (minSeq === undefined || d.seq >= minSeq), | d.seq > minSeq",
     "original": "d.seq >= minSeq",
     "why": "Steps and defects are numbered from one count, so no defect has the number of the first step shown: at or after it and after it are the same defects"
+  },
+  {
+    "key": "src/kernel.ts | ConditionalExpression | if (poll) polls.set(entry, poll) | true",
+    "original": "poll",
+    "why": "a load with no every has no poll: setting it to undefined reads back as the undefined a missing entry reads as, and nothing asks whether an entry is there"
+  },
+  {
+    "key": "src/kernel.ts | StringLiteral | const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' }) | \"\"",
+    "original": "'later'",
+    "why": "with no freeze option produce tracks no copies, so seal freezes the whole value instead of only what the edit wrote and the containers it copied: the same frozen value, reached by more work"
   }
 ]

@@ -1,13 +1,53 @@
 // Zero-peer testing helpers (`@apackdev/state/testing/core`): deterministic `manualClock` and `defectGuard` watching
 // an `Inspector` (both directly via `defectGuard(inspector)` and dynamically via `guard.watch(inspector)`).
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
+import { vi } from 'vitest'
 import { run } from './checks.mts'
 import { forNet } from '../src/index.ts'
 import { createInspector, type InspectorUpdate } from '../src/inspect.ts'
 import { system, type Defect } from '../src/kernel.ts'
 import { defectGuard, manualClock, waitFor } from '../src/testing-core.ts'
+import { nextTurn } from '../src/turn.ts'
 
 const state = forNet()
+
+const counter = state<{ data: { count: number } }, { type: 'INC' }>()({
+  data: { count: 0 },
+  on: { INC: (_, { data }) => ({ data: { count: data.count + 1 } }) },
+})
+
+const boom = new Error('boom')
+const throwing = state<{ data: { n: number } }, { type: 'BOOM' }>()({
+  data: { n: 0 },
+  on: {
+    BOOM: () => {
+      throw boom
+    },
+  },
+})
+
+/** What `waiting` has settled with so far: `'pending'` until it settles, after letting a turn pass. */
+const settledWith = async (waiting: Promise<unknown>): Promise<unknown> => {
+  let outcome: unknown = 'pending'
+  waiting.then(
+    (value) => {
+      outcome = value
+    },
+    (error: unknown) => {
+      outcome = error
+    },
+  )
+  await new Promise<void>(nextTurn)
+  return outcome
+}
+
+/** The kernel's defect for `throwing` refusing `BOOM` at step 2. */
+const boomDefect = (error: unknown): Defect => ({
+  message: 'x threw handling BOOM, and nothing changed: boom',
+  ref: 'x',
+  step: 2,
+  error,
+})
 
 interface FakeInspector {
   readonly subscribe: (listener: (update: InspectorUpdate) => void) => () => void
@@ -289,6 +329,20 @@ await run([
     },
   ],
   [
+    'manualClock.run(ms) ends ms after the time it was called at, whatever advances before it first yields',
+    async () => {
+      const clock = manualClock(0)
+      const fired: number[] = []
+      clock.after(12, () => fired.push(clock.now()))
+
+      const running = clock.run(10)
+      clock.advance(5)
+      await running
+      strictEqual(clock.now(), 10)
+      deepStrictEqual(fired, [])
+    },
+  ],
+  [
     'manualClock drives waitFor timeouts and cleans up timers when matching early',
     async () => {
       const clock = manualClock(0)
@@ -363,7 +417,15 @@ await run([
           predicateCalls++
           return v.data.count === 1
         },
-        { timeout: Number.NaN, clock, signal: controller.signal },
+        {
+          timeout: 10,
+          clock: {
+            after: () => {
+              throw new RangeError('the clock refused the delay')
+            },
+          },
+          signal: controller.signal,
+        },
       )
       const settled = rejects(pending, RangeError)
       strictEqual(subscribes, 1)
@@ -378,6 +440,136 @@ await run([
       controller.abort(new Error('late abort'))
       strictEqual(predicateCalls, callsBefore)
       strictEqual(unsubscribes, 1)
+    },
+  ],
+  [
+    'waitFor aborted while its timeout is being set leaves no timer behind',
+    async () => {
+      const clock = manualClock(0)
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      const controller = new AbortController()
+      const abortingClock = {
+        after: (ms: number, fire: () => void) => {
+          controller.abort(new Error('aborted while setting the timeout'))
+          return clock.after(ms, fire)
+        },
+      }
+
+      await rejects(
+        waitFor(sys, h, () => false, { timeout: 10, clock: abortingClock, signal: controller.signal }),
+        /aborted while setting the timeout/,
+      )
+      strictEqual(clock.pending, 0)
+    },
+  ],
+  [
+    'waitFor cleanup is idempotent when clock.after aborts the signal and then throws',
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      let unsubscribes = 0
+      const trackedSys: typeof sys = {
+        ...sys,
+        subscribe: (listener) => {
+          const off = sys.subscribe(listener)
+          return () => {
+            unsubscribes++
+            off()
+          }
+        },
+      }
+      const controller = new AbortController()
+      const abortAndThrowClock = {
+        after: () => {
+          controller.abort(new Error('aborted before throw'))
+          throw new Error('clock boom')
+        },
+      }
+
+      await rejects(
+        waitFor(trackedSys, h, () => false, { timeout: 10, clock: abortAndThrowClock, signal: controller.signal }),
+        /aborted before throw/,
+      )
+      strictEqual(unsubscribes, 1)
+    },
+  ],
+  [
+    'waitFor refuses a timeout that is not a finite non-negative number, the same with either clock',
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      // Fake timers, so that a timeout taken rather than refused leaves nothing running once the case ends.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const timeout of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, -1]) {
+          const clock = manualClock(0)
+          for (const options of [{ timeout }, { timeout, clock }]) {
+            const outcome = await settledWith(waitFor(sys, h, () => false, options))
+            ok(outcome instanceof RangeError, `${String(timeout)}: ${String(outcome)}`)
+            ok(/waitFor timeout.*finite.*non-negative/.test(outcome.message))
+          }
+          strictEqual(clock.pending, 0)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  ],
+  [
+    'waitFor takes a timeout of 0, which times out once the clock is next advanced',
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      const clock = manualClock(0)
+      const waiting = waitFor(sys, h, () => false, { timeout: 0, clock })
+      strictEqual(await settledWith(waiting), 'pending')
+      clock.advance(0)
+      ok(String(await settledWith(waiting)).includes('timed out after 0ms'))
+    },
+  ],
+  [
+    "waitFor's default clock times out when the timeout has elapsed and not before, past setTimeout's limit too",
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const timeout of [50, 2 ** 31]) {
+          const waiting = waitFor(sys, h, () => false, { timeout })
+          vi.advanceTimersByTime(timeout - 1)
+          strictEqual(await settledWith(waiting), 'pending', `${timeout}`)
+          vi.advanceTimersByTime(1)
+          ok(String(await settledWith(waiting)).includes(`timed out after ${timeout}ms`), `${timeout}`)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  ],
+  [
+    "waitFor's default clock leaves no timer running once it settles, in whichever part of a long timeout it is",
+    async () => {
+      using sys = system({ side: 'window' })
+      const h = sys.start('counter', counter)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const [timeout, before] of [
+          [50, 0],
+          [2 ** 31, 0],
+          [2 ** 31, 2 ** 31 - 1],
+        ] as const) {
+          const target = sys.read(h).data.count + 1
+          const waiting = waitFor(sys, h, (value) => value.data.count === target, { timeout })
+          vi.advanceTimersByTime(before)
+          strictEqual(vi.getTimerCount(), 1, `${timeout} after ${before}`)
+          sys.send(h, { type: 'INC' })
+          strictEqual(((await waiting) as { data: { count: number } }).data.count, target)
+          strictEqual(vi.getTimerCount(), 0, `${timeout} after ${before}`)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
     },
   ],
   [
@@ -738,6 +930,68 @@ await run([
         using sysB = system({ side: 'backend', onDefect: guard.onDefect })
         sysA.start('counter', bad)
         sysB.start('counter', bad)
+      }
+      strictEqual(guard.defects.length, 2)
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'guard.watch of an inspector already watched records each defect once, with its original error',
+    () => {
+      const inspector = createInspector()
+      const guard = defectGuard(inspector)
+      guard.watch(inspector)
+      guard.allow(() => true)
+      {
+        using sys = system({ side: 'backend', ...inspector.hooks('a', { onDefect: guard.onDefect }) })
+        sys.send(sys.start('x', throwing), { type: 'BOOM' })
+      }
+      strictEqual(guard.defects.length, 1)
+      strictEqual(guard.defects[0]!.error, boom)
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'the unwatch a repeated guard.watch returns stops the watch',
+    () => {
+      const insp = fakeInspector()
+      const guard = defectGuard(insp)
+      guard.allow(() => true)
+      guard.watch(insp)()
+      insp.emit({ kind: 'defect', defect: { seq: 1, system: 'a', message: 'after unwatch' } })
+      strictEqual(guard.defects.length, 0)
+
+      guard.watch(insp)
+      insp.emit({ kind: 'defect', defect: { seq: 2, system: 'a', message: 'watched again' } })
+      strictEqual(guard.defects.length, 1)
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'defectGuard records a defect reported directly after one it matched to the inspector in the same tick',
+    () => {
+      const inspector = createInspector()
+      const guard = defectGuard(inspector)
+      guard.allow(() => true)
+      const hooks = inspector.hooks('a', { onDefect: guard.onDefect })
+
+      hooks.onDefect(boomDefect(new Error('boom')))
+      guard.onDefect(boomDefect(new Error('boom')))
+      strictEqual(guard.defects.length, 2)
+      guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'defectGuard keeps both a defect reported directly and an identical one the inspector hears after it',
+    () => {
+      const inspector = createInspector()
+      const guard = defectGuard(inspector)
+      guard.allow(() => true)
+      {
+        using direct = system({ side: 'backend', onDefect: guard.onDefect })
+        using inspected = system({ side: 'backend', ...inspector.hooks('a') })
+        direct.send(direct.start('x', throwing), { type: 'BOOM' })
+        inspected.send(inspected.start('x', throwing), { type: 'BOOM' })
       }
       strictEqual(guard.defects.length, 2)
       guard[Symbol.dispose]()

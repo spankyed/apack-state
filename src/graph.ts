@@ -1,6 +1,6 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { analyseFile } from './graph/analyse.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -13,11 +13,13 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, treats unfollowable calls (including `await`ed calls) and `new` expressions returning a non-primitive
-   * type without `at` (for example, injected ports, interface methods, or ambient `.d.ts` helpers — excluding global
-   * `Object.freeze(...)`), as well as unfollowable calls or `new` expressions in `answers` returning `unknown`,
-   * `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly constrained type
-   * parameter, as unreadable rather than reading them by their declared type alone.
+   * When `true`, a value read by its declared type alone fails rather than being relied on: what a call, `new`
+   * expression or tagged template the analyser does not follow returns (an injected port, an interface method, an
+   * ambient `.d.ts` helper; `Object.freeze(...)` is read as what it is given), and a `const` declared without its value
+   * (`declare const`, a loop's binding). Either fails wherever its value is read as a change, an `initial` or a timer,
+   * whatever type it is said to have; in `answers`, an answer that cannot carry a change (one whose type is not
+   * `unknown`, `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly
+   * constrained type parameter) is not read for one. Without it, each such value still makes the graph incomplete.
    */
   readonly strict?: boolean
 }
@@ -55,7 +57,7 @@ export interface StateGraph {
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
-  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on an unfollowed call or `new` expression's declared type alone. */
+  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on the declared type alone of an unfollowed call, `new` expression or tagged template, or of a `const` declared without its value (`declare const`, a loop's binding). */
   readonly complete: boolean
   readonly text: string
 }
@@ -69,15 +71,27 @@ export function formatGraphs(graphs: readonly StateGraph[]): string {
 /**
  * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by resolved file path).
  * Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`, `forNet<Net>()`,
- * or any alias all work identically.
+ * or any alias all work identically. Throws, naming each, for a path that is not there, is a directory, cannot be read,
+ * or is not a file TypeScript reads as source under the compiler options.
  */
 export function analyseGraphs(
   files: readonly string[],
   options?: GraphOptions,
 ): ReadonlyMap<string, readonly StateGraph[]> {
   const resolved = [...new Set(files.map((file) => resolve(file)))]
-  const missing = resolved.filter((file) => !existsSync(file))
-  if (missing.length) throw new Error(`No such file: ${missing.join(', ')}`)
+  // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
+  // pass for one.
+  const unread = resolved.flatMap((file) => {
+    if (!existsSync(file)) return [`No such file: ${file}`]
+    if (statSync(file).isDirectory()) return [`${file} is a directory`]
+    try {
+      accessSync(file, constants.R_OK)
+      return []
+    } catch (error) {
+      return [`${file} cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`]
+    }
+  })
+  if (unread.length) throw new Error(unread.join('\n'))
 
   const baseDir = options?.tsconfig
     ? dirname(resolve(options.tsconfig))
@@ -97,11 +111,13 @@ export function analyseGraphs(
   const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const env = createGraphEnv(ts, program)
 
+  const notSource = resolved.filter((file) => !program.getSourceFile(file))
+  if (notSource.length)
+    throw new Error(
+      notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
+    )
   const results = new Map<string, readonly StateGraph[]>()
-  for (const file of resolved) {
-    const source = program.getSourceFile(file)
-    results.set(file, source ? analyseFile(env, file, source, options) : [])
-  }
+  for (const file of resolved) results.set(file, analyseFile(env, file, program.getSourceFile(file)!, options))
   return results
 }
 
@@ -173,6 +189,8 @@ export function runGraphCli(
       },
     })
     let failed = false
+    let checkFailingFiles = 0
+    let checkDefects = 0
     let strictFailingFiles = 0
     let strictFindings = 0
     let strictIncomplete = 0
@@ -189,8 +207,15 @@ export function runGraphCli(
         strictSkipped += skipped.length
         if (isEmpty) strictEmpty++
       }
+      const fileDefects = check
+        ? graphs.reduce((sum, graph) => sum + graph.findings.filter((finding) => finding.kind === 'defect').length, 0)
+        : 0
+      if (fileDefects) {
+        failed = true
+        checkDefects += fileDefects
+        checkFailingFiles++
+      }
       for (const graph of graphs) {
-        if (check && graph.findings.some((finding) => finding.kind === 'defect')) failed = true
         if (!strict) continue
         if (graph.findings.length || !graph.complete) fileStrictFailed = true
         strictFindings += graph.findings.length
@@ -204,13 +229,17 @@ export function runGraphCli(
       if (json) collected.push({ file, graphs })
       else out(formatGraphs(graphs))
     }
-    if (json && strict && failed) {
+    // A failing exit under --json says why in one line, so that a log of it is never blank: --strict fails on all
+    // that --check does, and says it all.
+    if (json && failed && strict) {
       const reasons: string[] = []
       if (strictFindings) reasons.push(`${strictFindings} finding(s)`)
       if (strictIncomplete) reasons.push(`${strictIncomplete} incomplete graph(s)`)
       if (strictSkipped) reasons.push(`${strictSkipped} skipped definition(s)`)
       if (strictEmpty) reasons.push(`${strictEmpty} empty file(s)`)
       err(`apack-state-graph --strict failed: ${reasons.join(', ')} in ${strictFailingFiles} file(s)\n`)
+    } else if (json && failed) {
+      err(`apack-state-graph --check failed: ${checkDefects} defect finding(s) in ${checkFailingFiles} file(s)\n`)
     }
     if (json) out(`${JSON.stringify({ version: 1, files: collected }, null, 2)}\n`)
     return failed ? 1 : 0

@@ -17,17 +17,19 @@ Data exists only while the state that declares it is the case. `threadId` is the
 
 ## What a state declares
 
-Its shape is a type. Its definition has the same keys at every depth.
+Its shape is a type. Its definition has the same keys at every depth, and is a value: frozen as `state()(def)` builds
+it, with every plain object and array it reaches and the tables its builders make, so that what runs is what was
+written. Its keys are read as its own, and nothing it inherits is a declaration.
 
 | Key | What it says |
 |---|---|
 | `data` | Its own fields and their starting values. `given` marks one that whoever enters it has to give |
-| `initial`, `states` | The states inside it, and which it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the entering/merged data at that level. `initial(data)` receives deeply frozen plain objects and arrays, while class instances (`Date`, `Map`, `Set`, custom classes) stored in `data` are not cloned or frozen (same rule as `data` across the kernel, so mutating them is the caller's responsibility). When entering a compound state chain (`outer` → `inner`), every `initial(data)` along the chain is resolved up front against the entering data before any state is exited or any `listen`/`run` executes, so a throwing or invalid nested `initial` rolls back the entire start or move atomically. `initial(data)` is not called when a move names a child state directly (e.g. `{ at: 'outer.b' }`), and any child state it can pick cannot declare `given` fields — because `initial(data)` returns only a child name and cannot supply `given` values, those fields must be defaulted in `data` or belong to an ancestor |
+| `initial`, `states` | The states inside it, and which it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the entering/merged data at that level. `initial(data)` receives the data as the state will hold it, its plain objects and arrays copied and deeply frozen where `freeze` looks (an object's enumerable keys and an array's items, what a getter there returns included), while class instances (`Date`, `Map`, `Set`, custom classes) stored in `data`, and what is held under a symbol, a key not enumerated or an array's key that is not an item, are not cloned or frozen (same rule as `data` across the kernel, so mutating them is the caller's responsibility). When entering a compound state chain (`outer` → `inner`), every `initial(data)` along the chain is resolved up front against the entering data before any state is exited or any `listen`/`run` executes, so a throwing or invalid nested `initial` rolls back the entire start or move atomically. `initial(data)` is not called when a move names a child state directly (e.g. `{ at: 'outer.b' }`), and any child state it can pick cannot declare `given` fields — because `initial(data)` returns only a child name and cannot supply `given` values, those fields must be defaulted in `data` or belong to an ancestor |
 | `on` | The events others may send it. A handler is synchronous and returns what happens next: `{ at, data }` |
 | `internal` | The events it raises, which nothing else may send it |
 | `answers` | The asks it answers. A handler returns the answer, or `answered(answer, next)` to change something as it answers |
 | `listen` | External push subscriptions held while it is the case, without blocking `idle()`. Returning a cleanup registers it with `onExit` |
-| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails |
+| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. A move it returns is made at its turn, against the data then, synchronous or not; a synchronous one is also worked out as it returns where its data cannot change before its turn, so that one refused takes back what the `run` wrote and said |
 | `starts` | Other states it runs |
 | `follows` | Views of the database it keeps up to date |
 | `loads` | Reads it is loading |
@@ -56,14 +58,19 @@ still starts or stops its own alone. `args` is given the key, and then the field
 is no `from`, and the key and an empty object where it is `from: []`. A `from` of `undefined` is no `from`, and one
 that may be `undefined` types the fields as perhaps `undefined` too. An `args` that throws is reported once for the
 values it threw for, and what it had live goes on as it was. A `load` may also pass **`every`** (finite milliseconds
-`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) for standing polling: once a read settles, the next read is
+`>= 1`, or `{ ms, first?: 'immediately' | 'after' }`), read once, when the state starts, and polled on as it was
+then for the state's life: every key of an `each`, however late it comes, and every state inside, however late it is
+entered, waits and polls by the `ms` and `first` read then, and nothing written to `every` afterwards changes that.
+It is standing polling: once a read settles, the next read is
 scheduled after `ms` on `clock` without overlapping in-flight work, keeping `idle()` true while waiting between polls,
 and cancelling on `from` changes, removed `each` keys, state exit, or system stop. With `first: 'after'`, entering the
 state or adding a new `each` key waits `ms` before the first poll (no `args` call or request is made until then, and
 leaving or removing the key before `ms` cancels it with zero requests), while any `from` change cancels the waiting
 timer and loads immediately for the new inputs. If `args` returns nothing or throws (either on a `from` change or on a
 poll tick), further polling pauses for those values — reporting one defect on a throw while letting any read already
-under way finish — until a named field changes, its key goes and comes back, or the state is re-entered.
+under way finish — until a named field changes, its key goes and comes back, or the state is re-entered. A named field
+changed by what the load itself led to is a circle and asks nothing, but it still lets go of the values `args` threw
+for: polling goes on as it was before the throw, the next poll `ms` after.
 
 So changing data is how they start and stop:
 
@@ -338,6 +345,16 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   field holds cannot be changed in place. One that runs is reported with what to write. A component is
   handed these same objects, a field at a time, and runs again at least when a field it read was replaced. To be
   exact inside a field, give each of many a state of its own, or read the part through a `computed`.
+- **A definition is a value, frozen when it is built.** `state()(def)` freezes what it returns, and every plain object
+  and array reached from it, by the rule data is frozen with: functions and class instances are left as they are. A
+  write to it afterwards throws on the line that tried, whether it reaches it through `g.def`, through `this` in a
+  `listen` or `run`, or through an object it was spread from, and freezing walks on through what the author froze
+  shallowly. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
+  definition is, and frozen with what their entries hold; `starts` is built when a state declaring it is first
+  started, and frozen then, since a state may start itself and its builder names a state that does not exist until it
+  returns. That is the one window: what a `starts` builder closes over, between construction and the first start. The
+  kernel reads keys as its own enumerable properties, so nothing inherited is a declaration. What the kernel runs is
+  the table as written.
 - **A change is all of it or none.** What the compiler refuses, the kernel refuses too, whole, where it is tried.
 - **One message and everything it causes is one step.** Nothing leaves until the step commits, so nobody sees a
   half-made change, and what runs is matched to the data once, as the step ends.

@@ -2,6 +2,7 @@
 // `mutants.mjs` checks the list by, `mutants-list.mjs` writes it with, and `mutants-merge.mjs` merges it by.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { ANALYSER, matches } from './mutants-changed.mjs'
 
 export const root = path.resolve(import.meta.dirname, '..')
 export const LIST = process.env.MUTANTS_ALLOWED
@@ -63,3 +64,38 @@ export const survivorsOf = (reports) => {
 
 /** The list as it is written: two spaces, the characters as they are, and a newline at the end. */
 export const listText = (entries) => `${JSON.stringify(entries, null, 2)}\n`
+
+/**
+ * What reports can say of the list: the name of every mutant they have, whatever became of it, the source of each file
+ * they mutated, by its path from the root, and whether any of those files is outside the graph analyser.
+ */
+export const mutatedIn = (reports) => {
+  const names = new Set()
+  const sources = new Map()
+  for (const report of reports) {
+    const { files } = JSON.parse(fs.readFileSync(report, 'utf8'))
+    for (const [file, { source, mutants }] of Object.entries(files)) {
+      const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join('/')
+      sources.set(rel, source)
+      for (const mutant of mutants) names.add(nameOf(keyOf(rel, mutant, source), originalOf(mutant, source)))
+    }
+  }
+  const parts = [...sources.keys()].some((file) => !matches(file, ANALYSER))
+  return { names, sources, parts }
+}
+
+/**
+ * Whether the reports of a run can say that an entry no longer survives. The parts of a run (everything but the graph
+ * analyser, `src/graph.ts` and `src/graph/`) are mutated whole: where its reports are of them, they judge every entry
+ * outside the analyser, one for a file that is gone among them. The analyser is mutated only where a pull request
+ * changes it (scripts/mutants-changed.mjs): an entry of it is judged by reports that mutated its mutant or have its file
+ * without its line, and is otherwise left as it is.
+ */
+export const judgedBy = (entry, { names, sources, parts }) => {
+  const [file, , ...rest] = entry.key.split(' | ')
+  if (!matches(file, ANALYSER)) return parts
+  const source = sources.get(file)
+  if (source === undefined) return false
+  const line = rest.slice(0, -1).join(' | ')
+  return names.has(nameOf(entry.key, entry.original)) || !source.split('\n').some((text) => text.trim() === line)
+}

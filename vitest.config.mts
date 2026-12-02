@@ -16,9 +16,15 @@ const nodeOnly = [
   'checks/graph-soundness-check.mts',
   'checks/graph-completeness-check.mts',
   'checks/graph-cli-check.mts',
+  'checks/graph-cli-exits-check.mts',
+  'checks/graph-labels-titles-check.mts',
+  'checks/graph-initial-soundness-check.mts',
+  'checks/graph-spread-escapes-check.mts',
+  'checks/graph-oracle-check.mts',
   'checks/inspect-graph-check.mts',
   'checks/refusals-check.mts',
   'checks/mutants-check.mts',
+  'checks/mutants-graph-check.mts',
   'checks/master-status-check.mts',
 ]
 

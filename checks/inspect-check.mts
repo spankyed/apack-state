@@ -4822,9 +4822,10 @@ await run([
 
       deepStrictEqual(violations, [])
       deepStrictEqual(inspector.defects, [])
-      deepStrictEqual(inspector.steps[0]!.log.changed['parent/child']!.started, ['a'])
-      deepStrictEqual(inspector.steps[2]!.log.changed['parent/child']!.started, ['a'])
-      deepStrictEqual(inspector.steps[2]!.log.changed['parent/birth']!.started, ['boot'])
+      deepStrictEqual(inspector.steps[0]!.log.changed['parent/child']!.started, [{ at: 'a', after: 0 }])
+      // Started again once RESET was handled, and before the GO it was told.
+      deepStrictEqual(inspector.steps[2]!.log.changed['parent/child']!.started, [{ at: 'a', after: 1 }])
+      deepStrictEqual(inspector.steps[2]!.log.changed['parent/birth']!.started, [{ at: 'boot', after: 1 }])
       strictEqual(inspector.steps[2]!.log.changed.parent!.started, undefined)
       const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
       deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
@@ -5104,7 +5105,7 @@ await run([
       const sys2A = system({ side: 'backend', ...insp2A.hooks('s') })
       sys2A.start('s', root2A)
       sys2A.stop()
-      deepStrictEqual(v2A, ['bad->a on JUMP', '->bad on (start)'])
+      deepStrictEqual(v2A, ['->bad on (start)', 'bad->a on JUMP'])
       deepStrictEqual(insp2A.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'JUMP', to: 'a' },
@@ -5163,7 +5164,7 @@ await run([
       const p2B = sys2B.start('p', parent2BC)
       sys2B.send(p2B, { type: 'START_FRESH' })
       sys2B.stop()
-      deepStrictEqual(v2B, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(v2B, ['->bad on (start)', 'bad->a on GO'])
       deepStrictEqual(insp2B.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'GO', to: 'a' },
@@ -5181,7 +5182,7 @@ await run([
       deepStrictEqual(v2C, [])
       sys2C.send(p2C, { type: 'START_FRESH' })
       sys2C.stop()
-      deepStrictEqual(v2C, ['bad->a on GO', '->bad on (start)'])
+      deepStrictEqual(v2C, ['->bad on (start)', 'bad->a on GO'])
       deepStrictEqual(insp2C.coverage()[0]!.undeclaredMoves, [
         { from: '', on: '(start)', to: 'bad' },
         { from: 'bad', on: 'GO', to: 'a' },
@@ -5270,7 +5271,11 @@ await run([
       const multiSys = system({ side: 'backend', ...multiInsp.hooks('s') })
       multiSys.start('m', multi)
       multiSys.stop()
-      deepStrictEqual(multiInsp.steps[0]!.log.changed['m/c']!.started, ['bad1', 'bad2'])
+      // Started at bad1, and at bad2 once the NEXT it reported from there was handled.
+      deepStrictEqual(multiInsp.steps[0]!.log.changed['m/c']!.started, [
+        { at: 'bad1', after: 0 },
+        { at: 'bad2', after: 1 },
+      ])
       deepStrictEqual(multiViolations, ['->bad1 on (start)', '->bad2 on (start)'])
       deepStrictEqual(multiInsp.coverage()[0]!.visitedStates, ['bad1', 'bad2'])
       deepStrictEqual(multiInsp.coverage()[0]!.undeclaredMoves, [

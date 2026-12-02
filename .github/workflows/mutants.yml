@@ -3,25 +3,24 @@ name: mutants
 # Mutation testing of src/ on CI's runners: each job changes one part of it a mutant at a time and runs the specs,
 # and fails on a mutant that survived and is not listed in mutants.allowed.json with why; one more job, given every
 # report, fails on a listed mutant that survived in none. It runs on a pull request that touches what is mutated or
-# what holds it (skipping graph-only changes), on master, nightly on a schedule, and by hand.
+# what holds it, on master, nightly on a schedule, and by hand.
 #
 # Pull requests and pushes to master restore the latest cache matching their part and a hash of what the specs are run
 # with or written with (which Stryker cannot see) and run again only what their diff can have changed
 # (stryker.config.mjs says which); any change to those support files misses the cache and runs everything. Nightly
 # scheduled runs and manual dispatches run everything afresh (`--force`) as clean-room verification and refresh the
 # cache. A failing push or nightly run on master opens an issue (the last job).
+#
+# The graph analyser (src/graph.ts and src/graph/) is mutated on a pull request, over the lines it adds or rewrites
+# there and against the graph checks (vitest.mutants.mts), in `graph` shards that each fail as a part above does, and
+# on a listed mutant of their lines that no longer survives. `scope` says which of the two a pull request needs.
 on:
   push:
     branches: [master]
   pull_request:
     paths:
       - 'src/**'
-      - '!src/graph.ts'
-      - '!src/graph/**'
       - 'checks/**'
-      - '!checks/graph*-check.mts'
-      - '!checks/graph-helpers.mts'
-      - '!checks/analyser.mts'
       - 'examples/**'
       - 'stryker.config.mjs'
       - 'vitest.config.mts'
@@ -30,6 +29,7 @@ on:
       - 'mutants.allowed.json'
       - 'scripts/mutants.mjs'
       - 'scripts/mutants-names.mjs'
+      - 'scripts/mutants-changed.mjs'
       - '.github/workflows/mutants.yml'
       - 'package-lock.json'
       - 'tsconfig*.json'
@@ -45,8 +45,42 @@ permissions:
   contents: read
 
 jobs:
+  # What a pull request needs mutated: the parts below where it changes what they mutate or what holds it
+  # (`KERNEL`, scripts/mutants-changed.mjs), the graph shards where it changes a line of the analyser. Anything else
+  # runs the parts and no graph shard.
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      kernel: ${{ steps.scope.outputs.kernel }}
+      graph: ${{ steps.scope.outputs.graph }}
+      graph_skipped: ${{ steps.scope.outputs.graph_skipped }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: What changed
+        id: scope
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            node scripts/mutants-changed.mjs --scope "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            printf 'kernel=true\ngraph=false\ngraph_skipped=0\n' >> "$GITHUB_OUTPUT"
+          fi
+      # A change to more of the analyser than the shards can mutate is said on the run, not left out in silence.
+      - name: Say what the graph shards leave unmutated
+        if: steps.scope.outputs.graph_skipped != '0'
+        run: |
+          said="This pull request changes ${{ steps.scope.outputs.graph_skipped }} of the analyser's lines, more than its graph shards can mutate (MOST_GRAPH_LINES, scripts/mutants-changed.mjs); none of them are mutated here."
+          echo "::notice title=Graph mutants not run::$said"
+          echo "$said" >> "$GITHUB_STEP_SUMMARY"
+
   mutate:
     name: mutate (${{ matrix.part }})
+    needs: scope
+    if: needs.scope.outputs.kernel == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -84,12 +118,13 @@ jobs:
           cache: npm
       - run: npm ci
       # Keyed by this job's part and everything the specs are run with or written with, other than the spec files
-      # themselves (Stryker diffs src/ and each spec file, and sees nothing else) and graph-only check helpers excluded
-      # from vitest.mutants.mts. Any change to these support files misses older caches and runs everything cleanly.
+      # themselves (Stryker diffs src/ and each spec file, and sees nothing else) and the helpers of the graph checks,
+      # which vitest.mutants.mts runs only where the analyser is mutated. Any change to these support files misses older
+      # caches and runs everything cleanly.
       - name: Cache key
         id: cache
         run: |
-          base="${{ hashFiles('checks/**', '!checks/*-check.mts', '!checks/rows-property.mts', '!checks/analyser.mts', '!checks/graph-helpers.mts', 'examples/**', 'scripts/mutants.mjs', 'scripts/mutants-names.mjs', 'stryker.config.mjs', 'vitest.*.mts', 'package.json', 'package-lock.json', 'tsconfig*.json', '.github/workflows/mutants.yml') }}"
+          base="${{ hashFiles('checks/**', '!checks/*-check.mts', '!checks/rows-property.mts', '!checks/analyser.mts', '!checks/analyser-in-process.mts', '!checks/graph-helpers.mts', '!checks/graph-oracle.mts', 'examples/**', 'scripts/mutants.mjs', 'scripts/mutants-names.mjs', 'stryker.config.mjs', 'vitest.*.mts', 'package.json', 'package-lock.json', 'tsconfig*.json', '.github/workflows/mutants.yml') }}"
           case "${{ matrix.id }}" in
             kernel-*) extra="${{ hashFiles('src/draft.ts', 'src/turn.ts') }}" ;;
             inspect)  extra="${{ hashFiles('src/graph.ts', 'src/graph/**', 'src/kernel.ts') }}" ;;
@@ -145,12 +180,13 @@ jobs:
           if-no-files-found: ignore
 
   # A listed mutant that survived in no job is taken off the list. Only all the reports together can say so: a job
-  # mutates part of a file, and the same line as written can be in another job's part.
+  # mutates part of a file, and the same line as written can be in another job's part. The analyser's entries are
+  # judged by the graph shards, which mutate its lines (`judgedBy`, scripts/mutants-names.mjs).
   listed:
     name: every listed mutant still survives
     needs: mutate
-    # After the jobs, whatever they did, unless the run was called off: the run that called it off says it instead.
-    if: ${{ !cancelled() }}
+    # After the jobs, whatever they did, unless the run was called off, which says it instead, or there were none.
+    if: ${{ !cancelled() && needs.mutate.result != 'skipped' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -165,6 +201,54 @@ jobs:
         run: |
           test "$(ls reports/*/mutation.json | wc -l)" -eq 10 || { echo 'A job left no report, so the list cannot be checked'; exit 1; }
           node scripts/mutants.mjs --all "$GITHUB_STEP_SUMMARY" reports/*/mutation.json
+
+  # The analyser's lines a pull request adds or rewrites, dealt out whole to eight shards
+  # (scripts/mutants-changed.mjs), each mutated afresh against the graph checks. A shard with no lines does nothing.
+  # Each fails on a survivor not listed and on a listed mutant of its own lines that no longer survives; its report is
+  # kept apart from the parts', and `npm run mutants:list -- <run id>` reads both.
+  graph:
+    name: mutate graph (${{ matrix.shard }} of 8)
+    needs: scope
+    if: needs.scope.outputs.graph == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: This shard's lines
+        id: part
+        # Assigned first, so that the script failing fails the step rather than leaving the shard empty.
+        run: |
+          part="$(node scripts/mutants-changed.mjs "${{ github.event.pull_request.base.sha }}" ${{ matrix.shard }} 8)"
+          echo "mutate=$part" >> "$GITHUB_OUTPUT"
+      - name: Note an empty shard
+        if: steps.part.outputs.mutate == ''
+        run: echo 'No changed line of the analyser was dealt to this shard.' >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.part.outputs.mutate != ''
+        run: npm ci
+      - name: Mutate the changed lines
+        if: steps.part.outputs.mutate != ''
+        run: npx stryker run
+        env:
+          MUTATE: ${{ steps.part.outputs.mutate }}
+      - name: What survived
+        if: ${{ !cancelled() && steps.part.outputs.mutate != '' }}
+        run: node scripts/mutants.mjs --all "$GITHUB_STEP_SUMMARY" reports/mutation/mutation.json
+      - if: ${{ !cancelled() && steps.part.outputs.mutate != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-mutants-${{ matrix.shard }}
+          path: reports/mutation/mutation.json
+          if-no-files-found: ignore
 
   # Master's result, said where it is seen (.github/scripts/master-status.sh)
   master:

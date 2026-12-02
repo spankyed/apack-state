@@ -1,7 +1,7 @@
 // `analyseGraphs` and `runGraphCli` as the graph check calls them: each reading done on a thread of its own, waited for
 // as a call is, and bounded by the work it does rather than by a time. A reading that spends `CPU_CEILING_MS` of CPU
-// without coming to an end is one that does not end, and one during which the process does no work for `IDLE_MS` is
-// one stopped on something that does not come: either fails the case it was read in, saying what was being read and,
+// without coming to an end is one that does not end, and one that does no work at all for `IDLE_MS` is one stopped on
+// something that does not come: either fails the case it was read in, saying what was being read and,
 // for the first, where on the thread the reading was. The thread is then stopped and the next reading starts another,
 // so the cases after it run.
 //
@@ -38,15 +38,16 @@ type Reply =
  * runner the suite runs on, so a reading that spends it all is going round without end.
  */
 export const CPU_CEILING_MS = 120_000
-/** A reading during which the process does no work for this long is waiting on what never comes. */
+/** A reading that does no work for this long is waiting on what never comes. */
 export const IDLE_MS = 60_000
 /** How often the wait looks at the work done. It decides nothing: a reading ends when its answer arrives. */
 const LOOK_MS = 250
 /**
- * Less work than this in a look is none: a process waiting on nothing still has threads of its own that do a little,
- * and a reading working does a look's worth.
+ * Less CPU than this in a look is none. It is an amount of CPU and not a share of the look: a reading that can run is
+ * given slices of a core however many others want one, but on a busy machine they can add up to a small part of the
+ * look, while a reading that waits is given nothing, and the threads a process has beside it do next to nothing.
  */
-const SOME_WORK_MS = LOOK_MS / 10
+const SOME_WORK_MS = 1
 
 /** The bounds a reading is held to. */
 export interface Bounds {
@@ -79,10 +80,9 @@ const stop = (): void => {
   void was?.worker.terminate()
   was?.replies.close()
 }
-const workDone = (): number => {
-  const used = process.cpuUsage()
-  return (used.user + used.system) / 1000
-}
+const cpuMs = (used: NodeJS.CpuUsage): number => (used.user + used.system) / 1000
+/** The CPU spent by the process's threads but this one, which only waits: the work the reading does. */
+const workDone = (): number => cpuMs(process.cpuUsage()) - cpuMs(process.threadCpuUsage())
 /** Where the reading thread is, from the report Node makes of each thread; only asked of one that is running. */
 const whereItIs = (threadId: number): string => {
   const report = process.report.getReport() as {

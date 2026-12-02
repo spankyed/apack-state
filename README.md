@@ -40,6 +40,9 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 ## Checking a pack's states
 
 `@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
+`waitFor`'s `timeout` is a finite number of milliseconds, 0 or more, and any other is refused with a `RangeError`
+whichever clock schedules it; without a `clock` it is `setTimeout`, and a timeout longer than a timer holds is waited out
+in full.
 
 `@apackdev/state/testing` re-exports those helpers and adds what a pack's checks are written with, over the schedule of
 [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) and the in-memory link of
@@ -83,14 +86,20 @@ npx apack-state-graph --strict path/to/state.ts      # exit 1 on any finding, in
 npx apack-state-graph --json path/to/state.ts        # emit { version: 1, files: [{ file, graphs }] } JSON on stdout
 ```
 
-Under `--json`, `stdout` is strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`, while warnings
-and errors go to `stderr`. Combining `--strict --json` keeps `stdout` valid JSON and writes a one-line failure summary
-to `stderr` on exit `1` so CI logs are never blank.
+Under `--json`, a run that reads its files writes strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`
+to `stdout`, while warnings go to `stderr`. A run that cannot writes nothing to `stdout`, says why on `stderr`, and
+exits `1`: an unknown option, a missing tsconfig, or any path named that is not there, is a directory, cannot be read,
+or is not a file TypeScript reads as source (such as `.txt`, or `.js` without `allowJs`). An envelope then would read as
+files read with nothing in them. A source file that declares no states is read: it is in the envelope with
+`graphs: []`, with a warning on `stderr`, and fails only `--strict`. When `--check` or `--strict` fails a run that was read, `stdout` is still the JSON and `stderr` ends with a
+one-line failure summary, so a CI log of exit `1` is never blank.
 
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)
 
 Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime.
+resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime. The
+`apack-state-graph --json` output holds graphs by file, so it is not given as it is: key each of its `files[].graphs` by
+the ref its state runs under. A record with a value that is not a graph is refused where it is given, naming its key.
 
 To fail tests immediately on an undeclared move or initial state, pass a throwing `onUndeclared` (when wired into
 `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect`, so forward `onDefect: guard.onDefect`

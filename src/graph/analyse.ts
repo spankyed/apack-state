@@ -4,11 +4,14 @@ import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
 import { madeByHelper } from './escape.ts'
-import { readInitialWritten, readWritten } from './returns.ts'
+import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './returns.ts'
 import {
+  constPathOf,
   createSpreadCache,
   findFlattenedOption,
   flattenObjectLiteral,
+  isImmutableConstEvery,
+  isUnwrittenConstEvery,
   resolveStaticFrom,
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
@@ -487,21 +490,6 @@ const analyseState = (
     return values
   }
 
-  const recordArmedTargets = (target: TS.Node, resolvedTarget: TS.Node, at: Site): void => {
-    const names: string[] = []
-    if (ts.isStringLiteralLike(resolvedTarget)) {
-      names.push(resolvedTarget.text)
-    } else {
-      for (const m of real(env, checker.getTypeAtLocation(target))) {
-        if (m.isStringLiteral()) names.push(m.value)
-      }
-    }
-    for (const armedName of names) {
-      const targetKey = resolveTimer(at.state, armedName)
-      if (targetKey) at.arms.add(targetKey)
-    }
-  }
-
   const nearestNonArrowFn = (node: TS.Node): TS.Node | undefined => {
     let cur = node.parent as TS.Node | undefined
     while (cur) {
@@ -589,7 +577,24 @@ const analyseState = (
           noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
           if (verb === 'arm') at.armsAround = true
         } else if (verb === 'arm') {
-          recordArmedTargets(target, resolvedTarget, at)
+          // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
+          readValueNames(target, {
+            env,
+            strict: Boolean(options?.strict),
+            path: at.state,
+            what: 'arm',
+            addInitial: (name) => {
+              const targetKey = resolveTimer(at.state, name)
+              if (targetKey) at.arms.add(targetKey)
+            },
+            markAny: (reason, node) => {
+              at.armsAround = true
+              noteUncertain(reason, node)
+            },
+            markReliedOnCallType: () => {
+              reliedOnCallType = true
+            },
+          })
         }
       }
     }
@@ -916,54 +921,121 @@ const analyseState = (
     if (type.isNumberLiteral()) return `${type.value}ms`
     return ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)
   }
+  /** What a `first` that may be any of `type` does, when all of them do the same: one not given asks at once. */
+  const firstOfType = (type: TS.Type): 'after' | 'immediately' | undefined => {
+    const does = new Set<string>()
+    for (const m of members(type)) {
+      if (m.flags & ts.TypeFlags.Undefined) does.add('immediately')
+      else if (m.isStringLiteral() && (m.value === 'after' || m.value === 'immediately')) does.add(m.value)
+      else return undefined
+    }
+    return does.size === 1 ? (does.has('after') ? 'after' : 'immediately') : undefined
+  }
+  /** What a written `first` does, when it is certain: one read through a getter may be anything. */
+  const firstOfEntry = (entry: FlattenedEntry): 'after' | 'immediately' | undefined => {
+    if (entry.kind !== 'prop') return undefined
+    const raw = propValue(entry.node)!
+    return firstOfType(exprType(unwrapTransparentOrFreeze(env, raw) ?? raw))
+  }
+  /** What is written under `key` of the object `at` is, where it is certainly that: no getter, and nothing unread after. */
+  const writtenUnder = (at: TS.Node | undefined, key: string): TS.Node | undefined => {
+    const obj = unwrapTransparentOrFreeze(env, at)
+    if (!obj || !ts.isObjectLiteralExpression(obj)) return undefined
+    const found = findFlattenedOption(flattenObjectLiteral(env, obj, spreadCache), key)
+    if (!found || found.overwrittenByUnread) return undefined
+    const { node } = found.entry
+    return ts.isPropertyAssignment(node)
+      ? node.initializer
+      : ts.isShorthandPropertyAssignment(node)
+        ? node.name
+        : undefined
+  }
+  /**
+   * The object literal `expr` is, through the `const`s it names where every reference to each leaves it as it is
+   * written (`isImmutableConstEvery`), and down a path of properties of one where every reference leaves each object in
+   * it as written (`isUnwrittenConstEvery`). A type says nothing of what a value holds once something has written to
+   * it: `as const` freezes nothing.
+   */
+  const writtenEvery = (expr: TS.Node): TS.ObjectLiteralExpression | undefined => {
+    const seen = new Set<TS.Node>()
+    let at: TS.Node | undefined = expr
+    while (at && !seen.has(at)) {
+      seen.add(at)
+      at = unwrapTransparentOrFreeze(env, at) ?? at
+      if (ts.isObjectLiteralExpression(at)) return at
+      const path = constPathOf(env, at)
+      const decl = path?.decl
+      if (!path || !decl?.initializer) return undefined
+      if (path.keys.length === 0) {
+        if (!isImmutableConstEvery(env, decl, spreadCache)) return undefined
+        at = decl.initializer
+        continue
+      }
+      if (!isUnwrittenConstEvery(env, decl, spreadCache)) return undefined
+      at = path.keys.reduce<TS.Node | undefined>((under, key) => under && writtenUnder(under, key), decl.initializer)
+    }
+    return undefined
+  }
+  /**
+   * What `every` polls as: its `ms` and `first` where each is certain, and the expression where either is not. An
+   * object is read where it is written, in place or through `const`s nothing writes to, and never off its type alone.
+   */
   const formatEvery = (expr: TS.Node): string => {
     const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
-    if (ts.isObjectLiteralExpression(inner)) {
-      const everyEntries = flattenObjectLiteral(env, inner, spreadCache)
+    const written = writtenEvery(inner)
+    if (written) {
+      const everyEntries = flattenObjectLiteral(env, written, spreadCache)
       const msFound = findFlattenedOption(everyEntries, 'ms')
       const firstFound = findFlattenedOption(everyEntries, 'first')
       const msEntry = msFound && !msFound.overwrittenByUnread ? msFound.entry : undefined
-      const firstEntry = firstFound && !firstFound.overwrittenByUnread ? firstFound.entry : undefined
+      // A `first` not written may be in what could not be read, and one written may be written over by it.
+      const first = !firstFound
+        ? everyEntries.some((item) => item.kind === 'unread')
+          ? undefined
+          : 'immediately'
+        : firstFound.overwrittenByUnread
+          ? undefined
+          : firstOfEntry(firstFound.entry)
+      if (!first) return `every ${shown(inner)}`
+      // Through a const, an `ms` is said only where it is a number: what it is written as means nothing here.
       const msLabel = !msEntry
         ? shown(inner)
         : msEntry.kind === 'accessor' || (msEntry.kind === 'prop' && ts.isMethodDeclaration(msEntry.node))
-          ? nodeText(ts, msEntry.node.name)
-          : formatMs(propValue(msEntry.node)!)
-      const firstRaw =
-        firstEntry && firstEntry.kind === 'prop' && !ts.isMethodDeclaration(firstEntry.node)
-          ? propValue(firstEntry.node)
-          : undefined
-      const firstNode = firstRaw && (unwrapTransparentOrFreeze(env, firstRaw) ?? firstRaw)
-      const firstType = firstNode && exprType(firstNode)
-      const firstAfter = Boolean(
-        (firstType?.isStringLiteral() && firstType.value === 'after') ||
-        (firstNode && ts.isStringLiteralLike(firstNode) && firstNode.text === 'after'),
-      )
-      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
+          ? written === inner
+            ? nodeText(ts, msEntry.node.name)
+            : shown(inner)
+          : written === inner || exprType(propValue(msEntry.node)!).isNumberLiteral()
+            ? formatMs(propValue(msEntry.node)!)
+            : shown(inner)
+      return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
     }
     const type = exprType(inner)
     if (type.isNumberLiteral()) return `every ${type.value}ms`
-    const msProp = type.getProperty('ms')
-    if (msProp) {
-      const msType = typeOf(env, msProp)
-      const firstProp = type.getProperty('first')
-      const firstType = firstProp && typeOf(env, firstProp)
-      const firstAfter = Boolean(firstType?.isStringLiteral() && firstType.value === 'after')
-      const msLabel = msType.isNumberLiteral() ? `${msType.value}ms` : shown(inner)
-      return `every ${msLabel}${firstAfter ? ', first after' : ''}`
-    }
     return `every ${ts.isNumericLiteral(inner) ? `${inner.text}ms` : shown(inner)}`
   }
-  const readEveryLabel = (everyFound: ReturnType<typeof findFlattenedOption>): string | undefined => {
+  /**
+   * What `every` polls as, where it is read as written: not where a getter beside it in the options (`besideGetter`) runs
+   * as the entry is frozen, before the state starts, and may write what is under it.
+   */
+  const readEveryLabel = (
+    everyFound: ReturnType<typeof findFlattenedOption>,
+    besideGetter = false,
+  ): string | undefined => {
     if (!everyFound) return undefined
     const item = everyFound.entry
     if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node)))
       return `every ${nodeText(ts, item.node.name)}`
     const raw = unwrapTransparentOrFreeze(env, propValue(item.node))
-    return raw && !isUndefined(env, raw) ? formatEvery(raw) : undefined
+    if (!raw || isUndefined(env, raw)) return undefined
+    return besideGetter ? `every ${shown(raw)}` : formatEvery(raw)
   }
 
-  const readFromLabel = (fromFound: ReturnType<typeof findFlattenedOption>, ownerLabel: string): string | undefined => {
+  /** What `from` names, where it is read as written: not where a getter beside it may write it (`readEveryLabel`). */
+  const readFromLabel = (
+    fromFound: ReturnType<typeof findFlattenedOption>,
+    ownerLabel: string,
+    besideGetter = false,
+  ): string | undefined => {
     if (!fromFound) return undefined
     const item = fromFound.entry
     if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node))) {
@@ -972,7 +1044,9 @@ const analyseState = (
     }
     const raw = propValue(item.node)
     if (!raw || isUndefined(env, raw)) return undefined
-    const resolved = resolveStaticFrom(env, raw, spreadCache)
+    const resolved: ReturnType<typeof resolveStaticFrom> = besideGetter
+      ? { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, raw) ?? raw }
+      : resolveStaticFrom(env, raw, spreadCache)
     if (resolved.kind === 'static') return resolved.keys.length ? `from ${resolved.keys.join(', ')}` : undefined
     noteUncertain(`could not statically read from in ${ownerLabel}`, raw)
     return `from what ${nodeText(ts, resolved.display)} names`
@@ -993,11 +1067,16 @@ const analyseState = (
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
       scan(entry.initializer.expression, expired)
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
+      let hasAccessor = false
       for (const item of entries) {
         if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
         else scan(item.node, expired)
         if (item.kind === 'unread') {
           noteUncertain(unreadPropNote(item.node, where(path, `arms.${entryName}`)), item.node)
+          unreadHandler(expired)
+        } else if (item.kind === 'accessor') {
+          hasAccessor = true
+          noteUncertain(`could not statically read ${where(path, `arms.${entryName}.${item.name}`)}`, item.node)
           unreadHandler(expired)
         }
       }
@@ -1009,7 +1088,11 @@ const analyseState = (
       if (whenArmedType?.isStringLiteral() && whenArmedType.value === 'ignore') ignoredWhileArmed = true
       const expiredFound = findFlattenedOption(entries, 'expired')
       const expiredProp = expiredFound?.entry.node
-      if (expiredProp) handler(expiredProp, expired, path, `${entryName} (expired)`)
+      if (expiredFound?.entry.kind === 'accessor' || (!expiredFound && hasAccessor)) {
+        handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      } else if (expiredProp) {
+        handler(expiredProp, expired, path, `${entryName} (expired)`)
+      }
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
       const returned = expiredNode
@@ -1132,12 +1215,17 @@ const analyseState = (
     if (second) scan(second, here)
     const entries = flattenObjectLiteral(env, opts, spreadCache)
     const heardKeys = name === 'follows' ? ['updated'] : ['done', 'progress']
+    let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
     for (const item of entries) {
       if (item.kind === 'prop' && heardKeys.includes(item.name)) scanHandler(item.node, here, 1)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         noteUncertain(unreadPropNote(item.node, where(path, `${name}.${entryName}`)), item.node)
+        unreadHandler(here)
+      } else if (item.kind === 'accessor') {
+        hasAccessor = true
+        noteUncertain(`could not statically read ${where(path, `${name}.${entryName}.${item.name}`)}`, item.node)
         unreadHandler(here)
       }
     }
@@ -1147,8 +1235,8 @@ const analyseState = (
     const named =
       name === 'calls'
         ? undefined
-        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`))
-    const interval = name === 'loads' ? readEveryLabel(findFlattenedOption(entries, 'every')) : undefined
+        : readFromLabel(findFlattenedOption(entries, 'from'), where(path, `${name}.${entryName}`), hasAccessor)
+    const interval = name === 'loads' ? readEveryLabel(findFlattenedOption(entries, 'every'), hasAccessor) : undefined
     const depends =
       name === 'calls'
         ? helper === 'each'
@@ -1167,7 +1255,11 @@ const analyseState = (
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
-      if (heard) handler(heard, here, path, `${entryName} (${hears})`)
+      if (found?.entry.kind === 'accessor' || (!found && hasAccessor)) {
+        handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+      } else if (heard) {
+        handler(heard, here, path, `${entryName} (${hears})`)
+      }
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
       const returned = heardNode
@@ -1225,6 +1317,37 @@ const analyseState = (
           ts.isMethodDeclaration(property) ||
           Boolean(made && isInlineFn(ts, made)) ||
           real(env, propType).some((k) => k.getCallSignatures().length > 0)
+        const initialHost: ReadInitialHost = {
+          env,
+          strict: Boolean(options?.strict),
+          path,
+          addInitial: (target, literalNode) => {
+            const kids = childrenOf.get(path)
+            if (literalNode && kids && kids.size > 0 && !kids.has(target)) {
+              if (initialOf.get(path) === 'any') return
+              initialOf.set(path, 'any')
+              noteUncertain(
+                `could not statically read ${where(path, 'initial')} (undeclared state '${target}')`,
+                literalNode,
+              )
+              return
+            }
+            const cur = initialOf.get(path)
+            if (cur === 'any') return
+            if (!cur) initialOf.set(path, [target])
+            else if (!cur.includes(target)) initialOf.set(path, [...cur, target])
+          },
+          markAny: (reason, node) => {
+            if (initialOf.get(path) === 'any') return
+            initialOf.set(path, 'any')
+            noteUncertain(reason, node)
+          },
+          markReliedOnCallType: () => {
+            reliedOnCallType = true
+          },
+        }
+        // An `initial` given as a value is read where it is written, as one a function returns is.
+        if (!isFnInitial && made && ts.isExpression(made)) readValueNames(made, initialHost)
         if (isFnInitial) {
           functionInitials.add(path)
           const fn = ts.isMethodDeclaration(property)
@@ -1245,35 +1368,7 @@ const analyseState = (
             initialOf.set(path, 'any')
             noteUncertain(`could not statically read ${where(path, 'initial')}`, property)
           } else {
-            readInitialWritten(fn, {
-              env,
-              strict: Boolean(options?.strict),
-              path,
-              addInitial: (target, literalNode) => {
-                const kids = childrenOf.get(path)
-                if (literalNode && kids && kids.size > 0 && !kids.has(target)) {
-                  if (initialOf.get(path) === 'any') return
-                  initialOf.set(path, 'any')
-                  noteUncertain(
-                    `could not statically read ${where(path, 'initial')} (undeclared state '${target}')`,
-                    literalNode,
-                  )
-                  return
-                }
-                const cur = initialOf.get(path)
-                if (cur === 'any') return
-                if (!cur) initialOf.set(path, [target])
-                else if (!cur.includes(target)) initialOf.set(path, [...cur, target])
-              },
-              markAny: (reason, node) => {
-                if (initialOf.get(path) === 'any') return
-                initialOf.set(path, 'any')
-                noteUncertain(reason, node)
-              },
-              markReliedOnCallType: () => {
-                reliedOnCallType = true
-              },
-            })
+            readInitialWritten(fn, initialHost)
           }
         }
         scan(property, here)
@@ -1554,6 +1649,8 @@ const qualifiedBindingTitle = (ts: GraphEnv['ts'], binding: Binding): string => 
 
 interface PendingState {
   title: string
+  /** Whether its shape is written inline, so that its title is where it is bound, or the shape's text where nothing binds it. */
+  readonly inline: boolean
   readonly qualified: string | undefined
   readonly shapeType: TS.Type
   readonly events: string[]
@@ -1580,8 +1677,9 @@ const disambiguateTitles = (entries: PendingState[]): void => {
   for (const entry of entries) counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1)
   const used = new Set(entries.map((entry) => entry.title))
   const nextIndex = new Map<string, number>()
+  // Inline ones still sharing a title, bound or not, are numbered in source order. A named shape is its name.
   for (const entry of entries) {
-    if (entry.qualified === undefined || counts.get(entry.title)! <= 1) continue
+    if (!entry.inline || counts.get(entry.title)! <= 1) continue
     const base = entry.title
     let n = nextIndex.get(base) ?? 1
     while (used.has(`${base} (${n})`)) n++
@@ -1638,7 +1736,8 @@ export const analyseFile = (
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
     const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
     const fallbackTitle = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
-    const binding = isInlineShape(env, titleNode, shapeType) ? enclosingBinding(ts, node) : undefined
+    const inline = isInlineShape(env, titleNode, shapeType)
+    const binding = inline ? enclosingBinding(ts, node) : undefined
     const title = binding?.name ?? fallbackTitle
     const qualified = binding ? qualifiedBindingTitle(ts, binding) : undefined
     const events = eventType
@@ -1651,6 +1750,7 @@ export const analyseFile = (
     const arg = node.arguments[0]!
     pending.push({
       title,
+      inline,
       qualified,
       shapeType,
       events,

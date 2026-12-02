@@ -457,6 +457,64 @@ const checks: Array<[string, () => void]> = [
     },
   ],
   [
+    'an object handed to a change that is refused is still its giver’s, whether the change is data or an edit to a draft',
+    () => {
+      type Held = { o: unknown }
+      const refusing = forNet()<{ data: Held; states: { idle: {}; q: { states: { x: {} } } } }, { type: 'GO' }>()
+      for (const target of ['nowhere', 'q'] as const) {
+        for (const kind of ['data', 'edit'] as const) {
+          const handed = { v: 1 }
+          const made = refusing({
+            data: { o: null },
+            initial: 'idle',
+            on: {
+              GO: () => ({
+                at: target as 'q',
+                data: kind === 'data' ? { o: handed } : (draft: Held) => void (draft.o = handed),
+              }),
+            },
+            states: {
+              idle: {},
+              q: {
+                initial: () => {
+                  throw new Error('q takes no one')
+                },
+                states: { x: {} },
+              },
+            },
+          })
+          const defects: Defect[] = []
+          using sys = system({ side: 'backend', onDefect: (defect) => defects.push(defect) })
+          const h = sys.start('s', made)
+          sys.send(h, { type: 'GO' })
+          strictEqual(sys.read(h).at, 'idle', `${target} ${kind}`)
+          strictEqual(defects.length, 1, `${target} ${kind}`)
+          ok(!Object.isFrozen(handed), `${target} ${kind}: what was handed is not frozen`)
+          handed.v = 2
+          strictEqual(handed.v, 2)
+        }
+      }
+    },
+  ],
+  [
+    'an object an edit to a draft hands a state is the state’s once the change is made',
+    () => {
+      type Held = { o: unknown }
+      const handed = { v: 1 }
+      const made = forNet()<{ data: Held }, { type: 'GO' }>()({
+        data: { o: null },
+        on: { GO: () => ({ data: (draft: Held) => void (draft.o = handed) }) },
+      })
+      using sys = system({ side: 'backend' })
+      const h = sys.start('s', made)
+      sys.send(h, { type: 'GO' })
+      strictEqual(sys.read(h).data.o, handed)
+      throws(() => {
+        handed.v = 2
+      }, TypeError)
+    },
+  ],
+  [
     'a write the compiler cannot see, through a helper that takes what it is given as writable, still changes nothing',
     () => {
       const it = run()

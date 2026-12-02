@@ -1,7 +1,28 @@
 # `@apackdev/state` API reference
 
-Terse reference for every public entry point, export, option, and CLI flag. For conceptual design and rationale see
-[design.md](design.md); for runtime invariants and failure contracts see [guarantees.md](guarantees.md).
+Terse reference for every public entry point and its exports, every `Def` key and `load` option, and every
+`apack-state-graph` CLI flag. For conceptual design and rationale see [design.md](design.md); for runtime invariants and
+failure contracts see [guarantees.md](guarantees.md).
+
+`npm run api:docs:check` (`scripts/api-doc-check.mjs`) holds this page to `etc/*.api.md` and the source:
+
+- Each entry point has a row in the table below and a section of its own, which names every export its report lists.
+- Each type a `ts` block in an entry's section declares, where that entry exports it, has exactly the members its
+  report gives: properties, methods, accessors and index signatures, read through intersections, unions, `Pick`,
+  `Omit`, `Readonly`, `Partial`, `Required`, what an interface extends and the branches of a conditional type. What has
+  no members to read that way (a function or mapped type, a literal, a type parameter) is held to the report's text
+  instead, as the TypeScript printer writes both, and so is what a conditional type tests.
+- Each members table the script lists (`System`, `system`'s host options, the scopes, `Inspector`, `GraphOptions`,
+  `ManualClock`, `DefectGuard`) has exactly the members its report gives, and each row of the scopes table says
+  exactly which scopes have that member: `All scopes`, or the scopes named once each, in any order.
+- The `Def` keys and `load` options are those of `Def` and `Load`.
+- The CLI table names every flag spelling `runGraphCli` accepts, and every long flag written in the graph section is
+  one it accepts. What it accepts is read from its `if` chains and `switch` on each argument; its unknown-option
+  branch must refuse, a test an earlier one already takes is refused as never reached, and so is any other use of its
+  arguments, any flag-shaped string in `src/graph.ts` or a module under `src/` it imports that it does not test, and
+  any regex in `src/graph.ts` that could match a `-`.
+
+What the script cannot read is a failure that names it, never a pass. Descriptions are not checked.
 
 ## Entry points
 
@@ -32,6 +53,7 @@ forNet<N extends Net = Nothing>(resolve?: (name: string) => string):
 
 - `state`: alias for `forNet()` — standalone state reaching no named systems, surfaces, views, or peers.
 - `forNet<N>(resolve?)`: binds state definitions to a typed network `N`. Optional pure, deterministic `resolve` maps bare own-pack target names to qualified runtime refs (applied to string `tell`, `{ surface }`, `broadcast`, string `ask`, `loads`, `calls`, and `follows`; never to handles or `{ peer }`). Results are memoized per running state instance; empty/non-string returns or throws report a `Defect`.
+- A definition is a value, frozen as it is built: `state()(def)` and every `forNet` builder deep-freeze what they return before returning it — the `State`, its `def`, and every plain object and array reached from it through its own enumerable keys (handler tables, nested `states`, option objects, `data`'s starting values, and an object shared with whatever the definition was spread from or built beside, which is frozen where it is shared too). Functions and class instances are left as they are, by the rule `data` is frozen with; unlike data's freezing, it walks on through an object that is frozen already, so a shallowly frozen part has its plain children frozen too. A write to any of it afterwards throws in strict code: `g.def.states.a.on.GO = …`, `this.on.GO = …` in `listen` or `run`, or a write to a spread source's nested object. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built, at every depth, as the definition is built, and frozen with every plain value their entries hold (a closed-over `from` list or `every` included); `starts` is built when a state declaring it is first started, and frozen then, because a state may start itself and its own name is not bound while its builder runs. So `this` in `given`, `args`, `updated`, `done`, `progress` and `expired` is a frozen entry. The one window: what a `starts` builder closes over and hands back can be written to between construction and the first start. A table builder that throws now throws from `state()(def)`; a `starts` builder that throws refuses the first start, as any other check does: `sys.start` throws, and a child started through `starts` is reported as a `Defect` and not started. The kernel reads a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`, `follows`, `loads`, `calls`, `arms`) and its tables' entries as its own enumerable properties only, so nothing inherited, from `Object.prototype` or any other prototype, and nothing it holds without enumerating, is taken as a declaration.
 - `given: unique symbol` (`Symbol.for('@apackdev/state/given')`): marks a `data` field that whoever enters the state (or calls `sys.start` for a root state) must supply. Refused in any child state entered via `initial` (whether named statically or returned by `initial(data)`).
 - Compile-time definition rules: nested states cannot shadow ancestor `data`, `calls`, or `arms` names; `calls` and `arms` names cannot declare conflicting kinds across states of one machine; child states selectable via `initial` (static or function) cannot mark `data` fields `given`.
 
@@ -112,7 +134,7 @@ type Net = {
 
 #### `Def` keys
 
-Every key applies uniformly at any nesting depth:
+Every key applies uniformly at any nesting depth, and is read as the definition's own enumerable property: one it inherits is not a declaration. The whole definition is frozen as it is built.
 
 | Key | Signature / form | Semantics |
 |---|---|---|
@@ -126,7 +148,7 @@ Every key applies uniformly at any nesting depth:
 | `failed` | `(error: unknown, scope: EventScope) => Next \| void` | Runs when `run` (or sync `listen`) throws/rejects. Never receives `Cancelled`. |
 | `starts` | `(start: Start<Data>) => { [K]: State \| OneOf \| EachOf }` | Standing child states. Bare `state` or `start(state, { given })` for one; `start(state, { each, given })` for one per key/item of a `Record` or `string[]` field. |
 | `follows` | `(follow: Follow) => Record<string, Followed>` | Standing database views: `follow(feature, view, { from?, each?, args?, updated })`. Re-subscribes when a `from` field changes; stops when `args` returns `null \| undefined \| false`. |
-| `loads` | `(load: Load) => Record<string, Loaded>` | Standing reads: `load(system, ask, { from?, each?, args?, every?, progress?, done })` or own-work `load({ from?, each?, args?, every?, work, done })`. Re-loads when a `from` field changes; cancels/stops when `args` returns `null \| undefined \| false`. Optional `every?: number \| { readonly ms: number; readonly first?: 'immediately' \| 'after' }` enables standing fixed-delay polling on the system `clock` (`ms` must be a finite number `>= 1`, minimum `1ms` floor): schedules the next poll `ms` after each settled result without overlapping in-flight work (`idle()` stays `true` while waiting). `first` defaults to `'immediately'`; `first: 'after'` waits `ms` after state entry or adding an `each` key before the first poll (no `args` call or request until then), while any `from` change cancels the waiting timer and loads immediately. Polling pauses if `args` returns nothing or throws (one defect) until `from` changes, the key is removed and re-added, or the state is re-entered. Put `work` after `args` for parameter type inference. |
+| `loads` | `(load: Load) => Record<string, Loaded>` | Standing reads: `load(system, ask, { from?, each?, args?, every?, progress?, done })` or own-work `load({ from?, each?, args?, every?, work, done })`. Re-loads when a `from` field changes; cancels/stops when `args` returns `null \| undefined \| false`. Optional `every?: number \| { readonly ms: number; readonly first?: 'immediately' \| 'after' }` enables standing fixed-delay polling on the system `clock` (`ms` a finite number `>= 1`; any other `every`, or a `first` that is neither value, refuses the state declaring it when it is started: `sys.start` throws, and a child started through `starts` is reported as a `Defect` and not started). The kernel reads `every`, its `ms` and its `first`, once, as it checks it when the state starts, and polls on that for the state's life, for every key of an `each` and every state inside however late it comes; a value written to `every` later changes nothing. It schedules the next poll `ms` after each settled result without overlapping in-flight work (`idle()` stays `true` while waiting). `first` defaults to `'immediately'`; `first: 'after'` waits `ms` after state entry or adding an `each` key before the first poll (no `args` call or request until then), while any `from` change cancels the waiting timer and loads immediately. Polling pauses if `args` returns nothing or throws (one defect) until `from` changes, the key is removed and re-added, or the state is re-entered. Put `work` after `args` for parameter type inference. |
 | `calls` | `({ single, each, many }) => Record<string, Called*>` | Imperative writes fired via `call(...)`: `single/each/many(system, ask, { args?, progress?, done })` or own-work `single/each/many({ args?, work, done })`. |
 | `arms` | `({ single, each }) => Record<string, Armed*>` | Imperative timers armed via `arm(...)`: `single/each({ after?, whenArmed?: 'restart' \| 'ignore', expired? })` (or `single()`/`each()` for `'at arm'`). Does not block `idle()`. |
 
@@ -135,7 +157,7 @@ Handler return (`Next`): `{ data: Partial<D> | ((draft: D) => void) }`, `{ at: T
 #### Type extraction & narrowing utilities
 
 - `within(value, state): value is Extract<V, { readonly at: P | `${P}.${string}` }>` — narrows a state `Value` to a compound state or leaf path.
-- `State<S, E, A, G>`, `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Value<S>`, `Read<T>`.
+- `State<S, E, A, G>` (`{ def, resolve? }`, frozen with its `def` as it is built), `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Value<S>`, `Read<T>`.
 - `Handle<V, E, A, C>` (`{ readonly ref: string }`), `Started<V, E, A, C>` (extends `Handle`, marks child handles that read as `V | undefined`), `HandleOf<T>`.
 - Builder/descriptor types: `Start`, `OneOf`, `EachOf`, `Follow`, `Followed`, `Load`, `Loaded`, `CallSingle`, `CallEach`, `CallMany`, `CalledSingle`, `CalledEach`, `CalledMany`, `ArmSingle`, `ArmEach`, `ArmedSingle`, `ArmedEach`, `OwnWork<A, T>`, `WorkScope` (`{ readonly signal: AbortSignal }`), `WorkFailure` (`{ readonly kind: 'failed'; readonly message: string; readonly error: unknown }`).
 
@@ -170,7 +192,7 @@ Three scope interfaces share one base:
 | `ask(of, name, args, progress?)` | `Scope`, `AskScope` | Sends an ask to a backend system name or `Handle`; returns `Promise<OutcomeOf<...>>`. `progress` receives batched updates at most once per frame. Rejects with `Cancelled` if owner leaves. |
 | `sleep(ms)` | `Scope`, `AskScope` | Waits `ms` on the system's monotonic `clock`. Rejects with `RangeError` (non-finite `ms`), `Error` (no clock), or `Cancelled`. |
 | `outside(work, options?)` | `Scope`, `AskScope` | Runs `(signal: AbortSignal) => PromiseLike<T> \| T` bound to work lifetime; settles on a later turn, rejects with `Cancelled` if owner leaves. `options?: OutsideOptions<Awaited<T>>` accepts one of `{ defer }`, `{ onExit }`, or `{ onCancel }` to release the acquired value without leaking across cancellation. |
-| `refuse(kind, message, ...data)` | `AskScope` | Returns an `Error` to `throw` (`throw scope.refuse('not-found', 'Missing')`) answering the ask with a declared refusal and optional typed data. |
+| `refuse(kind, message, ...data)` | `AskScope` | Returns an `Error` to `throw` (`throw scope.refuse('not-found', 'Missing')`) answering the ask with a declared refusal. `data` is the data that kind declares: a required third argument when it declares a required field, an optional one when all its fields are optional, and not accepted when it declares none (a kind of a `refuses` string union declares none). |
 | `progress(update)` | `AskScope` | Streams a `ProgressOf<A>` update to whoever made this ask (batched per frame). |
 
 ```ts
@@ -212,7 +234,7 @@ type ProgressOf<A extends AskShape> = A extends { progress: infer P } ? P : neve
 
 - `answered(answer, next)`: returns a branded `Answered<V, X>` (`{ answer, next }`) that delivers the ask answer and applies `next` atomically in the same committing step; if `next` is refused, the ask settles as `failed`.
 - `AskEnd` (`'failed' | 'abandoned' | 'unavailable' | 'disconnected'`): kernel-level ask failure kinds (handler throw, responder left, no handler, or link closed). `AskFailure<A>` unions declared refusals (with any declared refusal fields) with `AskEnd`; `Outcome<V, F>` and `OutcomeOf<A>` wrap success/failure results, and `ProgressOf<A>` extracts an ask's progress payload type.
-- Refusals: throw `scope.refuse(kind, message, data?)` inside an `answers` handler (or inside a draft updater after `await`).
+- Refusals: throw `scope.refuse(kind, message, ...data)` inside an `answers` handler (or inside a draft updater after `await`), with `data` as the `refuse` row of the scopes table says.
 - Cancellation: check with `err instanceof Cancelled` in `catch` blocks; uncaught `Cancelled` is silently discarded at the top of `run` (never routed to `failed`), whereas in `answers` it settles the ask with `{ ok: false, failure: { kind: 'abandoned', message } }`.
 
 ---
@@ -245,11 +267,11 @@ function system<N extends Net = Net>(host: {
 | `frame` | Schedules per-frame progress batches; defaults to scheduling through `host.later` on a frame lane (falling back to the next event-loop turn when `host.later` is also omitted). In browsers pass `windowFrame(...)`. |
 | `trace` | Receives diagnostic lines and `DEFECT: ...` strings. Exceptions are ignored. |
 | `onDefect` | Receives structured `Defect` (`{ message, ref?, error?, step? }`) for handler throws, refused edits, cycles, runaway steps, or lost transactions. Exceptions are ignored. |
-| `log` | Receives payload-free `StepLog` after every finished step (`number`, `now?`, `status`, `handled`, `changed`, `sent`). Each `changed[ref]` entry records `{ fields, moved, at, pending, armed, started? }`, where `started?: readonly string[]` lists initial state paths entered when `ref` was started or restarted in that step. |
+| `log` | Receives payload-free `StepLog` after every finished step (`number`, `now?`, `status`, `handled`, `changed`, `sent`). Each `changed[ref]` entry records `{ fields, moved, at, pending, armed, started? }`, where `started?: readonly { at, after }[]` lists each time `ref` was started or started again in that step, in order: the state path it was placed in (`at`) and how many of the step's `handled` entries came before it (`after`). |
 | `clock` | `Clock` (`{ now(): number; after(ms: number, run: () => void): () => void }`). Required for `scope.now`, `scope.sleep`, `arms`, and `loads` with `every`. |
-| `limit` | Maximum steps before halting (for tests); omitted in production. |
+| `limit` | How many steps the system takes. Once it has taken that many, every later step but a stop's is refused: the first refusal reports a `Defect`, asks waiting to be taken are answered `unavailable`, and `start` throws. `stop()` and `stop(handle)` still end their states, running their `onExit` cleanups, in a step that is logged (and counted), whether called then or queued behind a step that is refused: a refusal turns away work and never a stop. For checks; the app gives none. |
 
-#### `System<N>` methods
+#### `System<N>` members
 
 | Member | Signature | Semantics |
 |---|---|---|
@@ -283,7 +305,7 @@ interface WindowFrames {
 - Port & view contracts: `Port` (`tell`, `ask`, `follow`), `PeerPort` (`Pick<Port, 'tell'>`), `Following` (`stop()`, `caughtUp?(then, soon)`), `Failure` (`{ kind, message }`), `PortOutcome`, `ViewUpdate<T>`, `ViewHost`, `TypedPeer<E>`, `Transact`, `Clock`, `Lane`.
 - Log & defect types: `StepLog`, `Handled`, `Sent`, `Changes`, `Defect`.
   - `Handled`: `kind` is `'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer'`; `from?: string` and `at?: string` record the state path immediately before and after a move; `since?: number` points to the earlier step that triggered it (timer arm, load `every` poll scheduling, state work start, or post-step sends).
-  - `StepLog['changed'][string]`: `{ fields, moved, at, pending, armed, started? }`, where `started?: readonly string[]` lists initial state paths entered when that ref started or restarted during the step (in start order).
+  - `StepLog['changed'][string]`: `{ fields, moved, at, pending, armed, started? }`, where `started?: readonly { readonly at: string; readonly after: number }[]` lists each time that ref was started or started again during the step, in order: the state path it was placed in and how many of the step's `handled` entries came before it. A state is started only between two handled entries, so `after` is where the start falls among them.
 
 ---
 
@@ -319,7 +341,8 @@ const { state: thread } = useState(() => child('thread', props.threadId))
 ```
 
 - **`resolve`**: optional pure deterministic mapper applied to string `useState(name)` refs (never to `Started` handles); memoized per binding instance and throws in `setup()` if it returns an empty/non-string value.
-- **Mirror reactivity**: one ref-counted shallow reactive mirror per running ref is shared across all components reading it (created on first reader, released on Vue scope disposal). `state` exposes the kernel's own frozen objects without copying or deep-wrapping: reads re-run when `at`, a replaced top-level `data` field, or a specific `pending`/`armed` key changes. For per-item granularity inside a field, use `computed(...)` or give items their own child state via `starts`. Components read and `send`; they do not `ask`.
+- **`provide`**: `useState` throws in `setup()` when no system was provided to the app with `provide(app, system)`.
+- **Mirror reactivity**: one ref-counted shallow reactive mirror per running ref is shared across all components reading it (created on first reader, released on Vue scope disposal). `state.value` is Vue's `shallowReadonly` of the mirror (`undefined` while a `Started` state is not running), so Vue ignores a write to it, with a warning in development. Its `data`, `pending` and `armed`, and each keyed entry of `pending` and `armed`, are not Vue proxies but the mirror's own `Proxy`s over a Vue `shallowReactive` `Map`: `isReactive` is `true` of them and `isReadonly` `false`, and setting or deleting a property of one throws a `TypeError` in strict-mode code (a module, `<script setup>`) and does nothing otherwise. What each `data` field holds is the kernel's own frozen value, neither copied nor wrapped. Reads re-run when `at`, a replaced top-level `data` field, or a specific `pending`/`armed` key changes. For per-item granularity inside a field, use `computed(...)` or give items their own child state via `starts`. Components read and `send`; they do not `ask`.
 - **Exported types**: `Bound<V, E, C>` (composable return `{ state: ComputedRef<V>, send, child }`), `BoundTo<X>` (maps a `State` to its `Bound` return type), and `Child<C>` (typed `child(name, key?)` accessor).
 
 ---
@@ -348,8 +371,8 @@ interface InspectorOptions {
 }
 ```
 
-- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined` resolver; arrays are rejected at runtime with `TypeError`. Running refs with no matching graph are left unchecked.
-- `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`) or enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`). All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
+- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined` resolver; arrays are rejected at runtime with `TypeError`, and so is a record with a value that is not a graph (its `states`, `initials`, `moves` or `unknown` not what a `StateGraph` holds there), naming its key, and `apack-state-graph --json`'s `{ version, files }` output given as it is (key each of its `files[].graphs` by the ref its state runs under). `coverage(graphs)` refuses the same. A record's values are each read once, as it is given, so the graph checked is the graph kept. A resolver is asked once for each ref a step checks; a value from it that is not a graph (other than `undefined`) is one `TypeError` naming `graphs(ref, system)` and why, thrown by the step's `log` hook after the step is recorded. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
+- `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`) or enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`), once for each, in the order the step made them: a placement where the log's `started[].after` puts it among the step's handled entries, so a state's placement comes before a move it made from there and after one it made before it was started again. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
 
 ```ts
 const inspector = createInspector({ limit: 500 })
@@ -370,12 +393,36 @@ const unbind = inspector.bind('window', win)
 | `inFlight` | `inFlight(): readonly InFlightOp[]` | Active asks (on caller and responder), own work, and follows (`kind`, `system`, `opId`, `startedStep`, `startedAt?`, `to`, `name`). |
 | `whyIgnored` | `whyIgnored(ref?: string): readonly IgnoredEntry[]` | Ignored events (`unhandled` / `internal`), dropped/failed peer tells, and defects (optionally filtered to `ref`). |
 | `explain` | `explain(ref: string, options?: { field?: string; system?: string }): CausalExplanation` | Walks causal edges backward from the latest step touching `ref` (and optional `field`/`system`), returning `{ ref, field?, steps, edges, text }`. |
-| `coverage` | `coverage(graphs?: Readonly<Record<string, StateGraph>> \| ((ref, system) => StateGraph \| undefined)): readonly StateCoverage[]` | Overlays runtime states, moves, and defects onto static `StateGraph`s (`graphs` is optional and defaults to `InspectorOptions.graphs`; arrays throw `TypeError`). Each `StateCoverage` reports `declaredStates`, `visitedStates`, `unvisitedStates`, `declaredMoves` (with `hit: boolean`), `observedMoves`, `undeclaredMoves` (runtime moves not in `moves` or `unknown`, plus undeclared initial placements with `from: ''` and `on: '(start)'`), `unknownMoves` (runtime moves through `graph.unknown`), `defects`, `currentAt?`. |
+| `coverage` | `coverage(graphs?: Readonly<Record<string, StateGraph>> \| ((ref, system) => StateGraph \| undefined)): readonly StateCoverage[]` | Overlays runtime states, moves, and defects onto static `StateGraph`s (`graphs` is optional and defaults to `InspectorOptions.graphs`, and with neither returns `[]`; arrays throw `TypeError`). One `StateCoverage` for each system that ran a state, or had a defect reported of one, under a ref the graphs give a graph for, and one without `system` for each ref of a `Record` that no system ran. |
 | `snapshots` | `snapshots(): Readonly<Record<string, Record<string, unknown>>>` | Current `snapshot()` of every bound system, keyed by system name. |
 | `format` | `format(options?: FormatOptions): string` | Formats steps, defects, and causal links (`FormatOptions`: `{ last?, system?, ref? }`). |
 | `export` | `export(): ExportedTrace` | Returns JSON-serializable `{ version: 1, systems, steps, defects, inFlight, ignored }` (payload-free unless `captureSnapshots: true`). |
 | `subscribe` | `subscribe(listener: (update: InspectorUpdate) => void): () => void` | Emits `{ kind: 'step', step }` and `{ kind: 'defect', defect }` live. Returns unsubscribe. |
 | `clear` | `clear(): void` | Clears retained steps, defects, edges, ignored entries, and in-flight tracking. |
+
+#### `StateCoverage`
+
+```ts
+interface StateCoverage {
+  readonly title: string           // the graph's title
+  readonly system?: string         // the system that ran it; absent for a graph of a `Record` that no system ran
+  readonly ref: string
+  readonly declaredStates: readonly string[]
+  readonly visitedStates: readonly string[]
+  readonly unvisitedStates: readonly string[]
+  readonly declaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string; readonly hit: boolean }>
+  readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
+  readonly undeclaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
+  readonly unknownMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
+  readonly defects: number
+  readonly currentAt?: string
+}
+```
+
+- `visitedStates` / `unvisitedStates`: the graph's `states` that the state was or was never in (being in `a.b` is being in `a` too).
+- `declaredMoves`: one entry for each target of each of the graph's `moves`, `hit` when a run made it. `observedMoves`: every distinct move the runs made, up to `limit`.
+- `undeclaredMoves`: runtime moves in neither `moves` nor `unknown`, plus initial placements outside `initials` (with `from: ''` and `on: '(start)'`). `unknownMoves`: runtime moves through a handler in `graph.unknown`.
+- `defects`: how many kernel defects were reported of this ref in this system (undeclared moves are not counted). `currentAt`: the last `at` recorded for it in this system, when there is one.
 
 Exported types: `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `StateGraph`, `GraphFinding`.
 
@@ -387,9 +434,9 @@ Zero-dependency testing helpers with no optional peer dependencies (`@apackdev/o
 
 | Export | Signature | Semantics |
 |---|---|---|
-| `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` (`extends Clock`: `now()`, `after(ms, fn)`, `advance(ms)`, `await run(ms)`, `readonly pending`). Throws `RangeError` on non-finite `start`/`after` delay or non-finite/negative `advance`/`run` `ms`. `advance(ms)` synchronously fires all due timers in due-time (then insertion) order, including timers scheduled from callbacks due at or before target time. `run(ms)` yields a macrotask turn before the first check and after each due timer so async work settles and can schedule subsequent timers (throws `Error` if called re-entrantly). `pending` is the count of active uncancelled timers. |
-| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Checks `options.signal?.aborted` before reading the current value (rejecting with `signal.reason`), then checks the current value; rejects if not running, stopped before matching, `predicate` throws, `timeout` elapses (uses `options.clock.after` or `setTimeout`), or `options.signal` aborts. Cleans up listeners and timers on settlement (including if `clock.after` throws). |
-| `defectGuard` | `defectGuard(forwardOrInspector?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Captures `Defect`s via `guard.onDefect` and/or by watching one or more `Inspector`s (`defectGuard(inspector)` or `guard.watch(inspector)` returning an unwatch function). Combining `defectGuard(inspector)` / `guard.watch(inspector)` with `inspector.hooks(name, { onDefect: guard.onDefect })` safely deduplicates while preserving the original `Error` cause. `allow(string \| RegExp \| predicate)` whitelists expected defects; `assertNone()` (and `[Symbol.dispose]()`) throws on any unallowed defect and unsubscribes all watched inspectors. |
+| `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` whose time is `start` until it is advanced. Throws `RangeError` for a non-finite `start`. |
+| `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Rejects at once with a `RangeError` if `timeout` is given and is not a finite number 0 or more, whichever clock would schedule it; then with `signal.reason` if `options.signal` has already aborted; then reads the current value, rejecting if the state is not running and resolving if it matches. After that it rejects if the state stops before matching, `predicate` throws, `options.signal` aborts, `timeout` elapses, or `clock.after` throws (with what it threw). `timeout` is scheduled with `options.clock.after`, or without a clock with `setTimeout`, which waits out a timeout longer than a timer holds (2^31 - 1 ms) in parts rather than firing at once. Once it settles it holds no subscription, abort listener or timer: it cancels its timer, including when it settled while the timer was being set. |
+| `defectGuard` | `defectGuard(forward?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Makes a `DefectGuard`. Given a function, it also passes each defect it records to that function; given an inspector, it watches it, as `guard.watch(inspector)` does. |
 
 Exported types: `Defect`, `DefectGuard`, `ManualClock`, `WaitForOptions`.
 
@@ -399,6 +446,39 @@ const inspector = createInspector()
 using guard = defectGuard(inspector)
 using sys = system({ side: 'backend', clock, ...inspector.hooks('backend') })
 ```
+
+#### `ManualClock`
+
+`interface ManualClock extends Clock`:
+
+| Member | Signature | Semantics |
+|---|---|---|
+| `now` | `now(): number` | The clock's time: `start`, until `advance` or `run` moves it. |
+| `after` | `after(ms: number, run: () => void): () => void` | Schedules `run` at `now() + max(0, ms)` and returns a function that cancels it. Throws `RangeError` for a non-finite `ms`. |
+| `advance` | `advance(ms: number): void` | Synchronously fires every timer due by `now() + ms` in due-time (then insertion) order, including timers those callbacks schedule due by then, with `now()` at each timer's due time, and ends at `now() + ms`. Throws `RangeError` for a non-finite or negative `ms`. |
+| `run` | `run(ms: number): Promise<void>` | As `advance`, but yields a macrotask turn before the first timer and after each one, so async work settles and can schedule timers due by then. Rejects with `RangeError` for a non-finite or negative `ms`, and with `Error` while another `run` is under way. |
+| `pending` | `readonly pending: number` | How many timers have neither fired nor been cancelled. |
+
+#### `WaitForOptions`
+
+```ts
+interface WaitForOptions {
+  readonly timeout?: number             // reject when the predicate has not matched within this many ms (finite, >= 0)
+  readonly clock?: Pick<Clock, 'after'> // what schedules `timeout` (defaults to `setTimeout`, in parts past its 2^31 - 1 ms limit)
+  readonly signal?: AbortSignal         // reject with `signal.reason` when it aborts
+}
+```
+
+#### `DefectGuard`
+
+| Member | Signature | Semantics |
+|---|---|---|
+| `onDefect` | `readonly onDefect: (defect: Defect) => void` | Records a defect: pass it as `system({ onDefect: guard.onDefect })`, or as the `onDefect` an `inspector.hooks(name, { onDefect })` forwards to. A defect a watched inspector has just recorded is not recorded again, and its entry keeps the original `error`; that holds where `onDefect` is the hook's forward, which hears a defect after the inspector recorded it (one called before the inspector's own hook records it twice). |
+| `defects` | `readonly defects: readonly Defect[]` | Every defect recorded so far, in order, allowed ones included. |
+| `watch` | `watch(inspector: Pick<Inspector, 'subscribe'>): () => void` | Records each `{ kind: 'defect' }` update the inspector emits (undeclared moves included) until the returned function, or `[Symbol.dispose]()`, stops watching it. Watching an inspector already watched returns the same function and records nothing twice. |
+| `allow` | `allow(pattern: string \| RegExp \| ((defect: Defect) => boolean)): void` | Allows defects matching `pattern`: a string as a substring of `message`, a `RegExp` searched in `message`, a function given the whole `Defect`. |
+| `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches. Its `cause` is the `error` of the first of those defects that has one, and it has none when none of them does. |
+| `[Symbol.dispose]` | `[Symbol.dispose](): void` | Runs `assertNone()`, then stops watching every inspector, whether or not it threw. |
 
 ---
 
@@ -410,14 +490,14 @@ Deterministic interleaving, link wiring, and event fuzzing (requires optional pe
 |---|---|---|
 | `onSchedule` | `onSchedule(schedule: Schedule, name = 'a system'): { later, frame, clock }` | Spread into `system({ side, ...onSchedule(schedule) })` to drive lanes, frames, and clock from `schedule`. |
 | `connect` | `connect(window: System, backend: System, schedule?: Pick<Schedule, 'later'>, name = 'the window'): Connected` | Joins two systems over an in-memory `@apackdev/link` pair (two schedule lanes when `schedule` is given). `Connected`: `{ close(), [Symbol.dispose](), window: Link, backend: Link }`. |
-| `fromEvents` | `fromEvents(options: FromEvents<S, E, A, G>): Promise<void>` | Runs `runs` scenarios of `state` seeded from `seed`, sending `steps` random declared `on` events from `events: Makers<E>` (given `Random`: `{ int(below), pick(from) }`) and checking `always(value, sent)` after every changing step (optional `around(system, schedule)` setup; `given` required iff root marks fields `given`). Throws immediately if any declared `on` event type is missing from `events`, or if the state declares no `on` events at all; on run failure, throws with seed, sent events, and causal trace. |
-| `inspectOrder` | `inspectOrder(scenario: (schedule, hooks) => () => void \| Promise<void>, options?: InspectOrderOptions): Promise<Explored>` | Runs `explore()` with a fresh `createInspector()` per ordering (`InspectOrderOptions extends ExploreOptions` adds `last?: number`, default `30`). On failure throws with ordering trace, `replay` choices, and causal trace. |
+| `fromEvents` | `fromEvents(options: FromEvents<S, E, A, G>): Promise<void>` | Runs `runs` scenarios of `state` seeded from `seed`, sending `steps` random declared `on` events from `events: Makers<E>` (given `Random`: `{ int(below), pick(from) }`) and checking `always(value, sent)` after every changing step (optional `around(system, schedule)` setup; `given` required iff root marks fields `given`). Each run starts `state` on a `'window'` system under an ordering drawn from the run's seed. The returned promise rejects, before any run, if a declared `on` event type has no maker in `events` or the state declares no `on` events at all; and for the first run that fails, with its seed, the events it sent, and its causal trace. |
+| `inspectOrder` | `inspectOrder(scenario: (schedule, hooks) => () => void \| Promise<void>, options?: InspectOrderOptions): Promise<Explored>` | Runs `explore()` with a fresh `createInspector()` per ordering (`InspectOrderOptions extends ExploreOptions` adds `last?: number`, default `30`). If an ordering fails, the returned promise rejects with an `Error` whose `cause` is the failure, naming what the ordering took, its `replay` choices, and the causal trace of its last `last` steps. |
 
 Exported types: `Connected`, `FromEvents`, `InspectOrderOptions`, `Makers`, `Random`, plus `@apackdev/state/testing/core` re-exports (`waitFor`, `defectGuard`, `manualClock`, `ManualClock`, `DefectGuard`, `WaitForOptions`, `Defect`).
 
 #### Re-exports from `@apackdev/orderings` (and `InspectorHooks`)
 
-- `everyOrder(scenario: Scenario, options?: ExploreOptions): Promise<number>` — runs every ordering, throwing on first failure or past `limit`.
+- `everyOrder(scenario: Scenario, options?: ExploreOptions): Promise<number>` — runs every ordering, rejecting on the first failure or past `limit`.
 - `explore(scenario: Scenario, options?: ExploreOptions): Promise<Explored>` — explores all orderings (or DPOR equivalence classes when tasks opt into `{ tracked: true }` and `reduce !== false`; default `limit: 50_000`).
 - `sample(scenario: Scenario, options: { seed: number; runs: number }): Promise<Explored>` — samples random orderings from a 32-bit seed.
 - `replay(scenario: Scenario, choices: readonly number[]): Promise<{ taken: readonly string[]; error?: unknown }>` — replays one recorded choice sequence.
@@ -474,9 +554,10 @@ interface StateGraph {
 }
 ```
 
+- `title`: the shape type argument as written (`state<Counter>()` is `Counter`), or else the shape type as the checker prints it. A shape that is an inline type literal takes instead the name of what the definition is bound to, where it is bound: a variable, a property, `export default` (`default`), or the function whose body or `return` it is. An inline one whose title another definition in the file shares is qualified by the names enclosing it (`outer.inner`), and inline ones still sharing a title, bound to something or not, are numbered in source order, `title (1)`, `title (2)`, skipping any title a state already has. A shape that is named is titled by its name wherever it is used, so two `state<Shape>()` definitions are both `Shape`.
 - `initials`: maps each compound state path (`''` for root) to its statically resolved initial child state name(s), or `'any'` when a data-dependent `initial(data)` cannot be statically narrowed (setting `complete: false` with an `uncertain` finding).
 - `complete`: `true` when every handler, move target, table (including immutable `const` object-literal spreads), arm target, and `initial` was statically read without uncertainty or relying on an unfollowed call/`new` type alone.
-- `text`: canonical formatted graph, including data-dependent `initial(data)` lines (`(initial) → a | b`, `outer (initial) → outer.a | outer.b`, or `→ ?` when `'any'`) and polling `loads` intervals (`every <ms>ms[, first after]`).
+- `text`: canonical formatted graph, including data-dependent `initial(data)` lines (`(initial) → a | b`, `outer (initial) → outer.a | outer.b`, or `→ ?` when `'any'`) and polling `loads` intervals (`every <ms>ms[, first after]`, said only where the `every` object is read as written: in place, or through `const`s that nothing writes to or lets escape; a number literal type is read as that number; anything else, an object read off its type alone included, is shown as its expression, `every <expression>`).
 
 #### `apack-state-graph` CLI
 
@@ -489,12 +570,19 @@ apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--] <file..
 | `--tsconfig <path>` / `--tsconfig=<path>` | Compiler config to load (defaults to nearest `tsconfig.json`). |
 | `--check` | Exit `1` if any analysed state has a `finding.kind === 'defect'`. |
 | `--strict` | Enable strict analysis and exit `1` on any finding (`defect` or `uncertain`), incomplete graph (`!graph.complete`), skipped state definition, or file with no state definitions. |
-| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. Combining `--strict --json` writes a one-line failure summary to stderr on exit `1` while keeping valid JSON on stdout. |
+| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. When `--check` or `--strict` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout (see below). |
 | `--` | End of flags; remaining arguments are treated as file paths. |
 
-When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [{ file, graphs }] }` under `--json`) to stdout (`io.out`) and writes diagnostics (`Skipped ...`, `No state definitions found ...`, under `--strict` `Incomplete graph: ...` when `!graph.complete && !graph.findings.length`, and under `--strict --json` a one-line failure summary on exit `1`) to stderr (`io.err`). On argument/option errors or thrown analysis errors, writes only the error to stderr (`io.err`) and does not call `io.out`.
+When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [{ file, graphs }] }` under `--json`) to stdout (`io.out`) and writes diagnostics (`Skipped ...`, `No state definitions found ...`, under `--strict` `Incomplete graph: ...` when `!graph.complete && !graph.findings.length`, and under `--check --json` or `--strict --json` a one-line failure summary on exit `1`) to stderr (`io.err`). On argument/option errors or thrown analysis errors, writes only the error to stderr (`io.err`) and does not call `io.out`.
+
+What each kind of input does, with or without `--json`:
+
+- No file named, an unknown option, `--tsconfig` with no path, or a `--tsconfig` that is not there: stderr says so, nothing on stdout, exit `1`.
+- A path that is not there (`No such file: <path>`), a directory (`<path> is a directory`), a file that cannot be read (`<path> cannot be read: <code>`, such as `EACCES`), or a file the TypeScript program does not read as source under its compiler options (`<path> is not a file TypeScript reads as source under its compiler options`: an extension it does not take, such as `.txt`, or `.js` without `allowJs`): stderr names each such path and why, nothing on stdout, exit `1`. Whether a path is a file that can be read is asked of every path first, and whether TypeScript reads it as source only once all of them are, so a run with both kinds names the first kind. Nothing is printed for the other paths either. `analyseGraphs` throws the same message.
+- A source file that declares no states: no graphs for it (`graphs: []` under `--json`) and `No state definitions found in <file>` on stderr, exit `0`, or `1` under `--strict`.
+- A source file that declares states: its graphs, exit `0` unless `--check` or `--strict` fails it.
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Analysis succeeded with no failure condition triggered. |
-| `1` | Invalid/missing CLI arguments or files, missing `--tsconfig`, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |
+| `1` | Invalid/missing CLI arguments, a path that is missing, a directory, unreadable or not read as source, missing `--tsconfig`, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |

@@ -328,7 +328,10 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
-        readonly started?: readonly string[];
+        readonly started?: readonly {
+            readonly at: string;
+            readonly after: number;
+        }[];
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

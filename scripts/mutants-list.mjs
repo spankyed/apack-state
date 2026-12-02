@@ -10,12 +10,14 @@
 //   npm run mutants:list -- <run id>              (its reports downloaded with gh, from this repository's runs)
 //   npm run mutants:list -- reports/*/mutation.json
 //
-// The reports are taken as the whole run: given part of one, entries for what the rest mutates would go as stale.
+// The reports are taken as the whole run: given part of one, entries for what the rest mutates would go as stale. The
+// graph analyser's entries are judged by line, as its shards mutate only what a pull request changed (`judgedBy`,
+// scripts/mutants-names.mjs), and the rest only where the reports are of the parts mutated whole.
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { LIST, listText, nameOf, survivorsOf } from './mutants-names.mjs'
+import { judgedBy, LIST, listText, mutatedIn, nameOf, survivorsOf } from './mutants-names.mjs'
 
 const args = process.argv.slice(2)
 if (args.length === 0) {
@@ -24,7 +26,10 @@ if (args.length === 0) {
 }
 const fromRun = (id) => {
   const into = fs.mkdtempSync(path.join(os.tmpdir(), `mutants-${id}-`))
-  execFileSync('gh', ['run', 'download', id, '--pattern', 'mutants-*', '--dir', into], { stdio: 'inherit' })
+  // The parts' reports, and the graph shards' (.github/workflows/mutants.yml).
+  execFileSync('gh', ['run', 'download', id, '--pattern', 'mutants-*', '--pattern', 'graph-mutants-*', '--dir', into], {
+    stdio: 'inherit',
+  })
   return fs
     .readdirSync(into)
     .map((name) => path.join(into, name, 'mutation.json'))
@@ -39,8 +44,10 @@ if (reports.length === 0) {
 const list = JSON.parse(fs.readFileSync(LIST, 'utf8'))
 const { survived } = survivorsOf(reports)
 const surviving = new Set(survived.map((one) => nameOf(one.key, one.original)))
-const kept = list.filter((entry) => surviving.has(nameOf(entry.key, entry.original)))
-const gone = list.filter((entry) => !surviving.has(nameOf(entry.key, entry.original)))
+const mutated = mutatedIn(reports)
+const goes = (entry) => judgedBy(entry, mutated) && !surviving.has(nameOf(entry.key, entry.original))
+const kept = list.filter((entry) => !goes(entry))
+const gone = list.filter(goes)
 
 /** What an entry says apart from its line: file, mutation, replacement, and the text it changes. */
 const shapeOf = (key, original) => {

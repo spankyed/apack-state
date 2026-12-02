@@ -666,7 +666,8 @@ export const begins = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(messages(startsAt(`'live'`)), ['dead is never entered, so nothing arms two'])
       strictEqual(startsAt(`'live'`).complete, true)
       deepStrictEqual(messages(startsAt('either')), [])
-      strictEqual(startsAt('either').complete, true)
+      // A `const` only declared is what its type says, relied on as a call not followed is.
+      strictEqual(startsAt('either').complete, false)
       const dynamicInit = startsAt('some')
       deepStrictEqual(dead(messages(dynamicInit)), [])
       strictEqual(dynamicInit.complete, false)

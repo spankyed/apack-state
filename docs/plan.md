@@ -74,7 +74,7 @@ Exactly one path is the case, so where a state is is one string, and its data is
 | Key | Meaning |
 |---|---|
 | `data` | Its own fields and their starting values. `given` marks a field whoever enters the state must supply |
-| `initial` | Which state inside it it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the frozen data present at that level (called once per entry; any child it can return is entered with nothing given) |
+| `initial` | Which state inside it it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the frozen data present at that level, as the state will hold it (called once per entry, a synchronous `run`'s move included; any child it can return is entered with nothing given) |
 | `states` | Every state inside it. Leaving one out does not compile |
 | `on` | The events others may send it. Synchronous. A handler returns what happens next |
 | `internal` | The events it raises, which nothing else may send it. The same handlers |
@@ -465,14 +465,22 @@ points at.
     over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
     `run` can succeed or fail (`failed` runs in states with `run` or `listen`), any **armed** timer can expire, and data
     guards can branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target,
-    and `initial` (including function `initial: (data) => ...` whose return expressions are checked for dynamic strings,
-    casts, mutable bindings, and unfollowed calls) was read without uncertainty and without relying on an unfollowed call's declared type alone. On the
+    and `initial` (given as a value or returned by a function `initial: (data) => ...`, each read where it is written)
+    was read without uncertainty and without relying on the declared type alone of an unfollowed call, `new`
+    expression or tagged template, or of a `const` declared without its value. Both readers read a value by its type
+    only where an allowlist says it can be nothing else (`differsFromType` and `containerDiffers`,
+    `src/graph/returns.ts`): any other form, JavaScript the reader has no branch for included, costs precision, never
+    soundness. A grammar of programs held to the kernel (`checks/graph-oracle-check.mts`) lists no class known to fail. On the
     CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
     `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
     and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
     / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
     exit 0 for empty or skipped-only files); `--json` emits `{ version: 1, files: [{ file, graphs }] }` JSON on
-    `stdout` (keeping warnings, errors, and a one-line `--strict --json` failure summary on `stderr`).
+    `stdout` for a run that read its files (keeping warnings and, on a failing `--check` or `--strict` exit, a
+    one-line failure summary on `stderr`), and nothing on `stdout` for one that could not, which says why on `stderr`
+    and exits 1: a path named that is not there, is a directory, cannot be read, or is not a file TypeScript reads as
+    source under the compiler options is a run that could not, since read as a file with no states it would pass for
+    one. A source file that declares no states was read, and is in the envelope with `graphs: []`.
     A state is entered at what it starts at once, however often it is entered, so a state that starts at itself is
     read to an end. One that is live only as the state around another has not been entered itself, and is entered at
     what it starts at when it is.
@@ -993,7 +1001,10 @@ thing declined here: one transaction over two stores.
 | A value is a path and the data there | A nested `{ data, at, state: { … } }`. Reads were three hops and the nested key was confusing |
 | Data is under `data`, apart from `at` | Fields beside `at`. Framework words could not be told from the user's |
 | Every state inside must be defined | Optional entries. An example that left one out was unreadable |
+| A synchronous `run`'s move is made at its turn, and worked out as the `run` returns too where its data cannot change before its turn: nothing waits in the step's queue for its own state as it returns, and no state is entered after its own | Working it out only at its turn, as an async `run`'s is: one refused then had already kept what the `run` raised, told and wrote, which a refused synchronous change never had. Then working it out as the `run` returns wherever no state was entered after its own: what the `run` or its `listen` raised, and whatever else waited in the step's queue for the same state, is handled before its turn and can change the data, so a move its turn would make was refused whole, and an edit or `initial` that was not refused ran twice. Deferring it whenever anything at all waited was not taken: what waits for another state cannot change this one's data, and a `run` that told another state and returned a refused change would keep what it said for nothing. Before that, only as the `run` returns: a state entered after its own (the one it starts at) could change the data first, and its edit and its `initial` then ran on data the move was not made against, unlike an async `run`'s. Wherever its data can change before its turn, a refusal there keeps what the `run` said, as an async `run`'s does: the `run`'s unit has closed by then. Only what no data decides is refused as the `run` returns, since its turn would refuse it too |
 | A delivery that is stale when its turn comes takes no step | The same test made inside the step, once it was open, for a view, a read and a write, and before it only for a timer. A stale one then ran no handler but was still a step: logged as handled, numbered, and counted against a system's limit, for having done nothing. A log could not be read as what happened, and one rule was written four times, in two places |
+| A load's `every` is read once, when its state starts, and polled on as it was then | Reading `ms` and `first` again at each poll and at each new `each` key, which is what there was: the value checked at the start was not the value polled on, so code that held the object changed the cadence of a running state, and a label read off the definition could only be right about a value nothing wrote to again |
+| A definition is a value, frozen when it is built, its tables made by its builder and frozen with it, and its keys read as its own | Leaving it as it was written and trusting that nothing wrote to it, which is what there was. Any code holding a state could rewrite its tables while it ran — through `g.def`, through `this` in a `listen`, through an object it was spread from, through `this` in a table-option method, through a `from` list a table builder closed over, even by putting a `listen` on `Object.prototype` — and only the graph analyser stood between that and a graph that was wrong, which no static analysis can rule out in general. The kernel called table builders itself, lazily, so what they returned was never frozen. Now the definition is frozen first, walking on through what the author froze shallowly, and `follows`, `loads`, `calls` and `arms` are then built on it and frozen through, so a table builder that writes through `this` throws as the state is built; `starts` is built and frozen at the first start, as building it at construction throws for a state that starts itself (`examples/brain.mts`'s subflow), whose name is not yet bound while its own builder runs. "The table is what was written" is the kernel's guarantee, but for one window — what a `starts` builder closes over, before the first start — so the analyser reads a table as written whatever later writes through `g.def`, a namespace, an `import()` or `this`, which throw, and guards only what can run before the builder freezes what it reads: a write before `state()` is called, through any name for what is shared into it or a direct `eval`, and a getter, which freezing runs with what is under it not yet frozen; values that reach a `starts` entry, the window, it does not read as written |
 | A handler names the path to go to | `leave`, by which a state changed the state around it |
 | `answers` is a table of its own | One `on` table. An ask and an event follow different rules, and nothing marked which was which |
 | What a state raises is a table of its own, `internal` | One union of events and one `on` table, which is what there was. Anything that could reach a state could then tell it `FOUND` or `PIECES`, which only its own work should. And a list of which events are internal beside the one table, which says it twice and can disagree. Two tables need no list: what comes from outside is looked for in one of them, so the rule holds by where a handler is written. Effect's `Machine` has the split as public and private requests, and the app's contracts as `incoming` and `internal` |
@@ -1404,6 +1415,11 @@ The design is the smaller half of the value. In the order they would pay:
      state took and the event it raised in taking it are one step: `changed` says the state moved, and only the
      handled thing can say which of them moved it. Read off the first thing handled, a move was given to an event
      that made none.
+   - Where a state was started in a step says when, among what the step handled (`changed[ref].started[].after`,
+     how many handled entries came before it). The kernel starts states only between two handled entries, so the
+     count is exact. Without it the inspector ordered a step's placements against its moves by where each move left
+     from, and a state started again before two moves, or moved before it was started again where the inspector did
+     not know where it had been, was said in an order the step did not take.
    - What an earlier step led to says which (`handled.since`), where no `id` does: a timer's expiry, what a state's
      work came to, and what work or a listener sent after its step was over. It is the number of the step, kept as
      the timer is armed, the work begun, the scope made. Without it a chain of causes ended at every timer and at
