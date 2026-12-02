@@ -97,11 +97,12 @@ one-line failure summary, so a CI log of exit `1` is never blank.
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)
 
 Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-resolver) to `createInspector({ graphs })` to check every committed move and initial placement at runtime. The
+resolver) to `createInspector({ graphs })` to check every committed move, initial placement and armed timer at runtime. The
 `apack-state-graph --json` output holds graphs by file, so it is not given as it is: key each of its `files[].graphs` by
 the ref its state runs under. A record with a value that is not a graph is refused where it is given, naming its key.
 
-To fail tests immediately on an undeclared move or initial state, pass a throwing `onUndeclared` (when wired into
+To fail tests immediately on an undeclared move, initial state or armed timer, pass a throwing `onUndeclared` (an
+armed timer comes with `on: '(arm)'`, `from` the state it was armed in and `to` the timer; when wired into
 `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect`, so forward `onDefect: guard.onDefect`
 to `defectGuard()`):
 
@@ -113,13 +114,17 @@ using guard = defectGuard()
 const inspector = createInspector({
   graphs: { counter: counterGraph },
   onUndeclared: (m) => {
-    throw new Error(`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}`)
+    throw new Error(
+      m.on === '(arm)'
+        ? `Undeclared arm on ${m.ref}: ${m.to}`
+        : `Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}`,
+    )
   },
 })
 using sys = system({ side: 'backend', ...inspector.hooks('backend', { onDefect: guard.onDefect }) })
 ```
 
-Or pass `inspector` directly to `defectGuard(inspector)` so both kernel defects and undeclared moves fail the test:
+Or pass `inspector` directly to `defectGuard(inspector)` so both kernel defects and what the graphs do not declare fail the test:
 
 ```ts
 const inspector = createInspector({ graphs: { counter: counterGraph } })

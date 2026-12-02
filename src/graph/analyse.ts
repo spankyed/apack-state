@@ -1510,6 +1510,10 @@ const analyseState = (
   // A timer nothing can arm is said by its finding, and is not among what the state arms.
   const armed = arms.filter((_, i) => liveTimers.has(armKeys[i]!))
   for (const entry of armed) lines.push(`  arms    ${entry}`)
+  // A timer that can be armed and whose entry was not read is named without what its entry says.
+  const unreadArmed = declaredTimers
+    .filter((timer) => liveTimers.has(timer.key) && !armKeys.includes(timer.key))
+    .map((timer) => `${timer.name}${timer.within ? ` in ${timer.within}` : ''}`)
   if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
   lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
 
@@ -1526,6 +1530,7 @@ const analyseState = (
     loads,
     calls,
     arms: armed,
+    unreadArms: unreadArmed,
     reaches,
     findings,
     complete,
