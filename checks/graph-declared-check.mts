@@ -1,0 +1,472 @@
+// What the graph tool reads off TypeScript's declared types, held where nothing lies: each source is read by the
+// analyser and run by the kernel. Where TypeScript's static types are right at run time, the graph names where the
+// kernel went or says it cannot read where it goes; it is never wrong. And where the types say enough, it reads it.
+//
+//   npx vitest run checks/graph-declared-check.mts
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import ts from 'typescript'
+import type { StateGraph } from '../src/graph.ts'
+import { analyseGraphs } from './analyser.mts'
+import { run } from './checks.mts'
+import { messages, ranUnder, root, type RanUnder } from './graph-helpers.mts'
+
+const SHAPE = `type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }\ntype Changes = { data: { n: number } }\n`
+/** A state `s` that starts at `a` and goes where `handler` says on `GO`, with `before` written above it. */
+const onGo = (handler: string, before = ''): string =>
+  `${SHAPE}${before}\nexport const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: ${handler} }, states: { a: {}, b: {}, c: {} } })`
+/** A state `s` that answers `GET`, whose answer is `answer`, as `handler` says. */
+const onGet = (answer: string, handler: string, before = ''): string =>
+  `${SHAPE}${before}\ntype A = { GET: { args: {}; answer: ${answer} } }\nexport const s = state<S, { type: 'GO' }, A>()({ data: { n: 0 }, initial: 'a', on: { GO: () => {} }, answers: { GET: ${handler} }, states: { a: {}, b: {}, c: {} } })`
+/** A state `s` whose `initial` is `initial`. */
+const startsAt = (initial: string, before = ''): string =>
+  `${SHAPE}${before}\nexport const s = state<S>()({ data: { n: 0 }, initial: ${initial}, states: { a: {}, b: {}, c: {} } })`
+
+const ARMS = `type S = { data: { n: number }; arms: { keep: 'single'; drop: 'single' }; states: { a: {}; b: {}; c: {} } }\ntype Timer = 'keep' | 'drop'\n`
+/** A state `name` that arms what `target` names on `GO`. */
+const arming = (target: string, name = 's'): string =>
+  `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: ({ single }) => ({ keep: single({ after: 1000 }), drop: single({ after: 1000 }) }), on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
+/** The timers a graph says can be armed. */
+const armed = (graph: StateGraph): string[] => graph.arms.map((each) => each.slice(0, each.indexOf(':')))
+
+/**
+ * Where the kernel went on `on`, the graph names it or says it cannot read where `on` goes: it is not wrong. `GO` and
+ * `GET (answering)` are read by their moves, `(start)` by the initial.
+ */
+const notWrong = ({ graph, went }: RanUnder, on: string): void => {
+  ok(!went.startsWith('(refused'), went)
+  if (on === '(start)') {
+    const read = graph.initials['']
+    ok(read === 'any' || read?.includes(went), `the graph starts at ${String(read)}, the kernel at ${went}`)
+    return
+  }
+  const unknown = graph.unknown.some((each) => each.on === on)
+  const to = graph.moves.filter((move) => move.on === on).flatMap((move) => move.to)
+  ok(unknown || to.includes(went), `the graph reads ${on} → ${to.join(' | ') || 'nothing'}, the kernel went to ${went}`)
+}
+/** The graph is complete, and `on` goes to `to` and nowhere else. */
+const readAs = (graph: StateGraph, on: string, to: readonly string[]): void => {
+  strictEqual(graph.complete, true, messages(graph).join('; '))
+  deepStrictEqual(
+    graph.moves.filter((move) => move.on === on).flatMap((move) => [...move.to].sort()),
+    [...to].sort(),
+  )
+}
+/** `GO`, sent, goes to `went`, and the graph is not wrong about it. */
+const goesNotWrong = async (source: string, went: string, strict = false, beside = {}): Promise<RanUnder> => {
+  const ran = await ranUnder(source, { strict, beside })
+  strictEqual(ran.went, went)
+  notWrong(ran, 'GO')
+  return ran
+}
+/** `GET`, asked, moves to `went`, and the graph is not wrong about it. */
+const answersNotWrong = async (source: string, went: string): Promise<RanUnder> => {
+  const ran = await ranUnder(source, { send: [], ask: 'GET' })
+  strictEqual(ran.went, went)
+  notWrong(ran, 'GET (answering)')
+  return ran
+}
+/** The finding the graph gives of `on`. */
+const findingOf = (graph: StateGraph, on: string): string =>
+  messages(graph).find((m) => m.includes(` of ${on}`) || m.includes(` ${on}:`)) ?? messages(graph).join('; ')
+
+/** The kernel's own reading of each run: the graph of `s`, and where the kernel put it. */
+const strictly = (source: string, beside: Record<string, string>): Promise<RanUnder> =>
+  ranUnder(source, { strict: true, beside })
+
+/** A value declared with a type no value was checked against, and the value it really is. */
+const DECLARED = {
+  'lib.d.ts': `export declare function next(): { at: 'b'; data: { n: number } }
+export declare const moved: { at: 'b'; data: { n: number } }
+export declare const first: 'b'
+export declare const all: ReadonlyArray<{ at: 'b'; data: { n: number } }>
+`,
+  'lib.js': `export function next() { return { at: 'c', data: { n: 1 } } }
+export const moved = { at: 'c', data: { n: 1 } }
+export const first = 'c'
+export const all = [{ at: 'c', data: { n: 1 } }]
+`,
+}
+const IMPORTED = `import { next, moved, first, all } from './lib.js'\nvoid next; void moved; void first; void all\n`
+
+/**
+ * A tsconfig, as the one here, beside a `typescript` that counts what it is asked, and throws past `budget`: each
+ * node whose children are walked, and each question put to the checker of a program it makes.
+ */
+const askedAtMost =
+  (budget: number) =>
+  (work: string): string => {
+    const dir = join(work, 'node_modules', 'typescript')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
+    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    writeFileSync(
+      join(dir, 'index.cjs'),
+      `const real = require(${real})
+let asked = 0
+const ask = () => {
+  if (++asked > ${budget}) throw new Error('asked more than ${budget} times')
+}
+const forEachChild = (...args) => {
+  ask()
+  return real.forEachChild(...args)
+}
+const counted = (checker) =>
+  new Proxy(checker, {
+    get: (target, key) => {
+      const value = target[key]
+      return typeof value === 'function' ? (...args) => (ask(), value.apply(target, args)) : value
+    },
+  })
+const createProgram = (...args) => {
+  const program = real.createProgram(...args)
+  const checker = counted(program.getTypeChecker())
+  program.getTypeChecker = () => checker
+  return program
+}
+const mine = { forEachChild, createProgram }
+module.exports = new Proxy(real, { get: (target, key) => (key in mine ? mine[key] : target[key]) })
+`,
+    )
+    const types = join(root, 'node_modules', '@types')
+    writeFileSync(
+      join(work, 'tsconfig.json'),
+      JSON.stringify({ extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }),
+    )
+    return join(work, 'tsconfig.json')
+  }
+/** How many times over the analyser may ask of each node of a file. */
+const ASKS_PER_NODE = 10
+/** The nodes of a source, as TypeScript parses it. */
+const nodesIn = (text: string): number => {
+  let count = 0
+  const visit = (node: ts.Node): void => {
+    count++
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile('states.ts', text, ts.ScriptTarget.Latest, true))
+  return count
+}
+/** The graphs of a source, read strictly with what the analyser asks held to `ASKS_PER_NODE` of each of its nodes. */
+const readInWork = (source: string): readonly StateGraph[] => {
+  const work = mkdtempSync(join(tmpdir(), 'apack-graph-declared-'))
+  try {
+    const file = join(work, 'states.ts')
+    const text = `import { state } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'\n${source}`
+    writeFileSync(file, text)
+    const tsconfig = askedAtMost(ASKS_PER_NODE * nodesIn(text))(work)
+    return analyseGraphs([file], { tsconfig, strict: true }).get(file) ?? []
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
+await run([
+  [
+    'a result typed void may be any value: the graph cannot say where it goes',
+    async () => {
+      await goesNotWrong(onGo(`() => f()`, `const f: () => void = () => ({ at: 'c' as const })`), 'c')
+      await goesNotWrong(
+        onGo(
+          `() => port.notify()`,
+          `interface Port { notify(): void }\nconst port: Port = { notify: () => ({ at: 'c' as const }) }`,
+        ),
+        'c',
+      )
+      const factory = `${SHAPE}const toC = () => ({ at: 'c' as const })
+const make = (onGo: () => void) => state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => onGo() }, states: { a: {}, b: {}, c: {} } })
+export const s = make(toC)`
+      await goesNotWrong(factory, 'c')
+      const ran = await goesNotWrong(onGo(`() => f()`, `const f: () => void = () => ({ at: 'c' as const })`), 'c')
+      ok(/f\(\) is void, which may be any value/.test(findingOf(ran.graph, 'GO')), findingOf(ran.graph, 'GO'))
+    },
+  ],
+  [
+    'a function written out that returns nothing is read by its code, whatever its type says',
+    async () => {
+      readAs((await ranUnder(onGo(`() => quiet()`, `function quiet(): void { void 0 }`))).graph, 'GO', [])
+      readAs((await ranUnder(onGo(`() => quiet()`, `const quiet = () => { void 0 }`))).graph, 'GO', [])
+      readAs((await ranUnder(onGo(`() => { quiet() }`, `declare const quiet: () => void`))).graph, 'GO', [])
+    },
+  ],
+  [
+    'an at typed void may be any value',
+    async () => {
+      await goesNotWrong(onGo(`() => ({ at: f() })`, `const f: () => void = () => 'c'`), 'c')
+    },
+  ],
+  [
+    'an optional at is not relied on: a value of a type that leaves at out may carry any',
+    async () => {
+      const held = `const full = { data: { n: 2 }, at: 'c' as const }\nconst some: Changes = full\n`
+      await goesNotWrong(onGo(`() => held`, `${held}let held: { data: { n: number }; at?: 'b' } = some`), 'c')
+      await goesNotWrong(onGo(`() => held`, `${held}let held: { data: { n: number }; at?: never } = some`), 'c')
+      await goesNotWrong(
+        onGo(`() => stays(full)`, `${held}const stays = (x: Changes): { data: { n: number }; at?: never } => x`),
+        'c',
+      )
+      const ran = await goesNotWrong(
+        onGo(`() => held`, `${held}let held: { data: { n: number }; at?: never } = some`),
+        'c',
+      )
+      ok(/at: undefined where it stays/.test(findingOf(ran.graph, 'GO')), findingOf(ran.graph, 'GO'))
+      ok(!/at\?: never/.test(findingOf(ran.graph, 'GO')), findingOf(ran.graph, 'GO'))
+    },
+  ],
+  [
+    'an at a type requires is read off it: undefined where it stays, a name where it goes',
+    async () => {
+      const stays = `let held: { data: { n: number }; at: undefined } = { data: { n: 1 }, at: undefined }`
+      readAs((await ranUnder(onGo(`() => held`, stays))).graph, 'GO', [])
+      readAs((await ranUnder(onGo(`() => held`, `let held: { at: 'b' } = { at: 'b' }`))).graph, 'GO', ['b'])
+      readAs(
+        (await ranUnder(onGo(`() => held`, `let held: Changes & { at: 'b' } = { data: { n: 1 }, at: 'b' }`))).graph,
+        'GO',
+        ['b'],
+      )
+    },
+  ],
+  [
+    'an answer whose type may hold answered(...) may move: the graph names where or cannot say',
+    async () => {
+      await answersNotWrong(
+        onGet(
+          'Record<string, object>',
+          `() => r`,
+          `\nlet r: Record<string, object> = answered({}, { at: 'c' as const })`,
+        ),
+        'c',
+      )
+      await answersNotWrong(
+        onGet('{ answer: string }', `() => r`, `\nlet r: { answer: string } = answered('x', { at: 'c' as const })`),
+        'c',
+      )
+      await answersNotWrong(
+        onGet(
+          '{ next: { at: "c" } }',
+          `() => r`,
+          `\nlet r: { next: { at: 'c' } } = answered('x', { at: 'c' as const })`,
+        ),
+        'c',
+      )
+      const json = `\ntype Json = string | number | boolean | null | Json[] | { [k: string]: Json }\nlet r: Json = answered({ ok: true }, { at: 'c' as const })`
+      await answersNotWrong(onGet('Json', `() => r`, json), 'c')
+    },
+  ],
+  [
+    'an answer that cannot be answered(...) moves nowhere, nor one written out as an object of its own',
+    async () => {
+      readAs(
+        (await ranUnder(onGet('{ ok: boolean }', `() => r`, `\nlet r = { ok: true }`), { send: [] })).graph,
+        'GET (answering)',
+        [],
+      )
+      readAs((await ranUnder(onGet('string', `() => r`, `\nlet r = 'x'`), { send: [] })).graph, 'GET (answering)', [])
+      const plain = onGet('{ answer: number; next: Changes }', `() => ({ answer: 1, next: { data: { n: 1 } } })`)
+      const asked = await ranUnder(plain, { send: [], ask: 'GET' })
+      strictEqual(asked.went, 'a')
+      readAs(asked.graph, 'GET (answering)', [])
+      readAs(
+        (await ranUnder(onGet('number', `() => answered(1, { at: 'b' as const })`), { send: [] })).graph,
+        'GET (answering)',
+        ['b'],
+      )
+    },
+  ],
+  [
+    'what Object.assign or a merge typed as an intersection makes may take its at from any source',
+    async () => {
+      const before = `const toB = { at: 'b' as const, data: { n: 1 } }
+const full = { data: { n: 2 }, at: 'c' as const }
+const plain: Changes = full
+function merge<A extends object, B extends object>(a: A, b: B): A & B { return { ...a, ...b } }`
+      await goesNotWrong(onGo(`() => Object.assign({}, toB, plain)`, before), 'c')
+      await goesNotWrong(onGo(`() => merge(toB, plain)`, before), 'c')
+      // Where every source's at is known, it is read.
+      readAs((await ranUnder(onGo(`() => Object.assign({}, toB, { data: { n: 3 } })`, before))).graph, 'GO', ['b'])
+    },
+  ],
+  [
+    'a property a type does not declare may be anything: one read through in is not read as nothing',
+    async () => {
+      // What the kernel arms is drop, which u holds under target.
+      const source = `${ARMS}const u: object = { target: 'drop' }\n${arming(`(('target' in u && u.target) || 'keep') as Timer`)}`
+      const read = (await ranUnder(source, { send: [] })).graph
+      ok(!read.complete || armed(read).includes('drop'), `the graph arms ${armed(read).join(', ')}`)
+    },
+  ],
+  [
+    'a property a template-literal index declares is read off it',
+    async () => {
+      const templ = `let t: { [k: \`go\${string}\`]: 'b' } = { goNow: 'b' }`
+      const ran = await ranUnder(startsAt(`t.goNow!`, templ), { send: [] })
+      strictEqual(ran.graph.complete, true, messages(ran.graph).join('; '))
+      deepStrictEqual(ran.graph.initials[''], ['b'])
+    },
+  ],
+  [
+    'an initial given in shorthand is read as one given by name',
+    async () => {
+      const ran = await strictly(
+        `${IMPORTED}${SHAPE}const initial = first\nexport const s = state<S>()({ data: { n: 0 }, initial, states: { a: {}, b: {}, c: {} } })`,
+        DECLARED,
+      )
+      strictEqual(ran.went, 'c')
+      notWrong(ran, '(start)')
+    },
+  ],
+  [
+    'an initial written out is read as written, whatever its type says, and a finding of one says its fix',
+    async () => {
+      const ran = await ranUnder(startsAt(`start`, `const start = ('b' as string) as 'a' | 'b' | 'c'`), { send: [] })
+      strictEqual(ran.graph.complete, true, messages(ran.graph).join('; '))
+      deepStrictEqual(ran.graph.initials[''], ['b'])
+      const widened = await ranUnder(startsAt(`start`, `let start: string = 'b'`), { send: [] })
+      deepStrictEqual(messages(widened.graph), [
+        'could not statically read initial: start is string; annotate start with the state names, or add as const where it is given one',
+      ])
+    },
+  ],
+  [
+    'what a value can only be is read: an awaited promise, a guard of something falsy, an overloaded handler, a symbol key',
+    async () => {
+      readAs(
+        (await ranUnder(onGo(`async () => ({ at: await p })`, `let p: Promise<'b'> = Promise.resolve('b')`))).graph,
+        'GO',
+        ['b'],
+      )
+      const guard = `${SHAPE}export const s = state<S, { type: 'GO'; name: string }>()({ data: { n: 0 }, initial: 'a', on: { GO: (e) => ({ at: (e.name && 'b') || 'a' }) }, states: { a: {}, b: {}, c: {} } })`
+      readAs((await ranUnder(guard, { send: [] })).graph, 'GO', ['a', 'b'])
+      const overloaded = `function go(): { at: 'b' }\nfunction go(n?: number): { at: 'b' } { void n; return { at: 'b' } }`
+      readAs((await ranUnder(onGo(`go`, overloaded))).graph, 'GO', ['b'])
+      readAs((await ranUnder(onGo(`() => ({ [sym]: 1, at: 'b' as const })`, `const sym = Symbol('x')`))).graph, 'GO', [
+        'b',
+      ])
+      readAs((await ranUnder(onGo(`() => ({ [n]: 1, at: 'b' as const })`, `const n: number = 3`))).graph, 'GO', ['b'])
+    },
+  ],
+  [
+    'what a comma gives is its right-hand side',
+    async () => {
+      const read = (await ranUnder(`${ARMS}let count = 0\n${arming(`(count++, 'keep')`)}`, { send: [] })).graph
+      strictEqual(read.complete, true, messages(read).join('; '))
+      deepStrictEqual(armed(read), ['keep'])
+    },
+  ],
+  [
+    'under strict, a value read off a type declared without a value is not relied on, whatever path it takes',
+    async () => {
+      const ways: ReadonlyArray<readonly [string, string]> = [
+        [`() => { let r = next(); return r }`, ''],
+        [`() => held`, `let held = moved`],
+        [`() => pass()`, `const pass = (x = moved) => x`],
+        [`() => holder.r`, `class Holder { r = next() }\nconst holder = new Holder()`],
+        [`() => { for (const r of all) return r; return { data: { n: 1 } } }`, ''],
+        [`() => moved satisfies { at: 'b'; data: { n: number } }`, ''],
+        [`() => checked()`, `function checked(): { at: 'b'; data: { n: number } } { return next() }`],
+        [`() => moved as { at: 'b'; data: { n: number } }`, ''],
+        [`() => box.k`, `const box = { k: moved }`],
+        [`() => ({ ...pass(), data: { n: 2 } })`, `const pass = () => moved`],
+      ]
+      for (const [handler, before] of ways) {
+        const ran = await strictly(`${IMPORTED}${onGo(handler, before)}`, DECLARED)
+        strictEqual(ran.went, 'c', handler)
+        notWrong(ran, 'GO')
+        ok(
+          ran.graph.unknown.some((each) => each.on === 'GO'),
+          `${handler}: ${messages(ran.graph).join('; ')}`,
+        )
+      }
+      const template = await strictly(`${IMPORTED}${startsAt('`${first}`')}`, DECLARED)
+      strictEqual(template.went, 'c')
+      deepStrictEqual(template.graph.initials[''], 'any')
+    },
+  ],
+  [
+    'under strict, a value made from what the program writes is read by its type, as without it',
+    async () => {
+      const before = `function make(): { at: 'b'; data: { n: number } } { return { at: 'b', data: { n: 1 } } }\nlet held = make()`
+      readAs((await ranUnder(onGo(`() => held`, before), { strict: true })).graph, 'GO', ['b'])
+      readAs((await ranUnder(onGo(`() => { let r = make(); return r }`, before), { strict: true })).graph, 'GO', ['b'])
+    },
+  ],
+  [
+    'object literals spread from one another, each twice, are read in work that grows with the source',
+    () => {
+      const DEPTH = 20
+      const lines = [SHAPE, `const x0 = { data: { n: 1 } }`]
+      for (let i = 1; i <= DEPTH; i++) lines.push(`const x${i} = { ...x${i - 1}, ...x${i - 1} }`)
+      lines.push(
+        `export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: { GO: () => ({ ...x${DEPTH}, at: 'b' as const }) }, states: { a: {}, b: {}, c: {} } })`,
+      )
+      readAs(readInWork(lines.join('\n'))[0]!, 'GO', ['b'])
+    },
+  ],
+  [
+    'a property read off a key many times over is read in work that grows with the source',
+    () => {
+      const DEPTH = 18
+      const before = `type N = { a: N; b: N; end: 'b' }\nlet n = {} as N\nlet k = 'a' as 'a' | 'b'`
+      const chain = `n${'[k]'.repeat(DEPTH)}.end`
+      readAs(readInWork(onGo(`() => ({ at: ${chain} })`, before))[0]!, 'GO', ['b'])
+    },
+  ],
+  [
+    'a name read too deep from one state is read again from another, where it is not too deep',
+    async () => {
+      const consts = [`const x0 = 'keep'`, ...Array.from({ length: 40 }, (_, i) => `const x${i + 1}: string = x${i}`)]
+      const two = `${ARMS}${consts.join('\n')}\n${arming('x40 as Timer', 'deep')}\n${arming('x10 as Timer')}`
+      const read = (await ranUnder(two, { index: 1, send: [] })).graph
+      deepStrictEqual(armed(read), ['keep'])
+    },
+  ],
+  [
+    'a definition held in a name is not scanned, and says so: the inspector says nothing of where honest code goes',
+    async () => {
+      const held = (on: string, states = `{ a: {}, b: {}, c: {} }`): string =>
+        `${SHAPE}const full = { data: { n: 1 }, at: 'b' as const }\nconst ch: Changes = full
+const def = { data: { n: 0 }, initial: 'a' as const, on: ${on}, states: ${states} }
+export const s = state<S, { type: 'GO' }>()(def)`
+      for (const source of [
+        held(`{ GO: () => ch }`),
+        held(`{}`, `{ a: { on: { GO: () => ch } }, b: {}, c: {} }`),
+        held(`{ GO: () => ({ at: 'b' as const }) }`),
+      ]) {
+        const ran = await ranUnder(source)
+        strictEqual(ran.went, 'b')
+        deepStrictEqual(ran.undeclared, [])
+        strictEqual(ran.graph.complete, false)
+      }
+      // What a timer's expiry does there is not read either.
+      const timed = `type T = { data: { n: number }; arms: { keep: 'single' }; states: { a: {}; b: {} } }
+const def = { data: { n: 0 }, initial: 'a' as const, arms: ({ single }: any) => ({ keep: single({ after: 1, expired: () => ({ at: 'b' as const }) }) }), states: { a: {}, b: {} } }
+export const s = state<T>()(def)`
+      const read = (await ranUnder(timed, { send: [] })).graph
+      ok(
+        read.unknown.some((each) => each.on === 'keep (expired)'),
+        JSON.stringify(read.unknown),
+      )
+    },
+  ],
+  [
+    'an initial that ends without a return on some path gives no name there, and is not read as complete',
+    async () => {
+      const source = startsAt(`(): 'b' | undefined => { if (Math.random() > 2) return 'b' }`)
+      const ran = await ranUnder(source, { send: [] })
+      ok(
+        /returns "b" \| undefined, which is no name where it ends without one/.test(messages(ran.graph).join('; ')),
+        messages(ran.graph).join('; '),
+      )
+      deepStrictEqual(ran.graph.initials[''], 'any')
+    },
+  ],
+  [
+    'a helper that calls itself is read by its other ways out',
+    async () => {
+      const before = `const going = { data: { n: 1 }, at: 'b' as const }\nfunction again(n: number): Changes { return n > 0 ? again(n - 1) : going }`
+      readAs((await goesNotWrong(onGo(`() => again(2)`, before), 'b')).graph, 'GO', ['b'])
+    },
+  ],
+])
