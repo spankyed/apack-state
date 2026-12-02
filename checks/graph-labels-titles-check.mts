@@ -35,7 +35,7 @@ const ALSO_D = `export function f() { const d = ${S}; return d }`
 
 await run([
   [
-    'an every read past a getter that writes it is read as written: a getter that writes is outside what is read',
+    'an every read past a getter that writes it is shown as written: a label never claims a value a getter can change',
     () => {
       const prelude = `
 const config = {
@@ -46,8 +46,8 @@ const config = {
   },
 }
 const counted: number = config.count`
-      // What a getter does as it is read is not followed: the values are taken to be what they are written and typed as.
-      deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every 500ms'])
+      // The program runs at 9000ms: what a getter does as it is read is not followed, so what it may write is not said.
+      deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every config.poll'])
     },
   ],
   [

@@ -90,12 +90,17 @@ const handlerOf = (handler: string, before = ''): string =>
 
 /**
  * The kernel starts `g` other than at `a`, which is all its types say, and the graph names where, cannot say, or is
- * caught (`namedOrCaught`). Where what `initial` gives is no name at all, the kernel refuses to start `g`, saying so.
+ * caught (`namedOrCaught`). Where what `initial` gives is no state's name, the kernel refuses to start `g`, saying so;
+ * a refusal for anything else (`initial` throwing) never reached where it starts, and fails.
  */
 const startsAsRead = async (source: string, beside?: Record<string, string>): Promise<void> => {
   const read = await readAndRun(source, false, beside)
   ok(read.went !== 'a', `the kernel starts at ${read.went}, which the types do not say`)
-  if (read.went.startsWith('(refused')) ok(/g initial (returned a non-string value|threw)/.test(read.went), read.went)
+  if (read.went.startsWith('(refused'))
+    ok(
+      /^\(refused: Error: g (initial returned a non-string value|has no state \S* to start at)\)$/.test(read.went),
+      read.went,
+    )
   else namedOrCaught(read, read.graph.initials[''])
 }
 const startsWhereRead = (initial: string, around: Around = {}): Promise<void> =>
@@ -365,7 +370,7 @@ await run([
       await startsWhereRead(`(d) => pick(d)!`, {
         before: `const pick = (d: S['data']): 'a' | undefined => { if (!d.f) return; return 'a' }`,
       })
-      await startsWhereRead(`(d) => (d.f ? 'a' : nv)`, { before: `declare const nv: never` })
+      await startsWhereRead(`(d) => (d.f ? 'a' : nv)`, { before: `const nv = undefined as never` })
       await startsWhereRead(`(d) => { const { ...rest } = d; return d.f ? 'a' : (rest as unknown as 'a') }`)
     },
   ],
@@ -460,7 +465,13 @@ export const g = state<S>()({ data: ${data}, initial: (d) => p(d.r, 16), states:
           'poke.ts': `import { table } from './helper.ts'\nObject.assign(table, { x: 'c' })`,
         },
       })
-      await startsWhereRead(`function (this: { v: 'a' }) { return this.v }`)
+      // A `this` it declares is not given it: the kernel calls `initial` on its own, so it throws before it starts.
+      const unbound = await readAndRun(initialOf(`function (this: { v: 'a' }) { return this.v }`), false)
+      deepStrictEqual([unbound.graph.complete, unbound.graph.initials['']], [true, ['a']])
+      ok(
+        unbound.went.startsWith("(refused: Error: g initial threw: Cannot read properties of undefined (reading 'v')"),
+        unbound.went,
+      )
     },
   ],
   [
