@@ -18,13 +18,7 @@
 // checked (`declare`, a declaration file outside the default library and this package) is not read by its type,
 // whatever it is computed through (`flowOf`).
 import type * as TS from 'typescript'
-import {
-  findFlattenedOption,
-  flattenObjectLiteral,
-  isReadOnlyConst,
-  literalOf,
-  type SpreadCache,
-} from './literal.ts'
+import { findFlattenedOption, flattenObjectLiteral, isReadOnlyConst, literalOf, type SpreadCache } from './literal.ts'
 import {
   constOf,
   isAnswered,
