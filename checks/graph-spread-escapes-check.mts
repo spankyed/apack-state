@@ -210,6 +210,17 @@ const notDenied = ({ graph, armed }: Seen): void => {
   ok(!messages(graph).some((m) => m.startsWith('nothing arms u')), messages(graph).join('; '))
 }
 
+/**
+ * What makes a table other than its type says (a suppressed type error, a cast, a getter that writes) is outside what
+ * the reader is held to: it reads the table as written and typed, complete, and says nothing arms `u`, which the kernel
+ * arms. Which timers a state arms is not what `createInspector({ graphs })` holds a run to, so no check at run time
+ * catches this either: the graph's own finding is the one that is wrong.
+ */
+const outsideTheContract = ({ graph, armed }: Seen): void => {
+  ok(armed, 'the kernel arms u')
+  saysNothingArms(graph)
+}
+
 /** The graph, read to the end, says that nothing arms `u`. */
 const saysNothingArms = (graph: StateGraph): void => {
   strictEqual(graph.complete, true, messages(graph).join('; '))
@@ -354,7 +365,7 @@ const sub: { on: never } = { on: { GO: ${QUIET} } }
 const leaked = sub.on
 ;(leaked as unknown as On).GO = armsU
 `
-      notDenied(await seen(source + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -841,7 +852,7 @@ ${armedThrough('made')}
 ${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
 ;(leaked as On).GO = armsU
 `
-      notDenied(await seen(source + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -1095,7 +1106,7 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...sub, ${getter} } } })\n`
-      notDenied(await seen(SUB + first + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(SUB + first + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -1113,7 +1124,7 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', [keys.k]: { a: { ...sub, ${getter} } } })\n`
-      notDenied(await seen(SUB + lyingKey('states') + first + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(SUB + lyingKey('states') + first + stateWith('{ ...sub }')))
     },
   ],
   [

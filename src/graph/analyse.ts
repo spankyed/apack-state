@@ -3,8 +3,7 @@ import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
-import { madeByHelper } from './escape.ts'
-import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './returns.ts'
+import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
 import {
   constPathOf,
   createSpreadCache,
@@ -12,11 +11,12 @@ import {
   flattenObjectLiteral,
   isImmutableConstEvery,
   isUnwrittenConstEvery,
+  madeByHelper,
   resolveStaticFrom,
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
   type SpreadCache,
-} from './spread.ts'
+} from './literal.ts'
 import {
   enclosingFunction,
   getTypeArguments,
@@ -350,7 +350,6 @@ const analyseState = (
   const arms: string[] = []
   const reachesSet = new Set<string>()
   const uncertain = new Map<string, TS.Node | undefined>()
-  let reliedOnCallType = false
   let unreadEvents = false
   let unreadAsks = false
 
@@ -361,6 +360,17 @@ const analyseState = (
     const prefix = `dynamic move target in ${where(path, on)} `
     for (const msg of uncertain.keys()) if (msg.startsWith(prefix)) return true
     return false
+  }
+  /**
+   * The handlers whose returns were read one by one and could not all be: what was said of each return says what to
+   * fix, and what its type says (`read`) is not said again.
+   */
+  const readerNoted = new Set<string>()
+  const forgetTypeNotes = (path: string, on: string): void => {
+    readerNoted.add(`${path}\0${on}`)
+    const dynamic = `dynamic move target in ${where(path, on)} `
+    const anyReturn = `could not statically read moves of ${where(path, on)} (returns any)`
+    for (const msg of [...uncertain.keys()]) if (msg.startsWith(dynamic) || msg === anyReturn) uncertain.delete(msg)
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
   const unowned: UnownedFinding[] = []
@@ -591,9 +601,6 @@ const analyseState = (
               at.armsAround = true
               noteUncertain(reason, node)
             },
-            markReliedOnCallType: () => {
-              reliedOnCallType = true
-            },
           })
         }
       }
@@ -650,9 +657,10 @@ const analyseState = (
     const to = new Set<string>()
     let dynamicAt: string | undefined
     const entry = handlerAt(path, on, table)
+    const saidByReader = readerNoted.has(`${path}\0${on}`)
     for (const value of returned) {
       if (value.flags & ts.TypeFlags.Any) {
-        noteUncertain(`could not statically read moves of ${where(path, on)} (returns any)`, node)
+        if (!saidByReader) noteUncertain(`could not statically read moves of ${where(path, on)} (returns any)`, node)
         entry.unknown = true
       }
       const next = value.getProperty('at')
@@ -664,7 +672,7 @@ const analyseState = (
       }
     }
     if (dynamicAt !== undefined) {
-      if (!hasDynamicNote(path, on))
+      if (!saidByReader && !hasDynamicNote(path, on))
         noteUncertain(`dynamic move target in ${where(path, on)} (at is ${dynamicAt})`, node)
       at.anywhere = true
       entry.unknown = true
@@ -814,11 +822,8 @@ const analyseState = (
         markAnywhere: (reason, node) => {
           at.anywhere = true
           handlerAt(path, on, table).unknown = true
-          if (reason.startsWith('dynamic move target in ') && hasDynamicNote(path, on)) return
+          forgetTypeNotes(path, on)
           noteUncertain(reason, node)
-        },
-        markReliedOnCallType: () => {
-          reliedOnCallType = true
         },
       })
       // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
@@ -1342,9 +1347,6 @@ const analyseState = (
             initialOf.set(path, 'any')
             noteUncertain(reason, node)
           },
-          markReliedOnCallType: () => {
-            reliedOnCallType = true
-          },
         }
         // An `initial` given as a value is read where it is written, as one a function returns is.
         if (!isFnInitial && made && ts.isExpression(made)) readValueNames(made, initialHost)
@@ -1472,7 +1474,7 @@ const analyseState = (
     (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
   )
   const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
-  const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial && !reliedOnCallType
+  const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
 
   const lines: string[] = [title]
   if (declared.length) lines.push(`  states: ${declared.join(', ')}`)

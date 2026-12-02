@@ -6,9 +6,11 @@ import type * as TS from 'typescript'
 import type { TsModule } from './program.ts'
 import {
   constOf,
+  enclosingFunction,
   isNonComputedProtoProp,
   isObjectFreeze,
   isPureTypeNode,
+  isStateDefinitionCall,
   propName,
   real,
   resolveAlias,
@@ -97,6 +99,8 @@ const isDeeplyFrozen = (env: GraphEnv, node: TS.Node | undefined, depth = 0): bo
   const cur = unwrapTransparent(ts, node)
   if (!cur || depth > DEEPEST) return false
   if (ts.isObjectLiteralExpression(cur) || ts.isArrayLiteralExpression(cur)) return false
+  // What a function holds is not read as data.
+  if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) return true
   if (!isObjectFreeze(env, cur)) {
     const type = env.checker.getTypeAtLocation(cur)
     return real(env, type).every((m) => Boolean(m.flags & env.flags.primitive))
@@ -147,13 +151,136 @@ const comparisons = (ts: TsModule): ReadonlySet<number> => {
   return COMPARE
 }
 
+const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'arms'])
+
 /**
- * Whether a use of a name leaves what it names as written. The name, and any property read off it, may be read: an
- * object reached that way may be spread, returned, compared or tested, and a value no object can be is anything.
- * Written to, deleted, counted up or down, or handed on whole (to a call, another name, another object, a method's
- * `this`), it may be written.
+ * Whether a call is an entry of a table of declarations, made by what the table is handed, in a definition the kernel
+ * is given (a function written so anywhere else is called by whoever has it).
  */
-const leavesAsWritten = (env: GraphEnv, ref: TS.Identifier): boolean => {
+const isTableEntry = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache, depth: number): boolean => {
+  const { ts } = env
+  const named = call.parent
+  const body = named && ts.isPropertyAssignment(named) && named.initializer === call ? named.parent : undefined
+  let table: TS.Node | undefined = body?.parent
+  while (table && ts.isParenthesizedExpression(table)) table = table.parent
+  if (!table || !ts.isArrowFunction(table) || !table.parent || !ts.isPropertyAssignment(table.parent)) return false
+  const kind = propName(env, table.parent.name)
+  return (
+    kind !== undefined &&
+    TABLES.has(kind) &&
+    madeByHelper(env, call.expression, table, kind as TableKind) &&
+    depth < DEEPEST &&
+    isStateObject(env, table.parent.parent, cache, depth + 1)
+  )
+}
+
+/**
+ * Whether an object written out is a state's: the definition the kernel is given, one of the states written in one,
+ * or a `const` nothing can write whose every name is spread into one of those.
+ */
+const isStateObject = (env: GraphEnv, obj: TS.Node, cache: SpreadCache, depth: number): boolean => {
+  const { ts } = env
+  if (depth > DEEPEST) return false
+  let cur = obj
+  while (cur.parent && (ts.isParenthesizedExpression(cur.parent) || ts.isSatisfiesExpression(cur.parent)))
+    cur = cur.parent
+  const p = cur.parent
+  if (!p) return false
+  if (ts.isCallExpression(p)) return p.arguments.includes(cur as TS.Expression) && isStateDefinitionCall(env, p)
+  if (ts.isPropertyAssignment(p) && p.initializer === cur) {
+    const states = p.parent.parent
+    return (
+      ts.isPropertyAssignment(states) &&
+      propName(env, states.name) === 'states' &&
+      isStateObject(env, states.parent, cache, depth + 1)
+    )
+  }
+  if (ts.isVariableDeclaration(p) && p.initializer === cur && ts.isIdentifier(p.name)) {
+    if (!(ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const) || isExported(ts, p)) return false
+    const symbol = env.checker.getSymbolAtLocation(p.name)
+    const refs = (namesIn(env, p.getSourceFile(), cache).get(p.name.text) ?? []).filter(
+      (ref) => ref !== p.name && resolveAlias(env, symbolOfExpr(env, ref)) === symbol,
+    )
+    return (
+      refs.length > 0 &&
+      refs.every((ref) => {
+        const spread = ref.parent
+        return ts.isSpreadAssignment(spread) && isStateObject(env, spread.parent, cache, depth + 1)
+      })
+    )
+  }
+  return false
+}
+
+/**
+ * Whether a value goes, as it is or inside another, only where nothing writes it: to the kernel, which freezes a
+ * definition and writes nothing it is handed, as a definition, a table entry's options or what a handler returns; or
+ * into a `const` nothing can write.
+ */
+const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: number, returned = false): boolean => {
+  const { ts } = env
+  let cur = value
+  for (;;) {
+    const p = cur.parent as TS.Node | undefined
+    if (!p) return false
+    // It goes on as it is.
+    if (
+      ((ts.isParenthesizedExpression(p) ||
+        ts.isAsExpression(p) ||
+        ts.isTypeAssertionExpression(p) ||
+        ts.isSatisfiesExpression(p) ||
+        ts.isNonNullExpression(p)) &&
+        p.expression === cur) ||
+      (ts.isConditionalExpression(p) && p.condition !== cur) ||
+      (ts.isBinaryExpression(p) &&
+        (p.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+          p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+          (p.operatorToken.kind === ts.SyntaxKind.CommaToken && p.right === cur))) ||
+      (ts.isCallExpression(p) && isObjectFreeze(env, p) && p.arguments[0] === cur)
+    ) {
+      cur = p
+      continue
+    }
+    // It goes inside another, and goes where that does.
+    if (
+      (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === cur) ||
+      ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === cur)
+    ) {
+      cur = p.parent
+      continue
+    }
+    if (ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p)) {
+      cur = p
+      continue
+    }
+    // Where it ends up. What a function a name is given returns goes to whoever calls it by that name.
+    if (ts.isVariableDeclaration(p) && p.initializer === cur)
+      return Boolean(
+        !returned &&
+        ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const &&
+        depth < DEEPEST &&
+        isReadOnlyConst(env, p, cache, depth + 1),
+      )
+    if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression))
+      return isStateDefinitionCall(env, p) || isTableEntry(env, p, cache, depth)
+    if (ts.isReturnStatement(p)) {
+      const fn = enclosingFunction(ts, p)
+      return Boolean(fn && depth < DEEPEST && heldByKernel(env, fn, cache, depth + 1, true))
+    }
+    if (ts.isArrowFunction(p) && p.body === cur) return depth < DEEPEST && heldByKernel(env, p, cache, depth + 1, true)
+    return false
+  }
+}
+
+/**
+ * Whether a use of a name leaves what it names as written. The name, and any property read off it, may be read: a
+ * value no object can be is anything, and an object reached that way may be tested, compared, or go where nothing
+ * writes it (`heldByKernel`). Written to, deleted, counted up or down, or handed on otherwise (to a call, another name,
+ * a method's `this`), it may be written.
+ */
+const leavesAsWritten = (env: GraphEnv, ref: TS.Identifier, cache: SpreadCache, depth: number): boolean => {
   const { ts } = env
   let top: TS.Node = ref
   for (;;) {
@@ -205,14 +332,13 @@ const leavesAsWritten = (env: GraphEnv, ref: TS.Identifier): boolean => {
   const type = env.checker.getTypeAtLocation(top)
   if (real(env, type).every((m) => Boolean(m.flags & env.flags.primitive))) return true
   return (
-    ((ts.isSpreadAssignment(p) || ts.isSpreadElement(p)) && p.expression === top) ||
-    (ts.isReturnStatement(p) && p.expression === top) ||
-    (ts.isArrowFunction(p) && p.body === top) ||
     ts.isTypeOfExpression(p) ||
+    ts.isVoidExpression(p) ||
     (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) ||
     (ts.isBinaryExpression(p) && comparisons(ts).has(p.operatorToken.kind)) ||
     (ts.isConditionalExpression(p) && p.condition === top) ||
-    ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && p.expression === top)
+    ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && p.expression === top) ||
+    heldByKernel(env, top, cache, depth)
   )
 }
 
@@ -220,10 +346,17 @@ const leavesAsWritten = (env: GraphEnv, ref: TS.Identifier): boolean => {
  * Whether nothing can write the value a `const` is given: it is given one here, and either every object in it is
  * frozen or it is not exported and every use of its name in its file leaves it as written (`leavesAsWritten`).
  */
-export const isReadOnlyConst = (env: GraphEnv, decl: TS.VariableDeclaration, cache: SpreadCache): boolean => {
+export const isReadOnlyConst = (
+  env: GraphEnv,
+  decl: TS.VariableDeclaration,
+  cache: SpreadCache,
+  depth = 0,
+): boolean => {
   const known = cache.readOnly.get(decl)
   if (known !== undefined) return known
   const { ts, checker } = env
+  // Asked again while it is being answered, through names given one another, it is not known to be.
+  cache.readOnly.set(decl, false)
   let answer = false
   if (decl.initializer && ts.isIdentifier(decl.name) && !decl.getSourceFile().isDeclarationFile) {
     if (isDeeplyFrozen(env, decl.initializer)) answer = true
@@ -236,7 +369,7 @@ export const isReadOnlyConst = (env: GraphEnv, decl: TS.VariableDeclaration, cac
         if (isPureTypeNode(ts, ref.parent) || ts.isQualifiedName(ref.parent)) return true
         if (ts.isExportSpecifier(ref.parent) || ts.isExportAssignment(ref.parent)) return false
         if (resolveAlias(env, symbolOfExpr(env, ref)) !== symbol) return true
-        return leavesAsWritten(env, ref)
+        return leavesAsWritten(env, ref, cache, depth)
       })
     }
   }
@@ -248,6 +381,9 @@ export const isReadOnlyConst = (env: GraphEnv, decl: TS.VariableDeclaration, cac
  * The object literal a value is where it is written: in place, through `const`s nothing can write, and down
  * properties of one. `undefined` where it is anything else.
  */
+/** The literals being flattened, each in the reading of the one before: one reached through itself is not read. */
+const flattening = new Set<TS.ObjectLiteralExpression>()
+
 export const literalOf = (
   env: GraphEnv,
   node: TS.Node | undefined,
@@ -256,7 +392,7 @@ export const literalOf = (
 ): TS.ObjectLiteralExpression | TS.ArrayLiteralExpression | undefined => {
   const { ts } = env
   const cur = unwrapTransparentOrFreeze(env, node)
-  if (!cur || depth > DEEPEST) return undefined
+  if (!cur || depth > DEEPEST || flattening.size > DEEPEST) return undefined
   if (ts.isObjectLiteralExpression(cur) || ts.isArrayLiteralExpression(cur)) return cur
   const decl = constOf(env, cur)
   if (decl) return isReadOnlyConst(env, decl, cache) ? literalOf(env, decl.initializer, cache, depth + 1) : undefined
@@ -328,32 +464,42 @@ export const flattenObjectLiteral = (
   const { ts } = env
   const cached = cache.flattened.get(obj)
   if (cached) return cached
-  const active = new Set<TS.ObjectLiteralExpression>()
-  const entriesOf = (target: TS.ObjectLiteralExpression, fromSpread: boolean, depth: number): FlattenedEntry[] => {
-    active.add(target)
+  const unread = (node: TS.ObjectLiteralElementLike): FlattenedEntry => ({ kind: 'unread', node, fromSpread: false })
+  if (flattening.has(obj) || flattening.size > DEEPEST) return obj.properties.map(unread)
+  flattening.add(obj)
+  try {
     const raw: FlattenedEntry[] = []
-    for (const prop of target.properties) {
-      if (ts.isSpreadAssignment(prop)) {
-        const source = depth < DEEPEST ? literalOf(env, prop.expression, cache) : undefined
-        if (
-          source &&
-          ts.isObjectLiteralExpression(source) &&
-          !active.has(source) &&
-          !source.properties.some((p) => ts.isGetAccessorDeclaration(p))
-        )
-          raw.push(...entriesOf(source, true, depth + 1))
-        else raw.push({ kind: 'unread', node: prop, fromSpread })
+    // Where a spread is of a literal already being read, what is read here is not all there is to read of it.
+    let whole = true
+    for (const prop of obj.properties) {
+      if (!ts.isSpreadAssignment(prop)) {
+        const entry = classify(env, prop, false)
+        if (entry) raw.push(entry)
         continue
       }
-      const entry = classify(env, prop, fromSpread)
-      if (entry) raw.push(entry)
+      const source = literalOf(env, prop.expression, cache)
+      if (
+        !source ||
+        !ts.isObjectLiteralExpression(source) ||
+        flattening.has(source) ||
+        source.properties.some((p) => ts.isGetAccessorDeclaration(p))
+      ) {
+        whole &&= !(source && ts.isObjectLiteralExpression(source) && flattening.has(source))
+        raw.push(unread(prop))
+        continue
+      }
+      for (const entry of flattenObjectLiteral(env, source, cache)) {
+        // What an object inherits is not copied by a spread of it.
+        if (entry.kind === 'unread' && !entry.fromSpread && isNonComputedProtoProp(env, entry.node)) continue
+        raw.push({ ...entry, fromSpread: true })
+      }
     }
-    active.delete(target)
-    return raw
+    const entries = dedupeEntries(raw)
+    if (whole) cache.flattened.set(obj, entries)
+    return entries
+  } finally {
+    flattening.delete(obj)
   }
-  const entries = dedupeEntries(entriesOf(obj, false, 0))
-  cache.flattened.set(obj, entries)
-  return entries
 }
 
 /** The last (winning) entry for `key` in a flattened object literal, and whether an unread entry follows it. */
@@ -443,7 +589,9 @@ const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number)
         : (() => {
             const inner = unwrapTransparent(ts, el)
             if (inner && ts.isStringLiteralLike(inner)) return [inner.text]
-            const members = real(env, checker.getTypeAtLocation(el))
+            // A name by the type it was declared with, not the one it is narrowed to.
+            const named = inner && ts.isIdentifier(inner) ? resolveAlias(env, symbolOfExpr(env, inner)) : undefined
+            const members = real(env, named ? checker.getTypeOfSymbol(named) : checker.getTypeAtLocation(el))
             return members.every((m) => m.isStringLiteral())
               ? members.map((m) => (m as TS.StringLiteralType).value)
               : undefined
@@ -465,7 +613,7 @@ const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number)
  */
 export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCache): ResolvedFrom => {
   const keys = keysOf(env, expr, cache, 0)
-  if (keys) return { kind: 'static', keys }
+  if (keys) return { kind: 'static', keys: [...new Set(keys)] }
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
 

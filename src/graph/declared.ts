@@ -17,7 +17,9 @@ import {
   type SpreadCache,
 } from './literal.ts'
 import {
+  constOf,
   isAnswered,
+  isInlineFn,
   isObjectFreeze,
   mayCarryAnswered,
   members,
@@ -26,6 +28,7 @@ import {
   resolveAlias,
   shown,
   symbolOfExpr,
+  unwrapAssertions,
   unwrapParens,
   where,
   writtenKey,
@@ -65,6 +68,8 @@ const PRESENT = 4
 interface Unread {
   readonly why: string
   readonly node: TS.Node
+  /** Read off a type declared without a value, under `strict`: what is given it is not relied on either. */
+  readonly strict?: true
 }
 type Names = ReadonlySet<string> | Unread
 const isUnread = (names: Names): names is Unread => !(names instanceof Set)
@@ -75,8 +80,8 @@ interface Reading {
   readonly strict: boolean
   readonly library: TS.SourceFile | undefined
   readonly cache: SpreadCache
-  /** What a parameter of a helper being followed was given at the call it is followed from. */
-  readonly frame: ReadonlyMap<TS.Symbol, { readonly arg: TS.Expression; readonly frame: Reading['frame'] }>
+  /** What each value read so far was read as, and the values being read: one met again in itself is not read. */
+  readonly memo: Map<TS.Node, Map<string, Names>>
   readonly depth: number
   /** What the names read stand for, in a finding: `state names` or `timer names`. */
   readonly things: string
@@ -92,6 +97,22 @@ const cacheOf = (env: GraphEnv): SpreadCache => {
   return cache
 }
 
+const memos = new WeakMap<TS.Program, Map<string, Reading['memo']>>()
+/** What values read in a program were read as, for a reading of one kind: what is said of one depends on its kind. */
+const memoOf = (env: GraphEnv, kind: string): Reading['memo'] => {
+  let byKind = memos.get(env.program)
+  if (!byKind) {
+    byKind = new Map()
+    memos.set(env.program, byKind)
+  }
+  let memo = byKind.get(kind)
+  if (!memo) {
+    memo = new Map()
+    byKind.set(kind, memo)
+  }
+  return memo
+}
+
 const truthiness = (env: GraphEnv, m: TS.Type): 'truthy' | 'falsy' | 'either' => {
   const { ts, checker } = env
   if (m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return 'falsy'
@@ -102,9 +123,16 @@ const truthiness = (env: GraphEnv, m: TS.Type): 'truthy' | 'falsy' | 'either' =>
   return 'either'
 }
 
+/** A type, or the types a value may be, each of them one that may be read off it. */
+type Typed = TS.Type | readonly TS.Type[]
+const each = (type: Typed): readonly TS.Type[] => ('flags' in type ? members(type) : type.flatMap(members))
+/** How a type, or the types a value may be, is said. */
+const said = (env: GraphEnv, type: Typed): string =>
+  [...new Set(each(type).map((m) => env.checker.typeToString(m)))].join(' | ')
+
 /** The members of a type a value of it may be where `mask` holds. */
-const kept = (env: GraphEnv, type: TS.Type, mask: number): TS.Type[] =>
-  members(type).filter((m) => {
+const kept = (env: GraphEnv, type: Typed, mask: number): TS.Type[] =>
+  each(type).filter((m) => {
     if (m.flags & env.ts.TypeFlags.Never) return false
     const is = truthiness(env, m)
     if (mask & TRUTHY && is === 'falsy') return false
@@ -202,17 +230,27 @@ const unchecked = (r: Reading, expr: TS.Node): Unread | undefined => {
     ts.isCallExpression(expr) || ts.isNewExpression(expr) || ts.isTaggedTemplateExpression(expr)
       ? checker.getResolvedSignature(expr)?.declaration
       : undefined
+  // A name taken apart from a value is read off what that value is read off.
+  let bound: TS.Node | undefined = rootDecl
+  while (bound && (ts.isBindingElement(bound) || ts.isObjectBindingPattern(bound) || ts.isArrayBindingPattern(bound)))
+    bound = bound.parent
+  const from =
+    bound !== rootDecl && bound && ts.isVariableDeclaration(bound) && bound.initializer && r.depth < DEEPEST
+      ? unchecked({ ...r, depth: r.depth + 1 }, bound.initializer)
+      : undefined
+  if (from) return { ...from, node: expr }
   if (!isAmbient(r.env, rootDecl) && !isAmbient(r.env, signature)) return undefined
   return {
     why: `${shown(expr)} is read off a type declared without a value; give it one TypeScript checks, or leave --strict off`,
     node: expr,
+    strict: true,
   }
 }
 
 /** What to do about a value read as `type`, by the form it is written in. */
-const fixFor = (r: Reading, expr: TS.Node, type: TS.Type): string => {
+const fixFor = (r: Reading, expr: TS.Node, type: Typed): string => {
   const { ts } = r.env
-  if (type.flags & ts.TypeFlags.Any) return `give it a type that names the ${r.things}`
+  if (each(type).some((m) => m.flags & ts.TypeFlags.Any)) return `give it a type that names the ${r.things}`
   const bare = unwrapParens(ts, expr) ?? expr
   if (ts.isIdentifier(bare)) return `annotate ${bare.text} with the ${r.things}, or add as const where it is given one`
   if (ts.isCallExpression(bare) || ts.isNewExpression(bare) || ts.isTaggedTemplateExpression(bare))
@@ -223,11 +261,11 @@ const fixFor = (r: Reading, expr: TS.Node, type: TS.Type): string => {
 }
 
 /** The names a value of `type` may be: each member a string literal, or what it is, said with how to fix it. */
-const namesOfType = (r: Reading, type: TS.Type, mask: number, expr: TS.Node, what = ''): Names => {
+const namesOfType = (r: Reading, type: Typed, mask: number, expr: TS.Node, what = ''): Names => {
   const names = new Set<string>()
   for (const m of kept(r.env, type, mask)) {
     if (!m.isStringLiteral()) {
-      const typeText = r.env.checker.typeToString(type)
+      const typeText = said(r.env, type)
       return { why: `${what}${shown(expr)} is ${typeText}; ${fixFor(r, expr, type)}`, node: expr }
     }
     names.add(m.value)
@@ -235,21 +273,48 @@ const namesOfType = (r: Reading, type: TS.Type, mask: number, expr: TS.Node, wha
   return names
 }
 
-/** The type a name was declared with, not the one it is narrowed to where it is read; and so of what is read off one. */
-const declaredTypeOf = (r: Reading, expr: TS.Node): TS.Type => {
+/**
+ * The types a value may be, each as declared rather than as narrowed where it is read: a name's, the one it was declared
+ * with; a property's, the one each thing it is read off declares for it (or its index signature, and nothing where
+ * one declares neither); anything else's, the one TypeScript gives it there.
+ */
+const declaredTypesOf = (r: Reading, expr: TS.Node): readonly TS.Type[] => {
   const { ts, checker } = r.env
   const bare = unwrapParens(ts, expr) ?? expr
   if (ts.isIdentifier(bare)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, bare))
-    if (symbol?.valueDeclaration) return checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration)
+    if (symbol?.valueDeclaration) return members(checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration))
   }
   if (ts.isPropertyAccessExpression(bare) || ts.isElementAccessExpression(bare)) {
-    const key = ts.isPropertyAccessExpression(bare) ? bare.name.text : writtenKey(r.env, bare.argumentExpression)
-    const prop =
-      key === undefined || bare.questionDotToken ? undefined : declaredTypeOf(r, bare.expression).getProperty(key)
-    if (prop) return checker.getTypeOfSymbol(prop)
+    const written = ts.isPropertyAccessExpression(bare) ? bare.name.text : writtenKey(r.env, bare.argumentExpression)
+    const keyTypes =
+      written === undefined && ts.isElementAccessExpression(bare) ? declaredTypesOf(r, bare.argumentExpression) : []
+    const keys =
+      written !== undefined
+        ? [written]
+        : keyTypes.length && keyTypes.every((k) => k.isStringLiteral() || k.isNumberLiteral())
+          ? keyTypes.map((k) => String((k as TS.LiteralType).value))
+          : undefined
+    if (keys) {
+      const parts: TS.Type[] = []
+      for (const held of declaredTypesOf(r, bare.expression)) {
+        if (held.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return members(checker.getTypeAtLocation(bare))
+        if (held.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never)) continue
+        const apparent = checker.getApparentType(held)
+        for (const key of keys) {
+          const prop = apparent.getProperty(key)
+          const type = prop
+            ? checker.getTypeOfSymbol(prop)
+            : ((/^\d+$/.test(key) ? checker.getIndexTypeOfType(apparent, ts.IndexKind.Number) : undefined) ??
+              checker.getIndexTypeOfType(apparent, ts.IndexKind.String))
+          // What one of them does not declare is not there: reading it gives `undefined`.
+          parts.push(...(type ? members(type) : [checker.getUndefinedType()]))
+        }
+      }
+      if (parts.length) return parts
+    }
   }
-  return checker.getTypeAtLocation(bare)
+  return members(checker.getTypeAtLocation(bare))
 }
 
 const union = (a: Names, b: Names): Names => {
@@ -257,14 +322,30 @@ const union = (a: Names, b: Names): Names => {
   if (isUnread(b)) return b
   return a.size ? (b.size ? new Set([...a, ...b]) : a) : b
 }
-/** Of two readings that each say all a value may be, what both say. */
-const both = (a: Names, b: Names): Names => {
-  if (isUnread(a)) return b
-  if (isUnread(b)) return a
-  return new Set([...a].filter((name) => b.has(name)))
-}
+/**
+ * Of two readings of one value, by its type and by its code, what either says: one that could not be read leaves the
+ * other, and where both are, the code may show what a type that leaves `at` out hides.
+ */
+const either = (a: Names, b: Names): Names => (isUnread(a) ? b : isUnread(b) ? a : union(a, b))
 
-const deeper = (r: Reading, frame: Reading['frame'] = r.frame): Reading => ({ ...r, frame, depth: r.depth + 1 })
+const deeper = (r: Reading): Reading => ({ ...r, depth: r.depth + 1 })
+
+/** What a value being read is recorded as while it is read. */
+const READING: Unread = { why: '', node: undefined as unknown as TS.Node }
+/** What `read` makes of `node` read as `key`, made once however many ways lead to it. */
+const once = (r: Reading, node: TS.Node, key: string, read: () => Names): Names => {
+  let byKey = r.memo.get(node)
+  if (!byKey) {
+    byKey = new Map()
+    r.memo.set(node, byKey)
+  }
+  const known = byKey.get(key)
+  if (known) return known === READING ? { why: `${shown(node)} is read through itself; write it out`, node } : known
+  byKey.set(key, READING)
+  const names = read()
+  byKey.set(key, names)
+  return names
+}
 
 /** Whether nothing in `scope` gives `symbol` another value. */
 const isUnassignedIn = (r: Reading, symbol: TS.Symbol, scope: TS.Node): boolean => {
@@ -301,36 +382,37 @@ const isUnassignedIn = (r: Reading, symbol: TS.Symbol, scope: TS.Node): boolean 
   return unassigned
 }
 
+/** The \`const\` a namespace's member is, given a value where it is declared: read as a name of it would be. */
+const givenConst = (r: Reading, e: TS.Expression): TS.VariableDeclaration | undefined => {
+  const decl = r.env.ts.isPropertyAccessExpression(e) ? constOf(r.env, e) : undefined
+  return decl?.initializer && !isAmbient(r.env, decl) ? decl : undefined
+}
+
 /**
  * The helper a call is, where its code is read: a function declared with its body that nothing gives another value,
- * or a `const` given a function written out, and not a generator. What each of its parameters is given at the call
- * goes with it, where nothing in it gives the parameter another value.
+ * or a `const` given a function written out, and not a generator.
  */
-const followed = (
-  r: Reading,
-  call: TS.CallExpression,
-): { readonly fn: TS.FunctionLikeDeclaration; readonly frame: Reading['frame'] } | undefined => {
-  const { ts, checker } = r.env
+const followed = (r: Reading, call: TS.CallExpression): TS.FunctionLikeDeclaration | undefined => {
+  const { ts } = r.env
   const callee = unwrapParens(ts, call.expression)
   if (!callee || !ts.isIdentifier(callee) || r.depth >= DEEPEST) return undefined
   const symbol = resolveAlias(r.env, symbolOfExpr(r.env, callee))
-  const fn = namedFunction(r.env, symbol)
+  // A function declared with overloads is its implementation, and one a module exports by default what it exports.
+  const fn =
+    namedFunction(r.env, symbol) ??
+    symbol?.declarations?.find((d): d is TS.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body)) ??
+    symbol?.declarations
+      ?.map((d) => (ts.isExportAssignment(d) ? unwrapParens(ts, d.expression) : undefined))
+      .find((d): d is TS.ArrowFunction | TS.FunctionExpression => isInlineFn(ts, d))
   if (!fn?.body || fn.asteriskToken) return undefined
   if (ts.isFunctionDeclaration(fn) && symbol && !isUnassignedIn(r, symbol, fn.getSourceFile())) return undefined
-  const frame = new Map(r.frame)
-  const spreadAt = call.arguments.findIndex((arg) => ts.isSpreadElement(arg))
-  fn.parameters.forEach((param, i) => {
-    if (!ts.isIdentifier(param.name) || param.dotDotDotToken || (spreadAt >= 0 && i >= spreadAt)) return
-    const given = call.arguments[i] ?? param.initializer
-    const own = checker.getSymbolAtLocation(param.name)
-    if (!given || !own || !fn.body || !isUnassignedIn(r, own, fn.body)) return
-    frame.set(own, { arg: given, frame: call.arguments[i] ? r.frame : frame })
-  })
-  return { fn, frame }
+  return fn
 }
 
 /** What a value given as a name may be: each name, or what could not be read and how to fix it. */
-const namesOf = (r: Reading, expr: TS.Expression, mask: number): Names => {
+const namesOf = (r: Reading, expr: TS.Expression, mask: number): Names =>
+  once(r, expr, `names ${mask}`, () => namesOfLeaves(r, expr, mask))
+const namesOfLeaves = (r: Reading, expr: TS.Expression, mask: number): Names => {
   const leaves: Array<{ readonly expr: TS.Expression; readonly mask: number }> = []
   leavesOf(r.env.ts, expr, mask, leaves)
   let names: Names = NONE
@@ -353,8 +435,6 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
   if (ts.isAwaitExpression(e)) return namesOf(deeper(r), e.expression, mask)
   if (ts.isIdentifier(e)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, e))
-    const bound = symbol && r.frame.get(symbol)
-    if (bound) return namesOf(deeper(r, bound.frame), bound.arg, mask)
     const decl = symbol?.valueDeclaration
     if (
       decl &&
@@ -363,10 +443,10 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
       ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const &&
       !isAmbient(r.env, decl)
     ) {
-      const given = namesOf(deeper(r, new Map()), decl.initializer, mask)
-      if (!isUnread(given)) return given
+      const given = namesOf(deeper(r), decl.initializer, mask)
+      if (!isUnread(given) || given.strict) return given
     }
-    return unchecked(r, e) ?? namesOfType(r, declaredTypeOf(r, e), mask, e)
+    return unchecked(r, e) ?? namesOfType(r, declaredTypesOf(r, e), mask, e)
   }
   if (ts.isCallExpression(e)) {
     if (isObjectFreeze(r.env, e)) return namesOf(deeper(r), e.arguments[0]!, mask)
@@ -381,18 +461,22 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
     const helper = followed(r, e)
     if (!helper) return byType
     let byCode: Names = NONE
-    for (const returned of returnsOf(ts, helper.fn))
-      byCode = union(byCode, namesOf(deeper(r, helper.frame), returned, mask))
-    return both(byType, byCode)
+    for (const returned of returnsOf(ts, helper)) byCode = union(byCode, namesOf(deeper(r), returned, mask))
+    return either(byType, byCode)
   }
   if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+    const member = givenConst(r, e)
+    if (member) {
+      const given = namesOf(deeper(r), member.initializer!, mask)
+      if (!isUnread(given) || given.strict) return given
+    }
     const written = writtenAt(r, e)
     if (written) {
       let names: Names = NONE
-      for (const value of written) names = union(names, namesOf(deeper(r, new Map()), value, mask))
+      for (const value of written) names = union(names, namesOf(deeper(r), value, mask))
       if (!isUnread(names)) return names
     }
-    return unchecked(r, e) ?? namesOfType(r, declaredTypeOf(r, e), mask, e)
+    return unchecked(r, e) ?? namesOfType(r, declaredTypesOf(r, e), mask, e)
   }
   return unchecked(r, e) ?? namesOfType(r, checker.getTypeAtLocation(e), mask, e)
 }
@@ -407,7 +491,8 @@ const writtenAt = (
   e: TS.PropertyAccessExpression | TS.ElementAccessExpression,
 ): TS.Expression[] | undefined => {
   const { ts } = r.env
-  const obj = literalOf(r.env, e.expression, r.cache)
+  // What an object written out is said to be does not change what it holds.
+  const obj = literalOf(r.env, unwrapAssertions(r.env.ts, e.expression), r.cache)
   if (!obj || !ts.isObjectLiteralExpression(obj)) return undefined
   let keys: ReadonlySet<string>
   if (ts.isPropertyAccessExpression(e)) keys = new Set([e.name.text])
@@ -433,7 +518,9 @@ const writtenAt = (
 type Mode = 'next' | 'answer'
 
 /** The states a result moves to (none where it changes data only), or what could not be read. */
-const movesOf = (r: Reading, expr: TS.Expression, mode: Mode, mask: number): Names => {
+const movesOf = (r: Reading, expr: TS.Expression, mode: Mode, mask: number): Names =>
+  once(r, expr, `${mode} ${mask}`, () => movesOfLeaves(r, expr, mode, mask))
+const movesOfLeaves = (r: Reading, expr: TS.Expression, mode: Mode, mask: number): Names => {
   const leaves: Array<{ readonly expr: TS.Expression; readonly mask: number }> = []
   leavesOf(r.env.ts, expr, mask, leaves)
   let moves: Names = NONE
@@ -445,11 +532,10 @@ const movesOf = (r: Reading, expr: TS.Expression, mode: Mode, mask: number): Nam
 }
 
 /** Where a result of `type` goes: the `at` of each thing it may be, and for an answer the `next` it comes with. */
-const movesOfType = (r: Reading, type: TS.Type, mode: Mode, mask: number, expr: TS.Node): Names => {
+const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node): Names => {
   const { ts, checker } = r.env
-  const awaited = checker.getAwaitedType(type) ?? type
   let moves: Names = NONE
-  for (const m of kept(r.env, awaited, mask | PRESENT)) {
+  for (const m of kept(r.env, awaitedOf(r.env, type), mask | PRESENT)) {
     if (m.flags & ts.TypeFlags.Any)
       return { why: `${shown(expr)} is any; give it a type that names the ${r.things} it moves to`, node: expr }
     if (mode === 'answer') {
@@ -469,20 +555,27 @@ const movesOfType = (r: Reading, type: TS.Type, mode: Mode, mask: number, expr: 
         why: `${shown(expr)} is ${checker.typeToString(m)}; give it a type whose at names the ${r.things}`,
         node: expr,
       }
+    // A value no object is moves nowhere: what it inherits under `at` (a string's method) is refused as no state.
+    if (m.flags & r.env.flags.primitive) continue
+    // A type that names no `at` but takes any name (an index signature) may hold one.
     const at = m.getProperty('at')
-    if (at) moves = union(moves, namesOfType(r, checker.getTypeOfSymbol(at), PRESENT, expr, 'the at of '))
+    const atType = at ? checker.getTypeOfSymbol(at) : checker.getIndexTypeOfType(m, ts.IndexKind.String)
+    if (atType) moves = union(moves, namesOfType(r, atType, PRESENT, expr, 'the at of '))
     if (isUnread(moves)) return moves
   }
   return moves
 }
 
+/** What each value of a type comes to once it is awaited. */
+const awaitedOf = (env: GraphEnv, type: Typed): TS.Type[] => each(type).map((m) => env.checker.getAwaitedType(m) ?? m)
+
 /** Whether a result of `type` is read for a move at all: an answer only where it may come with a change. */
-const carries = (r: Reading, type: TS.Type, mode: Mode): boolean =>
-  kept(r.env, r.env.checker.getAwaitedType(type) ?? type, PRESENT).some(
+const carries = (r: Reading, type: Typed, mode: Mode): boolean =>
+  kept(r.env, awaitedOf(r.env, type), PRESENT).some(
     (m) => mode === 'next' || Boolean(m.getProperty('next') && m.getProperty('answer')) || mayCarryAnswered(r.env, m),
   )
 /** What a result read off `type` goes to, unless under `strict` it is read off a type declared without a value. */
-const movesOfChecked = (r: Reading, type: TS.Type, mode: Mode, mask: number, expr: TS.Node): Names => {
+const movesOfChecked = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node): Names => {
   const strict = unchecked(r, expr)
   return strict && carries(r, type, mode) ? strict : movesOfType(r, type, mode, mask, expr)
 }
@@ -501,8 +594,8 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
       const source = literalOf(r.env, prop.expression, r.cache)
       const spread =
         source && ts.isObjectLiteralExpression(source)
-          ? movesOfLiteral(deeper(r, new Map()), source)
-          : movesOfType(r, declaredTypeOf(r, prop.expression), 'next', 0, prop.expression)
+          ? movesOfLiteral(deeper(r), source)
+          : movesOfType(r, declaredTypesOf(r, prop.expression), 'next', 0, prop.expression)
       // A spread with no `at` leaves the one before it; one with an `at` may replace it.
       after = union(after, spread)
       continue
@@ -524,8 +617,8 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
     else if (ts.isShorthandPropertyAssignment(prop)) own = namesOf(deeper(r), prop.name, PRESENT)
     else if (ts.isGetAccessorDeclaration(prop)) {
       let got: Names = NONE
-      for (const returned of returnsOf(ts, prop)) got = union(got, namesOf(deeper(r, new Map()), returned, PRESENT))
-      own = both(namesOfType(r, checker.getTypeAtLocation(prop), PRESENT, prop, 'the at of '), got)
+      for (const returned of returnsOf(ts, prop)) got = union(got, namesOf(deeper(r), returned, PRESENT))
+      own = either(namesOfType(r, checker.getTypeAtLocation(prop), PRESENT, prop, 'the at of '), got)
     } else own = { why: `the at of ${shown(obj)} is not a value; write at: with the ${r.things}`, node: prop }
     if (isUnread(own)) return own
   }
@@ -546,8 +639,6 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
     return mode === 'next' ? movesOfLiteral(r, e) : movesOfType(r, checker.getTypeAtLocation(e), mode, mask, e)
   if (ts.isIdentifier(e)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, e))
-    const bound = symbol && r.frame.get(symbol)
-    if (bound) return movesOf(deeper(r, bound.frame), bound.arg, mode, mask)
     const decl = symbol?.valueDeclaration
     if (
       decl &&
@@ -559,11 +650,11 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
       const given = unwrapParens(ts, decl.initializer)!
       const written =
         !ts.isObjectLiteralExpression(given) || isReadOnlyConst(r.env, decl, r.cache)
-          ? movesOf(deeper(r, new Map()), decl.initializer, mode, mask)
+          ? movesOf(deeper(r), decl.initializer, mode, mask)
           : undefined
-      if (written && !isUnread(written)) return written
+      if (written && (!isUnread(written) || written.strict)) return written
     }
-    return movesOfChecked(r, declaredTypeOf(r, e), mode, mask, e)
+    return movesOfChecked(r, declaredTypesOf(r, e), mode, mask, e)
   }
   if (ts.isCallExpression(e)) {
     if (isAnswered(r.env, e.expression, r.library) && mode === 'answer') {
@@ -577,18 +668,25 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
     const helper = followed(r, e)
     if (!helper) return byType
     let byCode: Names = NONE
-    for (const returned of returnsOf(ts, helper.fn))
-      byCode = union(byCode, movesOf(deeper(r, helper.frame), returned, mode, mask))
-    return both(byType, byCode)
+    for (const returned of returnsOf(ts, helper)) byCode = union(byCode, movesOf(deeper(r), returned, mode, mask))
+    return either(byType, byCode)
   }
   if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+    const member = givenConst(r, e)
+    if (
+      member &&
+      (!ts.isObjectLiteralExpression(unwrapParens(ts, member.initializer)!) || isReadOnlyConst(r.env, member, r.cache))
+    ) {
+      const given = movesOf(deeper(r), member.initializer!, mode, mask)
+      if (!isUnread(given) || given.strict) return given
+    }
     const written = writtenAt(r, e)
     if (written) {
       let moves: Names = NONE
-      for (const value of written) moves = union(moves, movesOf(deeper(r, new Map()), value, mode, mask))
+      for (const value of written) moves = union(moves, movesOf(deeper(r), value, mode, mask))
       if (!isUnread(moves)) return moves
     }
-    return movesOfChecked(r, declaredTypeOf(r, e), mode, mask, e)
+    return movesOfChecked(r, declaredTypesOf(r, e), mode, mask, e)
   }
   return movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
 }
@@ -603,7 +701,7 @@ export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHos
     strict: host.strict,
     library: host.library,
     cache: cacheOf(host.env),
-    frame: new Map(),
+    memo: memoOf(host.env, `${host.strict} state names`),
     depth: 0,
     things: 'state names',
   }
@@ -622,7 +720,7 @@ const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
     strict: host.strict,
     library: undefined,
     cache: cacheOf(host.env),
-    frame: new Map(),
+    memo: memoOf(host.env, `${host.strict} ${host.what === 'arm' ? 'timer names' : 'state names'}`),
     depth: 0,
     things: host.what === 'arm' ? 'timer names' : 'state names',
   }

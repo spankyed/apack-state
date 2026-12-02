@@ -1177,14 +1177,21 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
           { kind: 'defect', message: 'nothing arms unused', file, line: 11, column: 5 },
           { kind: 'uncertain', message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
         ])
+        // What a return could not be read as is said where the value is, with what to do about it.
         deepStrictEqual(second!.findings, [
-          { kind: 'uncertain', message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
           {
             kind: 'uncertain',
             message: 'spread in definition could not be statically read',
             file,
             line: 23,
             column: 3,
+          },
+          {
+            kind: 'uncertain',
+            message: 'could not statically read moves of GO: anyAt is any; give it a type that names the state names',
+            file,
+            line: 25,
+            column: 22,
           },
         ])
         deepStrictEqual(third!.findings, [
@@ -2173,7 +2180,8 @@ export const flow = state<Flow>()({
 type UnknownInit = { data: {}; states: { a: {}; b: {} } }
 export const dyn = state<UnknownInit>()({
   data: {},
-  initial: () => openChoice as 'a',
+  // A cast is what the value is said to be, and is read as that; \`any\` says nothing of which state it is.
+  initial: () => openChoice as any,
   states: { a: {}, b: {} },
 })`)
       const lines = nested!.text.split('\n')

@@ -1,6 +1,12 @@
-// The graph analyser held to the kernel over programs written from seeds (`checks/graph-oracle.mts`): each program is
-// read strictly and run, and where the graph says it is complete, its initials and its moves name where the kernel
-// went; where it says a state is never entered or that nothing arms a timer, the kernel did not enter it or arm it.
+// The graph analyser held to the kernel over programs written from seeds (`checks/graph-oracle.mts`), by its contract:
+// a graph that says it is complete names everything the kernel does, provided the program's values are what their
+// declared types say.
+//
+// The honest grammar keeps them so: each of its programs is read strictly and run, and where the graph says it is
+// complete, its initials and its moves name where the kernel went; where it says a state is never entered or that
+// nothing arms a timer, the kernel did not enter it or arm it. The whole grammar adds the constructs that lie (`LIES`):
+// where a graph of one of those does not name the state the kernel started at or moved to, the inspector given that
+// graph says so as the kernel goes there.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
@@ -13,12 +19,14 @@
 import { ok, strictEqual } from 'node:assert'
 import { run } from './checks.mts'
 import {
+  caught,
   classOf,
   decode,
   encode,
   examine,
   fails,
   generate,
+  isHonest,
   type Program,
   type Seen,
   shown,
@@ -27,10 +35,9 @@ import {
 } from './graph-oracle.mts'
 
 /**
- * How many seeds a run reads. A seed costs what writing, compiling, reading and running one program does, and, where it
- * fails, what shrinking it does, which is most of it: the check spent 44s of CPU on 200 seeds, a fifth of them failing,
- * on an M-series Mac (2026-12-01). Each reading is of at most `READING` programs, a few seconds of CPU and far inside
- * `CPU_CEILING_MS`; `GRAPH_ORACLE_SEEDS` reads more by hand.
+ * How many seeds a run reads, of each grammar. A seed costs what writing, compiling, reading and running one program
+ * does, and, where it fails, what shrinking it does. Each reading is of at most `READING` programs, a few seconds of CPU
+ * and far inside `CPU_CEILING_MS`; `GRAPH_ORACLE_SEEDS` reads more by hand.
  */
 const SEEDS = 200
 const seeds = Number(process.env.GRAPH_ORACLE_SEEDS ?? SEEDS)
@@ -39,8 +46,8 @@ const FIRST_FEW = 8
 const first = Number(process.env.GRAPH_ORACLE_FIRST ?? 1)
 
 /**
- * The classes known to fail: the finding each tracks, a seed it was found at, and the program that seed shrank to.
- * None is listed: each class this check has found reads as the kernel runs it.
+ * The classes of the honest grammar known to fail: the finding each tracks, a seed it was found at, and the program
+ * that seed shrank to. None is listed: each class this check has found reads as the kernel runs it.
  */
 const KNOWN: ReadonlyArray<readonly [finding: string, seed: number, program: string]> = []
 const known = new Map(KNOWN.map(([finding, , program]) => [classOf(decode(program)), finding]))
@@ -56,12 +63,21 @@ const said = (program: Program, seen: Seen | undefined): string => {
   return `${what}\n  ${encode(program)}\n${shown(program)}`
 }
 
+/** Every program written compiles: one that does not is not read, and is a generator to fix. */
+const compiled = (programs: readonly Program[], seen: readonly Seen[]): void => {
+  const discarded = seen.flatMap((one, i) =>
+    one.kind === 'not compiled' ? [`seed ${first + i}: ${one.why}\n${shown(programs[i]!)}`] : [],
+  )
+  strictEqual(discarded.length, 0, `programs that do not compile:\n${discarded.join('\n\n')}`)
+}
+
 await run([
   [
     'each class known to fail is listed once, and still fails: one that is fixed comes off the list',
     async () => {
       strictEqual(known.size, KNOWN.length, 'a class is listed once')
       const programs = KNOWN.map(([, , program]) => decode(program))
+      ok(programs.every(isHonest), 'a class known to fail is of the honest grammar')
       const seen = await examine(programs)
       const fixed = KNOWN.flatMap(([finding, seed], i) =>
         fails(seen[i]!)
@@ -72,15 +88,12 @@ await run([
     },
   ],
   [
-    `the programs of seeds ${first} to ${first + seeds - 1} are read as the kernel runs them, but for the classes known to fail`,
+    `the honest programs of seeds ${first} to ${first + seeds - 1} are read as the kernel runs them, but for the classes known to fail`,
     async () => {
-      const programs = Array.from({ length: seeds }, (_, i) => generate(first + i))
+      const programs = Array.from({ length: seeds }, (_, i) => generate(first + i, true))
+      ok(programs.every(isHonest), 'the honest grammar writes no construct that lies')
       const seen = await examine(programs)
-      // Every program the generator writes compiles: one that does not is not read, and is a generator to fix.
-      const discarded = seen.flatMap((one, i) =>
-        one.kind === 'not compiled' ? [`seed ${first + i}: ${one.why}\n${shown(programs[i]!)}`] : [],
-      )
-      strictEqual(discarded.length, 0, `programs that do not compile:\n${discarded.join('\n\n')}`)
+      compiled(programs, seen)
       // What the check looked at: complete graphs of each thing a name reaches, where enough seeds are read to have one.
       if (seeds >= SEEDS)
         for (const sink of SINKS)
@@ -101,6 +114,34 @@ await run([
         )
         strictEqual(unknown.length, 0, `failing, and of no class known to fail:\n\n${unknown.join('\n\n')}`)
       }
+    },
+  ],
+  [
+    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to is caught by the inspector as it goes there`,
+    async () => {
+      // Which timers a state arms is not what the inspector holds a run to: a program whose name reaches an `arm` has
+      // nothing at run time to be caught by, and is not written here.
+      const programs = Array.from({ length: seeds }, (_, i) => generate(first + i)).filter(
+        (program) => program.sink !== 'arm',
+      )
+      const seen = await examine(programs)
+      compiled(programs, seen)
+      const wrong = seen.flatMap((one, i) => (fails(one) ? [i] : []))
+      // What the check looked at: programs that lie, where enough seeds are read to have them, some read wrong.
+      if (seeds >= SEEDS) {
+        ok(
+          programs.some((program) => !isHonest(program)),
+          'no program of the whole grammar lies',
+        )
+        ok(wrong.length > 0, 'no program was read other than the kernel ran it')
+      }
+      const uncaught = wrong.flatMap((i) =>
+        caught(seen[i]!) ? [] : [`seed ${first + i}: ${said(programs[i]!, seen[i])}`],
+      )
+      strictEqual(uncaught.length, 0, `read wrong, and not caught as it ran:\n\n${uncaught.join('\n\n')}`)
+      // Every one read wrong lies: an honest one read wrong is the case above's to find.
+      const honestWrong = wrong.filter((i) => isHonest(programs[i]!)).map((i) => `seed ${first + i}`)
+      strictEqual(honestWrong.length, 0, `honest programs read wrong: ${honestWrong.join(', ')}`)
     },
   ],
 ])

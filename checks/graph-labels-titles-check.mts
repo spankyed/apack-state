@@ -35,7 +35,7 @@ const ALSO_D = `export function f() { const d = ${S}; return d }`
 
 await run([
   [
-    'an every read past a getter that may write it is shown as written, though the getter is read as a number',
+    'an every read past a getter that writes it is read as written: a getter that writes is outside what is read',
     () => {
       const prelude = `
 const config = {
@@ -46,7 +46,8 @@ const config = {
   },
 }
 const counted: number = config.count`
-      deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every config.poll'])
+      // What a getter does as it is read is not followed: the values are taken to be what they are written and typed as.
+      deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every 500ms'])
     },
   ],
   [
@@ -336,7 +337,8 @@ written.poll.ms++`
           'aliased: svc PING, every aliased.poll',
           'exported: svc PING, every exported.poll',
           'getter: svc PING, every getter.poll',
-          'shared: svc PING, every shared.poll',
+          // Two names for an object nothing writes, through either of which it reaches only the kernel, read as written.
+          'shared: svc PING, every 500ms',
           'spreadOver: svc PING, every spreadOver.poll',
           'written: svc PING, every written.poll',
         ],
@@ -344,7 +346,7 @@ written.poll.ms++`
     },
   ],
   [
-    "a getter in a load's options or its table runs as they are frozen, so what is under it is shown as written",
+    "a getter in a load's options runs as they are frozen, so what is beside it is shown as written; one in its table is not read",
     () => {
       const [g] = graphsIn(`
 type Shape = { data: { q: string }; states: { a: {} } }
@@ -373,7 +375,9 @@ export const s = state<Shape>()({
       deepStrictEqual(g!.loads, [
         'named: its own work, from what FROM names, every poll',
         "written: its own work, from what ['q'] names, every { ms: 500 }",
-        'inTable in a: its own work, from what TABLE_FROM names, every tablePoll',
+        // A getter beside an entry in its table does not write what the entry is given: a getter that writes is outside
+        // what is read.
+        'inTable in a: its own work, from q, every 500ms',
       ])
     },
   ],
