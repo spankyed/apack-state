@@ -13,12 +13,13 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, a value read off a type that TypeScript never checked against a value is not relied on: one whose
-   * name, or what it is called or read off, is declared without its value (`declare`, a declaration file outside the
-   * default library), or a call whose signature is declared so. Each such value read for a move, an `initial` or an
-   * `arm` is unknown, with a finding; in `answers`, only an answer that may come with a change (`answered(...)`, or a
-   * type that may be one) is read for it. A parameter's type is checked at each call, and is relied on. Without it,
-   * every declared type is relied on.
+   * When `true`, a type no value was checked against is not relied on: a value read for a move, an `initial` or an
+   * `arm` that is computed, through any name, parameter, function's return, property or spread of the program's code,
+   * from one declared without a value TypeScript checked (`declare`, a declaration file outside the default library
+   * and this package) is unknown, with a finding naming that declaration. A property is followed by its name, since a
+   * value read off an object may have been written into any object and handed on; a function written against a
+   * function type is given what each call through that type passes. In `answers`, only an answer that may be
+   * `answered(...)` with a move is read for it. Without it, every static type is relied on.
    */
   readonly strict?: boolean
 }
@@ -62,13 +63,19 @@ export interface StateGraph {
   readonly findings: readonly GraphFinding[]
   /**
    * `true` when every handler, move target, table, arm target and `initial` was read without uncertainty: every move,
-   * initial, arm and start the graph names covers what the kernel can do, provided the program's values are what
-   * TypeScript's declared types say. A result whose object type does not declare `at` says nothing of one, since a
-   * value of it may carry one, so it leaves the graph incomplete until it is written out or its type declares `at`
-   * (`at?: never` where it never moves). A value made other than its type says (a cast that lies, `any`, `eval`, a
-   * Proxy, a write through a wider name or one the type does not allow, a getter that writes, `__proto__`) is outside
-   * it: `createInspector({ graphs })` catches the move, placement or armed timer it makes that the graph does not
-   * name, where a run goes through it.
+   * initial, arm and start the graph names covers what the kernel can do, as far as TypeScript's static types are
+   * right at run time. A type is not read as saying more than it does: a result typed `void`, one whose `at` is
+   * optional or only an index signature's (`at?: never` included), one that declares no `at`, an answer of a type
+   * `answered(...)` is assignable to, and what `Object.assign` or a merge of type parameters makes where a source says
+   * nothing of `at`, each leaves the graph incomplete with a finding naming the value, its type and one fix (an `at`
+   * its type requires, `at: undefined` where it stays, or an object written out). So does a definition held in a name,
+   * which is not read where it is written. A value whose static type is wrong at run time is outside it, whether a lie
+   * made it so (a cast that lies, `any`, `eval`, a Proxy, a write through a wider name or one the type does not allow,
+   * a getter that writes, `__proto__`) or one of TypeScript's own holes: a narrowing kept past a call that undoes it
+   * (and what is made from the narrowed name), `in` on a union, a spread or a merge of type parameters typed as if
+   * what is spread held nothing more, an `answered(...)` merged with fields a type requires and, under `strict`, a
+   * function called through a function type it is not written against. `createInspector({ graphs })` catches the
+   * move, placement or armed timer such a value makes that the graph does not name, where a run goes through it.
    */
   readonly complete: boolean
   readonly text: string
