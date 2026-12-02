@@ -452,8 +452,11 @@ const analyseState = (
     const anyOf = declaredTimers.filter((timer) => timer.within === path).map((timer) => timer.key)
     return anyOf.length ? siteAt(`some expired\n${path}`, { state: path, anyOf }) : handlersIn(path)
   }
+  /** The states a part of which could not be read: what is heard in it and in every state inside it is unknown. */
+  const hiddenPaths = new Set<string>()
   /** A part of a state that could not be read may hold anything a state holds, in it and in every state inside it. */
   const hidden = (path: string): void => {
+    hiddenPaths.add(path)
     const all = handlersIn(path)
     all.anywhere = true
     all.armsAround = true
@@ -486,6 +489,8 @@ const analyseState = (
   const working = new Set<string>()
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
+  /** States whose `initial` is read where it is written. */
+  const readInitials = new Set<string>()
   /** States whose `initial` is written as a function (data-dependent). */
   const functionInitials = new Set<string>()
 
@@ -707,14 +712,42 @@ const analyseState = (
     return names.size ? [...names] : 'any'
   }
 
+  /**
+   * What each state hears with, by its type: each handler, and what each entry of its tables hears with. Where part of
+   * a state could not be read (`hidden`), each of these in it is unknown, so that what it does there is not taken for
+   * a move the graph says cannot happen.
+   */
+  const heardByType: Array<{ readonly path: string; readonly on: string; readonly table: string }> = []
+  /** The entries a table builder's type says it gives. */
+  const entriesOf = (builder: TS.Type): string[] =>
+    builder.getCallSignatures().flatMap((sig) =>
+      sig
+        .getReturnType()
+        .getProperties()
+        .map((entry) => entry.name),
+    )
+  /**
+   * Each `initial` as its type says, where the definition is not read where it is written: one read there is read as
+   * written, which says no more than its type and often less.
+   */
+  const initialByType = new Map<
+    string,
+    { readonly names: readonly string[] | 'any'; readonly note: string | undefined; readonly node: TS.Node | undefined }
+  >()
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
       const kinds = real(env, typeOf(env, property))
       const type = kinds[0]
       if (!type) continue
+      if (property.name === 'calls' || property.name === 'loads' || property.name === 'follows') {
+        const hears = property.name === 'follows' ? ['updated'] : ['done', 'progress']
+        for (const entry of entriesOf(type))
+          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: '' })
+      }
       if (property.name === 'on' || property.name === 'internal') {
         for (const h of type.getProperties()) {
+          heardByType.push({ path, on: h.name, table: property.name })
           takes.add(h.name)
           const returned = returnedBy(real(env, typeOf(env, h))[0], here)
           if (returned) read(returned, path, h.name, here, property.name, h.valueDeclaration)
@@ -723,6 +756,7 @@ const analyseState = (
         const askNames: string[] = []
         for (const h of type.getProperties()) {
           askNames.push(h.name)
+          heardByType.push({ path, on: `${h.name} (answering)`, table: 'answers' })
           takes.add(h.name)
           answers.push(where(path, h.name))
           const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
@@ -739,10 +773,12 @@ const analyseState = (
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {
+        heardByType.push({ path, on: WORK, table: '' })
         working.add(path)
         const returned = returnedBy(type, here) ?? []
         if (returned.length) read(returned, path, WORK, here, '', property.valueDeclaration)
       } else if (property.name === 'failed') {
+        heardByType.push({ path, on: '(its work fails)', table: '' })
         const failed = failedIn(path)
         const returned = returnedBy(type, failed)
         if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
@@ -751,12 +787,14 @@ const analyseState = (
       } else if (property.name === 'initial') {
         if (kinds.some((k) => k.getCallSignatures().length > 0)) functionInitials.add(path)
         const readInitial = readInitialTypes(kinds)
-        if (readInitial === 'any')
-          noteUncertain(
-            `could not statically read ${where(path, 'initial')}: it is ${kinds.map((k) => checker.typeToString(k)).join(' | ')}; give it a type that names the state names`,
-            property.valueDeclaration,
-          )
-        initialOf.set(path, readInitial)
+        initialByType.set(path, {
+          names: readInitial,
+          note:
+            readInitial === 'any'
+              ? `could not statically read ${where(path, 'initial')}: ${where(path, 'initial')} is ${kinds.map((k) => checker.typeToString(k)).join(' | ')}; give it a type that names the state names`
+              : undefined,
+          node: property.valueDeclaration,
+        })
       } else if (property.name === 'states') {
         for (const inner of type.getProperties()) {
           const innerType = real(env, typeOf(env, inner))[0]
@@ -1328,14 +1366,18 @@ const analyseState = (
         continue
       }
       if (name === 'initial') {
+        readInitials.add(path)
+        // `{ initial }` is read as `initial: initial` is.
+        const given = ts.isShorthandPropertyAssignment(property) ? property.name : made
         const propType = checker.getTypeAtLocation(ts.isPropertyAssignment(property) ? property.initializer : property)
         const isFnInitial =
           ts.isMethodDeclaration(property) ||
-          Boolean(made && isInlineFn(ts, made)) ||
+          Boolean(given && isInlineFn(ts, given)) ||
           real(env, propType).some((k) => k.getCallSignatures().length > 0)
         const initialHost: ReadInitialHost = {
           env,
           strict: Boolean(options?.strict),
+          library,
           path,
           addInitial: (target, literalNode) => {
             const kids = childrenOf.get(path)
@@ -1360,15 +1402,15 @@ const analyseState = (
           },
         }
         // An `initial` given as a value is read where it is written, as one a function returns is.
-        if (!isFnInitial && made && ts.isExpression(made)) readValueNames(made, initialHost)
+        if (!isFnInitial && given && ts.isExpression(given)) readValueNames(given, initialHost)
         if (isFnInitial) {
           functionInitials.add(path)
           const fn = ts.isMethodDeclaration(property)
             ? property.body
               ? property
               : undefined
-            : made && isInlineFn(ts, made)
-              ? made
+            : given && isInlineFn(ts, given)
+              ? given
               : namedFunction(
                   env,
                   ts.isShorthandPropertyAssignment(property)
@@ -1379,7 +1421,10 @@ const analyseState = (
                 )
           if (!fn) {
             initialOf.set(path, 'any')
-            noteUncertain(`could not statically read ${where(path, 'initial')}`, property)
+            noteUncertain(
+              `could not statically read ${where(path, 'initial')}: ${shown(property)} is ${checker.typeToString(propType)}, not a function written out; write it out, or name a function declared with its body`,
+              property,
+            )
           } else {
             readInitialWritten(fn, initialHost)
           }
@@ -1437,6 +1482,26 @@ const analyseState = (
   }
   for (const entry of unreadArms) {
     if (hasTimerAround(entry.at.state)) noteUncertain(entry.message, entry.node)
+  }
+  // An `initial` not read where it is written is what its type says.
+  for (const [path, typed] of initialByType) {
+    if (readInitials.has(path)) continue
+    if (typed.note) noteUncertain(typed.note, typed.node)
+    const cur = initialOf.get(path)
+    if (typed.names === 'any' || cur === 'any') initialOf.set(path, 'any')
+    else initialOf.set(path, [...new Set([...(cur ?? []), ...typed.names])])
+  }
+  // In the order the states are declared in.
+  const readInitialOf = new Map(initialOf)
+  initialOf.clear()
+  for (const path of [...initialByType.keys(), ...readInitialOf.keys()])
+    if (readInitialOf.has(path)) initialOf.set(path, readInitialOf.get(path)!)
+  // What is heard in a part that could not be read goes where nothing read says: each handler its type names there,
+  // and each timer's `expired`.
+  for (const h of hiddenPaths) {
+    for (const each of heardByType) if (around(h, each.path)) handlerAt(each.path, each.on, each.table).unknown = true
+    for (const timer of declaredTimers)
+      if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, '').unknown = true
   }
 
   const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, working, sites)

@@ -1,12 +1,22 @@
 // What a handler, an `initial` and an `arm` can name, read off TypeScript's declared types, for `@apackdev/state/graph`.
 //
-// A value is taken to be what its declared type says. Each `return` of a function is read for itself, through `?:`,
-// `||`, `??`, `&&`, brackets, `satisfies` and `as const`; a name by the type it was declared with, not the one it is
-// narrowed to where it is read; anything else by the type TypeScript gives it there. Where a value is written out (a
-// literal, a `const` given one that nothing can write, a helper written in source) it is read as written, which says
-// no more than its type and often less. A cast that lies, `any`, `eval`, a Proxy, a write through a wider name: what
-// makes a value other than its type says is outside what is read here, and is caught where it runs
-// (`createInspector({ graphs })`).
+// A value is taken to be what its static type says. Each `return` of a function is read for itself, through `?:`,
+// `||`, `??`, `&&`, `,`, brackets, `satisfies` and `as const`; a name by the type it was declared with, not the one it
+// is narrowed to where it is read; anything else by the type TypeScript gives it there. Where a value is written out
+// (a literal, a `const` given one that nothing can write, a helper written in source) it is read as written, which
+// says no more than its type and often less. Where a type says less than which state a value names, it is not read
+// as saying more: `void`, which a function that returns anything may be given; an `at` a type leaves optional, or
+// declares only by an index signature, which a value of a type that leaves `at` out may carry with any name; an
+// answer of any object type, which may be `answered(...)` with any move; and a merge (`Object.assign`, or a spread of
+// type parameters TypeScript types as their intersection), whose later source may replace an `at` with one its type
+// does not declare.
+//
+// A value whose static type is wrong at run time is outside what is read here, whether a lie made it so (a cast that
+// lies, `any`, `eval`, a Proxy, a write through a wider name) or one of TypeScript's own holes (a narrowing kept past
+// a call that undoes it, a spread typed as if what it spreads had nothing more): it is caught where it runs
+// (`createInspector({ graphs })`). Under `strict`, a value computed from one declared without a value TypeScript
+// checked (`declare`, a declaration file outside the default library and this package) is not read by its type,
+// whatever it is computed through (`flowOf`).
 import type * as TS from 'typescript'
 import {
   createSpreadCache,
@@ -20,8 +30,8 @@ import {
   constOf,
   isAnswered,
   isInlineFn,
+  isNonComputedProtoProp,
   isObjectFreeze,
-  mayCarryAnswered,
   members,
   namedFunction,
   propName,
@@ -50,6 +60,8 @@ export interface ReadInitialHost {
   readonly env: GraphEnv
   readonly strict: boolean
   readonly path: string
+  /** The file the package's `State` is declared in, where it is known: what it declares is the kernel's, not unchecked. */
+  readonly library?: TS.SourceFile | undefined
   /** What is read, in a finding: `initial` where nothing else is said. */
   readonly what?: string
   addInitial(target: string, node?: TS.Node): void
@@ -63,12 +75,14 @@ const DEEPEST = 32
 const TRUTHY = 1
 const FALSY = 2
 const PRESENT = 4
+/** What a value is once awaited: a promise is read as what it gives. */
+const AWAITED = 8
 
 /** A value that could not be read: why, said so that it can be fixed, and where. */
 interface Unread {
   readonly why: string
   readonly node: TS.Node
-  /** Read off a type declared without a value, under `strict`: what is given it is not relied on either. */
+  /** Computed from a value declared without one TypeScript checked, under `strict`: no type is read in its place. */
   readonly strict?: true
 }
 type Names = ReadonlySet<string> | Unread
@@ -80,8 +94,12 @@ interface Reading {
   readonly strict: boolean
   readonly library: TS.SourceFile | undefined
   readonly cache: SpreadCache
-  /** What each value read so far was read as, and the values being read: one met again in itself is not read. */
+  /** What each value read in the program was read as, where that does not depend on how deep it was reached. */
   readonly memo: Map<TS.Node, Map<string, Names>>
+  /** What each value read from this one place was read as, where a reading was cut short by depth. */
+  readonly local: Map<TS.Node, Map<string, Names>>
+  /** How many readings from this place were cut short, by depth or by reaching what is being read: one cut short is not remembered for the program. */
+  readonly cuts: { count: number }
   readonly depth: number
   /** What the names read stand for, in a finding: `state names` or `timer names`. */
   readonly things: string
@@ -115,7 +133,7 @@ const memoOf = (env: GraphEnv, kind: string): Reading['memo'] => {
 
 const truthiness = (env: GraphEnv, m: TS.Type): 'truthy' | 'falsy' | 'either' => {
   const { ts, checker } = env
-  if (m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return 'falsy'
+  if (m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return 'falsy'
   if (m.isStringLiteral()) return m.value === '' ? 'falsy' : 'truthy'
   if (m.isNumberLiteral()) return m.value === 0 || Number.isNaN(m.value) ? 'falsy' : 'truthy'
   if (m.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(m) === 'true' ? 'truthy' : 'falsy'
@@ -129,16 +147,21 @@ const each = (type: Typed): readonly TS.Type[] => ('flags' in type ? members(typ
 /** How a type, or the types a value may be, is said. */
 const said = (env: GraphEnv, type: Typed): string =>
   [...new Set(each(type).map((m) => env.checker.typeToString(m)))].join(' | ')
+/** What each value of a type comes to once it is awaited: a type parameter's is said as itself. */
+const awaitedOf = (env: GraphEnv, type: Typed): TS.Type[] =>
+  each(type).flatMap((m) => (m.flags & env.flags.instantiable ? [m] : members(env.checker.getAwaitedType(m) ?? m)))
 
-/** The members of a type a value of it may be where `mask` holds. */
+/**
+ * The members of a type a value of it may be where `mask` holds. `void` is kept whatever the mask: it says only that
+ * what is there is not to be used, and a function that returns anything may be given it.
+ */
 const kept = (env: GraphEnv, type: Typed, mask: number): TS.Type[] =>
-  each(type).filter((m) => {
+  (mask & AWAITED ? awaitedOf(env, type) : each(type)).filter((m) => {
     if (m.flags & env.ts.TypeFlags.Never) return false
     const is = truthiness(env, m)
     if (mask & TRUTHY && is === 'falsy') return false
     if (mask & FALSY && is === 'truthy') return false
-    if (mask & PRESENT && m.flags & (env.ts.TypeFlags.Null | env.ts.TypeFlags.Undefined | env.ts.TypeFlags.Void))
-      return false
+    if (mask & PRESENT && m.flags & (env.ts.TypeFlags.Null | env.ts.TypeFlags.Undefined)) return false
     return true
   })
 
@@ -149,6 +172,8 @@ const leavesOf = (
   mask: number,
   out: Array<{ readonly expr: TS.Expression; readonly mask: number }>,
 ): void => {
+  // A value that is the result only where it is both truthy and falsy is never the result.
+  if (mask & TRUTHY && mask & FALSY) return
   if (ts.isParenthesizedExpression(expr) || ts.isSatisfiesExpression(expr))
     return leavesOf(ts, expr.expression, mask, out)
   if (ts.isAsExpression(expr) && ts.isTypeReferenceNode(expr.type) && expr.type.typeName.getText() === 'const')
@@ -202,46 +227,351 @@ const isAmbient = (env: GraphEnv, decl: TS.Node | undefined): boolean => {
   return false
 }
 
-/** The name a value is read off, at the root of what is called or read from it. */
-const rootOf = (ts: GraphEnv['ts'], expr: TS.Node): TS.Node => {
-  let cur = expr
-  for (;;) {
-    if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) cur = cur.expression
-    else if (ts.isTaggedTemplateExpression(cur)) cur = cur.tag
+// ── Under `strict`: what a value is computed from ──────────────────────────────────────────────────────────────────
+//
+// One rule: a value is unchecked where anything it is computed from is declared without a value TypeScript checked,
+// or is itself unchecked. What a value is computed from is read off the program's own code, once, as a graph of where
+// values go: a name from each value it is given (where it is declared, by assignment, as a default, by `for ... of`,
+// destructured); a parameter from each argument a call of its function passes, or that a call through the function
+// type it was written against passes; what a function returns from each value it returns; and a property, by its
+// name, from each value written under that name anywhere (an object written out, an assignment, a class field), since
+// a value read off an object may be one written into any object of any type and handed on, by the kernel among
+// others. A value read off what is unchecked is unchecked. What the package itself declares is the kernel's.
+
+/** Where a value is taken from: a name, a function's returns or a parameter's arguments (by node), or a property's name. */
+type Source = TS.Symbol | TS.Node | string
+/** A property written under a name worked out, which any name read may be. */
+const ANY_NAME = '.*'
+const nameOf = (name: string): string => `.${name}`
+
+interface Flow {
+  /** What each value an expression is is taken from. */
+  readonly deps: (expr: TS.Node) => ReadonlySet<Source>
+  /** The unchecked value something read is computed from, where it is: `undefined` where it is checked. */
+  readonly origin: (sources: Iterable<Source>) => TS.Node | undefined
+}
+
+/** The file the package's `State` is declared in: `library`, or the one that declares `answered` and `forNet`. */
+const libraries = new WeakMap<TS.Program, TS.SourceFile | null>()
+const libraryOf = (env: GraphEnv, given: TS.SourceFile | undefined): TS.SourceFile | undefined => {
+  if (given) return given
+  let found = libraries.get(env.program)
+  if (found === undefined) {
+    const { ts } = env
+    const declares = (file: TS.SourceFile, name: string): boolean =>
+      file.statements.some((s) => ts.isFunctionDeclaration(s) && s.name?.text === name)
+    found =
+      env.program
+        .getSourceFiles()
+        .find(
+          (file) =>
+            !env.program.isSourceFileDefaultLibrary(file) && declares(file, 'answered') && declares(file, 'forNet'),
+        ) ?? null
+    libraries.set(env.program, found)
+  }
+  return found ?? undefined
+}
+/** The directory of the package's own files, whose declarations are the kernel's and are not read for what is unchecked. */
+const packageDirOf = (file: TS.SourceFile | undefined): string | undefined => {
+  if (!file) return undefined
+  const cut = file.fileName.lastIndexOf('/')
+  return cut >= 0 ? file.fileName.slice(0, cut + 1) : undefined
+}
+
+const flows = new WeakMap<TS.Program, Map<string, Flow>>()
+const flowOf = (env: GraphEnv, library: TS.SourceFile | undefined): Flow => {
+  const dir = packageDirOf(libraryOf(env, library)) ?? ''
+  let byDir = flows.get(env.program)
+  if (!byDir) {
+    byDir = new Map()
+    flows.set(env.program, byDir)
+  }
+  let flow = byDir.get(dir)
+  if (!flow) {
+    flow = buildFlow(env, dir)
+    byDir.set(dir, flow)
+  }
+  return flow
+}
+
+const buildFlow = (env: GraphEnv, dir: string): Flow => {
+  const { ts, checker, program } = env
+  const isPackage = (node: TS.Node): boolean => Boolean(dir) && node.getSourceFile().fileName.startsWith(dir)
+  /** Each place values go, and what it is given from. */
+  const into = new Map<Source, Set<Source>>()
+  /** The references to what is declared without a value: each is unchecked. */
+  const declared = new Set<TS.Node>()
+  const give = (to: Source, from: Iterable<Source>): void => {
+    let set = into.get(to)
+    if (!set) {
+      set = new Set()
+      into.set(to, set)
+    }
+    for (const each of from) set.add(each)
+  }
+  /** Calls through a value of a function type: what each passes, by the declaration of that type. */
+  const throughType = (decl: TS.Node): string => `call ${decl.getSourceFile().fileName}:${decl.pos}`
+
+  const isFunctionBody = (node: TS.Node): node is TS.FunctionLikeDeclaration =>
+    ts.isFunctionLike(node) && 'body' in node && Boolean((node as TS.FunctionLikeDeclaration).body)
+
+  const memo = new Map<TS.Node, ReadonlySet<Source>>()
+  const deps = (expr: TS.Node): ReadonlySet<Source> => {
+    const known = memo.get(expr)
+    if (known) return known
+    const out = new Set<Source>()
+    memo.set(expr, out)
+    const add = (node: TS.Node | undefined): void => {
+      if (node) for (const each of deps(node)) out.add(each)
+    }
+    /** A name read, by what it is declared as. */
+    const named = (node: TS.Node, symbol: TS.Symbol | undefined): void => {
+      const target = resolveAlias(env, symbol)
+      const decl = target?.valueDeclaration ?? target?.declarations?.[0]
+      if (!target || !decl || program.isSourceFileDefaultLibrary(decl.getSourceFile()) || isPackage(decl)) return
+      if (isAmbient(env, decl)) {
+        declared.add(node)
+        out.add(node)
+      } else out.add(target)
+    }
+    if (ts.isIdentifier(expr)) named(expr, symbolOfExpr(env, expr))
+    else if (isFunctionBody(expr) || ts.isClassLike(expr)) out.add(expr)
+    else if (ts.isObjectLiteralExpression(expr)) {
+      // An object written out is what is written in it: what is read off it is read by name.
+    } else if (ts.isPropertyAccessExpression(expr)) {
+      add(expr.expression)
+      out.add(nameOf(expr.name.text))
+      out.add(ANY_NAME)
+    } else if (ts.isElementAccessExpression(expr)) {
+      add(expr.expression)
+      const key = writtenKey(env, expr.argumentExpression)
+      out.add(key === undefined ? ANY_NAME : nameOf(key))
+      out.add(ANY_NAME)
+    } else if (ts.isCallExpression(expr) || ts.isNewExpression(expr) || ts.isTaggedTemplateExpression(expr)) {
+      const callee = ts.isTaggedTemplateExpression(expr) ? expr.tag : expr.expression
+      add(callee)
+      const decl = checker.getResolvedSignature(expr)?.declaration
+      if (decl && isAmbient(env, decl) && !isPackage(decl)) {
+        declared.add(expr)
+        out.add(expr)
+      }
+      if (decl && isFunctionBody(decl) && !decl.getSourceFile().isDeclarationFile) out.add(decl)
+      else if (decl && isPackage(decl)) {
+        // What the kernel gives back is the kernel's.
+      } else if (ts.isTaggedTemplateExpression(expr)) add(expr.template)
+      else for (const arg of expr.arguments ?? []) add(arg)
+    } else if (ts.isConditionalExpression(expr)) {
+      add(expr.whenTrue)
+      add(expr.whenFalse)
+    } else if (ts.isBinaryExpression(expr)) {
+      const op = expr.operatorToken.kind
+      if (
+        op === ts.SyntaxKind.CommaToken ||
+        (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment)
+      )
+        add(expr.right)
+      else {
+        add(expr.left)
+        add(expr.right)
+      }
+    } else if (ts.isTemplateExpression(expr)) for (const span of expr.templateSpans) add(span.expression)
+    else if (ts.isArrayLiteralExpression(expr)) for (const element of expr.elements) add(element)
     else if (
-      ts.isPropertyAccessExpression(cur) ||
-      ts.isElementAccessExpression(cur) ||
-      ts.isParenthesizedExpression(cur) ||
-      ts.isNonNullExpression(cur) ||
-      ts.isAwaitExpression(cur)
+      ts.isParenthesizedExpression(expr) ||
+      ts.isAsExpression(expr) ||
+      ts.isTypeAssertionExpression(expr) ||
+      ts.isSatisfiesExpression(expr) ||
+      ts.isNonNullExpression(expr) ||
+      ts.isAwaitExpression(expr) ||
+      ts.isSpreadElement(expr) ||
+      ts.isTypeOfExpression(expr) ||
+      ts.isVoidExpression(expr) ||
+      ts.isDeleteExpression(expr)
     )
-      cur = cur.expression
-    else return cur
+      add(expr.expression)
+    else if (ts.isPrefixUnaryExpression(expr) || ts.isPostfixUnaryExpression(expr)) add(expr.operand)
+    return out
+  }
+
+  /** A name, or each name in a pattern, given what `from` is; one taken out of an object is also what its name is. */
+  const bind = (name: TS.BindingName, from: ReadonlySet<Source>): void => {
+    if (ts.isIdentifier(name)) {
+      const symbol = checker.getSymbolAtLocation(name)
+      if (symbol) give(symbol, from)
+      return
+    }
+    for (const element of name.elements) {
+      if (ts.isOmittedExpression(element)) continue
+      const given = new Set(from)
+      if (ts.isObjectBindingPattern(name)) {
+        const key = element.dotDotDotToken
+          ? undefined
+          : element.propertyName
+            ? propName(env, element.propertyName)
+            : ts.isIdentifier(element.name)
+              ? element.name.text
+              : undefined
+        given.add(key === undefined ? ANY_NAME : nameOf(key))
+      }
+      if (element.initializer) for (const each of deps(element.initializer)) given.add(each)
+      bind(element.name, given)
+    }
+  }
+  /** What is written to by an assignment, given what `from` is. */
+  const assign = (target: TS.Node, from: ReadonlySet<Source>): void => {
+    const cur = unwrapAssertions(ts, target) ?? target
+    if (ts.isIdentifier(cur)) {
+      const symbol = resolveAlias(env, symbolOfExpr(env, cur))
+      if (symbol) give(symbol, from)
+    } else if (ts.isPropertyAccessExpression(cur)) give(nameOf(cur.name.text), from)
+    else if (ts.isElementAccessExpression(cur)) {
+      const key = writtenKey(env, cur.argumentExpression)
+      give(key === undefined ? ANY_NAME : nameOf(key), from)
+    } else if (ts.isObjectLiteralExpression(cur)) {
+      for (const prop of cur.properties) {
+        const key = 'name' in prop && prop.name ? propName(env, prop.name) : undefined
+        const given = new Set([...from, key === undefined ? ANY_NAME : nameOf(key)])
+        if (ts.isPropertyAssignment(prop)) assign(prop.initializer, given)
+        else if (ts.isShorthandPropertyAssignment(prop)) assign(prop.name, given)
+        else if (ts.isSpreadAssignment(prop)) assign(prop.expression, given)
+      }
+    } else if (ts.isArrayLiteralExpression(cur)) for (const element of cur.elements) assign(element, from)
+    else if (ts.isSpreadElement(cur)) assign(cur.expression, from)
+  }
+  /** What a function's parameters are given by a call that does not reach its code: `from`. */
+  const parametersGiven = (fn: TS.SignatureDeclaration, from: Iterable<Source>): void => {
+    const given = [...from]
+    for (const param of fn.parameters) give(param, given)
+  }
+
+  const visit = (node: TS.Node): void => {
+    if (ts.isVariableDeclaration(node) && node.initializer) bind(node.name, deps(node.initializer))
+    else if (ts.isParameter(node)) {
+      const given = new Set<Source>([node])
+      if (node.initializer) for (const each of deps(node.initializer)) given.add(each)
+      bind(node.name, given)
+    } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && node.initializer) {
+      const from = deps(node.expression)
+      if (ts.isVariableDeclarationList(node.initializer))
+        for (const decl of node.initializer.declarations) bind(decl.name, from)
+      else assign(node.initializer, from)
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    )
+      assign(node.left, deps(node.right))
+    else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
+      const key = propName(env, node.name)
+      if (node.initializer) give(key === undefined ? ANY_NAME : nameOf(key), deps(node.initializer))
+    } else if (ts.isShorthandPropertyAssignment(node)) give(nameOf(node.name.text), deps(node.name))
+    else if (ts.isSpreadAssignment(node)) {
+      // What a spread copies is what its type says it holds of its own: not a method it inherits, nor what the
+      // default library says every array or string has.
+      const from = deps(node.expression)
+      for (const prop of checker.getTypeAtLocation(node.expression).getProperties()) {
+        const decl = prop.valueDeclaration
+        if (decl && (ts.isMethodSignature(decl) || ts.isMethodDeclaration(decl))) continue
+        if (decl && program.isSourceFileDefaultLibrary(decl.getSourceFile())) continue
+        give(nameOf(prop.name), from)
+      }
+    }
+    if (isFunctionBody(node)) {
+      for (const returned of returnsOf(ts, node)) give(node, deps(returned))
+      const name = node.name && propName(env, node.name)
+      if (ts.isFunctionDeclaration(node) && node.name) {
+        const symbol = checker.getSymbolAtLocation(node.name)
+        if (symbol) give(symbol, [node])
+      } else if ((ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)) && name !== undefined)
+        give(nameOf(name), [node])
+      // A function written against a function type is given what each call through that type passes.
+      const contextual =
+        ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+          ? checker.getContextualType(node)
+          : ts.isMethodDeclaration(node) && ts.isObjectLiteralExpression(node.parent) && name !== undefined
+            ? checker.getContextualType(node.parent)?.getProperty(name)
+              ? checker.getTypeOfSymbol(checker.getContextualType(node.parent)!.getProperty(name)!)
+              : undefined
+            : undefined
+      for (const signature of contextual ? members(contextual).flatMap((m) => m.getCallSignatures()) : [])
+        if (signature.declaration && !isPackage(signature.declaration))
+          parametersGiven(node, [throughType(signature.declaration)])
+    }
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const decl = checker.getResolvedSignature(node)?.declaration
+      const args = node.arguments ?? []
+      if (decl && isFunctionBody(decl) && !decl.getSourceFile().isDeclarationFile) {
+        decl.parameters.forEach((param, i) => {
+          for (const arg of param.dotDotDotToken ? args.slice(i) : args.slice(i, i + 1)) give(param, deps(arg))
+        })
+      } else if (decl && !isPackage(decl)) {
+        const from = new Set<Source>(deps(node.expression))
+        for (const arg of args) for (const each of deps(arg)) from.add(each)
+        // Through a function type, to what is written against it; to what the program does not hold the code of
+        // (the default library, or what is only declared), each function handed it is called with what it is given.
+        give(throughType(decl), from)
+        for (const arg of args) {
+          const fn = unwrapParens(ts, arg)
+          if (fn && isFunctionBody(fn)) parametersGiven(fn, from)
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  for (const file of program.getSourceFiles())
+    if (!file.isDeclarationFile && !program.isSourceFileDefaultLibrary(file) && !isPackage(file)) visit(file)
+
+  // What is unchecked: each place values go that is given, at any remove, what a reference to one declared without a
+  // value is. What every name read may be is unchecked where any is written under a name worked out.
+  const origin = new Map<Source, TS.Node>()
+  const readers = new Map<Source, Source[]>()
+  for (const [to, froms] of into)
+    for (const from of froms) {
+      let list = readers.get(from)
+      if (!list) {
+        list = []
+        readers.set(from, list)
+      }
+      list.push(to)
+    }
+  const queue: Source[] = []
+  for (const ref of declared) {
+    origin.set(ref, ref)
+    queue.push(ref)
+  }
+  while (queue.length) {
+    const from = queue.pop()!
+    for (const to of readers.get(from) ?? [])
+      if (!origin.has(to)) {
+        origin.set(to, origin.get(from)!)
+        queue.push(to)
+      }
+  }
+  return {
+    deps,
+    origin: (sources) => {
+      for (const each of sources) {
+        const found = origin.get(each)
+        if (found) return found
+      }
+      return undefined
+    },
   }
 }
 
-/** Under `strict`, what a value is read off, where TypeScript never checked the type it was given against a value. */
-const unchecked = (r: Reading, expr: TS.Node): Unread | undefined => {
+/**
+ * Under `strict`, what reading `expr` by its type would rely on and TypeScript never checked: the value it is computed
+ * from that is declared without one, and how to fix it. `reads` names what is read off it (`at`, an answer's `next`).
+ */
+const unchecked = (r: Reading, expr: TS.Node, type: Typed, reads: readonly string[] = []): Unread | undefined => {
   if (!r.strict) return undefined
-  const { ts, checker } = r.env
-  const root = rootOf(ts, expr)
-  const rootDecl = ts.isIdentifier(root) ? resolveAlias(r.env, symbolOfExpr(r.env, root))?.valueDeclaration : undefined
-  const signature =
-    ts.isCallExpression(expr) || ts.isNewExpression(expr) || ts.isTaggedTemplateExpression(expr)
-      ? checker.getResolvedSignature(expr)?.declaration
-      : undefined
-  // A name taken apart from a value is read off what that value is read off.
-  let bound: TS.Node | undefined = rootDecl
-  while (bound && (ts.isBindingElement(bound) || ts.isObjectBindingPattern(bound) || ts.isArrayBindingPattern(bound)))
-    bound = bound.parent
-  const from =
-    bound !== rootDecl && bound && ts.isVariableDeclaration(bound) && bound.initializer && r.depth < DEEPEST
-      ? unchecked({ ...r, depth: r.depth + 1 }, bound.initializer)
-      : undefined
-  if (from) return { ...from, node: expr }
-  if (!isAmbient(r.env, rootDecl) && !isAmbient(r.env, signature)) return undefined
+  const flow = flowOf(r.env, r.library)
+  // A value made where it is read (`undefined`, a literal) is computed from nothing, and holds nothing under a name.
+  const deps = flow.deps(expr)
+  const from = deps.size ? flow.origin([...deps, ...reads.map(nameOf)]) : undefined
+  if (!from) return undefined
   return {
-    why: `${shown(expr)} is read off a type declared without a value; give it one TypeScript checks, or leave --strict off`,
+    why: `${shown(expr)} is read off a type declared without a value: it is ${said(r.env, type)}, computed from ${shown(from)}; give that a value TypeScript checks, or leave --strict off`,
     node: expr,
     strict: true,
   }
@@ -266,17 +596,21 @@ const namesOfType = (r: Reading, type: Typed, mask: number, expr: TS.Node, what 
   for (const m of kept(r.env, type, mask)) {
     if (!m.isStringLiteral()) {
       const typeText = said(r.env, type)
-      return { why: `${what}${shown(expr)} is ${typeText}; ${fixFor(r, expr, type)}`, node: expr }
+      const any = m.flags & r.env.ts.TypeFlags.Void ? ', which may be any value' : ''
+      return { why: `${what}${shown(expr)} is ${typeText}${any}; ${fixFor(r, expr, type)}`, node: expr }
     }
     names.add(m.value)
   }
   return names
 }
+/** The names `expr`, read off `type`, may be, unless under `strict` the value is unchecked. */
+const namesOfChecked = (r: Reading, type: Typed, mask: number, expr: TS.Node): Names =>
+  unchecked(r, expr, type) ?? namesOfType(r, type, mask, expr)
 
 /**
  * The types a value may be, each as declared rather than as narrowed where it is read: a name's, the one it was declared
- * with; a property's, the one each thing it is read off declares for it (or its index signature, and nothing where
- * one declares neither); anything else's, the one TypeScript gives it there.
+ * with; a property's, the one each thing it is read off declares for it, or its index signature; anything else's, and a
+ * property one of them declares neither way, the one TypeScript gives it there.
  */
 const declaredTypesOf = (r: Reading, expr: TS.Node): readonly TS.Type[] => {
   const { ts, checker } = r.env
@@ -293,10 +627,11 @@ const declaredTypesOf = (r: Reading, expr: TS.Node): readonly TS.Type[] => {
       written !== undefined
         ? [written]
         : keyTypes.length && keyTypes.every((k) => k.isStringLiteral() || k.isNumberLiteral())
-          ? keyTypes.map((k) => String((k as TS.LiteralType).value))
+          ? [...new Set(keyTypes.map((k) => String((k as TS.LiteralType).value)))]
           : undefined
     if (keys) {
-      const parts: TS.Type[] = []
+      // Each type once: a key that may be either of two, read off what is read so, is read off each type once.
+      const parts = new Set<TS.Type>()
       for (const held of declaredTypesOf(r, bare.expression)) {
         if (held.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return members(checker.getTypeAtLocation(bare))
         if (held.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never)) continue
@@ -307,11 +642,12 @@ const declaredTypesOf = (r: Reading, expr: TS.Node): readonly TS.Type[] => {
             ? checker.getTypeOfSymbol(prop)
             : ((/^\d+$/.test(key) ? checker.getIndexTypeOfType(apparent, ts.IndexKind.Number) : undefined) ??
               checker.getIndexTypeOfType(apparent, ts.IndexKind.String))
-          // What one of them does not declare is not there: reading it gives `undefined`.
-          parts.push(...(type ? members(type) : [checker.getUndefinedType()]))
+          // What one of them does not declare may still be there, under structural typing: it is what TypeScript
+          // says is read there (unknown, read through `in`; an index signature of a template literal's).
+          members(type ?? checker.getTypeAtLocation(bare)).forEach((m) => parts.add(m))
         }
       }
-      if (parts.length) return parts
+      if (parts.size) return [...parts]
     }
   }
   return members(checker.getTypeAtLocation(bare))
@@ -324,26 +660,49 @@ const union = (a: Names, b: Names): Names => {
 }
 /**
  * Of two readings of one value, by its type and by its code, what either says: one that could not be read leaves the
- * other, and where both are, the code may show what a type that leaves `at` out hides.
+ * other, and where both are, the code may show what a type that leaves `at` out hides. Under `strict`, what a helper's
+ * code is computed from is what its call is (`flowOf`), so one is unchecked where the other is.
  */
 const either = (a: Names, b: Names): Names => (isUnread(a) ? b : isUnread(b) ? a : union(a, b))
 
 const deeper = (r: Reading): Reading => ({ ...r, depth: r.depth + 1 })
+/** A value reached too deep: it is not read, and nothing read through it is remembered past this reading. */
+const tooDeep = (r: Reading, e: TS.Expression): Unread => {
+  r.cuts.count++
+  return {
+    why: `${shown(e)} is ${said(r.env, r.env.checker.getTypeAtLocation(e))}, read through too many names; write it out, or annotate it with the ${r.things}`,
+    node: e,
+  }
+}
 
 /** What a value being read is recorded as while it is read. */
 const READING: Unread = { why: '', node: undefined as unknown as TS.Node }
-/** What `read` makes of `node` read as `key`, made once however many ways lead to it. */
+/**
+ * What `read` makes of `node` read as `key`, made once however many ways lead to it: for the program, or, where a
+ * reading through it was cut short, by depth or by reaching itself, for this reading alone.
+ */
 const once = (r: Reading, node: TS.Node, key: string, read: () => Names): Names => {
-  let byKey = r.memo.get(node)
-  if (!byKey) {
-    byKey = new Map()
-    r.memo.set(node, byKey)
+  const known = r.memo.get(node)?.get(key) ?? r.local.get(node)?.get(key)
+  if (known === READING) {
+    // A value read through itself gives nothing its other ways do not: what it is read as here waits on the reading
+    // it is part of, and is not remembered past it.
+    r.cuts.count++
+    return NONE
   }
-  const known = byKey.get(key)
-  if (known) return known === READING ? { why: `${shown(node)} is read through itself; write it out`, node } : known
-  byKey.set(key, READING)
+  if (known) return known
+  const remember = (memo: Reading['memo'], names: Names): void => {
+    let byKey = memo.get(node)
+    if (!byKey) {
+      byKey = new Map()
+      memo.set(node, byKey)
+    }
+    byKey.set(key, names)
+  }
+  remember(r.local, READING)
+  const before = r.cuts.count
   const names = read()
-  byKey.set(key, names)
+  r.local.get(node)!.delete(key)
+  remember(r.cuts.count === before ? r.memo : r.local, names)
   return names
 }
 
@@ -395,12 +754,16 @@ const givenConst = (r: Reading, e: TS.Expression): TS.VariableDeclaration | unde
 const followed = (r: Reading, call: TS.CallExpression): TS.FunctionLikeDeclaration | undefined => {
   const { ts } = r.env
   const callee = unwrapParens(ts, call.expression)
-  if (!callee || !ts.isIdentifier(callee) || r.depth >= DEEPEST) return undefined
+  if (!callee || !ts.isIdentifier(callee)) return undefined
+  if (r.depth >= DEEPEST) {
+    r.cuts.count++
+    return undefined
+  }
   const symbol = resolveAlias(r.env, symbolOfExpr(r.env, callee))
-  // A function declared with overloads is its implementation, and one a module exports by default what it exports.
+  // A function declared with overloads is its implementation (`namedFunction`), and one a module exports by default
+  // what it exports.
   const fn =
     namedFunction(r.env, symbol) ??
-    symbol?.declarations?.find((d): d is TS.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body)) ??
     symbol?.declarations
       ?.map((d) => (ts.isExportAssignment(d) ? unwrapParens(ts, d.expression) : undefined))
       .find((d): d is TS.ArrowFunction | TS.FunctionExpression => isInlineFn(ts, d))
@@ -425,14 +788,14 @@ const namesOfLeaves = (r: Reading, expr: TS.Expression, mask: number): Names => 
 
 const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
   const { ts, checker } = r.env
-  if (r.depth > DEEPEST) return { why: `${shown(e)} is read through too many names; write it out`, node: e }
+  if (r.depth > DEEPEST) return tooDeep(r, e)
   if (ts.isStringLiteralLike(e)) return namesOfType(r, checker.getTypeAtLocation(e), mask, e)
   if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) {
     const inner = namesOf(deeper(r), e.expression, mask)
-    return isUnread(inner) ? namesOfType(r, checker.getTypeFromTypeNode(e.type), mask, e) : inner
+    return isUnread(inner) && !inner.strict ? namesOfChecked(r, checker.getTypeFromTypeNode(e.type), mask, e) : inner
   }
   if (ts.isNonNullExpression(e)) return namesOf(deeper(r), e.expression, mask | PRESENT)
-  if (ts.isAwaitExpression(e)) return namesOf(deeper(r), e.expression, mask)
+  if (ts.isAwaitExpression(e)) return namesOf(deeper(r), e.expression, mask | AWAITED)
   if (ts.isIdentifier(e)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, e))
     const decl = symbol?.valueDeclaration
@@ -446,18 +809,11 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
       const given = namesOf(deeper(r), decl.initializer, mask)
       if (!isUnread(given) || given.strict) return given
     }
-    return unchecked(r, e) ?? namesOfType(r, declaredTypesOf(r, e), mask, e)
+    return namesOfChecked(r, declaredTypesOf(r, e), mask, e)
   }
   if (ts.isCallExpression(e)) {
     if (isObjectFreeze(r.env, e)) return namesOf(deeper(r), e.arguments[0]!, mask)
-    const strict = unchecked(r, e)
-    if (strict) return strict
-    const byType = namesOfType(
-      r,
-      checker.getAwaitedType(checker.getTypeAtLocation(e)) ?? checker.getTypeAtLocation(e),
-      mask,
-      e,
-    )
+    const byType = namesOfChecked(r, checker.getTypeAtLocation(e), mask | AWAITED, e)
     const helper = followed(r, e)
     if (!helper) return byType
     let byCode: Names = NONE
@@ -474,11 +830,11 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
     if (written) {
       let names: Names = NONE
       for (const value of written) names = union(names, namesOf(deeper(r), value, mask))
-      if (!isUnread(names)) return names
+      if (!isUnread(names) || names.strict) return names
     }
-    return unchecked(r, e) ?? namesOfType(r, declaredTypesOf(r, e), mask, e)
+    return namesOfChecked(r, declaredTypesOf(r, e), mask, e)
   }
-  return unchecked(r, e) ?? namesOfType(r, checker.getTypeAtLocation(e), mask, e)
+  return namesOfChecked(r, checker.getTypeAtLocation(e), mask, e)
 }
 
 /**
@@ -531,67 +887,190 @@ const movesOfLeaves = (r: Reading, expr: TS.Expression, mode: Mode, mask: number
   return moves
 }
 
-/** Where a result of `type` goes: the `at` of each thing it may be, and for an answer the `next` it comes with. */
-const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node): Names => {
+/** What every object has, whatever it is made by: a type that requires only these asks nothing an answer lacks. */
+const INHERITED = new Set([
+  'constructor',
+  'toString',
+  'toLocaleString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+])
+/**
+ * Whether no value of a type can be what `answered(...)` makes: an object of its mark, `answer` and `next`. One that
+ * is no object cannot (a function is not one either), nor one that requires a property an answer does not have.
+ */
+const cannotBeAnswered = (r: Reading, m: TS.Type): boolean => {
+  const { ts, checker } = r.env
+  if (m.flags & ts.TypeFlags.Void) return false
+  if (m.flags & r.env.flags.primitive) return true
+  if (m.flags & r.env.flags.instantiable) {
+    const base = checker.getBaseConstraintOfType(m)
+    return Boolean(base && base !== m && members(base).every((b) => cannotBeAnswered(r, b)))
+  }
+  if (m.flags & r.env.flags.opaque) return false
+  if (m.isIntersection()) return m.types.some((part) => cannotBeAnswered(r, part))
+  if (m.getCallSignatures().length || m.getConstructSignatures().length) return true
+  return m
+    .getProperties()
+    .some(
+      (prop) =>
+        !(prop.flags & ts.SymbolFlags.Optional) &&
+        prop.name !== 'answer' &&
+        prop.name !== 'next' &&
+        !prop.name.startsWith('__@') &&
+        !INHERITED.has(prop.name),
+    )
+}
+
+/** What a type declares under a name: its property's type, or its string index signature's. */
+const typeUnder = (r: Reading, m: TS.Type, name: string): TS.Type | undefined => {
+  const prop = m.getProperty(name)
+  return prop ? r.env.checker.getTypeOfSymbol(prop) : r.env.checker.getIndexTypeOfType(m, r.env.ts.IndexKind.String)
+}
+/** Whether a type declares an `at` every value of it has. */
+const requiresAt = (r: Reading, m: TS.Type): boolean => {
+  const at = m.getProperty('at')
+  return Boolean(at && !(at.flags & r.env.ts.SymbolFlags.Optional))
+}
+
+/** How to fix a result read as `type`, by the form it is written in. */
+const resultFix = (r: Reading, expr: TS.Node): string => {
+  const { ts } = r.env
+  const bare = unwrapParens(ts, expr) ?? expr
+  const typed = ts.isIdentifier(bare)
+    ? `annotate ${bare.text}`
+    : ts.isCallExpression(bare) || ts.isNewExpression(bare)
+      ? `annotate the return of ${shown(bare.expression)}`
+      : ts.isPropertyAccessExpression(bare) || ts.isElementAccessExpression(bare)
+        ? `annotate the type of ${shown(bare.expression)}`
+        : 'give it a type'
+  return `${typed} with an at it must have (at: undefined where it stays), or return an object written out`
+}
+
+/**
+ * Where a result of `type` goes: the `at` of each thing it may be, and for an answer the `next` it may come with.
+ * `merged` says the result is a merge of type parameters, which TypeScript types as their intersection.
+ */
+const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node, merged = false): Names => {
   const { ts, checker } = r.env
   let moves: Names = NONE
-  for (const m of kept(r.env, awaitedOf(r.env, type), mask | PRESENT)) {
+  for (const m of kept(r.env, type, mask | PRESENT | AWAITED)) {
+    const text = checker.typeToString(m)
     if (m.flags & ts.TypeFlags.Any)
       return { why: `${shown(expr)} is any; give it a type that names the ${r.things} it moves to`, node: expr }
+    if (m.flags & ts.TypeFlags.Void)
+      return { why: `${shown(expr)} is void, which may be any value; ${resultFix(r, expr)}`, node: expr }
     if (mode === 'answer') {
-      const next = m.getProperty('next')
-      if (next && m.getProperty('answer')) {
-        moves = union(moves, movesOfType(r, checker.getTypeOfSymbol(next), 'next', 0, expr))
-      } else if (mayCarryAnswered(r.env, m)) {
+      // A value of a type an answer is assignable to may be answered(...), with whatever move it comes with: its
+      // `next`. One whose type requires what an answer lacks is the answer it is typed as.
+      if (cannotBeAnswered(r, m)) continue
+      const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
+      if (!next || members(next).every((n) => n.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))
         return {
-          why: `the answer ${shown(expr)} is ${checker.typeToString(m)}, which may be answered(...) with a move; give the answer a type of its own, or return answered(...) where it moves`,
+          why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return an object written out, or answered(...) where it moves`,
           node: expr,
         }
-      }
+      moves = union(moves, movesOfType(r, next, 'next', 0, expr))
+      if (isUnread(moves)) return moves
       continue
     }
-    if (m.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter))
+    if (m.flags & (ts.TypeFlags.Unknown | r.env.flags.instantiable))
       return {
-        why: `${shown(expr)} is ${checker.typeToString(m)}; give it a type whose at names the ${r.things}`,
+        why: `${shown(expr)} is ${text}; give it a type whose at names the ${r.things}`,
         node: expr,
       }
     // A value no object is moves nowhere: what it inherits under `at` (a string's method) is refused as no state.
     if (m.flags & r.env.flags.primitive) continue
-    // A type that names no `at` but takes any name (an index signature) may hold one. One that does neither says
-    // nothing of it: under structural typing a value of it may carry any `at`, with no lie told. An intersection whose
-    // members conflict (`{ kind: 'a' } & { kind: 'b' }`) has no property because it has no value.
-    const at = m.getProperty('at')
-    const atType = at ? checker.getTypeOfSymbol(at) : checker.getIndexTypeOfType(m, ts.IndexKind.String)
-    if (atType) moves = union(moves, namesOfType(r, atType, PRESENT, expr, 'the at of '))
-    else if (!checker.isTypeAssignableTo(m, checker.getNeverType()))
+    // A merge of type parameters takes its `at` from whichever of them has one last: each has to say which.
+    const silent =
+      merged && m.isIntersection()
+        ? m.types.find((part) => !(part.flags & r.env.flags.primitive) && !requiresAt(r, part))
+        : undefined
+    if (silent)
       return {
-        why: `${shown(expr)} is ${checker.typeToString(m)}, which says nothing of at; return an object written out, or declare at?: never (or at: the state) on its type`,
+        why: `${shown(expr)} is ${text}, a merge in which ${checker.typeToString(silent)} says nothing of at and may replace one; ${resultFix(r, expr)}`,
         node: expr,
       }
+    // An `at` a type requires is what a value of it holds. One it leaves optional, or takes only by an index
+    // signature, a value of a type that leaves `at` out may carry with any name, with no lie told; and one that
+    // declares neither says nothing of it. An intersection whose members conflict (`{ kind: 'a' } & { kind: 'b' }`)
+    // has no property because it has no value.
+    if (requiresAt(r, m)) {
+      moves = union(moves, namesOfType(r, checker.getTypeOfSymbol(m.getProperty('at')!), PRESENT, expr, 'the at of '))
+    } else if (m.getProperty('at') || checker.getIndexTypeOfType(m, ts.IndexKind.String)) {
+      return {
+        why: `${shown(expr)} is ${text}, whose at is not one it must have, and may be any; ${resultFix(r, expr)}`,
+        node: expr,
+      }
+    } else if (!checker.isTypeAssignableTo(m, checker.getNeverType()))
+      return { why: `${shown(expr)} is ${text}, which says nothing of at; ${resultFix(r, expr)}`, node: expr }
     if (isUnread(moves)) return moves
   }
   return moves
 }
 
-/** What each value of a type comes to once it is awaited. */
-const awaitedOf = (env: GraphEnv, type: Typed): TS.Type[] => each(type).map((m) => env.checker.getAwaitedType(m) ?? m)
-
-/** Whether a result of `type` is read for a move at all: an answer only where it may come with a change. */
+/** Whether a result of `type` is read for a move at all: an answer only where it may be `answered(...)` with one. */
 const carries = (r: Reading, type: Typed, mode: Mode): boolean =>
-  kept(r.env, awaitedOf(r.env, type), PRESENT).some(
-    (m) => mode === 'next' || Boolean(m.getProperty('next') && m.getProperty('answer')) || mayCarryAnswered(r.env, m),
-  )
-/** What a result read off `type` goes to, unless under `strict` it is read off a type declared without a value. */
-const movesOfChecked = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node): Names => {
-  const strict = unchecked(r, expr)
-  return strict && carries(r, type, mode) ? strict : movesOfType(r, type, mode, mask, expr)
+  mode === 'next' ||
+  kept(r.env, type, PRESENT | AWAITED).some((m) => {
+    if (cannotBeAnswered(r, m)) return false
+    const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
+    return (
+      !next ||
+      kept(r.env, next, PRESENT).some(
+        (n) => !(n.flags & r.env.flags.primitive) || Boolean(n.flags & r.env.ts.TypeFlags.Void),
+      )
+    )
+  })
+/** What a result read off `type` goes to, unless under `strict` the value is unchecked. */
+const movesOfChecked = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node, merged = false): Names => {
+  const strict = carries(r, type, mode)
+    ? unchecked(r, expr, type, mode === 'next' ? ['at'] : ['next', 'at'])
+    : undefined
+  return strict ?? movesOfType(r, type, mode, mask, expr, merged)
 }
+
+/** Whether a call is the default library's `Object.assign`, which copies what each source holds onto the first. */
+const isObjectAssign = (env: GraphEnv, expr: TS.CallExpression): boolean => {
+  const { ts, checker, program } = env
+  const callee = unwrapParens(ts, expr.expression)
+  if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== 'assign') return false
+  const decl = checker.getResolvedSignature(expr)?.declaration
+  return Boolean(decl && program.isSourceFileDefaultLibrary(decl.getSourceFile()))
+}
+/** Whether what a call returns is typed as an intersection of type parameters: a merge of what it is given. */
+const isMergeOfParameters = (env: GraphEnv, expr: TS.CallExpression): boolean => {
+  const { ts, checker } = env
+  const decl = checker.getResolvedSignature(expr)?.declaration
+  if (!decl || ts.isJSDocSignature(decl)) return false
+  const returned = checker.getSignatureFromDeclaration(decl)?.getReturnType()
+  // What a promise of one gives is one too: a type parameter's is read off the promise, not awaited.
+  const given = members(returned ?? checker.getNeverType()).flatMap((m) =>
+    m.symbol?.name === 'Promise' ? [...checker.getTypeArguments(m as TS.TypeReference)] : [m],
+  )
+  return given.some(
+    (m) => m.isIntersection() && m.types.some((part) => Boolean(part.flags & ts.TypeFlags.TypeParameter)),
+  )
+}
+
+/** Whether an object written out is no `answered(...)`: nothing in it can be the mark one carries, a symbol's. */
+const isPlainAnswer = (r: Reading, obj: TS.ObjectLiteralExpression): boolean =>
+  obj.properties.every(
+    (prop) =>
+      !r.env.ts.isSpreadAssignment(prop) &&
+      !isNonComputedProtoProp(r.env, prop) &&
+      (!prop.name || propName(r.env, prop.name) !== undefined),
+  )
 
 /**
  * Where an object written out goes: the `at` it is written with, the last of them winning, and what each spread or
  * name worked out after it may put there; with none of its own, the `at` of what it inherits (`__proto__:`).
  */
-const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
+const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names =>
+  once(r, obj, 'literal', () => movesOfLiteralOnce(r, obj))
+const movesOfLiteralOnce = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
   const { ts, checker } = r.env
   let own: Names | undefined
   let after: Names = NONE
@@ -605,6 +1084,7 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
           : movesOf(deeper(r), prop.expression, 'next', 0)
       // A spread with no `at` leaves the one before it; one with an `at` may replace it.
       after = union(after, spread)
+      if (isUnread(after)) return after
       continue
     }
     if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === '__proto__') {
@@ -613,9 +1093,15 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
     }
     const name = prop.name && propName(r.env, prop.name)
     if (name === undefined && prop.name && ts.isComputedPropertyName(prop.name)) {
+      // A key that is a symbol or a number is never `at`.
+      const keyType = checker.getTypeAtLocation(prop.name.expression)
+      if (members(keyType).every((k) => k.flags & (ts.TypeFlags.ESSymbolLike | ts.TypeFlags.NumberLike))) continue
       const keys = namesOf(deeper(r), prop.name.expression, 0)
       if (isUnread(keys) || keys.has('at'))
-        return { why: `${shown(prop.name)} may be at; name the key, or give it a type that is not 'at'`, node: prop }
+        return {
+          why: `${shown(prop.name)} is ${said(r.env, keyType)}, which may be at; name the key, or give it a type that is not 'at'`,
+          node: prop,
+        }
       continue
     }
     if (name !== 'at') continue
@@ -626,7 +1112,11 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
       let got: Names = NONE
       for (const returned of returnsOf(ts, prop)) got = union(got, namesOf(deeper(r), returned, PRESENT))
       own = either(namesOfType(r, checker.getTypeAtLocation(prop), PRESENT, prop, 'the at of '), got)
-    } else own = { why: `the at of ${shown(obj)} is not a value; write at: with the ${r.things}`, node: prop }
+    } else
+      own = {
+        why: `the at of ${shown(obj)} is ${said(r.env, checker.getTypeAtLocation(prop))}, a method, not a value; write at: with the ${r.things}`,
+        node: prop,
+      }
     if (isUnread(own)) return own
   }
   const base = own ?? (inherited ? leafMoves(deeper(r), inherited, 'next', 0) : NONE)
@@ -635,15 +1125,19 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
 
 const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Names => {
   const { ts, checker } = r.env
-  if (r.depth > DEEPEST) return { why: `${shown(e)} is read through too many names; write it out`, node: e }
+  if (r.depth > DEEPEST) return tooDeep(r, e)
   if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) {
     const inner = movesOf(deeper(r), e.expression, mode, mask)
-    return isUnread(inner) ? movesOfType(r, checker.getTypeFromTypeNode(e.type), mode, mask, e) : inner
+    return isUnread(inner) && !inner.strict
+      ? movesOfChecked(r, checker.getTypeFromTypeNode(e.type), mode, mask, e)
+      : inner
   }
   if (ts.isNonNullExpression(e)) return movesOf(deeper(r), e.expression, mode, mask | PRESENT)
   if (ts.isAwaitExpression(e)) return movesOf(deeper(r), e.expression, mode, mask)
-  if (ts.isObjectLiteralExpression(e))
-    return mode === 'next' ? movesOfLiteral(r, e) : movesOfType(r, checker.getTypeAtLocation(e), mode, mask, e)
+  if (ts.isObjectLiteralExpression(e)) {
+    if (mode === 'next') return movesOfLiteral(r, e)
+    return isPlainAnswer(r, e) ? NONE : movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
+  }
   if (ts.isIdentifier(e)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, e))
     const decl = symbol?.valueDeclaration
@@ -668,10 +1162,31 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
       const next = e.arguments[1]
       return next && !ts.isSpreadElement(next)
         ? movesOf(deeper(r), next, 'next', 0)
-        : { why: `${shown(e)} is given no change to read; write answered(answer, next)`, node: e }
+        : {
+            why: `${shown(e)} is ${checker.typeToString(checker.getTypeAtLocation(e))}, given no change to read; write answered(answer, next)`,
+            node: e,
+          }
     }
+    // What `Object.assign` makes takes its `at` from whichever source has one last: each is read for it.
+    if (mode === 'next' && isObjectAssign(r.env, e)) {
+      let moves: Names = NONE
+      for (const source of e.arguments) {
+        moves = union(
+          moves,
+          ts.isSpreadElement(source)
+            ? {
+                why: `${shown(source)} is ${checker.typeToString(checker.getTypeAtLocation(source.expression))}, spread into Object.assign; write each source out`,
+                node: source,
+              }
+            : movesOf(deeper(r), source, 'next', 0),
+        )
+        if (isUnread(moves)) return moves
+      }
+      return moves
+    }
+    const merged = isMergeOfParameters(r.env, e)
     if (isObjectFreeze(r.env, e)) return movesOf(deeper(r), e.arguments[0]!, mode, mask)
-    const byType = movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
+    const byType = movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e, merged)
     const helper = followed(r, e)
     if (!helper) return byType
     let byCode: Names = NONE
@@ -691,27 +1206,31 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
     if (written) {
       let moves: Names = NONE
       for (const value of written) moves = union(moves, movesOf(deeper(r), value, mode, mask))
-      if (!isUnread(moves)) return moves
+      if (!isUnread(moves) || moves.strict) return moves
     }
     return movesOfChecked(r, declaredTypesOf(r, e), mode, mask, e)
   }
   return movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
 }
 
+const readingOf = (env: GraphEnv, strict: boolean, library: TS.SourceFile | undefined, things: string): Reading => ({
+  env,
+  strict,
+  library,
+  cache: cacheOf(env),
+  memo: memoOf(env, `${strict} ${things}`),
+  local: new Map(),
+  cuts: { count: 0 },
+  depth: 0,
+  things,
+})
+
 /**
  * Where a handler goes by what its function returns: each value it returns, read as `movesOf` reads it. One of
  * `answers` returns its answer, and goes somewhere only as an answer that comes with a change (`answered`).
  */
 export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHost): void => {
-  const r: Reading = {
-    env: host.env,
-    strict: host.strict,
-    library: host.library,
-    cache: cacheOf(host.env),
-    memo: memoOf(host.env, `${host.strict} state names`),
-    depth: 0,
-    things: 'state names',
-  }
+  const r = readingOf(host.env, host.strict, host.library, 'state names')
   const mode: Mode = host.table === 'answers' ? 'answer' : 'next'
   for (const returned of returnsOf(host.env.ts, fn)) {
     const moves = movesOf(r, returned, mode, 0)
@@ -722,15 +1241,7 @@ export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHos
 }
 
 const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
-  const r: Reading = {
-    env: host.env,
-    strict: host.strict,
-    library: undefined,
-    cache: cacheOf(host.env),
-    memo: memoOf(host.env, `${host.strict} ${host.what === 'arm' ? 'timer names' : 'state names'}`),
-    depth: 0,
-    things: host.what === 'arm' ? 'timer names' : 'state names',
-  }
+  const r = readingOf(host.env, host.strict, host.library, host.what === 'arm' ? 'timer names' : 'state names')
   const names = namesOf(r, value, 0)
   if (isUnread(names))
     host.markAny(`could not statically read ${where(host.path, host.what ?? 'initial')}: ${names.why}`, names.node)
@@ -739,7 +1250,17 @@ const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
 
 /** Every name a function `initial` can return, each value it returns read as `namesOf` reads it. */
 export const readInitialWritten = (fn: TS.FunctionLikeDeclaration, host: ReadInitialHost): void => {
-  for (const returned of returnsOf(host.env.ts, fn)) readNames(returned, host)
+  const { ts, checker } = host.env
+  // One that may end without a `return` gives no name there: TypeScript says so in what it returns.
+  const returned = checker.getSignatureFromDeclaration(fn)?.getReturnType()
+  if (returned && members(returned).some((m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void))) {
+    host.markAny(
+      `could not statically read ${where(host.path, host.what ?? 'initial')}: ${shown(fn)} returns ${checker.typeToString(returned)}, which is no name where it ends without one; return a state name on every path`,
+      fn,
+    )
+    return
+  }
+  for (const returned of returnsOf(ts, fn)) readNames(returned, host)
 }
 
 /** Every name a value given as one may be: an `initial` given as a value, and the timer `arm` is given. */

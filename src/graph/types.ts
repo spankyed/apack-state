@@ -11,10 +11,6 @@ export interface GraphFlags {
   readonly instantiable: number
   readonly opaque: number
   readonly primitive: number
-  readonly tsPrimitive: number
-  readonly assignOps: ReadonlySet<TS.SyntaxKind>
-  readonly safeCompareOps: ReadonlySet<TS.SyntaxKind>
-  readonly logicalOps: ReadonlySet<TS.SyntaxKind>
 }
 
 export interface GraphEnv {
@@ -43,34 +39,6 @@ export const createGraphEnv = (ts: TsModule, program: TS.Program): GraphEnv => (
       ts.TypeFlags.Undefined |
       ts.TypeFlags.Void |
       ts.TypeFlags.Never,
-    tsPrimitive:
-      ts.TypeFlags.StringLike |
-      ts.TypeFlags.NumberLike |
-      ts.TypeFlags.BigIntLike |
-      ts.TypeFlags.BooleanLike |
-      ts.TypeFlags.EnumLike |
-      ts.TypeFlags.ESSymbolLike |
-      ts.TypeFlags.VoidLike |
-      ts.TypeFlags.Null,
-    assignOps: new Set([
-      ts.SyntaxKind.EqualsToken,
-      ts.SyntaxKind.BarBarEqualsToken,
-      ts.SyntaxKind.QuestionQuestionEqualsToken,
-      ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-    ]),
-    safeCompareOps: new Set([
-      ts.SyntaxKind.EqualsEqualsToken,
-      ts.SyntaxKind.EqualsEqualsEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsEqualsToken,
-      ts.SyntaxKind.InKeyword,
-      ts.SyntaxKind.InstanceOfKeyword,
-    ]),
-    logicalOps: new Set([
-      ts.SyntaxKind.BarBarToken,
-      ts.SyntaxKind.AmpersandAmpersandToken,
-      ts.SyntaxKind.QuestionQuestionToken,
-    ]),
   },
 })
 
@@ -106,29 +74,6 @@ export const literalsOf = (type: TS.Type): string[] =>
 /** Whether what is written there is `undefined`, however it is written. */
 export const isUndefined = (env: GraphEnv, node: TS.Node): boolean =>
   Boolean(env.checker.getTypeAtLocation(node).flags & env.ts.TypeFlags.Undefined)
-
-const isEmptyObjectType = (env: GraphEnv, member: TS.Type): boolean =>
-  Boolean(member.flags & env.ts.TypeFlags.Object) &&
-  member.getProperties().length === 0 &&
-  !env.checker.getIndexTypeOfType(member, env.ts.IndexKind.String) &&
-  !env.checker.getIndexTypeOfType(member, env.ts.IndexKind.Number) &&
-  member.getCallSignatures().length === 0 &&
-  member.getConstructSignatures().length === 0
-
-export const mayCarryAnswered = (env: GraphEnv, made: TS.Type, seen = new Set<TS.Type>()): boolean => {
-  if (made.flags & env.flags.opaque) return true
-  if (made.isUnion()) return made.types.some((member) => mayCarryAnswered(env, member, seen))
-  if (made.isIntersection()) return made.types.every((member) => mayCarryAnswered(env, member, seen))
-  if (made.flags & env.flags.instantiable) {
-    if (seen.has(made)) return true
-    seen.add(made)
-    const base = env.checker.getBaseConstraintOfType(made)
-    return !base || mayCarryAnswered(env, base, seen)
-  }
-  const strIdx = env.checker.getIndexTypeOfType(made, env.ts.IndexKind.String)
-  if (strIdx && Boolean(strIdx.flags & (env.ts.TypeFlags.Any | env.ts.TypeFlags.Unknown))) return true
-  return isEmptyObjectType(env, made)
-}
 
 export const unwrapParens = (ts: TsModule, node: TS.Node | undefined): TS.Node | undefined => {
   let cur = node
@@ -371,7 +316,8 @@ export const isAnswered = (env: GraphEnv, callee: TS.Node, library: TS.SourceFil
 }
 
 /**
- * The one function a name is, where that is read off its own code: a function declared with its body, or a
+ * The one function a name is, where that is read off its own code: a function declared with its body (the
+ * implementation, where it is declared with overloads), or a
  * `const` given no type that is a function written out, or the name of one. A type written beside a name may
  * say less than its function returns, and so may the type of one chosen between two.
  */
@@ -382,7 +328,10 @@ export const namedFunction = (
 ): TS.FunctionDeclaration | TS.ArrowFunction | TS.FunctionExpression | undefined => {
   const { ts, checker } = env
   const named = resolveAlias(env, symbol)
-  const decl = named?.valueDeclaration
+  // A function declared with overloads is its implementation, the one of its declarations with a body.
+  const decl =
+    named?.declarations?.find((d): d is TS.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body)) ??
+    named?.valueDeclaration
   if (!decl || seen.has(decl)) return undefined
   seen.add(decl)
   if (ts.isFunctionDeclaration(decl)) return decl.body ? decl : undefined
