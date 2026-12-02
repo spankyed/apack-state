@@ -317,6 +317,7 @@ export interface StateGraph {
         readonly from: string;
         readonly on: string;
     }>;
+    readonly unreadArms: readonly string[];
 }
 
 // @public

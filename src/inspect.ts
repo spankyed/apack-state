@@ -162,13 +162,14 @@ export interface InspectorOptions {
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), entered an initial state outside `graph.initials`
-   * (reported with `from: ''` and `on: '(start)'`), or armed a timer `graph.arms` does not name (reported with `from`
-   * the state it was in, `on: '(arm)'` and `to` the timer), once for each, in the order the step made them: a placement where
+   * (reported with `from: ''` and `on: '(start)'`), or armed a timer that neither `graph.arms` nor `graph.unreadArms`
+   * names as declared by the state it was armed in or one around it (reported with `from` the state it was in, `''` for
+   * a state with no states of its own and where that is not known, `on: '(arm)'` and `to` the timer's name), once for each, in the order the step made them: a placement where
    * the log's `started[].after` puts it among the step's handled entries. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
    * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
-   * To fail tests on undeclared moves, pass a throwing `onUndeclared`:
-   * `onUndeclared: (m) => { throw new Error(\`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
+   * To fail tests on what the graphs do not declare, pass a throwing `onUndeclared`:
+   * `onUndeclared: (m) => { throw new Error(m.on === '(arm)' ? \`Undeclared arm on ${m.ref}: ${m.to}\` : \`Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}\`) }`
    * (when wired into `system()`, the kernel's `safely` guard routes a throwing `log` hook to `onDefect`, so forward
    * `onDefect: guard.onDefect` to `defectGuard()` — or subscribe `defectGuard().onDefect` to `{ kind: 'defect' }`
    * updates via `inspector.subscribe`).
@@ -364,11 +365,23 @@ const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
   (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
 
 /**
- * Whether a graph says a state may arm a timer: one of its `arms` is that timer's, written `<name>: …` or
- * `<name> in <state>: …`. A timer nothing can arm is not among them.
+ * Whether a graph says a state at `at` may arm the timer it calls `name`: the timer is `<name>` where the state
+ * everything is in declares it and `<name> in <state>` where `<state>` does, and the kernel arms the one declared by
+ * the state the arm was made in or the nearest around it, which are all `at` or around it. A graph lists one it may arm
+ * in `arms`, followed by `: ` and what its entry says, or in `unreadArms`. Where the state is not known to be anywhere,
+ * `at` is `undefined` and every state the graph names may be the one.
+ *
+ * A timer whose name holds ` in ` or `: ` may read as another's, and is then held to either: what is not known is
+ * never said.
  */
-const armsTimer = (graph: StateGraph, name: string): boolean =>
-  graph.arms.some((entry) => entry.startsWith(`${name}:`) || entry.startsWith(`${name} in `))
+const armsTimer = (graph: StateGraph, name: string, at: string | undefined): boolean => {
+  const around = at === undefined ? graph.states : at.split('.').map((_, i, parts) => parts.slice(0, i + 1).join('.'))
+  const timers = [name, ...around.map((state) => `${name} in ${state}`)]
+  return (
+    graph.arms.some((entry) => timers.some((timer) => entry.startsWith(`${timer}: `))) ||
+    graph.unreadArms.some((entry) => timers.includes(entry))
+  )
+}
 
 /** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
 const matchesTarget = (obsTo: string, target: string, initials: StateGraph['initials']): boolean => {
@@ -444,6 +457,7 @@ const notAGraph = (value: unknown): string | undefined => {
   )
     return 'its moves are not each { from, on, to: [names] }'
   if (!isNames(value.arms)) return 'its arms are not a list of timers'
+  if (!isNames(value.unreadArms)) return 'its unreadArms are not a list of timers'
   if (
     !Array.isArray(value.unknown) ||
     !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
@@ -995,14 +1009,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // a move to the state it was in is a move: it left, and entered again.
       for (const [index, h] of log.handled.entries()) {
         placeBefore(index)
-        if (h.kind === 'arm' && h.name !== undefined) {
+        // The kernel names every arm it logs. Where a state is, if it is known, is where its last placement or move
+        // left it; the log says only where it is once the step is over, which a later move in the step changes.
+        if (h.kind === 'arm') {
           const graph = resolveGraph(h.ref)
-          if (graph && !armsTimer(graph, h.name)) {
-            const at = lastAt.get(`${systemName}\0${h.ref}`) ?? log.changed[h.ref]?.at ?? ''
+          const at = lastAt.get(`${systemName}\0${h.ref}`)
+          if (graph && !armsTimer(graph, h.name!, at)) {
             recordUndeclared(
               h.ref,
               graph,
-              { from: at, on: '(arm)', to: h.name },
+              { from: at ?? '', on: '(arm)', to: h.name! },
               `Undeclared arm on ${h.ref} (${graph.title}): ${h.name}`,
             )
           }

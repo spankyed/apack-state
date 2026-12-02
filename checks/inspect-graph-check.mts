@@ -5,8 +5,10 @@
 //
 //   npx vitest run inspect-graph
 import { deepStrictEqual, strictEqual } from 'node:assert'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rest, run, system } from './checks.mts'
 import { analyseGraphs, runGraphCli, type StateGraph } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
@@ -18,6 +20,78 @@ import { live as soundnessLive } from './graphs/soundness.mts'
 const here = dirname(fileURLToPath(import.meta.url))
 const tsconfig = join(here, '..', 'tsconfig.json')
 const file = join(here, 'graphs', 'moved.mts')
+
+/**
+ * Each state `source` declares, as the graph tool reads it and as the kernel runs it under an inspector given what was
+ * read, with a clock that never expires a timer: its graph, and what the inspector said of it, each as `from on to`,
+ * sent each event `runs` lists for it. `runs` names every state, in the order the source declares them.
+ */
+const ranIn = async (
+  source: string,
+  runs: Readonly<Record<string, readonly string[]>>,
+): Promise<Record<string, { readonly graph: StateGraph; readonly said: readonly string[] }>> => {
+  const work = mkdtempSync(join(tmpdir(), 'apack-inspect-graph-'))
+  try {
+    const states = join(work, 'states.ts')
+    writeFileSync(
+      states,
+      `import { state } from '${join(here, '..', 'src', 'index.ts').replaceAll('\\', '/')}'\n${source}`,
+    )
+    const graphs = analyseGraphs([states], { tsconfig }).get(states)!
+    const made = (await import(pathToFileURL(states).href)) as Record<string, unknown>
+    return Object.fromEntries(
+      Object.entries(runs).map(([name, send], index) => {
+        const graph = graphs[index]!
+        const said: string[] = []
+        const inspector = createInspector({
+          graphs: { [name]: graph },
+          onUndeclared: (one) => void said.push(`${one.from} ${one.on} ${one.to}`),
+        })
+        const sys = system({
+          side: 'backend',
+          clock: { now: () => 0, after: () => () => {} },
+          ...inspector.hooks('one'),
+        })
+        const handle = sys.start(name, made[name] as never)
+        for (const type of send) sys.send(handle, { type } as never)
+        sys.stop()
+        return [name, { graph, said }]
+      }),
+    )
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+/**
+ * Declares `t`, which `GO` arms, and `b`, which `B` moves to, declares `u`, and on `LIE` arms `u` where its type says `t`:
+ * what the graph tool reads arms only `t`.
+ */
+const unreadSource = (arms: (timer: string) => string): string => `
+type Shape = { arms: { t: 'single' }; states: { a: {}; b: { arms: { u: 'single' } } } }
+type Sent = { type: 'GO' } | { type: 'B' } | { type: 'LIE' }
+const lie = (): { readonly k: 't' } => JSON.parse('{"k":"u"}')
+export const read = state<Shape, Sent>()({
+  initial: 'a',
+  arms: ${arms('t')},
+  on: {
+    GO: (_, { arm }) => {
+      arm('t')
+    },
+    B: () => ({ at: 'b' }),
+  },
+  states: {
+    a: {},
+    b: {
+      arms: ${arms('u')},
+      on: {
+        LIE: (_, { arm }) => {
+          arm(lie().k)
+        },
+      },
+    },
+  },
+})
+`
 
 await run([
   [
@@ -202,6 +276,92 @@ await run([
       strictEqual(cov!.ref, 'Shape')
       deepStrictEqual(cov!.observedMoves, [{ from: 'a', on: 'LET', to: 'b' }])
       deepStrictEqual(cov!.undeclaredMoves, [])
+    },
+  ],
+  [
+    'a timer whose arms entry the graph tool could not read is listed as unread where it may be armed, and is no violation armed there',
+    async () => {
+      const send = ['GO', 'B', 'LIE']
+      const block = await ranIn(
+        unreadSource(
+          (timer) => `({ single }) => {\n    const made = { ${timer}: single({ after: 5 }) }\n    return made\n  }`,
+        ),
+        { read: send },
+      )
+      const named = await ranIn(
+        unreadSource((timer) => `function armsOf({ single }) {\n    return { ${timer}: single({ after: 5 }) }\n  }`),
+        { read: send },
+      )
+      // Where `t`'s entry is not read, its `expired` may be anything a state holds, which arms nothing in `b`.
+      for (const { read } of [block, named]) {
+        deepStrictEqual([read!.graph.arms, read!.graph.unreadArms], [[], ['t']])
+        deepStrictEqual(read!.said, ['b (arm) u'])
+      }
+      const held = await ranIn(
+        `
+type Shape = { arms: { t: 'single' }; states: { a: {}; b: { arms: { u: 'single' } } } }
+type Sent = { type: 'GO' } | { type: 'B' } | { type: 'LIE' }
+type Armed = { arm: (name: 't' | 'u') => void }
+const def = {
+  initial: 'a' as const,
+  arms: ({ single }: { single: (options: { after: number }) => unknown }) => ({ t: single({ after: 5 }) }),
+  on: {
+    GO: (_: unknown, { arm }: Armed) => {
+      arm('t')
+    },
+    B: () => ({ at: 'b' as const }),
+  },
+  states: {
+    a: {},
+    b: {
+      arms: ({ single }: { single: (options: { after: number }) => unknown }) => ({ u: single({ after: 5 }) }),
+      on: {
+        LIE: (_: unknown, { arm }: Armed) => {
+          arm('u')
+        },
+      },
+    },
+  },
+}
+export const held = state<Shape, Sent>()(def as never)
+`,
+        { held: send },
+      )
+      deepStrictEqual([held.held!.graph.arms, held.held!.graph.unreadArms], [[], ['t', 'u in b']])
+      deepStrictEqual(
+        held.held!.said.filter((one) => one.includes(' (arm) ')),
+        [],
+      )
+    },
+  ],
+  [
+    'a timer the graph tool reads as declared by a state is no violation armed in a state inside it',
+    async () => {
+      const ran = await ranIn(
+        `
+export const parent = state<{ states: { p: { arms: { t: 'single' }; states: { c: {} } } } }, { type: 'T' }>()({
+  initial: 'p',
+  states: {
+    p: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      initial: 'c',
+      states: {
+        c: {
+          on: {
+            T: (_, { arm }) => {
+              arm('t')
+            },
+          },
+        },
+      },
+    },
+  },
+})
+`,
+        { parent: ['T'] },
+      )
+      deepStrictEqual([ran.parent!.graph.arms, ran.parent!.graph.unreadArms], [['t in p: 5ms, one at a time'], []])
+      deepStrictEqual(ran.parent!.said, [])
     },
   ],
 ])

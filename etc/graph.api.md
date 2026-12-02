@@ -68,6 +68,7 @@ export interface StateGraph {
         readonly from: string;
         readonly on: string;
     }>;
+    readonly unreadArms: readonly string[];
 }
 
 // (No @packageDocumentation comment for this package)

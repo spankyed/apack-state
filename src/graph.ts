@@ -53,10 +53,20 @@ export interface StateGraph {
   readonly loads: readonly string[]
   readonly calls: readonly string[]
   /**
-   * The timers it may arm, each `<name>: …` (or `<name> in <state>: …`): how long it runs and how it is armed. A timer
-   * nothing can arm is not among them; its finding says so.
+   * The timers it may arm whose entry in an `arms` table was read, each `<name>: …` (or `<name> in <state>: …`, for one
+   * a state other than the root declares): how long it runs and how it is armed. A timer nothing can arm is in neither
+   * this nor `unreadArms`, and a finding says so: where the state that declares it can be entered, one names the timer
+   * after `nothing arms` (`nothing arms u, so nothing arms v`); where it cannot, one names that state as never entered
+   * (`b is never entered`, `p is never entered, so nothing enters p.b`), and not the timer.
    */
   readonly arms: readonly string[]
+  /**
+   * The timers it may arm whose entry in an `arms` table could not be read, each `<name>` (or `<name> in <state>`): the
+   * table is not an arrow function returning an object literal, the entry is spread in or is not a call of `single` or
+   * `each`, or the definition is not an inline object literal. An `uncertain` finding says what was not read.
+   * `createInspector({ graphs })` holds an arm of one to the state that declares it, as it does one in `arms`.
+   */
+  readonly unreadArms: readonly string[]
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
