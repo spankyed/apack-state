@@ -161,8 +161,9 @@ export interface InspectorOptions {
   readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
-   * (neither in `graph.moves` nor covered by `graph.unknown`), or entered an initial state outside `graph.initials`
-   * (reported with `from: ''` and `on: '(start)'`), once for each, in the order the step made them: a placement where
+   * (neither in `graph.moves` nor covered by `graph.unknown`), entered an initial state outside `graph.initials`
+   * (reported with `from: ''` and `on: '(start)'`), or armed a timer `graph.arms` does not name (reported with `from`
+   * the state it was in, `on: '(arm)'` and `to` the timer), once for each, in the order the step made them: a placement where
    * the log's `started[].after` puts it among the step's handled entries. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
    * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
@@ -362,6 +363,13 @@ const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
   declaredFrom === 'anywhere' ||
   (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
 
+/**
+ * Whether a graph says a state may arm a timer: one of its `arms` is that timer's, written `<name>: …` or
+ * `<name> in <state>: …`. A timer nothing can arm is not among them.
+ */
+const armsTimer = (graph: StateGraph, name: string): boolean =>
+  graph.arms.some((entry) => entry.startsWith(`${name}:`) || entry.startsWith(`${name} in `))
+
 /** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
 const matchesTarget = (obsTo: string, target: string, initials: StateGraph['initials']): boolean => {
   if (obsTo === target) return true
@@ -435,6 +443,7 @@ const notAGraph = (value: unknown): string | undefined => {
     )
   )
     return 'its moves are not each { from, on, to: [names] }'
+  if (!isNames(value.arms)) return 'its arms are not a list of timers'
   if (
     !Array.isArray(value.unknown) ||
     !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
@@ -986,6 +995,18 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // a move to the state it was in is a move: it left, and entered again.
       for (const [index, h] of log.handled.entries()) {
         placeBefore(index)
+        if (h.kind === 'arm' && h.name !== undefined) {
+          const graph = resolveGraph(h.ref)
+          if (graph && !armsTimer(graph, h.name)) {
+            const at = lastAt.get(`${systemName}\0${h.ref}`) ?? log.changed[h.ref]?.at ?? ''
+            recordUndeclared(
+              h.ref,
+              graph,
+              { from: at, on: '(arm)', to: h.name },
+              `Undeclared arm on ${h.ref} (${graph.title}): ${h.name}`,
+            )
+          }
+        }
         if (!moving(h)) continue
         const stateKey = `${systemName}\0${h.ref}`
         const from =

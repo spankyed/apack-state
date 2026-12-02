@@ -348,6 +348,8 @@ const analyseState = (
   const loads: string[] = []
   const calls: string[] = []
   const arms: string[] = []
+  /** The timer each entry of `arms` is of, in the same order. */
+  const armKeys: string[] = []
   const reachesSet = new Set<string>()
   const uncertain = new Map<string, TS.Node | undefined>()
   let unreadEvents = false
@@ -1128,6 +1130,7 @@ const analyseState = (
         if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
       }
     }
+    armKeys.push(timerKey(path, entryName))
     arms.push(
       `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
     )
@@ -1504,7 +1507,9 @@ const analyseState = (
   for (const followed of follows) lines.push(`  follows ${followed}`)
   for (const loaded of loads) lines.push(`  loads   ${loaded}`)
   for (const called of calls) lines.push(`  calls   ${called}`)
-  for (const armed of arms) lines.push(`  arms    ${armed}`)
+  // A timer nothing can arm is said by its finding, and is not among what the state arms.
+  const armed = arms.filter((_, i) => liveTimers.has(armKeys[i]!))
+  for (const entry of armed) lines.push(`  arms    ${entry}`)
   if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
   lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
 
@@ -1520,7 +1525,7 @@ const analyseState = (
     follows,
     loads,
     calls,
-    arms,
+    arms: armed,
     reaches,
     findings,
     complete,

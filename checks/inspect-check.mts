@@ -4386,7 +4386,12 @@ await run([
           },
         },
       })
-      const graph = graphOf({ title: 'Armed', states: ['idle', 'wrong'], initials: { '': ['idle'] } })
+      const graph = graphOf({
+        title: 'Armed',
+        states: ['idle', 'wrong'],
+        initials: { '': ['idle'] },
+        arms: ['tick: 100ms, one at a time'],
+      })
       const violations: Array<{ ref: string; from: string; on: string; to: string }> = []
       const defectEvents: string[] = []
       const inspector = createInspector({

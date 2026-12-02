@@ -7,6 +7,7 @@ import { run, system } from './checks.mts'
 import { state, type StepLog } from '../src/index.ts'
 import type { StateGraph } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
+import { defectGuard } from '../src/testing.ts'
 
 /** A graph as `@apackdev/state/graph` reads one, with what a case says of it. */
 const graphOf = (overrides: Partial<StateGraph> = {}): StateGraph => ({
@@ -28,6 +29,43 @@ const graphOf = (overrides: Partial<StateGraph> = {}): StateGraph => ({
   text: 'Graph',
   ...overrides,
 })
+
+/** Arms `u` on `U` and `v` on `V`, as the timers it declares. */
+const timed = state<{ arms: { u: 'single'; v: 'single' }; states: { a: {} } }, { type: 'U' } | { type: 'V' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ u: single({ after: 5 }), v: single({ after: 5 }) }),
+  on: {
+    U: (_, { arm }) => {
+      arm('u')
+    },
+    V: (_, { arm }) => {
+      arm('v')
+    },
+  },
+  states: { a: {} },
+})
+/** What the graph tool reads of `timed` where nothing it reads arms `v`. */
+const timedGraph = graphOf({
+  title: 'Timed',
+  states: ['a'],
+  initials: { '': ['a'] },
+  stays: ['U', 'V'],
+  arms: ['u: 5ms, one at a time'],
+})
+/** `timed` run under an inspector given `timedGraph`, sent `send`, and what it and a guard on it said. */
+const armedUnder = (send: ReadonlyArray<'U' | 'V'>) => {
+  const said: Array<{ from: string; on: string; to: string }> = []
+  const inspector = createInspector({
+    graphs: { t: timedGraph },
+    onUndeclared: (one) => void said.push({ from: one.from, on: one.on, to: one.to }),
+  })
+  const guard = defectGuard(inspector)
+  const sys = system({ side: 'backend', clock: { now: () => 0, after: () => () => {} }, ...inspector.hooks('one') })
+  const h = sys.start('t', timed)
+  for (const type of send) sys.send(h, { type })
+  sys.stop()
+  return { said, defects: inspector.defects.map((d) => d.message), guard }
+}
 
 /** Idle until told to go; `STRAY` makes for somewhere it has no state for, which is a defect and no move. */
 const mover = state<{ states: { idle: {}; busy: {} } }, { type: 'GO' } | { type: 'STRAY' }>()({
@@ -546,6 +584,33 @@ await run([
         ),
       )
       deepStrictEqual(inspector.coverage()[0]!.visitedStates, ['a', 'b', 'c'])
+    },
+  ],
+  [
+    'a timer armed that the graph names among what the state arms is no violation',
+    () => {
+      const { said, defects, guard } = armedUnder(['U', 'U'])
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+      guard.assertNone()
+    },
+  ],
+  [
+    'a timer armed that the graph does not name among what the state arms is said, as a defect a guard fails on',
+    () => {
+      const { said, defects, guard } = armedUnder(['U', 'V'])
+      deepStrictEqual(said, [{ from: 'a', on: '(arm)', to: 'v' }])
+      deepStrictEqual(defects, ['Undeclared arm on t (Timed): v'])
+      throws(() => guard.assertNone(), /Undeclared arm on t \(Timed\): v/)
+    },
+  ],
+  [
+    'a graph whose arms are not a list of timers is refused where it is given',
+    () => {
+      throws(
+        () => createInspector({ graphs: { t: { ...timedGraph, arms: undefined as never } } }),
+        /arms are not a list of timers/,
+      )
     },
   ],
 ])

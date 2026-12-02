@@ -52,6 +52,10 @@ export interface StateGraph {
   readonly follows: readonly string[]
   readonly loads: readonly string[]
   readonly calls: readonly string[]
+  /**
+   * The timers it may arm, each `<name>: …` (or `<name> in <state>: …`): how long it runs and how it is armed. A timer
+   * nothing can arm is not among them; its finding says so.
+   */
   readonly arms: readonly string[]
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
@@ -61,8 +65,8 @@ export interface StateGraph {
    * initial, arm and start the graph names covers what the kernel can do, provided the program's values are what
    * TypeScript's declared types say. A value made other than its type says (a cast that lies, `any`, `eval`, a Proxy,
    * a write through a wider name or one the type does not allow, a getter that writes, `__proto__`, a value carrying
-   * an `at` its type leaves out) is outside it: `createInspector({ graphs })` catches the move or placement it makes
-   * where a run goes through it, and nothing catches a timer it arms.
+   * an `at` its type leaves out) is outside it: `createInspector({ graphs })` catches the move, placement or armed
+   * timer it makes that the graph does not name, where a run goes through it.
    */
   readonly complete: boolean
   readonly text: string

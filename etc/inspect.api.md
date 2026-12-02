@@ -285,7 +285,6 @@ export interface StateCoverage {
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
-    // (undocumented)
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];

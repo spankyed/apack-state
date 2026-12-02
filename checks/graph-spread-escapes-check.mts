@@ -13,6 +13,7 @@ import { runInThisContext } from 'node:vm'
 import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import type { State, ViewHost, ViewUpdate } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { analyseGraphs } from './analyser.mts'
 import { rest, run, system } from './checks.mts'
 import { messages, root } from './graph-helpers.mts'
@@ -114,6 +115,8 @@ interface Seen {
   readonly graph: StateGraph
   /** Whether the kernel, having started `g` and sent it its events, has `u` armed. */
   readonly armed: boolean
+  /** What the inspector, given the graph read of `g`, said `g` did that the graph does not name, as `from on to`. */
+  readonly undeclared?: readonly string[]
   /** Where `g` is then. */
   readonly at: string
   /** The module `g` was run from, as its exports are once it has run. */
@@ -189,7 +192,12 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       heard.push(hear)
       return () => {}
     }
-    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views })
+    const undeclared: string[] = []
+    const inspector = createInspector({
+      graphs: { g: graph },
+      onUndeclared: (said) => void undeclared.push(`${said.from} ${said.on} ${said.to}`),
+    })
+    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views, ...inspector.hooks('one') })
     if (alongside) sys.start(alongside, mod[alongside] as G)
     const at = sys.start('g', g)
     for (let i = 0; i < updates; i++) for (const hear of heard) hear({ ok: true, value: i })
@@ -198,7 +206,7 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
     const { armed, at: where } = sys.read(at)
-    return { graph, armed: armed.u === true, at: where, mod }
+    return { graph, armed: armed.u === true, at: where, mod, undeclared }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -213,12 +221,15 @@ const notDenied = ({ graph, armed }: Seen): void => {
 /**
  * What makes a table other than its type says (a suppressed type error, a cast, a getter that writes) is outside what
  * the reader is held to: it reads the table as written and typed, complete, and says nothing arms `u`, which the kernel
- * arms. Which timers a state arms is not what `createInspector({ graphs })` holds a run to, so no check at run time
- * catches this either: the graph's own finding is the one that is wrong.
+ * arms. The inspector given that graph says so as the kernel arms it.
  */
-const outsideTheContract = ({ graph, armed }: Seen): void => {
+const outsideTheContract = ({ graph, armed, undeclared = [] }: Seen): void => {
   ok(armed, 'the kernel arms u')
   saysNothingArms(graph)
+  ok(
+    undeclared.some((said) => said.endsWith(' (arm) u')),
+    `the inspector says nothing of u being armed: ${undeclared.join('; ')}`,
+  )
 }
 
 /** The graph, read to the end, says that nothing arms `u`. */

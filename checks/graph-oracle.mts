@@ -1008,8 +1008,7 @@ export type Seen =
 export const fails = (seen: Seen): boolean => seen.kind === 'analyser threw' || (seen.kind === 'read' && !!seen.unsound)
 /**
  * Whether a graph that does not name what ran was caught doing so as it ran: the inspector given it said the kernel went
- * somewhere it does not name. Which timers are armed is not what the inspector holds a run to, so a wrong graph of an
- * `arm` is not caught.
+ * somewhere, or armed a timer, it does not name.
  */
 export const caught = (seen: Seen): boolean => seen.kind === 'read' && seen.ran.undeclared.length > 0
 

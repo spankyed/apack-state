@@ -297,12 +297,12 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         const g = graphs[0]!
+        // `unused`, which nothing arms, is not among what the state arms: its finding says so.
         deepStrictEqual(g.arms, [
           'pulse: 300ms, one at a time',
           'timeout: 5000ms, one at a time',
           'backoff: ms at arm, one at a time, ignored while armed',
           'flash: 200ms, for each key it is told',
-          'unused: 100ms, one at a time',
         ])
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'timeout (expired)', to: ['timedOut'] }])
         ok(g.stays.includes('backoff (expired)'), g.stays.join(', '))
@@ -346,12 +346,12 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
         )
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
-        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time', 'dead: 100ms, one at a time'])
+        // A timer nothing arms is not among what the state arms: its finding says so.
+        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time'])
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
         deepStrictEqual(graphs[1]!.arms, [
           'inParens: 100ms, one at a time',
           'twice: ms at arm, for each key it is told, ignored while armed',
-          'dead: 100ms, one at a time',
         ])
         deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
       } finally {

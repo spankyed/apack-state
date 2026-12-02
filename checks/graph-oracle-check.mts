@@ -5,8 +5,8 @@
 // The honest grammar keeps them so: each of its programs is read strictly and run, and where the graph says it is
 // complete, its initials and its moves name where the kernel went; where it says a state is never entered or that
 // nothing arms a timer, the kernel did not enter it or arm it. The whole grammar adds the constructs that lie (`LIES`):
-// where a graph of one of those does not name the state the kernel started at or moved to, the inspector given that
-// graph says so as the kernel goes there.
+// where a graph of one of those does not name the state the kernel started at or moved to, or the timer it armed, the
+// inspector given that graph says so as the kernel does it.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
@@ -117,13 +117,9 @@ await run([
     },
   ],
   [
-    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to is caught by the inspector as it goes there`,
+    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to or the timer it armed is caught by the inspector as it does so`,
     async () => {
-      // Which timers a state arms is not what the inspector holds a run to: a program whose name reaches an `arm` has
-      // nothing at run time to be caught by, and is not written here.
-      const programs = Array.from({ length: seeds }, (_, i) => generate(first + i)).filter(
-        (program) => program.sink !== 'arm',
-      )
+      const programs = Array.from({ length: seeds }, (_, i) => generate(first + i))
       const seen = await examine(programs)
       compiled(programs, seen)
       const wrong = seen.flatMap((one, i) => (fails(one) ? [i] : []))

@@ -1008,7 +1008,8 @@ export const listed = forNet<Net>()<Shape, { type: 'GO' } | { type: 'B' }>()({
         `arms: (h) => ({ t: h.each({ after: 100 }), s: h.single({ after: 100 }) }), calls: (h) => ({ c: h.many('svc', 'X', { done: () => {} }), d: (h.each)('svc', 'X', { done: () => {} }), e: h.single('svc', 'X', { done: () => {} }) })`,
         `arms: ({ each: single, single: each }) => ({ t: single({ after: 100 }), s: each({ after: 100 }) }), calls: ({ many: m, each: e, single: s }) => ({ c: m('svc', 'X', { done: () => {} }), d: (e)('svc', 'X', { done: () => {} }), e: s('svc', 'X', { done: () => {} }) })`,
       ]) {
-        const { text: printed } = listed(text)
+        // Each timer is armed, so that it is among what the state arms.
+        const { text: printed } = listed(`${text}, on: { GO: (_, { arm }) => { arm('t', 'k'); arm('s') } }`)
         deepStrictEqual(
           printed
             .split('\n')

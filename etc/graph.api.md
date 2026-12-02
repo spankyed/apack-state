@@ -36,7 +36,6 @@ export function runGraphCli(argv: readonly string[], io?: {
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
-    // (undocumented)
     readonly arms: readonly string[];
     // (undocumented)
     readonly calls: readonly string[];
