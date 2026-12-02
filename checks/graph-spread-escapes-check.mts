@@ -369,7 +369,7 @@ await run([
     },
   ],
   [
-    'a property read typed never is not a primitive: the table it is leaves',
+    'a table written through a property typed never is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const source = `// @ts-expect-error the annotation says on is never
 const sub: { on: never } = { on: { GO: ${QUIET} } }
@@ -857,7 +857,7 @@ ${armedThrough('made')}
     },
   ],
   [
-    'a table read by a key whose type says another property is the table, and leaves',
+    'a table written through a key whose type says another is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }
 ${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
@@ -1113,7 +1113,7 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     },
   ],
   [
-    'a getter of one state runs as it is frozen, before what is under it is, and changes the table it shares',
+    'a getter that writes a shared table as one state is frozen is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...sub, ${getter} } } })\n`
@@ -1131,7 +1131,7 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     },
   ],
   [
-    'a getter under a key whose type says another, which holds the states, changes the table it shares',
+    'a getter under a lying key that writes a shared table is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', [keys.k]: { a: { ...sub, ${getter} } } })\n`

@@ -433,7 +433,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'returned local let tracks closure reassignments without losing dead-state precision',
+    'a returned let is read by the type it was declared with, whatever a closure assigns it',
     async () => {
       const closureLet = await readLetGraph(
         `let next: { at: 'a' } | { at: 'b' } = { at: 'a' }; const flip = () => { next = { at: 'b' } }; flip(); return next`,
@@ -455,7 +455,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'outer let uses its declared type and local let tracks destructuring, for-of, destructured declarations, and inner helpers',
+    'a let, outer or local and however it is assigned (destructuring, for-of, an inner helper), is read by the type it was declared with',
     async () => {
       const outerLet = await readLetGraph(
         `shared = { at: 'a' }; mutate(); return shared`,
@@ -494,7 +494,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'parameters, destructured defaults, and module-helper local lets keep narrowing precision and track closure writes',
+    'parameters, destructured defaults and the lets of a helper are read by their declared types, not as narrowed',
     async () => {
       const paramDefault = await readLetGraph(
         `return helper()`,
@@ -529,7 +529,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'returned object property tracks closure writes, aliasing, mutator helpers, Object.assign, and narrowed guards across calls (a2-a6)',
+    'a returned property written by a closure, an alias, a mutator helper or Object.assign is read by its declared type',
     async () => {
       const a2Closure = await readLetGraph(
         `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const flip = () => { box.next = { at: 'b' } }; if (box.next.at === 'a') { flip(); return box.next }`,
@@ -566,7 +566,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'sub-object prefix escape, method mutation, destructuring, for-of, and outer objects fall back to declared property type',
+    'a property written through a sub-object, a method, destructuring, for-of or reassigned root is read by its declared type',
     async () => {
       const subObjectAlias = await readLetGraph(
         `const box: { inner: { next: { at: 'a' } | { at: 'b' } } } = { inner: { next: { at: 'a' } } }; const inner = box.inner; if (box.inner.next.at === 'a') { inner.next = { at: 'b' }; return box.inner.next }`,
@@ -601,7 +601,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'unescaped local const objects preserve narrowing precision while narrow-typed local properties still recover excess at',
+    'a property of a const object nothing writes is read as written, and a typed one by its declared type',
     async () => {
       const unmutatedProp = await readLetGraph(
         `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; return box.next.at === 'a' ? box.next : { at: 'a' }`,
@@ -631,7 +631,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property fallback resolves nullable and discriminated unions',
+    'a property of a nullable or discriminated union is read by the type each member declares for it',
     async () => {
       const nullable = await readLetGraph(
         `let box: { next: { at: 'a' } | { at: 'b' } } | undefined = { next: { at: 'a' } }; const flip = () => { box = other }; if (box && box.next.at === 'a') { flip(); return box.next }`,
@@ -649,7 +649,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property fallback resolves index signatures, dynamic element reads, and unknown roots',
+    'a property read through an index signature, a dynamic key or an unknown root is read by its declared type',
     async () => {
       const indexed = await readLetGraph(
         `const box: Record<string, { at: 'a' } | { at: 'b' }> = { next: { at: 'a' } }; const flip = () => { box[dynKey] = { at: 'b' } }; if (box.next!.at === 'a') { flip(); return box.next! }`,
@@ -686,7 +686,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'imported outer objects and third-module writers fall back to declared property types',
+    'a property of an imported object, written in another module, is read by its declared type',
     () => {
       const beside = {
         'mod.ts': `export const importedBox: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }
@@ -727,7 +727,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'namespace imports and ambient objects fall back to declared property types',
+    'a property of a namespace import or an ambient object is read by its declared type',
     () => {
       const beside = {
         'mod.ts': `export const modMutated: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }
@@ -764,7 +764,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property writes handle shorthand destructuring, for-of, non-null assertions, and numeric/const keys',
+    'a property written by shorthand destructuring, for-of, a non-null assertion or a numeric or const key is read by its declared type',
     async () => {
       const shorthand = await readLetGraph(
         `let box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; const flip = () => { ({ box } = src) }; if (box.next.at === 'a') { flip(); return box.next }`,
@@ -795,7 +795,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property writes handle prefix writes, nullish assignment, and this.next on object literals and classes',
+    'a property written by a prefix write, ??= or this is read by its declared type',
     async () => {
       const prefixWrite = await readLetGraph(
         `const box: { inner: { next: { at: 'a' } | { at: 'b' } } } = { inner: { next: { at: 'a' } } }; const flip = () => { box.inner = nextInner }; if (box.inner.next.at === 'a') { flip(); return box.inner.next }`,
@@ -846,7 +846,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'leaf object mutation, shared leaves, saved aliases, and __proto__ literals fall back to declared property types',
+    'a mutated leaf, a shared leaf, a saved alias and a __proto__ literal are read by their declared property types',
     async () => {
       const leafMutate = await readLetGraph(
         `const box: { next: { at: 'a' } | { at: 'b' } } = { next: { at: 'a' } }; if (box.next.at === 'a') { mutate(box.next); return box.next }`,
@@ -880,7 +880,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'mutable element keys, mixed numeric-index/named properties, and narrowed excess-at properties stay sound',
+    'elements by mutable keys, mixed numeric and named properties and narrowed properties are read by their declared types',
     async () => {
       const mutableKey = await readLetGraph(
         `let k: 'a' | 'b' = 'a'; const flip = () => { k = 'b' }; const box = { a: { at: 'a' as const }, b: { at: 'b' as const } }; if (k === 'a') { flip(); return box[k] }`,
@@ -908,7 +908,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'opaque property types and open union arms mark property reads incomplete and anywhere',
+    'a property of an opaque type or an open union arm is read as unknown, and may go anywhere',
     async () => {
       const unknownProp = await readLetGraph(
         `const box: { next: unknown } = { next: { at: 'a' } }; if (isA(box.next)) { mutate(box); return box.next }`,
@@ -948,7 +948,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property initializers, ancestor literal reassignments, dual-branch answers, and narrowed unmutated precision',
+    'property initializers, reassigned ancestors and answers returned in two branches are read by their declared types',
     async () => {
       const hiddenInit = await readLetGraph(`const box: { next: Data } = { next: toB }; return box.next`)
       deepStrictEqual(hiddenInit.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
@@ -989,7 +989,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'seenProps avoids cross-file decl.pos collisions and dot-in-key collisions',
+    'a key holding a dot, and same-named properties in two files, are read by their own declared types',
     async () => {
       const dotKey = await readLetGraph(
         `const box: { 'a.b': Data; a: { b: Data } } = { 'a.b': { data: { n: 0 } }, a: { b: { data: { n: 0 } } } }; const flip = () => { box['a.b'] = { data: { n: 1 } }; box.a.b = toB }; flip(); return flag ? box['a.b'] : box.a.b`,
@@ -1025,7 +1025,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'local and imported helpers with narrower return types are followed (functions, arrows, overloads, assertions, recursion, IIFE, default export)',
+    'a helper written in source is read beside its declared return type, and one typed apart from its code by that type alone',
     async () => {
       for (const call of [
         'fnHelper()',
@@ -1052,7 +1052,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'object method, property, and shorthand property helpers with narrower return types are followed',
+    'a method of an object is read by its declared return type, and the inspector catches the at it leaves out',
     async () => {
       // A method of an object is called on it, and what it returns is what its type says: one that returns a value with an
       // `at` its type leaves out moves where the graph does not say, which the inspector says as the move is made.
@@ -1065,7 +1065,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'answers helpers separate answered() changes from plain objects and keep moves when returned in both branches',
+    'an answer moves only as answered(...), read through helpers and in both branches',
     async () => {
       const ansMove = await readHelperGraph(`answers: { GET: () => answerMove() }`)
       deepStrictEqual(ansMove.moves, [{ from: 'anywhere', on: 'GET (answering)', to: ['b'] }])
@@ -1089,7 +1089,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'generic helpers keep dead-state detection when their return type exposes the type parameter in at, and still catch hidden moves',
+    'a generic helper is read by its return type for the call, beside its code',
     async () => {
       const exposed = await readHelperGraph(`on: { GO: () => genericGo('b') }`)
       deepStrictEqual(exposed.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
@@ -1131,7 +1131,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'generic helpers substitute call-site type arguments across collapsing returns and fall back soundly on mismatched signatures',
+    'a generic helper whose return type for the call leaves out the at its value carries is read by that type, and the inspector catches the move',
     async () => {
       for (const call of [
         `genericOverloadHide('c')`,
@@ -1161,7 +1161,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'kernel-vs-graph soundness: transitions made on the real kernel via closure lets, narrow helpers, and escaped/mutated properties appear in the static graph',
+    'every move the kernel makes through closure lets, helpers and written properties is named by a complete graph',
     () => {
       const events = [
         { type: 'LET' },
@@ -1189,7 +1189,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'property accesses on literals, source helpers, unfollowed calls, awaited calls, and new expressions stay sound',
+    'properties of literals are read as written, and of calls and new by their declared types, the inspector catching what a type leaves out',
     async () => {
       const source = `
 type Data = { data: { n: number } }
@@ -1239,7 +1239,7 @@ export const calls = state<Shape, { type: 'SYNC' } | { type: 'NEW' }, { GET: { a
     },
   ],
   [
-    'opaque declaredTypes (unknown, object, {}) and Record<string, ...> leaves stay sound without false positives',
+    'a value typed unknown or a record of anything is unread, and one typed object or {} names no at',
     () => {
       const [unk, obj, emp, recUnk, recLit, recNum] = graphsIn(`
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
@@ -1298,7 +1298,7 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
     },
   ],
   [
-    'multi-hop const aliases after narrowing stay sound and preserve unfollowed calls',
+    'a const alias is read by its declared type, and strictly a call declared without a value is not relied on',
     () => {
       const source = `
 type Data = { data: { n: number } }
@@ -1331,7 +1331,7 @@ export const callAlias = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'destructured const bindings (object, array, defaults, unfollowed calls) and for-of const loops stay sound',
+    'destructured consts and for-of consts are read by their declared types, and strictly one taken apart from a declared-only value is not relied on',
     () => {
       const source = `
 type Data = { data: { n: number } }
@@ -1385,7 +1385,7 @@ export const callDestr = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'in-place leaf mutations on local let, outer let, and helper parameters stay sound',
+    'Object.assign writing a let or a parameter within its type is read by that type',
     () => {
       const [localLet, outerLet, paramMut] = graphsIn(`
 type AB = { at: 'a' } | { at: 'b' }
@@ -1417,7 +1417,7 @@ export const paramMut = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'overridable class methods and mutated object-literal function properties are not blindly followed',
+    'a method and a property given another function are read by their declared types, and the inspector catches the at one leaves out',
     async () => {
       const source = `
 type Data = { data: { n: number } }
@@ -1455,7 +1455,7 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'ambient narrow-typed object properties, outer let box initializers, and in-handler writes to outer boxes stay sound',
+    'a box whose next is a Data is read as no move, wherever its value is given',
     () => {
       const [ambientProp, outerLetBox, outerWrite] = graphsIn(`
 type Data = { data: { n: number } }
@@ -1485,7 +1485,7 @@ export const outerWrite = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'escaped any-typed properties report one uncertain finding and answers catches conditional and intersection types',
+    'an any-typed property says one fix, and an answer of a conditional or intersection type that may be answered(...) is unread',
     () => {
       const source = `
 type Shape = { states: { a: {}; b: {} } }
@@ -1521,7 +1521,7 @@ export const safeCondAns = <T>() => state<Shape, never, { GET: { args: {}; answe
     },
   ],
   [
-    'implicit-return functions do not mistake their AST node flags for SymbolFlags.ValueModule on this receivers',
+    'a method called through this in an implicitly returning function is read by its declared return type',
     () => {
       const source = `
 type Data = { data: { n: number } }
@@ -1558,7 +1558,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'mutated, escaped, aliased, shallow-copy-mutated, and cross-file-mutated const spreads remain unread soundly',
+    'a spread source written, handed on, aliased, copied and written, or written in another file is not read as written',
     () => {
       const beside = {
         'mod.ts': `
@@ -1632,7 +1632,7 @@ export const gBeforeUnread = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'property-read leaks, non-builder State wrappers, shallow-frozen nested mutations, and unfrozen exports remain unread soundly, and a .def write after a state is made does not',
+    'a spread source leaked, wrapped, frozen only shallowly or exported unfrozen is not read as written, and one written through .def after the state is made is',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -1742,7 +1742,7 @@ export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', s
     },
   ],
   [
-    'getters/setters in spread sources, inline computed getters, and escaping partial-typed scope params stay sound',
+    'getters and setters in spread sources, computed getters and a scope handed on leave what they may do unread',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -1857,7 +1857,7 @@ export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
     },
   ],
   [
-    'function initial returning dynamic string, any, or unread non-inline function marks initial any and incomplete',
+    'a function initial of any or not written out is unread, and one cast to a name is read as the cast says',
     () => {
       const [dyn, anyRet, unreadDecl, unreadTyped, unreadBranch] = graphsIn(`
 declare const dynStr: string
@@ -1903,7 +1903,7 @@ export const sUnreadBranch = state<S>()({
     },
   ],
   [
-    'coercing comparison operators, frozen table-builder traps, void-typed values, and non-null casts stay sound, and aliased/escaped state holders are read',
+    'a table written by the hook of a comparison or through a lying type is read as written, one handed to a table builder of no state is not, and holders of a state are read',
     async () => {
       const beside = {
         'frozen-traps.ts': `
@@ -2117,7 +2117,7 @@ export const gMutElem = state<Shape>()({
     },
   ],
   [
-    'mutated/escaping factory-local templates stay sound, and an outer template returned from factories is read',
+    'the own template of a factory written or handed on is not read as written, and an outer template it returns is',
     () => {
       const graphs = graphsIn(`
 type K = 'q' | 'm'
@@ -2175,7 +2175,7 @@ export function localEscaped() {
     },
   ],
   [
-    'data.loads and on/internal/answers handlers named loads are not trusted as state table builders',
+    'a function named loads under data, on, internal or answers is the table of no state, so a template it is handed is not read as written',
     () => {
       const graphs = graphsIn(`
 type Go = { type: 'GO' }
@@ -2351,7 +2351,7 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
     },
   ],
   [
-    'run, listen, nested-arrow, named function, handler and done callbacks referencing this see a frozen definition, and leave unfrozen spreads read',
+    'callbacks that write their definition through this write a frozen one, and leave spreads read',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2444,7 +2444,7 @@ export const gDoneThisFrom = state<LoadShape>()({
     },
   ],
   [
-    'method shorthands without this and arrow handlers keep unfrozen spreads complete',
+    'method shorthands without this and arrow handlers leave spreads read',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2480,7 +2480,7 @@ export const gArrowHandlers = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'external .d.ts builders typed over Def are not trusted as library state() calls for unfrozen spreads',
+    'a builder in a declaration file typed over Def is not state(), so a template given to it is not read as written',
     () => {
       const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
       const beside = {
@@ -2520,7 +2520,7 @@ export const gCurried = state<Shape, { type: 'GO' }>()({ initial: 'a', ...currie
     },
   ],
   [
-    'reassigned or mutated table-builder helper parameters report findings soundly',
+    'a table whose helper is given another value or written is not read',
     () => {
       const graphs = graphsIn(`
 type LoadShape = { data: { q: string }; states: { a: {}; b: {} } }
@@ -2605,7 +2605,7 @@ export const gObjHelperMutate = state<CallShape>()({
     },
   ],
   [
-    'destructured param defaults, computed destructuring keys, wrapped direct eval, and class member decorators using this reject unfrozen spreads',
+    'writes through this as any or eval in defaults, keys and decorators are outside what is read: each template is read as written',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2700,7 +2700,7 @@ export const gDecProp = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'direct eval in loads table builders and computed state-def methods with unknown keys reject unfrozen spreads soundly',
+    'a table helper given another value by a direct eval, or a key worked out, leaves the table unread; templates written by eval alone are read as written',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2775,7 +2775,7 @@ export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'runtime class extends clauses are walked by checkScopeRefs and isHelperParamSafe without false positives, and one using this in a run sees the frozen definition',
+    'class extends clauses that write a template leave it unread, one written through any is read as its type says, and one using this in a run sees the frozen definition',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2849,7 +2849,7 @@ export const gExtendsClean = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'direct eval in spread, from, and state-holder scopes rejects unfrozen spreads and mutable from chains soundly',
+    'what a direct eval writes is outside what is read: templates and from lists are read as written and typed',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2901,7 +2901,7 @@ export function makeStateHolderEval() {
     },
   ],
   [
-    'madeByHelper rejects prototype members (h.constructor, { constructor }, load.constructor) and dynamic destructuring keys',
+    'a table entry made by a prototype member of its helper, or a helper taken by a key worked out, is not read',
     () => {
       const graphs = graphsIn(`
 type CallShape = { data: { q: string }; calls: { save: 'single' }; states: { a: {}; b: {} } }
@@ -2957,7 +2957,7 @@ export const gDynDestr = state<CallShape>()({
     },
   ],
   [
-    'non-computed __proto__ on state definitions, handlers, table options, and Object.freeze spreads is treated as unread',
+    '__proto__ in a definition, a table or table options is unread',
     () => {
       const beside = {
         'proto-export.ts': `
@@ -3016,7 +3016,7 @@ export const gFrozenProtoSpread = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'function initial soundness: casts hiding literals, mutated let/prop, and unfollowed calls (default vs strict)',
+    'a function initial reads a cast through to what it is given, a let or property by its declared type, and strictly no declared-only call',
     async () => {
       const source = `
 type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
@@ -3087,7 +3087,7 @@ export const sCall = state<S>()({
     },
   ],
   [
-    'function initial soundness: implicit undefined, && falsy LHS, 2nd generic helper call, escaped box, dynamic table, outer let, and any-sticky',
+    'a function initial is read by declared types through &&, generic helpers, boxes, dynamic tables and lets, and run under the inspector',
     async () => {
       const source = `
 declare const dynStr: string
@@ -3214,7 +3214,7 @@ export const sWalkAnyThenLit = state<S>()({
     },
   ],
   [
-    'function initial soundness round 2: aliased sub-containers, trailing spread/computed/getter, labeled break, compound/unary ops, and prototype hits on ??/||',
+    'a function initial through aliases, trailing spreads, labeled breaks, compound writes and lookups under ?? and || is read by declared types, and run under the inspector',
     async () => {
       const source = `
 declare const dynStr: string
@@ -3509,7 +3509,7 @@ export const sSafeMissIdxNullish = state<S>()({
     },
   ],
   [
-    'function initial tracks non-local destructured let initializers alongside reassignments',
+    'a function initial of a destructured let is read by its declared type',
     () => {
       const source = `
 declare const extBox: { target: 'a' }
@@ -3546,7 +3546,7 @@ export const sOuterDestructUnsafe = state<S>()({
     },
   ],
   [
-    'function initial rejects reassigned or defaulted data parameters while keeping clean param reads complete',
+    'a function initial of a reassigned or defaulted data parameter is read by its declared type, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { mode: 'a' | 'b'; box?: { mode: 'a' } }; states: { a: {}; b: {}; c: {} } }
@@ -3625,7 +3625,7 @@ export const sCastDestruct = state<S>()({
     },
   ],
   [
-    'function initial rejects type-asserted const table keys while keeping literal and clean const keys complete',
+    'a function initial looked up by a cast key is read as the cast says, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { raw: string; mode: 'x' | 'y' }; states: { a: {}; b: {}; c: {} } }
@@ -3688,7 +3688,7 @@ export const sConstCleanKey = state<S>()({
     },
   ],
   [
-    'function initial rejects async and generator helper functions called via cast',
+    'a function initial through an async or generator helper called via a cast is read as the cast says, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
@@ -3790,7 +3790,7 @@ export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'function initial rejects cast helper arguments and reassigned helper parameters',
+    'a function initial through cast helper arguments and reassigned parameters is read by declared types, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { flag: boolean; mode: 'a' | 'b' }; states: { a: {}; b: {}; c: {} } }
@@ -3837,7 +3837,7 @@ export const sSecondSiteCast = state<S>()({
     },
   ],
   [
-    'function initial rejects nullish intermediates in property chains, destructuring, helpers, and dynamic keys',
+    'a function initial through optional chains, destructuring, helpers and dynamic keys is read by declared types, and run under the inspector',
     async () => {
       const source = `
 type Nested = { nested?: { mode: 'a'; k: 'x' }; a?: { b: 'a' } }
@@ -3887,7 +3887,7 @@ export const sHelperKeyOpt = state<S>()({ data: {}, initial: (d) => pickKey(d), 
     },
   ],
   [
-    'function initial rejects union members lacking a property, unchecked dynamic lookups, and index-signature misses',
+    'a function initial through union members, dynamic lookups and index signatures is read by declared types, and run under the inspector',
     async () => {
       const source = `
 type D = {
@@ -3971,7 +3971,7 @@ export const sRecDynHelper = state<S>()({
     },
   ],
   [
-    'function initial emits a single uncertain finding for wide unreadable expressions',
+    'a function initial of a wide value says one finding, and one of a declared index or element is read by its type',
     async () => {
       const source = `
 declare const wide: number | boolean | symbol | bigint | (() => void)
@@ -4001,7 +4001,7 @@ export const sWideUnion = state<S>()({
     },
   ],
   [
-    'function initial resolves destructured parameters strictly across direct reads, defaults, properties, helpers, and keys',
+    'a function initial of destructured parameters is read by declared types across reads, defaults, properties, helpers and keys',
     async () => {
       const source = `
 type D = {
@@ -4081,7 +4081,7 @@ export const sRecHelper = state<S>()({
     },
   ],
   [
-    'function initial rejects uninitialized mutable bindings across direct reads and dynamic keys',
+    'a function initial of a binding asserted assigned is read by its declared type, and the kernel refuses what is undefined',
     async () => {
       const source = `
 type S = { data: { flag: boolean }; states: { a: {}; b: {}; c: {} } }
@@ -4147,7 +4147,7 @@ export const sModKeyLet = state<S>()({
     },
   ],
   [
-    'function initial verifies && LHS sources instead of trusting narrowed or asserted types',
+    'a function initial of && is its falsy left or its right: a left read as written that names no state leaves it unread',
     async () => {
       const source = `
 type S = { data: { rec: Record<string, 'a'> }; states: { a: {}; b: {}; c: {} } }
@@ -4191,7 +4191,7 @@ export const sRecMissingAnd = state<S>()({
     },
   ],
   [
-    'function initial rejects non-optional or asserted mid-chain dynamic table lookups under ??',
+    'a function initial of a dynamic table lookup under ?? is read by declared types, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { k: 'x' | 'y' }; states: { a: {}; b: {}; c: {} } }
@@ -4230,7 +4230,7 @@ export const sBrokenChain = state<S>()({
     },
   ],
   [
-    'object literal this.<prop> mutation is not blindly followed and undeclared initial literals are flagged',
+    'a method of an object written through this is read by its declared return type, and an initial naming no state is flagged',
     () => {
       const source = `
 type S = { data: {}; states: { a: {}; b: {}; c: {} } }
@@ -4272,7 +4272,7 @@ export const sUndeclaredLit = state<S>()({
     },
   ],
   [
-    'object literal receiver rejects spread, __proto__, and uninspectable callable properties',
+    'a method of a holder replaced through this is read as its type says, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
@@ -4355,7 +4355,7 @@ export const sUnknown = state<S>()({
     },
   ],
   [
-    'object literal receiver detects param defaults, direct eval, and runtime class extends mutations while keeping safe holders complete',
+    'a method replaced through defaults, eval, class extends or decorators is read as its type says, and run under the inspector',
     async () => {
       const source = `
 type S = { data: { n: number; flag: boolean }; states: { a: {}; b: {}; c: {} } }
@@ -4489,7 +4489,7 @@ export const sSafe = state<S>()({
     },
   ],
   [
-    'handler at-property type assertions (as, angle-bracket, whole-object, and property-chain casts) read the underlying target soundly',
+    'an at cast is read through to the value it is given where that names states, and as the cast says where it does not',
     () => {
       const unionCases: ReadonlyArray<[string, string]> = [
         ['as-cast', `(e) => ({ at: e.k as 'a' })`],
@@ -4527,7 +4527,7 @@ export const sSafe = state<S>()({
     },
   ],
   [
-    'const-bound, shorthand, helper-returned, and non-null at-property casts read the underlying target soundly',
+    'an at cast under a const, a shorthand, a helper or a non-null assertion is read through to what it is given, or as the cast says',
     () => {
       const constUnion = graphsIn(atCastSource(`'a' | 'b'`, `(e) => { const t = e.k as 'a'; return { at: t } }`))[0]!
       strictEqual(constUnion.complete, true)

@@ -287,7 +287,7 @@ await run([
     },
   ],
   [
-    'a helper argument spread, gathered into a rest parameter or not written where it can be read is not read by its type',
+    'a helper argument spread, gathered into a rest parameter or destructured moves where its value says, which the graph names or the inspector catches',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => go(...args)`, `const args: ['a'] = [${CAST}]\nconst go = (x: 'a') => ({ at: x })`)
@@ -385,7 +385,7 @@ await run([
     },
   ],
   [
-    'a helper argument spread or left out is not one that can be read',
+    'a helper argument spread or left out starts where its value says, which the graph names or the inspector catches',
     async () => {
       await startsWhereRead(`() => pick(...args)`, {
         before: `const args: [{ mode: 'a' }] = [{ mode: 'c' as any }]\nconst pick = (x: { mode: 'a' }) => x.mode`,
@@ -532,7 +532,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a spread overriding a literal property in a helper argument or object literal is not read as complete',
+    'a spread overriding a literal property is read through, or the inspector says where it goes',
     async () => {
       const BAD = `const bad: { next?: { at: 'a' } } = { next: { at: 'c' as string as 'a' } }`
       const BAD_AT = `const badAt: { to?: 'a' } = { to: 'c' as string as 'a' }`
@@ -670,7 +670,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a helper reads of an argument made by a call is what the call made, whatever its type says',
+    'what a helper reads of a Proxy it is passed is what the Proxy gives, which the graph names or the inspector catches',
     async () => {
       await movesWhereRead(
         `() => go(p)`,
@@ -679,7 +679,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a call expression root in at is followed or marked incomplete',
+    'an at read off a call is what the code and type of the call say, or the inspector says where it goes',
     async () => {
       const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`
       const MK_JSON = `const mk = (): { to: 'a' } => JSON.parse('{"to":"c"}')`
@@ -690,7 +690,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'direct eval mutating objects or exported bindings, and namespace let writes, are read soundly',
+    'what a direct eval or a namespace let write makes a value is said by the graph or the inspector',
     async () => {
       await startsWhereRead(`() => o.to`, { before: `let o: { to: 'a' } = { to: 'a' }\neval('o = { to: "c" }')` })
       await startsWhereRead(`() => o2.to`, { before: `const o2: { to: 'a' } = { to: 'a' }\neval('o2.to = "c"')` })
@@ -704,7 +704,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a template is read by what is written in it, not by the type worked out of what it says it holds',
+    'a template string goes where its value says, which the graph names or the inspector catches',
     async () => {
       const X = `const X = 'c' as string as 'a'`
       await movesWhereRead('() => ({ at: `${X}` })', X)
@@ -713,7 +713,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a value made by a form not read where it is written is read by its type only where it can be nothing else',
+    'a value made by any form is read by its declared type, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => { let r: { at: 'a' } | undefined; return (r ??= { at: ${CAST} }) }`)
@@ -722,7 +722,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a tagged template makes is what its tag returns, which is not read by its type alone',
+    'what a tagged template makes is what the type of its tag says, and where that lies the inspector says so',
     async () => {
       const TAG = `const tag = (_s: TemplateStringsArray, ...v: string[]) => v[0] as 'a'`
       await movesWhereRead('() => ({ at: tag`${"c"}` })', TAG)
@@ -734,7 +734,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a call or new not followed returns is not read by its type alone, whatever that type says',
+    'what a call or new returns is what its type says, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => fns[0]!()`, `const fns = [() => ({ at: ${CAST} })]`)
@@ -748,7 +748,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'an object another name holds, or a helper or another file is given, is not read by its type alone',
+    'an object another name holds, or a helper or another file is given, is what its type says, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       const POKE = `const poke = (q: { v: string }) => { q.v = 'c' }`
@@ -774,7 +774,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a name a loop or a declaration gives a value is read by its type only as a call not followed is',
+    'a name a loop or a declaration gives a value is what its type says, and where that lies the inspector says so',
     async () => {
       const LIST = `const list: 'a'[] = JSON.parse('["c"]')`
       await movesWhereRead(`() => { for (const m of list) return { at: m }; return { at: 'a' as const } }`, LIST)
@@ -817,7 +817,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'the event a handler is given is what its type says only where nothing it is given to writes into it',
+    'the event a handler is given is what its type says, and where a write makes it otherwise the inspector says so',
     async () => {
       const POKE = `const poke = (q: { to: string }) => { q.to = 'c' }`
       const handler = `(e) => { poke(e); return { at: e.to } }`
