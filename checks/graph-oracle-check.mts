@@ -3,10 +3,12 @@
 // declared types say.
 //
 // The honest grammar keeps them so: each of its programs is read strictly and run, and where the graph says it is
-// complete, its initials and its moves name where the kernel went; where it says a state is never entered or that
-// nothing arms a timer, the kernel did not enter it or arm it. The whole grammar adds the constructs that lie (`LIES`):
-// where a graph of one of those does not name the state the kernel started at or moved to, or the timer it armed, the
-// inspector given that graph says so as the kernel does it.
+// complete, its initials and its moves name where the kernel went, a move back to where it was among them; where it
+// says a state is never entered or that nothing arms a timer, the kernel did not enter it or arm it. The kernel refuses
+// none of them: what an honest program gives it is a state's name. The whole grammar adds the constructs that lie
+// (`LIES`): where a graph of one of those does not name the state the kernel started at or moved to, or the timer it
+// armed, the inspector given that graph says so as the kernel does it, naming that state or timer. One the kernel
+// refuses gave it what names no state (`KERNEL_REFUSED_THE_STATE`), and lies.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
@@ -27,6 +29,7 @@ import {
   fails,
   generate,
   isHonest,
+  KERNEL_REFUSED_THE_STATE,
   type Program,
   type Seen,
   shown,
@@ -58,9 +61,24 @@ const said = (program: Program, seen: Seen | undefined): string => {
     ? 'not read'
     : seen.kind !== 'read'
       ? `${seen.kind}: ${seen.why}`
-      : (seen.unsound ??
+      : (seen.unsound?.said ??
         `read as the kernel runs it (at ${seen.ran.at}, armed ${seen.ran.armed.join(', ') || 'nothing'})`)
   return `${what}\n  ${encode(program)}\n${shown(program)}`
+}
+
+/**
+ * How many programs the kernel refused, each for the state it was given (`KERNEL_REFUSED_THE_STATE`) by a program that
+ * lies: of the honest grammar, none is refused.
+ */
+const refusals = (programs: readonly Program[], seen: readonly Seen[]): number => {
+  const refused = seen.flatMap((one, i) => (one.kind === 'refused' ? [{ i, why: one.why }] : []))
+  const wrong = refused.flatMap(({ i, why }) =>
+    isHonest(programs[i]!) || !KERNEL_REFUSED_THE_STATE.test(why)
+      ? [`seed ${first + i}: ${why}\n${shown(programs[i]!)}`]
+      : [],
+  )
+  strictEqual(wrong.length, 0, `refused, and not for a state a lie gave:\n\n${wrong.join('\n\n')}`)
+  return refused.length
 }
 
 /** Every program written compiles: one that does not is not read, and is a generator to fix. */
@@ -94,6 +112,7 @@ await run([
       ok(programs.every(isHonest), 'the honest grammar writes no construct that lies')
       const seen = await examine(programs)
       compiled(programs, seen)
+      strictEqual(refusals(programs, seen), 0, 'an honest program gives the kernel a state')
       // What the check looked at: complete graphs of each thing a name reaches, where enough seeds are read to have one.
       if (seeds >= SEEDS)
         for (const sink of SINKS)
@@ -117,11 +136,12 @@ await run([
     },
   ],
   [
-    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to or the timer it armed is caught by the inspector as it does so`,
+    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to or the timer it armed is caught by the inspector as it does so, naming it`,
     async () => {
       const programs = Array.from({ length: seeds }, (_, i) => generate(first + i))
       const seen = await examine(programs)
       compiled(programs, seen)
+      refusals(programs, seen)
       const wrong = seen.flatMap((one, i) => (fails(one) ? [i] : []))
       // What the check looked at: programs that lie, where enough seeds are read to have them, some read wrong.
       if (seeds >= SEEDS) {
