@@ -3038,7 +3038,9 @@ export function system<N extends Net = Net>(host: {
       }
       case 'arm':
       case 'disarm': {
-        note(item)
+        // An arm is logged once it has armed its timer. One of a name neither its state nor one around it declares, one
+        // made by a state that has since been left, one refused and one ignored while its timer is armed arm nothing.
+        if (item.kind === 'disarm') note(item)
         const { name, key } = item
         let of: Active | undefined = item.of
         while (of && !Object.hasOwn(declaredBy(of.def).arms, name)) of = of.around
@@ -3080,6 +3082,7 @@ export function system<N extends Net = Net>(host: {
         if (prev) prev.stop!()
         live.stop = () => safely(`disarming ${top.ref}'s timer ${id}`, cancel, top.ref)
         if (!prev) armedChanged(top)
+        note(item)
         return MADE
       }
       case 'expired': {

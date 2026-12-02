@@ -148,6 +148,23 @@ const colons = state<{ arms: { 'r:s': 'single'; r: 'single' }; states: { a: {} }
   states: { a: {} },
 })
 
+/** `a` declares `t`, and on `GO` arms it and moves on to `b`, which leaves `a` and so drops it. */
+const leaving = state<{ states: { a: { arms: { t: 'single' } }; b: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      on: {
+        GO: (_, { arm }) => {
+          arm('t')
+          return { at: 'b' }
+        },
+      },
+    },
+    b: {},
+  },
+})
+
 /** Declares `e`, one for each key, and `i`, ignored while armed, and arms `e` for `k` on `E` and `i` on `I`. */
 const keyed = state<{ arms: { e: 'each'; i: 'single' }; states: { a: {} } }, { type: 'E' } | { type: 'I' }>()({
   initial: 'a',
@@ -796,6 +813,38 @@ await run([
       deepStrictEqual(armedUnder(['E'], { def: keyed, graph }).said, [{ from: 'a', on: '(arm)', to: 'e' }])
       const named = graphOf({ ...graph, arms: ['e: 5ms, for each key it is told'] })
       deepStrictEqual(armedUnder(['E'], { def: keyed, graph: named }).said, [])
+    },
+  ],
+  [
+    'an arm its state leaves in the same step is not logged and not said, since nothing was armed',
+    () => {
+      const graph = graphOf({
+        title: 'Leaving',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const { said, defects, logged } = armedUnder(['GO'], { def: leaving, graph })
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+      deepStrictEqual(logged, [])
+    },
+  ],
+  [
+    'an arm of a name no state declares is not logged and not said, since nothing was armed',
+    () => {
+      const { said, logged } = armedUnder(['W'])
+      deepStrictEqual(said, [])
+      deepStrictEqual(logged, [])
+    },
+  ],
+  [
+    'an arm of a timer already armed and ignored while armed is not logged and not said again, since nothing was armed',
+    () => {
+      const graph = graphOf({ title: 'Keyed', states: ['a'], initials: { '': ['a'] } })
+      const { said, logged } = armedUnder(['I', 'I'], { def: keyed, graph })
+      deepStrictEqual(said, [{ from: 'a', on: '(arm)', to: 'i' }])
+      deepStrictEqual(logged, ['i'])
     },
   ],
   [
