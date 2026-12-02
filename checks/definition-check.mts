@@ -360,6 +360,72 @@ await run([
     },
   ],
   [
+    'a starts builder of a state inside another that throws refuses the start, naming where it is',
+    () => {
+      const child = state<{}>()({})
+      const broken = () => {
+        throw new Error('the builder broke')
+      }
+      type Nested = { starts: { kid: typeof child } }
+      const rootBroke = state<Nested>()({ starts: broken as never })
+      const innerBroke = state<{ states: { a: Nested; b: Nested } }>()({
+        initial: 'a',
+        states: { a: { starts: () => ({}) as never }, b: { starts: broken as never } },
+      })
+      const deepBroke = state<{ states: { a: { states: { b: Nested } } } }>()({
+        initial: 'a',
+        states: { a: { initial: 'b', states: { b: { starts: broken as never } } } },
+      })
+      const sys = system({ side: 'backend' })
+      throws(() => sys.start('root', rootBroke), { message: /could not build its starts: the builder broke/ })
+      throws(() => sys.start('inner', innerBroke), { message: /could not build its starts at b: the builder broke/ })
+      throws(() => sys.start('deep', deepBroke), { message: /could not build its starts at a\.b: the builder broke/ })
+      deepStrictEqual(Object.keys(sys.snapshot()), [])
+    },
+  ],
+  [
+    'a starts builder is called once, however many times the state is started',
+    () => {
+      let built = 0
+      const child = state<{}>()({})
+      const g = state<{ starts: { kid: typeof child } }>()({
+        starts: () => {
+          built++
+          return { kid: child }
+        },
+      })
+      const sys = system({ side: 'backend' })
+      sys.stop(sys.start('g', g))
+      sys.stop(sys.start('g', g))
+      strictEqual(built, 1)
+    },
+  ],
+  [
+    'what a state inside another closes over in its tables is frozen as the definition is built',
+    () => {
+      const fields: Array<'q'> = ['q']
+      netState<{ data: { q: string }; states: { a: {} } }>()({
+        data: { q: 'a' },
+        initial: 'a',
+        states: {
+          a: {
+            loads: (load) => ({ x: load('svc', 'GET', { from: fields, args: ({ q }) => ({ q }), done: () => {} }) }),
+          },
+        },
+      })
+      throws(() => (fields as string[]).push('m'), TypeError)
+    },
+  ],
+  [
+    'a definition that holds itself among its states is built, each part of it once',
+    () => {
+      const looped: Writable = { initial: 'again', states: {} }
+      looped.states.again = looped
+      const g = state<{ states: { again: {} } }>()(looped as never)
+      ok(Object.isFrozen(g.def))
+    },
+  ],
+  [
     'a shallowly frozen object in a definition is frozen through: its plain children are frozen too',
     () => {
       const limits = { most: 3 }

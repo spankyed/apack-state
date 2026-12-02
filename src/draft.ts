@@ -77,14 +77,14 @@ export const freeze = <T>(value: T): T => {
  * When `freeze` is true (and `base` is already deeply frozen), only newly assigned plain values and copied containers
  * are frozen after the edit settles, avoiding re-walking untouched siblings from `base`. When it is `'later'`, nothing
  * is frozen yet: `seal` freezes the same way when the value is taken, so that an edit whose change is refused leaves
- * what it was handed as it was.
+ * what it was handed as it was. `seal` freezes the value under any option; where it is frozen already, it does nothing.
  * @internal
  */
 export function produce<T extends object>(
   base: T,
   edit: (draft: T) => void,
   options: { fixed?: boolean; topLevel?: boolean; freeze?: boolean | 'later' } = {},
-): { value: T; touched: Path[]; seal?: () => void } {
+): { value: T; touched: Path[]; seal: () => void } {
   const touched = new Map<string, Path>()
   const touchedTop = new Set<string>()
   /**
@@ -290,6 +290,6 @@ export function produce<T extends object>(
   return {
     value,
     touched: options.topLevel ? [...touchedTop].map((field) => [field]) : [...touched.values()],
-    ...(copies && options.freeze === 'later' ? { seal: () => freezeInner(value, copies) } : {}),
+    seal: () => freezeInner(value, copies),
   }
 }

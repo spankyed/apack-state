@@ -2579,8 +2579,7 @@ export function system<N extends Net = Net>(host: {
     // The write that tries throws there and then, and an edit that throws has changed nothing.
     try {
       const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' })
-      // A draft frozen later has its seal: `'later'` is what makes `produce` keep one.
-      return { before, value, touched, seal: seal! }
+      return { before, value, touched, seal }
     } catch (error) {
       // A change that came with an answer may refuse, with one of the refusals its ask declares.
       if (mayRefuse && error instanceof Refusal) throw error

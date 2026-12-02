@@ -1472,7 +1472,7 @@ const starting = new WeakMap<object, Readonly<Record<string, unknown>>>()
 /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
 const entryOf = (of: unknown, ask?: string, options?: object): object =>
   // A system and an ask always come with their options; only work of a state's own is given alone.
-  typeof of === 'object' && of !== null ? of : { of, ask, ...options }
+  typeof of === 'object' ? (of as object) : { of, ask, ...options }
 /**
  * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused when a state
  * declaring it is started: anything passed where they go that is not an object of them, and a `whenArmed` that is
@@ -1554,12 +1554,10 @@ export const startsOf = (def: object): Readonly<Record<string, unknown>> => {
 const build = (def: object): void => {
   if (tables.has(def)) return
   tablesOf(def)
-  const states = declares(def, 'states')
-  if (typeof states !== 'object' || states === null) return
-  for (const key of Object.keys(states)) {
-    const inner = declares(states, key)
-    if (typeof inner === 'object' && inner !== null) build(inner)
-  }
+  // Its states are objects, as the types say; what is not a state's definition is refused as it starts.
+  const states = declares(def, 'states') as Record<string, object> | undefined
+  if (!states) return
+  for (const key of Object.keys(states)) build(declares(states, key) as object)
 }
 
 /** Defines a standalone state that reaches no external systems, surfaces, views, or peers by name. */

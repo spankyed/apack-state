@@ -503,5 +503,10 @@
     "key": "src/inspect.ts | EqualityOperator | (minSeq === undefined || d.seq >= minSeq), | d.seq > minSeq",
     "original": "d.seq >= minSeq",
     "why": "Steps and defects are numbered from one count, so no defect has the number of the first step shown: at or after it and after it are the same defects"
+  },
+  {
+    "key": "src/kernel.ts | ConditionalExpression | if (poll) polls.set(entry, poll) | true",
+    "original": "poll",
+    "why": "a load with no every has no poll: setting it to undefined reads back as the undefined a missing entry reads as, and nothing asks whether an entry is there"
   }
 ]
