@@ -347,14 +347,15 @@ object literal nothing writes, a helper's code) as written, which never says mor
 
 So `complete: true` means: every move, initial, arm and start the graph names covers what the kernel can do,
 **provided the program's values are what their declared types say**. A cast that lies, `any`, `eval`, a Proxy that lies,
-a write through a wider name or one that contradicts the type, a getter that writes, a `__proto__` trick, or a value
-carrying an `at` its type leaves out makes a value other than its type says, and is outside what is read. It is caught
+a write through a wider name or one that contradicts the type, a getter that writes, or a `__proto__` trick makes a value
+other than its type says, and is outside what is read. It is caught
 where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard` fails a test on a
 move, a placement or an armed timer the graph does not name, whenever a test runs that path. A graph's `arms` are the
 timers it says can be armed: one nothing can arm is said by its finding, and is not among them.
 
 Where the code is honest but says too little (an unannotated `let` read as `string`, a key worked out at run time, a
-spread of what is not a `const` literal), the graph is `complete: false`, and its finding names the value, its type and
+spread of what is not a `const` literal, a result whose object type does not declare `at`: under structural typing a
+value of it may carry one), the graph is `complete: false`, and its finding names the value, its type and
 how to fix it. `strict: true` also refuses to rely on a type declared without a value TypeScript checked it against
 (`declare`, a declaration file).
 

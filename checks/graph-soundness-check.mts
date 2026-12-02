@@ -12,7 +12,7 @@ import { live as soundnessLive } from './graphs/soundness.mts'
 
 await run([
   [
-    'a move a handler makes is read from what it returns, and where its type leaves out an `at` its value carries, the inspector says so as it is made',
+    'a move a handler makes is read from what it returns, and where its type says it has no `at` and its value carries one, the inspector says so as it is made',
     async () => {
       // `dead` is entered by nothing but what is written at `top`, and `keep` is armed only there; nothing enters `gone`.
       // `has` is what its shape declares for what is written there, and `arms` its timer where that is not as here.
@@ -23,7 +23,7 @@ declare const somewhere: string
 declare const elsewhere: { data: { n: number }; at: string }
 declare const flag: boolean
 declare const maybe: { data: { n: number }; at: 'dead' } | undefined
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Net = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: string } } } }
 type Shape = { data: { n: number }; arms: { keep: 'single' }; states: { live: {}; dead: {}; gone: {} }; ${has} }
 type Asked = ${top.startsWith('answers') ? `{ GET: { args: {}; answer: { at: string } } }` : '{}'}
@@ -52,7 +52,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
         graphsIn(source(text, has, arms), BESIDE)[0]!
       const top = (text: string, has?: string, arms?: string): string[] => dead(messages(read(text, has, arms)))
       // Each handler of `GO` is run too, under the inspector given what was read: where it moves to a state its type
-      // leaves out, the graph does not name it, and the inspector says so as it is made.
+      // says it does not, the graph does not name it, and the inspector says so as it is made.
       const hidden = async (handler: string): Promise<string[]> => {
         const ran = await ranUnder(source(`on: { GO: ${handler} }`), { name: 'hides', beside: BESIDE })
         namedOrCaught(ran)
@@ -228,7 +228,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
       const listed = (handler: string): StateGraph =>
         graphsIn(`
 declare const anyValue: any
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 function declaredHides(): Data { return going }
@@ -251,7 +251,7 @@ export const hides = state<Shape, { type: 'FIRST' } | { type: 'GO' } | { type: '
       }
       // An event a state takes from others and from itself is listed for each, with where each goes.
       const both = graphsIn(`
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; internal: { type: 'GO' }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 export const twice = state<Shape, { type: 'GO' }>()({
@@ -290,7 +290,7 @@ declare const ambientData: Data
 declare const ambientNumber: number
 declare const ambientUnchanged: { answer: number; next: undefined }
 declare const ambientChanged: { answer: number; next: Data }
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; arms: { keep: 'single' }; states: { live: {}; dead: {}; gone: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 const plain: Data = { data: { n: 2 } }
@@ -303,15 +303,15 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
 })
 `
       const BESIDE = {
-        'consts.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'dead' as const }\nexport const importedConst: Data = going\nexport const importedAgain = importedConst\nexport const importedPlain: Data = { data: { n: 2 } }\nexport let importedLet: Data = going\nexport { importedConst as passedOn }\n`,
-        'declared.d.ts': `export declare const declaredConst: { data: { n: number } }\nexport declare const declaredGoing: { data: { n: number }; at: 'dead' }\n`,
+        'consts.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'dead' as const }\nexport const importedConst: Data = going\nexport const importedAgain = importedConst\nexport const importedPlain: Data = { data: { n: 2 } }\nexport let importedLet: Data = going\nexport { importedConst as passedOn }\n`,
+        'declared.d.ts': `export declare const declaredConst: { data: { n: number }; at?: never }\nexport declare const declaredGoing: { data: { n: number }; at: 'dead' }\n`,
         // What the declarations stand for as the program runs: one goes where its type does not say.
         'declared.js': `export const declaredConst = { data: { n: 1 }, at: 'dead' }\nexport const declaredGoing = { data: { n: 1 }, at: 'dead' }\n`,
-        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number } } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
+        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number }; at?: never } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
       }
       const read = (top: string): StateGraph => graphsIn(source(top), BESIDE)[0]!
       // A handler of `GO`, or of the ask `GET`, run too under the inspector given what was read: one that moves to a
-      // state its type leaves out is not named by the graph, and the inspector says so as it is made.
+      // state its type says it does not is not named by the graph, and the inspector says so as it is made.
       const ran = async (text: string): Promise<string[]> => {
         const asking = text.startsWith('answers')
         const seen = await ranUnder(source(text), {
@@ -1000,10 +1000,10 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(dead(messages(dotKey)), ['b is never entered', 'c is never entered'])
 
       const beside = {
-        'h1.ts': `export type Data = { data: { n: number } }
+        'h1.ts': `export type Data = { data: { n: number }; at?: never }
 export function f1(): Data { const box: { next: Data } = { next: { data: { n: 0 } } }; const flip = () => { box.next = v }; flip(); return box.next }
 const v = { data: { n: 1 } }`,
-        'h2.ts': `export type Data = { data: { n: number } }
+        'h2.ts': `export type Data = { data: { n: number }; at?: never }
 export function f2(): Data { const box: { next: Data } = { next: { data: { n: 0 } } }; const flip = () => { box.next = v }; flip(); return box.next }
 const v = { data: { n: 1 }, at: 'b' as const }`,
       }
@@ -1041,8 +1041,8 @@ export const s = state<Shape, { type: 'GO' }>()({
         deepStrictEqual(dead(messages(g)), ['c is never entered'], call)
       }
       // A helper given its type apart from its code, or called where it is written, is what that type says: one that
-      // returns a value with an `at` its type leaves out moves where the graph does not say, which the inspector says
-      // as the move is made (`readHelperGraph`).
+      // returns a value with an `at` its type says it does not have moves where the graph does not say, which the
+      // inspector says as the move is made (`readHelperGraph`).
       for (const call of ['typedArrow()', 'assertedArrow()', '(((): Data => going)())']) {
         const g = await readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(g.moves, [], call)
@@ -1052,10 +1052,10 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'a method of an object is read by its declared return type, and the inspector catches the at it leaves out',
+    'a method of an object is read by its declared return type, and the inspector catches the at it says it does not have',
     async () => {
       // A method of an object is called on it, and what it returns is what its type says: one that returns a value with an
-      // `at` its type leaves out moves where the graph does not say, which the inspector says as the move is made.
+      // `at` its type says it does not have moves where the graph does not say, which the inspector says as the move is made.
       for (const call of ['helpers.method()', 'helpers.prop()', 'helpers.arrowHelper()']) {
         const g = await readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(g.moves, [], call)
@@ -1131,7 +1131,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'a generic helper whose return type for the call leaves out the at its value carries is read by that type, and the inspector catches the move',
+    'a generic helper whose return type for the call names other than the at its value carries is read by that type, and the inspector catches the move',
     async () => {
       for (const call of [
         `genericOverloadHide('c')`,
@@ -1139,7 +1139,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
         `genericAssertedHide('c')`,
         `genericTwoParamHide('a', 'c', flag)`,
       ]) {
-        // What its type says for the call, which leaves out the `at` its value carries: caught as the move is made.
+        // What its type says for the call, which names other than the `at` its value carries: caught as the move is made.
         const g = await readHelperGraph(`on: { GO: () => ${call} }`)
         deepStrictEqual(dead(messages(g)), ['b is never entered', 'c is never entered'], call)
       }
@@ -1189,10 +1189,10 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     },
   ],
   [
-    'properties of literals are read as written, and of calls and new by their declared types, the inspector catching what a type leaves out',
+    'properties of literals are read as written, and of calls and new by their declared types, the inspector catching what a type says is not there',
     async () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 function getBox(): { next: Data } { return { next: toB } }
@@ -1214,7 +1214,7 @@ export const calls = state<Shape, { type: 'SYNC' } | { type: 'NEW' }, { GET: { a
       strictEqual(lit!.complete, true)
       deepStrictEqual(lit!.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       deepStrictEqual(dead(messages(lit!)), ['c is never entered'])
-      // What a helper returns is what its type says, which leaves out the `at` its value carries: the graph does not
+      // What a helper returns is what its type says, which has no `at` where its value carries one: the graph does not
       // name the move, and the inspector says so as it is made.
       strictEqual(helper!.complete, true)
       deepStrictEqual(helper!.moves, [])
@@ -1239,7 +1239,7 @@ export const calls = state<Shape, { type: 'SYNC' } | { type: 'NEW' }, { GET: { a
     },
   ],
   [
-    'a value typed unknown or a record of anything is unread, and one typed object or {} names no at',
+    'a value typed unknown, object, {} or a record of anything is unread, since each may hold any at',
     () => {
       const [unk, obj, emp, recUnk, recLit, recNum] = graphsIn(`
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
@@ -1275,18 +1275,12 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
   answers: { GET: () => { const box: { next: Record<string, number> } = { next: { n: 1 } }; mutate(box); return box.next } },
   states: { a: {}, b: {}, c: {} },
 })`)
-      // A value of no type known (`unknown`, a record of anything) may hold any `at`.
-      for (const g of [unk!, recUnk!]) {
+      // A value of no type known (`unknown`, a record of anything) may hold any `at`, and so may one whose type says
+      // nothing of it (`object`, `{}`), as these do.
+      for (const g of [unk!, recUnk!, obj!, emp!]) {
         strictEqual(g.complete, false, g.title)
         deepStrictEqual(g.unknown, [{ from: 'anywhere', on: 'GO' }], g.title)
         deepStrictEqual(dead(messages(g)), [], g.title)
-      }
-      // One whose type names no `at` (`object`, `{}`) is taken to hold none: one that does, as these do, moves where
-      // the graph does not say, which the inspector says as it is made.
-      for (const g of [obj!, emp!]) {
-        strictEqual(g.complete, true, g.title)
-        deepStrictEqual(g.unknown, [], g.title)
-        deepStrictEqual(dead(messages(g)), ['b is never entered', 'c is never entered'], g.title)
       }
       // `mutate` writes into what it is given what its type says: what is under any name, `at` among them, is a or b.
       strictEqual(recLit!.complete, true)
@@ -1301,7 +1295,7 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
     'a const alias is read by its declared type, and strictly a call declared without a value is not relied on',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 declare const port: { bump(): Data }
 export const alias = state<Shape, { type: 'GO' }>()({
@@ -1334,7 +1328,7 @@ export const callAlias = state<Shape, { type: 'GO' }>()({
     'destructured consts and for-of consts are read by their declared types, and strictly one taken apart from a declared-only value is not relied on',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 declare const emptyBox: { next?: Data }
@@ -1363,8 +1357,8 @@ export const callDestr = state<Shape, { type: 'GO' }>()({
   states: { a: {}, b: {}, c: {} },
 })`
       const [litDestr, escapedDestr, callDestr] = graphsIn(source)
-      // Read as its declared type says, it goes nowhere its type does not name.
-      deepStrictEqual(litDestr!.moves, [])
+      // Read as its declared type says, it goes nowhere its type does not name: a default's own type is part of it.
+      deepStrictEqual(litDestr!.moves, [{ from: 'anywhere', on: 'DEF', to: ['b'] }])
       deepStrictEqual(escapedDestr!.moves, [
         { from: 'anywhere', on: 'MUT', to: ['a', 'b'] },
         { from: 'anywhere', on: 'LOOP', to: ['a', 'b'] },
@@ -1417,10 +1411,10 @@ export const paramMut = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'a method and a property given another function are read by their declared types, and the inspector catches the at one leaves out',
+    'a method and a property given another function are read by their declared types, and the inspector catches the at one says it does not have',
     async () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 class Base { bump(): Data { return { data: { n: 1 } } } }
@@ -1438,7 +1432,7 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
 })`
       const [overridden, concrete, mutatedProp] = graphsIn(source)
       // A method, and a property given another function, is what its type says: data changed, and no move. Where the
-      // function that runs returns a value with an `at` its type leaves out, as `Concrete` and the one `helpers.fn` is
+      // function that runs returns a value with an `at` its type says it does not have, as `Concrete` and the one `helpers.fn` is
       // given do, the inspector says so as the move is made.
       for (const g of [overridden!, concrete!, mutatedProp!]) {
         strictEqual(g.complete, true, g.title)
@@ -1458,7 +1452,7 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
     'a box whose next is a Data is read as no move, wherever its value is given',
     () => {
       const [ambientProp, outerLetBox, outerWrite] = graphsIn(`
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 declare const ambientBox: { next: Data }
@@ -1475,8 +1469,8 @@ export const outerWrite = state<Shape, { type: 'GO' }>()({
   on: { GO: () => { sharedBox.next = toB; return sharedBox.next } },
   states: { a: {}, b: {}, c: {} },
 })`)
-      // Each box's `next` is a `Data`, which names no `at`: read so, none moves. One given a value that carries an
-      // `at` its type leaves out (`toB`) moves where the graph does not say, and the inspector says so as it does.
+      // Each box's `next` is a `Data`, which has no `at`: read so, none moves. One given a value that carries an
+      // `at` its type says it does not have (`toB`) moves where the graph does not say, and the inspector says so as it does.
       for (const g of [ambientProp!, outerLetBox!, outerWrite!]) {
         strictEqual(g.complete, true, g.title)
         deepStrictEqual(g.moves, [], g.title)
@@ -1524,7 +1518,7 @@ export const safeCondAns = <T>() => state<Shape, never, { GET: { args: {}; answe
     'a method called through this in an implicitly returning function is read by its declared return type',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 declare const key: 'x' | 'y'
 declare const flag: boolean
@@ -4629,7 +4623,7 @@ async function startsNamedOrCaught(source: string, index: number, label: string)
 
 async function readLetGraph(body: string, outer = ''): Promise<StateGraph> {
   const ran = await ranUnder(`
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 ${outer}
@@ -4645,15 +4639,15 @@ export const s = state<Shape, { type: 'GO' }>()({
 /** As `readLetGraph`, for the handlers given, beside the helpers each is written with: `GO` sent, or `GET` asked. */
 async function readHelperGraph(handlers: string): Promise<StateGraph> {
   const beside = {
-    'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
-    'default-helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
+    'helper.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
+    'default-helper.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
   }
   const ran = await ranUnder(
     `
 import { importedHelper, overloaded } from './helper.ts'
 import defaultHelper from './default-helper.ts'
 declare const flag: boolean
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 type Asks = { GET: { args: {}; answer: unknown } }
 const going = { data: { n: 1 }, at: 'b' as const }
@@ -4668,7 +4662,7 @@ const answerPlain = (): { at: 'b' } => ({ at: 'b' })
 const genericGo = <T extends 'a' | 'b' | 'c'>(at: T) => ({ at })
 const genericReply = <T extends 'a' | 'b' | 'c'>(at: T) => answered(1, { at })
 const genericHiddenLiteral = <T>(n: T): Data => ({ data: { n: Number(n) }, at: 'b' as const })
-function genericIntersectionUnion<T extends 'a' | 'b' | 'c'>(at: T): { at: 'a' } | (Data & { at: T }) { return flag ? { at: 'a' } : { data: { n: 1 }, at } }
+function genericIntersectionUnion<T extends 'a' | 'b' | 'c'>(at: T): { at: 'a' } | ({ data: { n: number } } & { at: T }) { return flag ? { at: 'a' } : { data: { n: 1 }, at } }
 const genericHiddenParam = <T extends 'b'>(at: T): Data => ({ data: { n: 1 }, at })
 function genericDual<T extends 'a' | 'b'>(at: T, hide: true): Data
 function genericDual<T extends 'a' | 'b'>(at: T, hide: false): { at: T }

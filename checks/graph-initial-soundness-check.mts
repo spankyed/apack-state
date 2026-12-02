@@ -827,4 +827,27 @@ export const g = state<S, { type: 'GO' }>()({
       namedOrCaught(read, movesOn(read.graph))
     },
   ],
+  [
+    'a result whose type does not declare at may carry one, with no lie told: the graph cannot say where it goes',
+    async () => {
+      // No cast, no any: a value with an at is a { data } under structural typing, and the kernel moves on it.
+      const DATUM = `{ k: 'x', i: 0, f: false, mode: 'a' } as const`
+      const HELD = `let v: { data: { k: 'x' } } = { data: { k: 'x' } }\nconst withAt = { data: ${DATUM}, at: 'c' as const }\nv = withAt`
+      const read = await readAndRun(handlerOf(`() => v`, HELD), true)
+      strictEqual(read.went, 'c', 'the kernel goes where the at the value carries says')
+      strictEqual(read.graph.complete, false)
+      deepStrictEqual(read.graph.unknown, [{ from: 'anywhere', on: 'GO' }])
+      const found = read.graph.findings.map((f) => f.message)
+      ok(
+        found.some((m) => m.includes(`which says nothing of at; return an object written out, or declare at?: never`)),
+        found.join('; '),
+      )
+      // Declared on the type, it is what the graph reads: at?: never moves nowhere.
+      const NEVER = `let v: { data: { k: 'x' }; at?: never } = { data: { k: 'x' } }\nv = { data: ${DATUM} }`
+      const stays = await readAndRun(handlerOf(`() => v`, NEVER), true)
+      strictEqual(stays.went, 'a')
+      strictEqual(stays.graph.complete, true)
+      deepStrictEqual(movesOn(stays.graph), [])
+    },
+  ],
 ])

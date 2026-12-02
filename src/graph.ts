@@ -63,10 +63,12 @@ export interface StateGraph {
   /**
    * `true` when every handler, move target, table, arm target and `initial` was read without uncertainty: every move,
    * initial, arm and start the graph names covers what the kernel can do, provided the program's values are what
-   * TypeScript's declared types say. A value made other than its type says (a cast that lies, `any`, `eval`, a Proxy,
-   * a write through a wider name or one the type does not allow, a getter that writes, `__proto__`, a value carrying
-   * an `at` its type leaves out) is outside it: `createInspector({ graphs })` catches the move, placement or armed
-   * timer it makes that the graph does not name, where a run goes through it.
+   * TypeScript's declared types say. A result whose object type does not declare `at` says nothing of one, since a
+   * value of it may carry one, so it leaves the graph incomplete until it is written out or its type declares `at`
+   * (`at?: never` where it never moves). A value made other than its type says (a cast that lies, `any`, `eval`, a
+   * Proxy, a write through a wider name or one the type does not allow, a getter that writes, `__proto__`) is outside
+   * it: `createInspector({ graphs })` catches the move, placement or armed timer it makes that the graph does not
+   * name, where a run goes through it.
    */
   readonly complete: boolean
   readonly text: string

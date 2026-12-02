@@ -212,13 +212,14 @@ dynamic service locator:
   start the graph names covers what the kernel can do, provided the program's values are what their declared types
   say. It is not a proof against code that makes them otherwise: a cast that lies, `any`, `eval`, a Proxy, a write
   through a wider name, `defineProperty` / `Object.assign` / `Reflect.set` writing what the type does not allow, a getter
-  that writes, `__proto__`, or a value carrying an `at` its type leaves out.
+  that writes, or `__proto__`.
 - **What lies is caught where it runs.** `createInspector({ graphs })` records a step that makes a move, places a state
   at a start, or arms a timer the graph does not name (a timer the graph says nothing can arm is not among its `arms`),
   and `defectGuard` fails on it, for each path a test runs. A path no test runs is not checked.
 - **What says too little is said.** An honest value whose type does not name the states (a `let` without an
-  annotation, a dynamic key, a spread that is not a `const` literal nothing writes) leaves the graph `complete: false`,
-  with a finding that names the value, its declared type and a fix.
+  annotation, a dynamic key, a spread that is not a `const` literal nothing writes, a result whose object type does not
+  declare `at`, which a value of it may still carry) leaves the graph `complete: false`, with a finding that names the
+  value, its declared type and a fix (for a result, an object written out, or `at?: never` on its type).
 - **A definition is frozen as it is built**, so nothing rewrites a table after construction; a write to a shared
   template before the definition is built is a write to what it is made from, and a template written so is not read as
   written.

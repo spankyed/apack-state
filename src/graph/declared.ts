@@ -557,10 +557,17 @@ const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS
       }
     // A value no object is moves nowhere: what it inherits under `at` (a string's method) is refused as no state.
     if (m.flags & r.env.flags.primitive) continue
-    // A type that names no `at` but takes any name (an index signature) may hold one.
+    // A type that names no `at` but takes any name (an index signature) may hold one. One that does neither says
+    // nothing of it: under structural typing a value of it may carry any `at`, with no lie told. An intersection whose
+    // members conflict (`{ kind: 'a' } & { kind: 'b' }`) has no property because it has no value.
     const at = m.getProperty('at')
     const atType = at ? checker.getTypeOfSymbol(at) : checker.getIndexTypeOfType(m, ts.IndexKind.String)
     if (atType) moves = union(moves, namesOfType(r, atType, PRESENT, expr, 'the at of '))
+    else if (!checker.isTypeAssignableTo(m, checker.getNeverType()))
+      return {
+        why: `${shown(expr)} is ${checker.typeToString(m)}, which says nothing of at; return an object written out, or declare at?: never (or at: the state) on its type`,
+        node: expr,
+      }
     if (isUnread(moves)) return moves
   }
   return moves
@@ -595,7 +602,7 @@ const movesOfLiteral = (r: Reading, obj: TS.ObjectLiteralExpression): Names => {
       const spread =
         source && ts.isObjectLiteralExpression(source)
           ? movesOfLiteral(deeper(r), source)
-          : movesOfType(r, declaredTypesOf(r, prop.expression), 'next', 0, prop.expression)
+          : movesOf(deeper(r), prop.expression, 'next', 0)
       // A spread with no `at` leaves the one before it; one with an `at` may replace it.
       after = union(after, spread)
       continue

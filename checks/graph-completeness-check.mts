@@ -1044,7 +1044,7 @@ export const s = state<Shape, { type: 'GO' }>()({
 
       const mixed = graphsIn(`
 declare const flag: boolean
-declare const ext: { data: { n: number } }
+declare const ext: { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { idle: {}; done: {}; never: {} } }
 export const s = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle',
@@ -1061,7 +1061,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     'a call is what its declared type says, and strict mode does not rely on a type declared without a value (an ambient port or function)',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 interface Port { bump(): Data }
 declare const port: Port
 declare function ambientBump(): Data
@@ -1261,12 +1261,15 @@ export const dynamic = state<Compound, { type: 'GO' }>()({
     },
   ],
   [
-    'calls and constructors not followed are what their declared types say, as void and Object.freeze are',
+    'a call or constructor whose type does not declare at may move, and says the fix; one that declares it is read by it',
     () => {
-      const [syncCall, asyncCall, ctorCall, voidAndFreeze] = graphsIn(`
+      const [syncCall, asyncCall, ctorCall, never, named, voidAndFreeze] = graphsIn(`
 type Data = { data: { n: number } }
 type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
-declare const port: { bump(): Data; bumpAsync(): Promise<Data>; log(): void }
+declare const port: {
+  bump(): Data; bumpAsync(): Promise<Data>; log(): void
+  stay(): { data: { n: number }; at?: never }; go(): { at: 'idle' }
+}
 declare class ExternalChange { data: { n: number } }
 export const syncCall = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle',
@@ -1280,6 +1283,14 @@ export const ctorCall = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle',
   states: { idle: { on: { GO: () => new ExternalChange() } }, dead: {} },
 })
+export const never = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => port.stay() } }, dead: {} },
+})
+export const named = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => port.go() } }, dead: {} },
+})
 export const voidAndFreeze = state<Shape, { type: 'A' } | { type: 'B' }>()({
   data: { n: 0 }, initial: 'idle',
   states: {
@@ -1287,22 +1298,73 @@ export const voidAndFreeze = state<Shape, { type: 'A' } | { type: 'B' }>()({
     dead: {},
   },
 })`)
-      // Each is what its type says: data changed, and no move.
-      for (const g of [syncCall!, asyncCall!, ctorCall!]) {
-        strictEqual(g.complete, true, g.title)
-        deepStrictEqual(g.unknown, [], g.title)
+      // A Data says nothing of at, and a value of it may carry one: each may move anywhere, and the finding says how
+      // to say it does not.
+      for (const [g, on, value, type] of [
+        [syncCall!, 'GO', 'port.bump()', 'Data'],
+        [asyncCall!, '(its work ends)', 'port.bumpAsync()', 'Data'],
+        [ctorCall!, 'GO', 'new ExternalChange()', 'ExternalChange'],
+      ] as const) {
+        strictEqual(g.complete, false, g.title)
+        deepStrictEqual(g.unknown, [{ from: 'idle', on }], g.title)
         deepStrictEqual(
           g.findings.map((f) => [f.kind, f.message]),
-          [['defect', 'dead is never entered']],
+          [
+            [
+              'uncertain',
+              `could not statically read moves of ${on} in idle: ${value} is ${type}, which says nothing of at; return an object written out, or declare at?: never (or at: the state) on its type`,
+            ],
+          ],
           g.title,
         )
       }
+      // at?: never says it never moves, and at: 'idle' where it goes.
+      strictEqual(never!.complete, true)
+      deepStrictEqual(never!.unknown, [])
+      deepStrictEqual(messages(never!), ['dead is never entered'])
+      strictEqual(named!.complete, true)
+      deepStrictEqual(
+        named!.moves.map((m) => [m.from, m.on, m.to]),
+        [['idle', 'GO', ['idle']]],
+      )
+      // Nothing, and an object written out, move nowhere.
       strictEqual(voidAndFreeze!.complete, true)
       deepStrictEqual(voidAndFreeze!.unknown, [])
       deepStrictEqual(
         voidAndFreeze!.findings.map((f) => [f.kind, f.message]),
         [['defect', 'dead is never entered']],
       )
+    },
+  ],
+  [
+    'a spread is read as each value it may be, so one of an object written out with no at, or of nothing, moves nowhere',
+    () => {
+      const [g] = graphsIn(`
+declare const flag: boolean
+declare const n: number
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
+export const spreads = state<Shape, { type: 'KEEP' } | { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: {
+    idle: {
+      on: {
+        KEEP: () => ({ ...(flag ? { data: { n } } : {}) }),
+        GO: () => ({ data: { n }, ...(flag ? { at: 'done' as const } : undefined) }),
+      },
+    },
+    done: {},
+    dead: {},
+  },
+})`)
+      // Read by its type alone, the {} of the first says nothing of at; read as written, neither branch has one.
+      strictEqual(g!.complete, true)
+      deepStrictEqual(g!.unknown, [])
+      deepStrictEqual(g!.stays, ['KEEP in idle'])
+      deepStrictEqual(
+        g!.moves.map((m) => [m.from, m.on, m.to]),
+        [['idle', 'GO', ['done']]],
+      )
+      deepStrictEqual(messages(g!), ['dead is never entered'])
     },
   ],
   [
@@ -1391,7 +1453,7 @@ export const extAns = state<Shape, never, { GET: { args: {}; answer: number } }>
     'answers of a type parameter or of a promise of nothing known are not read, and Object.freeze given a spread is what its type says',
     () => {
       const [unionParam, spreadFreeze, thenableAns] = graphsIn(`
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
 declare const freezeArgs: [Data]
 declare const port: { getThenable(): PromiseLike<unknown> }
@@ -1426,7 +1488,7 @@ export const thenableAns = state<Shape, never, { GET: { args: {}; answer: unknow
     'strict mode flags awaited port calls (direct and via const) and follows awaited local async helpers',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 interface Port { bump(): Promise<Data> }
 declare const port: Port
 async function localNext(): Promise<Data> { return { data: { n: 1 }, at: 'done' as const } as Data }
@@ -1470,7 +1532,7 @@ export const s = state<Shape, { type: 'B' } | { type: 'C' }>()({
     'strict mode flags new expressions, collapses multiline callees, and follows Object.freeze without false positives',
     () => {
       const source = `
-type Data = { data: { n: number } }
+type Data = { data: { n: number }; at?: never }
 declare class ExternalChange { data: { n: number } }
 declare const flag: boolean
 declare const portA: { bump(): Data }
