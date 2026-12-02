@@ -37,6 +37,7 @@ const namedHides = (): Data => going
 const againHides = namedHides
 const GO = function (): Data { return going }
 const namedAnywhere = (): Data => anyValue
+const spreadsGoing = (): Data => ({ data: { n: 2 }, ...going })
 async function later(): Promise<Data> { return going }
 export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
   data: { n: 0 }, initial: 'live', arms: ${arms},
@@ -87,6 +88,10 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
         'dead is never entered, so nothing arms keep',
         'gone is never entered',
       ])
+      // And what a value spreads over the `at` it is written with, or inherits (`__proto__:`) with none of its own, read
+      // where it is written, past the type it is given.
+      deepStrictEqual(await hidden(`() => spreadsGoing()`), gone)
+      deepStrictEqual(await hidden(`() => ({ data: { n: 2 }, __proto__: going }) as Data`), gone)
       // And a type a name is given, where it names what the value was made as.
       deepStrictEqual(await hidden(`() => { const held: Data = going; return held }`), gone)
       deepStrictEqual(
@@ -388,6 +393,43 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       deepStrictEqual(await ran(`answers: { GET: () => ambientUnchanged as never }`), neither)
       // A name a loop gives a value is read by its type, as any name that is no const of its own is.
       deepStrictEqual(await ran(`on: { GO: () => { for (const each of [plain]) return each; return plain } }`), neither)
+    },
+  ],
+  [
+    'a property of an object written out, written over by a spread that is not read, is what its type says',
+    () => {
+      // `other` is a `let`, so its spread is not read as written: what `table.x` is after it is what its type says, v.
+      const g = graphsIn(`
+type Shape = { arms: { u: 'single'; v: 'single' }; states: { a: {} } }
+let other: { x: 'v' } = { x: 'v' }
+other = { x: 'v' }
+const table = { x: 'u' as const, ...other }
+export const s = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ u: single({ after: 5 }), v: single({ after: 5 }) }),
+  on: { GO: (_, { arm }) => { arm(table.x) } },
+  states: { a: {} },
+})`)[0]!
+      strictEqual(g.complete, true)
+      deepStrictEqual(dead(messages(g)), ['nothing arms u'])
+    },
+  ],
+  [
+    'a function declared and given another value since is not read where it is called: its type alone is',
+    () => {
+      // What `pick`'s body returns is not what the function now there returns, and its type (`any`) says nothing.
+      const g = graphsIn(`
+type Shape = { arms: { u: 'single'; v: 'single' }; states: { a: {} } }
+function pick(): any { return 'u' }
+pick = () => 'v'
+export const s = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ u: single({ after: 5 }), v: single({ after: 5 }) }),
+  on: { GO: (_, { arm }) => { arm(pick()) } },
+  states: { a: {} },
+})`)[0]!
+      strictEqual(g.complete, false)
+      deepStrictEqual(dead(messages(g)), [])
     },
   ],
   [

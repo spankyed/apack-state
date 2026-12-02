@@ -453,8 +453,9 @@ const classify = (
 
 /**
  * An object literal's entries, the last of each name winning, with each spread of a `const` object literal nothing
- * can write (`literalOf`) put in its place. A spread of an object with a getter is not: the getter runs as it is
- * spread. Any other spread, a name worked out, and `__proto__:` are `unread`.
+ * can write (`literalOf`) put in its place; a getter it holds is an `accessor` entry, its value not read (a getter
+ * that writes what is spread beside it is outside what is read). Any other spread, a name worked out, and
+ * `__proto__:` are `unread`.
  */
 export const flattenObjectLiteral = (
   env: GraphEnv,
@@ -478,12 +479,7 @@ export const flattenObjectLiteral = (
         continue
       }
       const source = literalOf(env, prop.expression, cache)
-      if (
-        !source ||
-        !ts.isObjectLiteralExpression(source) ||
-        flattening.has(source) ||
-        source.properties.some((p) => ts.isGetAccessorDeclaration(p))
-      ) {
+      if (!source || !ts.isObjectLiteralExpression(source) || flattening.has(source)) {
         whole &&= !(source && ts.isObjectLiteralExpression(source) && flattening.has(source))
         raw.push(unread(prop))
         continue

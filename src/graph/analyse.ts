@@ -1136,8 +1136,7 @@ const analyseState = (
   const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
     const inner = item.node
     if (item.kind === 'unread') {
-      if (ts.isSpreadAssignment(inner))
-        noteUncertain(spreadNote(inner, where(path, 'states')), inner)
+      if (ts.isSpreadAssignment(inner)) noteUncertain(spreadNote(inner, where(path, 'states')), inner)
       else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
       hideTable(path)
       scan(inner, here)
