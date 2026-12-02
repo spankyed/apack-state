@@ -13,13 +13,12 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, a value read by its declared type alone fails rather than being relied on: what a call, `new`
-   * expression or tagged template the analyser does not follow returns (an injected port, an interface method, an
-   * ambient `.d.ts` helper; `Object.freeze(...)` is read as what it is given), and a `const` declared without its value
-   * (`declare const`, a loop's binding). Either fails wherever its value is read as a change, an `initial` or a timer,
-   * whatever type it is said to have; in `answers`, an answer that cannot carry a change (one whose type is not
-   * `unknown`, `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly
-   * constrained type parameter) is not read for one. Without it, each such value still makes the graph incomplete.
+   * When `true`, a value read off a type that TypeScript never checked against a value is not relied on: one whose
+   * name, or what it is called or read off, is declared without its value (`declare`, a declaration file outside the
+   * default library), or a call whose signature is declared so. Each such value read for a move, an `initial` or an
+   * `arm` is unknown, with a finding; in `answers`, only an answer that may come with a change (`answered(...)`, or a
+   * type that may be one) is read for it. A parameter's type is checked at each call, and is relied on. Without it,
+   * every declared type is relied on.
    */
   readonly strict?: boolean
 }
@@ -57,7 +56,14 @@ export interface StateGraph {
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
-  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on the declared type alone of an unfollowed call, `new` expression or tagged template, or of a `const` declared without its value (`declare const`, a loop's binding). */
+  /**
+   * `true` when every handler, move target, table, arm target and `initial` was read without uncertainty: every move,
+   * initial, arm and start the graph names covers what the kernel can do, provided the program's values are what
+   * TypeScript's declared types say. A value made other than its type says (a cast that lies, `any`, `eval`, a Proxy,
+   * a write through a wider name or one the type does not allow, a getter that writes, `__proto__`, a value carrying
+   * an `at` its type leaves out) is outside it: `createInspector({ graphs })` catches the move or placement it makes
+   * where a run goes through it, and nothing catches a timer it arms.
+   */
   readonly complete: boolean
   readonly text: string
 }

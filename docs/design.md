@@ -337,6 +337,27 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   structured `{ message, ref?, error? }` record (preserving original `Error` stacks) in addition to `trace('DEFECT: …')`.
   `System`, `Connected`, and `DefectGuard` implement `[Symbol.dispose]()` so tests and callers can clean up with `using`.
 
+## What the graph says
+
+`apack-state-graph` (`@apackdev/state/graph`) reads each state's graph off its source without running it: its states,
+where each handler can move it, what it starts at, what it arms, starts, follows, loads and calls. It reads what
+TypeScript's declared types say. A handler's result is read by the type of each value it returns, a name by the type
+it was declared with and not the one it is narrowed to, and what is written out (a literal, a `const` given one, an
+object literal nothing writes, a helper's code) as written, which never says more than its type.
+
+So `complete: true` means: every move, initial, arm and start the graph names covers what the kernel can do,
+**provided the program's values are what their declared types say**. A cast that lies, `any`, `eval`, a Proxy that lies,
+a write through a wider name or one that contradicts the type, a getter that writes, a `__proto__` trick, or a value
+carrying an `at` its type leaves out makes a value other than its type says, and is outside what is read. It is caught
+where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard` fails a test on a move
+or a placement the graph does not name, whenever a test runs that path. Which timers a state arms is not held to the
+graph at run time, so a lie that names another timer is caught by nothing.
+
+Where the code is honest but says too little (an unannotated `let` read as `string`, a key worked out at run time, a
+spread of what is not a `const` literal), the graph is `complete: false`, and its finding names the value, its type and
+how to fix it. `strict: true` also refuses to rely on a type declared without a value TypeScript checked it against
+(`declare`, a declaration file).
+
 ## What holds, always
 
 - **Only a handler changes data.** The kernel never does. What is in flight is its own record, beside the data.

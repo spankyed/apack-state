@@ -206,6 +206,24 @@ dynamic service locator:
   non-empty-string validation runs inside `useState(name)` so a broken resolver fails fast in Vue `setup()` rather than
   silently rendering `undefined`.
 
+## Static graph boundary
+
+- **A complete graph is complete under TypeScript's types.** `StateGraph.complete` says every move, initial, arm and
+  start the graph names covers what the kernel can do, provided the program's values are what their declared types
+  say. It is not a proof against code that makes them otherwise: a cast that lies, `any`, `eval`, a Proxy, a write
+  through a wider name, `defineProperty` / `Object.assign` / `Reflect.set` writing what the type does not allow, a getter
+  that writes, `__proto__`, or a value carrying an `at` its type leaves out.
+- **What lies is caught where it runs.** `createInspector({ graphs })` records a step that makes a move, or places a
+  state at a start, the graph does not name, and `defectGuard` fails on it, for each path a test runs. A path no test
+  runs is not checked. The inspector does not hold which timers are armed to the graph, so a lie about a timer's name
+  is caught by neither.
+- **What says too little is said.** An honest value whose type does not name the states (a `let` without an
+  annotation, a dynamic key, a spread that is not a `const` literal nothing writes) leaves the graph `complete: false`,
+  with a finding that names the value, its declared type and a fix.
+- **A definition is frozen as it is built**, so nothing rewrites a table after construction; a write to a shared
+  template before the definition is built is a write to what it is made from, and a template written so is not read as
+  written.
+
 ## Trusted-host boundary
 
 Every callback supplied to `system(...)` has a defined failure contract:

@@ -412,51 +412,28 @@ points at.
     handler is not read for it: its state is still the case when whoever asked has gone, and what it goes on to do
     then, such as telling of a write it made, is its own to do.
 
-    Where a handler goes is read from the type it returns, and from each value it returns as well: the type may say
-    less than the values do, and a move it leaves out is still made. That is so of a type given to the return, of one
-    a value is said to be (`as`) or a `const` it names is given, and of one worked out, since of two values returned,
-    one with a move and one the same without it, the type worked out is the one without. It is read at each place a
+    Where a handler goes is read off TypeScript's declared types (`src/graph/declared.ts`). Each value a handler
+    returns is read for itself, through `?:`, `||`, `??`, `&&`, brackets, `satisfies` and `as const`, at each place a
     handler is written (what a state takes and answers, its `run` and `failed`, what a call, a read and a view come
-    back to, a timer's `expired`), for a function written out there and for the name of one function, and a move
-    read so is listed with the rest. A function inside a handler, or handed to anything else (`args`, a callback),
-    is not a handler, and what it returns says nothing of where the state goes. A `const` is read as what it was
-    given wherever that is written: in the file, or in another it is imported from, under whatever name. One that is
-    only declared (`declare const`, a declaration file) has no value to read, and goes where its type says and
-    anywhere where its type does not say. The change an answer comes with is read the same way, from what this
-    package's `answered` is given: its type is the type of what it was given, which may say less. A local mutable
-    variable (`let`, `var`, or parameter) is read from its initializer and every direct assignment in its
-    enclosing function (including inside closures), falling back to its declared symbol type when reassigned through
-    destructuring or `for..of`/`for..in`. A property or element access on an object or tuple (`box.next`, `a.b.next`,
-    `box['next']`, `box[0]`, `box[KEY]`, `box[k]`, `this.next`, or through a namespace import `ns.box.next`) keeps
-    TypeScript's narrowed type only when its root is a local `const` in the enclosing function that freshly allocates
-    every container and leaf along the full static property chain (rejecting spreads, accessors, methods, `__proto__`,
-    shared/call leaves, and non-`const` element keys) and whose root, prefixes, and leaf are never written, aliased,
-    passed to a call, invoked as a method receiver, captured by a nested function, or otherwise escaped (still
-    inspecting its literal initializer whenever its declared property type can hide `at`). Every other property access
-    (outer, imported, ambient — including ambient narrow-typed objects — `this` resolved from its declared `this`
-    parameter / class type / typed object binding, non-identifier roots such as literals, calls, `await`ed calls, or
-    `new` expressions, parameters, `let`/`var`, destructured bindings, non-`const` element keys, or any written/escaped
-    local `const` — including leaf mutation, multi-hop `const` aliases, closures, aliases, `Object.assign`, mutator
-    helpers, destructuring, `for..of`/`for..in`, method calls, or third-module writers) reads its declared property or
-    binding types across unions, constrained instantiable types, index signatures (including `Record<string, ...>`
-    leaves), and named properties (falling back to anywhere whenever an opaque container/leaf such as `any`, `unknown`,
-    `object`, `{}`, or an unconstrained type parameter is encountered or no type can be resolved), and inspects literal
-    initializers and direct or ancestor-literal writes so excess-property `at` values on narrow-typed properties are
-    still recovered. A call to a helper written in source (function, overload implementation, `const` arrow, unmutated
-    object-literal method/property, concrete class method on a known `new` receiver / `super` / `private`, default
-    export, or IIFE) is read from what that helper returns (for a generic helper called directly through its own
-    signature, its type parameters are substituted with the call site's type arguments when the compiler exposes them,
-    falling back to anywhere otherwise); overridable class methods on non-concrete receivers and mutated object-literal
-    properties are treated as unfollowed calls. An outer or imported `let`, a `for..of`/`for..in` `const` loop variable,
-    or a call whose body cannot be read uses its declared symbol or return type (with in-place escape checks for local
-    `let`/`var`, parameters, and outer `let`s): where that type says less than the value, the move is not read, and an
-    unfollowed call (including `await`ed calls and property accesses or destructuring on unfollowed calls) or `new`
-    expression returning a non-primitive type without `at` — or in `answers` returning `unknown`, `object`, `{}`,
-    `Record<string, unknown>` / `Record<string, any>`, or an unconstrained/openly constrained instantiable or
-    intersection type (excluding global `Object.freeze(...)`, whose argument is followed) — still marks the graph
-    `complete: false` in default mode without adding an `'uncertain'` finding or suppressing dead-state defects. Under
-    `strict: true` (or `--strict` on the CLI), those same unfollowed calls and `new` expressions are also treated as
-    unread (`unknown` plus an `'uncertain'` finding) instead of being read by their declared type alone.
+    back to, a timer's `expired`), and so is each value an `initial` gives and each name `arm` is given. A name is read
+    by the type it was declared with, not the one it is narrowed to where it is read; a property by the type each
+    thing it is read off declares for it (its index signature where it declares none); anything else by the type
+    TypeScript gives it there, awaited. Where a value is written out, it is read as written, which says no more than
+    its type and often less: a literal, an object literal's `at` (the last one written, and what a spread or a key
+    worked out after it may put there, or with none of its own what `__proto__:` gives it), a `const` given a value
+    here, what a cast is given before what it is said to be, a property of an object literal nothing can write, and
+    what a helper written in source returns (beside what its declared return type says, so a value its type leaves
+    out is still read). A `const` literal is read as written only where nothing can write it (`src/graph/literal.ts`):
+    every name for it in its file is a read, or goes only to the kernel (spread into a definition, given as a table's
+    options, returned by a handler) or into another `const` that does, and it is not exported unless every object in
+    it is frozen; any other use may hand it to code that writes it, and what it holds is then what its type says. A
+    spread is read where it resolves to such a literal, and is otherwise unread. Answers move only as an
+    `answered(answer, next)`, whose `next` is read as any result is; an answer of a type that may be one (`unknown`,
+    `object`, `{}`, a record of anything, a type parameter) is not read. Where a value cannot be read, the finding
+    names it, its declared type and one fix (`the at of r is string; annotate r with the state names, or add as const
+    where it is given one`). Under `strict: true` (or `--strict`), a value read off a type declared without a value
+    TypeScript checked it against (`declare`, a declaration file outside the default library) is not relied on, and is
+    read as unknown with a finding; a parameter's type is checked at each call and is relied on.
     **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain'`,
     separating proven defects (dead state or timer, unhandled event or ask, unowned `await` or swallowed `Cancelled` in
     `run`) from static-analysis uncertainty; `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and
@@ -464,13 +441,15 @@ points at.
     a defect nor an uncertainty finding was reported — not that every path is dynamically reachable. The analysis
     over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
     `run` can succeed or fail (`failed` runs in states with `run` or `listen`), any **armed** timer can expire, and data
-    guards can branch either way. `complete: true` on a `StateGraph` says every handler, move target, table, arm target,
-    and `initial` (given as a value or returned by a function `initial: (data) => ...`, each read where it is written)
-    was read without uncertainty and without relying on the declared type alone of an unfollowed call, `new`
-    expression or tagged template, or of a `const` declared without its value. Both readers read a value by its type
-    only where an allowlist says it can be nothing else (`differsFromType` and `containerDiffers`,
-    `src/graph/returns.ts`): any other form, JavaScript the reader has no branch for included, costs precision, never
-    soundness. A grammar of programs held to the kernel (`checks/graph-oracle-check.mts`) lists no class known to fail. On the
+    guards can branch either way. `complete: true` on a `StateGraph` says every move, initial, arm and start the graph
+    names covers what the kernel can do, provided the program's values are what TypeScript's declared types say. What
+    makes one other than its type says (a cast that lies, `any`, `eval`, a Proxy that lies, a write through a wider
+    name or one that contradicts the type, a getter that writes, `__proto__` tricks, and a value carrying an `at` its
+    type leaves out) is outside what the static reading is held to; `createInspector({ graphs })` and `defectGuard`
+    catch a move or a placement it makes whenever a run goes through it, and nothing catches an `arm` of another timer,
+    since which timers are armed is not what the inspector checks. The oracle (`checks/graph-oracle-check.mts`) holds
+    the honest grammar to the kernel statically and the whole grammar to the inspector at run time, and lists no class
+    known to fail. On the
     CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
     `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
     and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
@@ -1004,7 +983,8 @@ thing declined here: one transaction over two stores.
 | A synchronous `run`'s move is made at its turn, and worked out as the `run` returns too where its data cannot change before its turn: nothing waits in the step's queue for its own state as it returns, and no state is entered after its own | Working it out only at its turn, as an async `run`'s is: one refused then had already kept what the `run` raised, told and wrote, which a refused synchronous change never had. Then working it out as the `run` returns wherever no state was entered after its own: what the `run` or its `listen` raised, and whatever else waited in the step's queue for the same state, is handled before its turn and can change the data, so a move its turn would make was refused whole, and an edit or `initial` that was not refused ran twice. Deferring it whenever anything at all waited was not taken: what waits for another state cannot change this one's data, and a `run` that told another state and returned a refused change would keep what it said for nothing. Before that, only as the `run` returns: a state entered after its own (the one it starts at) could change the data first, and its edit and its `initial` then ran on data the move was not made against, unlike an async `run`'s. Wherever its data can change before its turn, a refusal there keeps what the `run` said, as an async `run`'s does: the `run`'s unit has closed by then. Only what no data decides is refused as the `run` returns, since its turn would refuse it too |
 | A delivery that is stale when its turn comes takes no step | The same test made inside the step, once it was open, for a view, a read and a write, and before it only for a timer. A stale one then ran no handler but was still a step: logged as handled, numbered, and counted against a system's limit, for having done nothing. A log could not be read as what happened, and one rule was written four times, in two places |
 | A load's `every` is read once, when its state starts, and polled on as it was then | Reading `ms` and `first` again at each poll and at each new `each` key, which is what there was: the value checked at the start was not the value polled on, so code that held the object changed the cadence of a running state, and a label read off the definition could only be right about a value nothing wrote to again |
-| A definition is a value, frozen when it is built, its tables made by its builder and frozen with it, and its keys read as its own | Leaving it as it was written and trusting that nothing wrote to it, which is what there was. Any code holding a state could rewrite its tables while it ran — through `g.def`, through `this` in a `listen`, through an object it was spread from, through `this` in a table-option method, through a `from` list a table builder closed over, even by putting a `listen` on `Object.prototype` — and only the graph analyser stood between that and a graph that was wrong, which no static analysis can rule out in general. The kernel called table builders itself, lazily, so what they returned was never frozen. Now the definition is frozen first, walking on through what the author froze shallowly, and `follows`, `loads`, `calls` and `arms` are then built on it and frozen through, so a table builder that writes through `this` throws as the state is built; `starts` is built and frozen at the first start, as building it at construction throws for a state that starts itself (`examples/brain.mts`'s subflow), whose name is not yet bound while its own builder runs. "The table is what was written" is the kernel's guarantee, but for one window — what a `starts` builder closes over, before the first start — so the analyser reads a table as written whatever later writes through `g.def`, a namespace, an `import()` or `this`, which throw, and guards only what can run before the builder freezes what it reads: a write before `state()` is called, through any name for what is shared into it or a direct `eval`, and a getter, which freezing runs with what is under it not yet frozen; values that reach a `starts` entry, the window, it does not read as written |
+| A definition is a value, frozen when it is built, its tables made by its builder and frozen with it, and its keys read as its own | Leaving it as it was written and trusting that nothing wrote to it, which is what there was. Any code holding a state could rewrite its tables while it ran — through `g.def`, through `this` in a `listen`, through an object it was spread from, through `this` in a table-option method, through a `from` list a table builder closed over, even by putting a `listen` on `Object.prototype` — and only the graph analyser stood between that and a graph that was wrong, which no static analysis can rule out in general. The kernel called table builders itself, lazily, so what they returned was never frozen. Now the definition is frozen first, walking on through what the author froze shallowly, and `follows`, `loads`, `calls` and `arms` are then built on it and frozen through, so a table builder that writes through `this` throws as the state is built; `starts` is built and frozen at the first start, as building it at construction throws for a state that starts itself (`examples/brain.mts`'s subflow), whose name is not yet bound while its own builder runs. "The table is what was written" is the kernel's guarantee, but for one window — what a `starts` builder closes over, before the first start — so the analyser reads a table as written whatever later writes through `g.def`, a namespace, an `import()` or `this`, which throw, and guards only what honest code can do before the builder freezes what it reads: a write before `state()` is called, through any name for what is shared into it (a direct `eval` and a getter that writes are outside what it is held to, and caught where they run); values that reach a `starts` entry, the window, it does not read as written |
+| The graph reader is soundy: a graph that says it is complete covers what the kernel can do provided the program's values are what TypeScript's declared types say, and what lies is caught at run time by `createInspector({ graphs })` | A reader sound against every value, however it was made (`src/graph/returns.ts`, `spread.ts`, `escape.ts`: 7,305 lines). It read a value by its type only where an allowlist said it could be nothing else, and otherwise followed it through lets, parameters, properties, aliases, closures, `this`, namespaces, `eval` and getters to every write it could find. Each review and each class the soundness oracle found was another way for a value to differ from its type (a cast through a helper, a write through a wider name, a getter run as a definition is frozen, a `__proto__` on a spread), each fixed by more analysis, and the oracle's grammar is mostly such lies; the monorepo still had 23 of its 45 states read incomplete. Freezing definitions as they are built (the row above) took away the rewrites after construction that much of it guarded. Now a value is what its declared type says, a name as declared rather than narrowed, and what is written out is read as written; the reader is `src/graph/declared.ts` and `literal.ts` (1,452 lines). The honest grammar of the oracle is held to the kernel statically and the whole grammar to the inspector at run time; DIFFERENTIAL. Read over the monorepo's 45 states, it leaves 8.6% of handlers unknown where the other left 9.2% (all of the remaining ones one spread of a call in the code system's `answers`), and 27 of 45 graphs complete where it left 22. What it gives up: a lie that names another timer, since the inspector does not hold arms to the graph; and a value carrying an `at` its type leaves out, read as no move |
 | A handler names the path to go to | `leave`, by which a state changed the state around it |
 | `answers` is a table of its own | One `on` table. An ask and an event follow different rules, and nothing marked which was which |
 | What a state raises is a table of its own, `internal` | One union of events and one `on` table, which is what there was. Anything that could reach a state could then tell it `FOUND` or `PIECES`, which only its own work should. And a list of which events are internal beside the one table, which says it twice and can disagree. Two tables need no list: what comes from outside is looked for in one of them, so the rule holds by where a handler is written. Effect's `Machine` has the split as public and private requests, and the app's contracts as `incoming` and `internal` |

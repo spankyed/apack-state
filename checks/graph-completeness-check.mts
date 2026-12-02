@@ -623,7 +623,11 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'NEXT' }>()({
       // `b` is entered by nothing that is read, and `top` is armed only there.
       const armedInB = `on: { GO: (_, { arm }) => { arm('top') } }`
       deepStrictEqual(findingsIn(twoBranches('', `NEXT: () => ({ at: anyName() })`, armedInB)), [
-        ['nothing arms mine in a', 'nothing arms side in b', 'dynamic move target in NEXT (at is any)'],
+        [
+          'nothing arms mine in a',
+          'nothing arms side in b',
+          'dynamic move target in NEXT (at is any): annotate what it returns with the state names',
+        ],
       ])
       deepStrictEqual(findingsIn(twoBranches('', `NEXT: () => {}`, armedInB)), [
         ['b is never entered, so nothing arms top', 'nothing arms mine in a'],
@@ -679,7 +683,9 @@ export const begins = state<Shape, { type: 'GO' }>()({
       const dynamicInit = startsAt('some')
       deepStrictEqual(dead(messages(dynamicInit)), [])
       strictEqual(dynamicInit.complete, false)
-      deepStrictEqual(messages(dynamicInit), ['could not statically read initial'])
+      deepStrictEqual(messages(dynamicInit), [
+        'could not statically read initial: it is any; give it a type that names the state names',
+      ])
     },
   ],
   [
@@ -1171,8 +1177,8 @@ export const computed = forNet<Net>()<Shape, { type: 'GO' }>()({
       const loadDynMsgs = messages(loadDyn!).filter((m) => m.startsWith('dynamic move target in '))
       strictEqual(loadDynMsgs.length, 1, loadDynMsgs.join('; '))
       deepStrictEqual(messages(computed!), [
-        'computed property [k] in arms.t could not be statically read',
-        'computed property [k] in loads.got could not be statically read',
+        'computed property [k] in arms.t could not be statically read: name it with a literal, or a const given one',
+        'computed property [k] in loads.got could not be statically read: name it with a literal, or a const given one',
       ])
     },
   ],
@@ -1248,7 +1254,7 @@ export const dynamic = state<Compound, { type: 'GO' }>()({
         dynamic!.findings.map((f) => [f.kind, f.message]),
         [
           ['defect', 'working.retry is never entered'],
-          ['uncertain', 'could not statically read initial'],
+          ['uncertain', 'could not statically read initial: it is any; give it a type that names the state names'],
         ],
       )
     },

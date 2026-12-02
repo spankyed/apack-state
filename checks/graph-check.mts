@@ -1081,7 +1081,11 @@ export const begins = state<Shape, { type: 'GO' }>()({
         q,
       ])
       deepStrictEqual(starts('either'), ['p.y.z2 is never entered', 'p.w is never entered', q])
-      deepStrictEqual(starts('some'), ['p.y.z2 is never entered', q, 'could not statically read initial in p'])
+      deepStrictEqual(starts('some'), [
+        'p.y.z2 is never entered',
+        q,
+        'could not statically read initial in p: it is any; give it a type that names the state names',
+      ])
       // Entered only at a state inside it, it is not entered at what it starts at.
       deepStrictEqual(starts('none'), [
         'p.x is never entered',
@@ -1181,7 +1185,8 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         deepStrictEqual(second!.findings, [
           {
             kind: 'uncertain',
-            message: 'spread in definition could not be statically read',
+            message:
+              'spread in definition could not be statically read: extra is not an object literal written out, or a const one nothing writes; spread one, or write its entries out',
             file,
             line: 23,
             column: 3,

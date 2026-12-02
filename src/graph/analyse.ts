@@ -673,7 +673,10 @@ const analyseState = (
     }
     if (dynamicAt !== undefined) {
       if (!saidByReader && !hasDynamicNote(path, on))
-        noteUncertain(`dynamic move target in ${where(path, on)} (at is ${dynamicAt})`, node)
+        noteUncertain(
+          `dynamic move target in ${where(path, on)} (at is ${dynamicAt}): annotate what it returns with the state names`,
+          node,
+        )
       at.anywhere = true
       entry.unknown = true
     }
@@ -747,7 +750,10 @@ const analyseState = (
         if (kinds.some((k) => k.getCallSignatures().length > 0)) functionInitials.add(path)
         const readInitial = readInitialTypes(kinds)
         if (readInitial === 'any')
-          noteUncertain(`could not statically read ${where(path, 'initial')}`, property.valueDeclaration)
+          noteUncertain(
+            `could not statically read ${where(path, 'initial')}: it is ${kinds.map((k) => checker.typeToString(k)).join(' | ')}; give it a type that names the state names`,
+            property.valueDeclaration,
+          )
         initialOf.set(path, readInitial)
       } else if (property.name === 'states') {
         for (const inner of type.getProperties()) {
@@ -841,12 +847,15 @@ const analyseState = (
     return decl && ts.isBindingElement(decl) && decl.propertyName ? propName(env, decl.propertyName) : named.getText()
   }
 
+  /** What a spread that is not read is, and how to make it one that is. */
+  const spreadNote = (spread: TS.SpreadAssignment, container: string): string =>
+    `spread in ${container} could not be statically read: ${shown(spread.expression)} is not an object literal written out, or a const one nothing writes; spread one, or write its entries out`
   const unreadPropNote = (prop: TS.ObjectLiteralElementLike, container: string): string =>
     ts.isSpreadAssignment(prop)
-      ? `spread in ${container} could not be statically read`
+      ? spreadNote(prop, container)
       : isNonComputedProtoProp(env, prop)
-        ? `__proto__ in ${container} could not be statically read`
-        : `computed property ${shown(prop.name!)} in ${container} could not be statically read`
+        ? `__proto__ in ${container} could not be statically read: write what it inherits on the object itself`
+        : `computed property ${shown(prop.name!)} in ${container} could not be statically read: name it with a literal, or a const given one`
 
   const markUnreadTable = (name: string): void => {
     if (name === 'on') unreadEvents = true
@@ -1128,7 +1137,7 @@ const analyseState = (
     const inner = item.node
     if (item.kind === 'unread') {
       if (ts.isSpreadAssignment(inner))
-        noteUncertain(`spread in ${where(path, 'states')} could not be statically read`, inner)
+        noteUncertain(spreadNote(inner, where(path, 'states')), inner)
       else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
       hideTable(path)
       scan(inner, here)
@@ -1170,7 +1179,7 @@ const analyseState = (
     unreadEntries: () => void,
   ): void => {
     if (ts.isSpreadAssignment(entry)) {
-      noteUncertain(`spread in ${where(path, name)} could not be statically read`, entry)
+      noteUncertain(spreadNote(entry, where(path, name)), entry)
       unreadEntries()
       scan(entry, unplaced)
       return
@@ -1283,7 +1292,7 @@ const analyseState = (
     for (const item of flattenObjectLiteral(env, object, spreadCache)) {
       if (item.kind === 'unread') {
         if (ts.isSpreadAssignment(item.node)) {
-          noteUncertain(`spread in ${path || 'definition'} could not be statically read`, item.node)
+          noteUncertain(spreadNote(item.node, path || 'definition'), item.node)
           hideTable(path)
           scan(item.node.expression, here)
         } else {
