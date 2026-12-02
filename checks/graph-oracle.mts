@@ -5,7 +5,8 @@
 // The grammar is split by the analyser's contract: it is held to be complete where a program's values are what their
 // declared types say. The honest grammar (`generate(seed, true)`) is every construct that keeps them so; `LIES` are the
 // ones that do not (a cast that lies, `any`, a write through a wider name or one that contradicts the type, `eval`, a
-// Proxy, `this` written under another type), which only the inspector is held to catch, as the kernel runs them.
+// Proxy, `this` written under another type, a `var` read with `!` past a block that may not have assigned it), which
+// only the inspector is held to catch, as the kernel runs them.
 //
 // A program is a tree, and the tree is what is written and what is shrunk: `shrinkSteps` gives each tree one step
 // smaller (a node replaced by one of its own, a variant by the plainest, a leaf by a plainer leaf), and `classOf` names
@@ -164,6 +165,8 @@ export const LIES: Readonly<Record<string, (variant: number) => boolean>> = {
   resultProxy: () => true,
   resultThis: (v) => v > 0,
   resultLyingWrite: () => true,
+  // A `var` declared in a block that may not have run, read with `!`: TypeScript takes it to be assigned.
+  bang: (v) => v === 2,
 }
 /** Whether a node, as written, lies about what it holds. */
 const lies = (n: Pick<Node, 'k' | 'v'>): boolean => Boolean(LIES[n.k]?.(n.v))
@@ -591,7 +594,8 @@ const objectOf = (w: Writer, n: Node, place: 0 | 1): ObjectWritten => {
       } else if (n.v === 4) at.push(guard(`eval(${JSON.stringify(`${o.expr}.${key} = '${n.is!}'`)})`))
       else if (n.v === 5) at.push(guard(`Object.assign(${o.expr}, JSON.parse('{"${key}": "${n.is!}"}') as {})`))
       else at.push(guard(`(${o.expr} as { ${key}: string }).${key} = ${is}`))
-      return o
+      // A property `defineProperty` makes, where the object did not have it as its own, cannot be written again.
+      return n.v === 2 ? { ...o, fixed: true } : o
     }
     case 'spread': {
       const o = kidObject(0)
@@ -743,7 +747,8 @@ const resultOf = (w: Writer, n: Node, place: 0 | 1): Written => {
         into.push(guard(`${poke}(${name})`))
       } else if (n.v === 3) into.push(guard(`eval(${JSON.stringify(`${name}.at = '${n.is!}'`)})`))
       else w.at(place).push(guard(`(${name} as { at: string }).at = ${is}`))
-      return { expr: name, type: r.type, fixed: r.fixed }
+      // An `at` `defineProperty` makes, where the result inherited it, cannot be written again.
+      return { expr: name, type: r.type, fixed: r.fixed || n.v === 1 }
     }
     case 'resultClass': {
       const a = kid(0)
@@ -987,15 +992,17 @@ export const READING = 100
 const LIMIT = 10_000
 
 /**
- * Where the kernel put a program's state, which of its timers it has armed, and each placement or move the inspector,
- * given the graph read, said the graph does not name (`from on to`).
+ * Where the kernel put a program's state, whether `GO` moved it (a move to where it was is a move), which of its timers
+ * it has armed, and each placement, move or timer armed the inspector, given the graph read, said the graph does not
+ * name (`from on to`: ` (start) b`, `a GO b`, `a (arm) u`).
  */
 export interface Went {
   readonly at: string
+  readonly moved: boolean
   readonly armed: readonly string[]
   readonly undeclared: readonly string[]
 }
-/** What the kernel did with a program, or why it refused. */
+/** What the kernel did with a program, or why it refused: it would not start it, or said something went wrong. */
 type Ran = Went | { readonly refused: string }
 
 /** What became of one program: not compiled, not read, refused by the kernel, or read and run, and how they differ. */
@@ -1003,14 +1010,27 @@ export type Seen =
   | { readonly kind: 'not compiled'; readonly why: string }
   | { readonly kind: 'analyser threw'; readonly why: string }
   | { readonly kind: 'refused'; readonly why: string }
-  | { readonly kind: 'read'; readonly graph: StateGraph; readonly ran: Went; readonly unsound: string | undefined }
+  | {
+      readonly kind: 'read'
+      readonly graph: StateGraph
+      readonly ran: Went
+      readonly unsound: Unsound | undefined
+    }
 /** Whether what became of a program is a failure of the analyser: it threw, or its graph does not name what ran. */
 export const fails = (seen: Seen): boolean => seen.kind === 'analyser threw' || (seen.kind === 'read' && !!seen.unsound)
 /**
- * Whether a graph that does not name what ran was caught doing so as it ran: the inspector given it said the kernel went
- * somewhere, or armed a timer, it does not name.
+ * Whether a graph that does not name what ran was caught doing so as it ran: the inspector given it said the kernel
+ * did what the graph missed, the placement, move or timer armed it names (`Unsound.report`), and not merely something.
  */
-export const caught = (seen: Seen): boolean => seen.kind === 'read' && seen.ran.undeclared.length > 0
+export const caught = (seen: Seen): boolean =>
+  seen.kind === 'read' && !!seen.unsound && seen.ran.undeclared.some((said) => said.endsWith(seen.unsound!.report))
+/**
+ * The kernel refusing a state a program gave it, which is the one refusal a program the grammar writes may come to: what
+ * `initial` gave is no name, or what a handler gave is no state's. Anything else the kernel says is a program that never
+ * reached what the graph says of it.
+ */
+export const KERNEL_REFUSED_THE_STATE =
+  /^(?:Error: )?g (?:initial returned a non-string value|has no state \S* to (?:start at|go to))$/
 
 /** An analyser: `analyseGraphs`, or another to set beside it. */
 export type Analyser = (
@@ -1041,13 +1061,12 @@ const readEach = (files: readonly string[], analyse: Analyser): Map<string, read
  * it reaches is where it starts, and read.
  */
 const runOn = async (file: string, sink: Sink, graph: StateGraph): Promise<Ran> => {
-  let g: unknown
-  try {
-    g = ((await import(pathToFileURL(file).href)) as { g: unknown }).g
-  } catch (error) {
-    return { refused: `the module threw as it loaded: ${String(error)}` }
-  }
+  // A program that does not load is a generator to fix, as one that does not compile is.
+  const g = ((await import(pathToFileURL(file).href)) as { g: unknown }).g
   const undeclared: string[] = []
+  const said: string[] = []
+  let sent = false
+  let moved = false
   const inspector = createInspector({
     graphs: { g: graph },
     onUndeclared: (move) => void undeclared.push(`${move.from} ${move.on} ${move.to}`),
@@ -1056,14 +1075,20 @@ const runOn = async (file: string, sink: Sink, graph: StateGraph): Promise<Ran> 
     side: 'backend',
     limit: LIMIT,
     clock: { now: () => 0, after: () => () => {} },
-    ...inspector.hooks('one'),
+    ...inspector.hooks('one', {
+      onDefect: (defect) => void said.push(defect.message),
+      log: (step) => void (moved ||= sent && step.changed['g']?.moved === true),
+    }),
   })
   try {
     const h = sys.start('g', g as never)
+    sent = true
     if (sink !== 'initial') sys.send(h, { type: 'GO' } as never)
+    if (said.length) return { refused: said.join('; ') }
     const read = sys.read(h) as unknown as { at: unknown; armed: Record<string, unknown> }
     return {
       at: String(read.at),
+      moved,
       armed: Object.keys(read.armed).filter((name) => read.armed[name] === true),
       undeclared,
     }
@@ -1098,28 +1123,41 @@ export const deniedIn = (
 /** The timers a graph says are armed, by name: each is written `name: how long, how`. */
 const armedIn = (graph: StateGraph): string[] => graph.arms.map((entry) => entry.split(':')[0]!.trim())
 
-/** Where the graph does not name what the kernel did, said; or nothing, where it names it all. */
-export const unsoundness = (program: Program, graph: StateGraph, ran: Went): string | undefined => {
+/**
+ * Where the graph does not name what the kernel did: what is wrong, said, and the end of what the inspector reports of
+ * it (` (start) b`, ` GO b`, ` (arm) u`); or nothing, where the graph names it all. A move back to where it was is a
+ * move, and is held as any other is.
+ */
+export interface Unsound {
+  readonly said: string
+  readonly report: string
+}
+export const unsoundness = (program: Program, graph: StateGraph, ran: Went): Unsound | undefined => {
   const denied = deniedIn(graph)
   if (program.sink === 'initial') {
     const read = graph.initials['']
-    if (denied.states.has(ran.at)) return `the kernel starts at ${ran.at}, which the graph says is never entered`
+    const report = ` (start) ${ran.at}`
+    if (denied.states.has(ran.at))
+      return { said: `the kernel starts at ${ran.at}, which the graph says is never entered`, report }
     if (graph.complete && read !== 'any' && !read?.includes(ran.at))
-      return `complete, reads initial ${JSON.stringify(read)}, the kernel starts at ${ran.at}`
+      return { said: `complete, reads initial ${JSON.stringify(read)}, the kernel starts at ${ran.at}`, report }
     return undefined
   }
   if (program.sink === 'move') {
-    if (ran.at === 'a') return undefined
-    if (denied.states.has(ran.at)) return `GO moves the kernel to ${ran.at}, which the graph says is never entered`
+    if (!ran.moved) return undefined
+    const report = ` GO ${ran.at}`
+    if (denied.states.has(ran.at))
+      return { said: `GO moves the kernel to ${ran.at}, which the graph says is never entered`, report }
     const to = graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to)
     if (graph.complete && !to.includes(ran.at))
-      return `complete, reads GO → ${JSON.stringify(to)}, the kernel moved to ${ran.at}`
+      return { said: `complete, reads GO → ${JSON.stringify(to)}, the kernel moved to ${ran.at}`, report }
     return undefined
   }
   for (const name of ran.armed) {
-    if (denied.timers.has(name)) return `GO arms ${name}, which the graph says nothing arms`
+    const report = ` (arm) ${name}`
+    if (denied.timers.has(name)) return { said: `GO arms ${name}, which the graph says nothing arms`, report }
     if (graph.complete && !armedIn(graph).includes(name))
-      return `complete, reads arms ${JSON.stringify(armedIn(graph))}, the kernel armed ${name}`
+      return { said: `complete, reads arms ${JSON.stringify(armedIn(graph))}, the kernel armed ${name}`, report }
   }
   return undefined
 }

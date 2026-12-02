@@ -2,13 +2,14 @@
 // by both, strictly, and run on the kernel, and every program the two read differently is said, with which is the more
 // precise and whether each names what the kernel did. Run by hand; it is a reading, not a check:
 //
-//   npx tsx checks/graph-differential.mts [first seed] [seeds] [reference commit]
+//   npx tsx checks/graph-differential.mts [first seed] [seeds] [reference]
 //
-// The reference is the analyser as it is at the commit given (by default the one before the declared-type reader),
-// taken from git into a directory of its own and loaded from there. It exits 1 where the reader here is less precise
-// than the reference on a program the reference reads as the kernel runs it.
+// The reference is a git revision (by default `origin/master`), whose `src/` is taken from git into a directory of its
+// own and loaded from there, or a directory holding a `src/graph.ts` of its own (a checkout or a copy), loaded as it is.
+// It exits 1 where the reader here is less precise than the reference on a program the reference reads as the kernel
+// runs it.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -17,7 +18,7 @@ import { deniedIn, encode, examine, generate, type Analyser, type Program, type 
 
 const first = Number(process.argv[2] ?? 1)
 const seeds = Number(process.argv[3] ?? 200)
-const reference = process.argv[4] ?? '0f33140'
+const reference = process.argv[4] ?? 'origin/master'
 const root = join(import.meta.dirname, '..')
 
 /** What a graph says the program's name may reach: the states `g` may start at or move to, or the timers it may arm. */
@@ -46,8 +47,10 @@ const compare = (now: ReadonlySet<string>, was: ReadonlySet<string>): 'same' | '
 
 const work = mkdtempSync(join(tmpdir(), 'apack-graph-reference-'))
 try {
-  execFileSync('sh', ['-c', `git -C "${root}" archive ${reference} src | tar -x -C "${work}"`])
-  const old = (await import(pathToFileURL(join(work, 'src', 'graph.ts')).href)) as { analyseGraphs: Analyser }
+  const given = existsSync(join(reference, 'src', 'graph.ts')) ? reference : undefined
+  if (!given) execFileSync('sh', ['-c', `git -C "${root}" archive "${reference}" src | tar -x -C "${work}"`])
+  const from = join(given ?? work, 'src', 'graph.ts')
+  const old = (await import(pathToFileURL(from).href)) as { analyseGraphs: Analyser }
   const programs = Array.from({ length: seeds }, (_, i) => generate(first + i, true))
   const now = await examine(programs, analyseGraphs)
   const was = await examine(programs, old.analyseGraphs)
