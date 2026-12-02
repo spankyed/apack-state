@@ -23,7 +23,7 @@ declare const somewhere: string
 declare const elsewhere: { data: { n: number }; at: string }
 declare const flag: boolean
 declare const maybe: { data: { n: number }; at: 'dead' } | undefined
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Net = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: string } } } }
 type Shape = { data: { n: number }; arms: { keep: 'single' }; states: { live: {}; dead: {}; gone: {} }; ${has} }
 type Asked = ${top.startsWith('answers') ? `{ GET: { args: {}; answer: { at: string } } }` : '{}'}
@@ -244,7 +244,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
       const listed = (handler: string): StateGraph =>
         graphsIn(`
 declare const anyValue: any
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 function declaredHides(): Data { return going }
@@ -267,7 +267,7 @@ export const hides = state<Shape, { type: 'FIRST' } | { type: 'GO' } | { type: '
       }
       // An event a state takes from others and from itself is listed for each, with where each goes.
       const both = graphsIn(`
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; internal: { type: 'GO' }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 export const twice = state<Shape, { type: 'GO' }>()({
@@ -306,7 +306,7 @@ declare const ambientData: Data
 declare const ambientNumber: number
 declare const ambientUnchanged: { answer: number; next: undefined }
 declare const ambientChanged: { answer: number; next: Data }
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; arms: { keep: 'single' }; states: { live: {}; dead: {}; gone: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 const plain: Data = { data: { n: 2 } }
@@ -319,11 +319,11 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
 })
 `
       const BESIDE = {
-        'consts.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'dead' as const }\nexport const importedConst: Data = going\nexport const importedAgain = importedConst\nexport const importedPlain: Data = { data: { n: 2 } }\nexport let importedLet: Data = going\nexport { importedConst as passedOn }\n`,
-        'declared.d.ts': `export declare const declaredConst: { data: { n: number }; at?: never }\nexport declare const declaredGoing: { data: { n: number }; at: 'dead' }\n`,
+        'consts.ts': `type Data = { data: { n: number }; at: undefined }\nconst going = { data: { n: 1 }, at: 'dead' as const }\nexport const importedConst: Data = going\nexport const importedAgain = importedConst\nexport const importedPlain: Data = { data: { n: 2 } }\nexport let importedLet: Data = going\nexport { importedConst as passedOn }\n`,
+        'declared.d.ts': `export declare const declaredConst: { data: { n: number }; at: undefined }\nexport declare const declaredGoing: { data: { n: number }; at: 'dead' }\n`,
         // What the declarations stand for as the program runs: one goes where its type does not say.
         'declared.js': `export const declaredConst = { data: { n: 1 }, at: 'dead' }\nexport const declaredGoing = { data: { n: 1 }, at: 'dead' }\n`,
-        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number }; at?: never } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
+        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number }; at: undefined } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
       }
       const read = (top: string): StateGraph => graphsIn(source(top), BESIDE)[0]!
       // A handler of `GO`, or of the ask `GET`, run too under the inspector given what was read, with `flag` each way:
@@ -1061,10 +1061,10 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(dead(messages(dotKey)), ['b is never entered', 'c is never entered'])
 
       const beside = {
-        'h1.ts': `export type Data = { data: { n: number }; at?: never }
+        'h1.ts': `export type Data = { data: { n: number }; at: undefined }
 export function f1(): Data { const box: { next: Data } = { next: { data: { n: 0 } } }; const flip = () => { box.next = v }; flip(); return box.next }
 const v = { data: { n: 1 } }`,
-        'h2.ts': `export type Data = { data: { n: number }; at?: never }
+        'h2.ts': `export type Data = { data: { n: number }; at: undefined }
 export function f2(): Data { const box: { next: Data } = { next: { data: { n: 0 } } }; const flip = () => { box.next = v }; flip(); return box.next }
 const v = { data: { n: 1 }, at: 'b' as const }`,
       }
@@ -1253,7 +1253,7 @@ export function make<U extends 'a' | 'b' | 'c'>(target: U) {
     'properties of literals are read as written, and of calls and new by their declared types, the inspector catching what a type says is not there',
     async () => {
       const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 function getBox(): { next: Data } { return { next: toB } }
@@ -1300,7 +1300,7 @@ export const calls = state<Shape, { type: 'SYNC' } | { type: 'NEW' }, { GET: { a
     },
   ],
   [
-    'a value typed unknown, object, {} or a record of anything is unread, since each may hold any at',
+    'a value typed unknown, object, {} or a record is unread, since each may hold any at',
     () => {
       const [unk, obj, emp, recUnk, recLit, recNum] = graphsIn(`
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
@@ -1337,16 +1337,13 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
   states: { a: {}, b: {}, c: {} },
 })`)
       // A value of no type known (`unknown`, a record of anything) may hold any `at`, and so may one whose type says
-      // nothing of it (`object`, `{}`), as these do.
-      for (const g of [unk!, recUnk!, obj!, emp!]) {
+      // nothing of it (`object`, `{}`), as these do, and one that takes `at` only by an index signature (a record of a
+      // or b), which a value of a type that leaves `at` out may carry with any name.
+      for (const g of [unk!, recUnk!, obj!, emp!, recLit!]) {
         strictEqual(g.complete, false, g.title)
         deepStrictEqual(g.unknown, [{ from: 'anywhere', on: 'GO' }], g.title)
         deepStrictEqual(dead(messages(g)), [], g.title)
       }
-      // `mutate` writes into what it is given what its type says: what is under any name, `at` among them, is a or b.
-      strictEqual(recLit!.complete, true)
-      deepStrictEqual(recLit!.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
-      deepStrictEqual(dead(messages(recLit!)), ['c is never entered'])
       // `mutate` writes into what it is given what its type says.
       strictEqual(recNum!.complete, true)
       deepStrictEqual(recNum!.unknown, [])
@@ -1356,7 +1353,7 @@ export const recNum = state<Shape, never, { GET: { args: {}; answer: Record<stri
     'a const alias is read by its declared type, and strictly a call declared without a value is not relied on',
     () => {
       const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 declare const port: { bump(): Data }
 export const alias = state<Shape, { type: 'GO' }>()({
@@ -1389,7 +1386,7 @@ export const callAlias = state<Shape, { type: 'GO' }>()({
     'destructured consts and for-of consts are read by their declared types, and strictly one taken apart from a declared-only value is not relied on',
     () => {
       const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 declare const emptyBox: { next?: Data }
@@ -1475,7 +1472,7 @@ export const paramMut = state<Shape, { type: 'GO' }>()({
     'a method and a property given another function are read by their declared types, and the inspector catches the at one says it does not have',
     async () => {
       const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 class Base { bump(): Data { return { data: { n: 1 } } } }
@@ -1513,7 +1510,7 @@ export const mutatedProp = state<Shape, { type: 'GO' }>()({
     'a box whose next is a Data is read as no move, wherever its value is given',
     () => {
       const [ambientProp, outerLetBox, outerWrite] = graphsIn(`
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 declare const ambientBox: { next: Data }
@@ -1579,7 +1576,7 @@ export const safeCondAns = <T>() => state<Shape, never, { GET: { args: {}; answe
     'a method called through this in an implicitly returning function is read by its declared return type',
     () => {
       const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 declare const key: 'x' | 'y'
 declare const flag: boolean
@@ -1958,7 +1955,7 @@ export const sUnreadBranch = state<S>()({
     },
   ],
   [
-    'a table written by the hook of a comparison or through a lying type is read as written, one handed to a table builder of no state is not, and holders of a state are read',
+    'a table the hook of a comparison may write, or one read through a lying type, is not read as written, nor is one handed to a table builder of no state, and holders of a state are read',
     async () => {
       const beside = {
         'frozen-traps.ts': `
@@ -2085,15 +2082,14 @@ export const gNonNullCast = state<Shape, { type: 'GO' }>()({ initial: 'a', state
         strictEqual(g.complete, false, messages(g).join('; '))
         deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
       }
-      // Code a comparison runs (`Symbol.hasInstance`, `valueOf`, `toString`) that writes what it compares, and a
-      // value typed as `void` or cast to a number that is an object, are outside what the reader is held to: each table
-      // is read as written. (The module throws as it is loaded, writing a frozen definition, so it is not run here.)
-      // (`toString`, spread into a table, is a handler there that returns a string, and the frozen ones a `k` that is no
-      // handler: those are not read.)
-      deepStrictEqual(
-        [...graphs.slice(6, 10), ...graphs.slice(16)].map((g) => g.complete),
-        [true, true, false, true, false, false],
-      )
+      // A table handed to code a comparison runs (`Symbol.hasInstance`, `valueOf`, `toString`), which may write what
+      // it compares, is not read as written, and says nothing of what is never entered; nor is one a value typed as
+      // `void` or cast to a number holds. (The module throws as it is loaded, writing a frozen definition, so it is not
+      // run here.)
+      for (const g of [...graphs.slice(6, 10), ...graphs.slice(16)]) {
+        strictEqual(g.complete, false, messages(g).join('; '))
+        deepStrictEqual(dead(messages(g)), [], messages(g).join('; '))
+      }
     },
   ],
   [
@@ -4213,7 +4209,7 @@ export const sModKeyLet = state<S>()({
     },
   ],
   [
-    'a function initial of && is its falsy left or its right: a left read as written that names no state leaves it unread',
+    'a function initial of && is its falsy left or its right: a left read as written that names no state leaves it unread, and a parameter is read by its declared type',
     async () => {
       const source = `
 type S = { data: { rec: Record<string, 'a'> }; states: { a: {}; b: {}; c: {} } }
@@ -4243,10 +4239,12 @@ export const sRecMissingAnd = state<S>()({
       const all = graphsIn(source)
       const [boxProp, helperArg, keyAnd, recMissingAnd] = all
       // What `&&` gives where its left is falsy is that value: one read as written that names no state ('', from a
-      // cast that lies) leaves where it starts unread. Each is run under the inspector given its graph too.
+      // cast that lies) leaves where it starts unread. A parameter is read by its declared type ('a', which is truthy),
+      // not by what a call passes it, so `h` gives b. Each is run under the inspector given its graph too: the lie gives
+      // '', which the kernel refuses.
       for (const [label, g, read, starts] of [
         ['boxProp', boxProp!, 'any', 'refused'],
-        ['helperArg', helperArg!, 'any', 'refused'],
+        ['helperArg', helperArg!, ['b'], 'refused'],
         ['keyAnd', keyAnd!, ['a'], 'refused'],
         ['recMissingAnd', recMissingAnd!, 'any', 'refused'],
       ] as const) {
@@ -4718,7 +4716,7 @@ async function startsAs(
  */
 async function readLetGraph(body: string, outer = '', ...ambients: Record<string, unknown>[]): Promise<StateGraph> {
   const source = `
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 const toB = { data: { n: 1 }, at: 'b' as const }
 ${outer}
@@ -4742,14 +4740,14 @@ export const s = state<Shape, { type: 'GO' }>()({
  */
 async function readHelperGraph(handlers: string): Promise<StateGraph> {
   const beside = {
-    'helper.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
-    'default-helper.ts': `type Data = { data: { n: number }; at?: never }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
+    'helper.ts': `type Data = { data: { n: number }; at: undefined }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
+    'default-helper.ts': `type Data = { data: { n: number }; at: undefined }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
   }
   const source = `
 import { importedHelper, overloaded } from './helper.ts'
 import defaultHelper from './default-helper.ts'
 declare const flag: boolean
-type Data = { data: { n: number }; at?: never }
+type Data = { data: { n: number }; at: undefined }
 type Shape = { data: { n: number }; states: { a: {}; b: {}; c: {} } }
 type Asks = { GET: { args: {}; answer: unknown } }
 const going = { data: { n: 1 }, at: 'b' as const }

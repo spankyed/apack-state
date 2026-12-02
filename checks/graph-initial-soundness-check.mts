@@ -839,7 +839,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a result whose type does not declare at may carry one, with no lie told: the graph cannot say where it goes',
+    'a result whose type does not declare at, or leaves it optional, may carry one, with no lie told: the graph cannot say where it goes',
     async () => {
       // No cast, no any: a value with an at is a { data } under structural typing, and the kernel moves on it.
       const DATUM = `{ k: 'x', i: 0, f: false, mode: 'a' } as const`
@@ -850,11 +850,19 @@ export const g = state<S, { type: 'GO' }>()({
       deepStrictEqual(read.graph.unknown, [{ from: 'anywhere', on: 'GO' }])
       const found = read.graph.findings.map((f) => f.message)
       ok(
-        found.some((m) => m.includes(`which says nothing of at; return an object written out, or declare at?: never`)),
+        found.some((m) =>
+          m.includes(`which says nothing of at; annotate v with an at it must have (at: undefined where it stays)`),
+        ),
         found.join('; '),
       )
-      // Declared on the type, it is what the graph reads: at?: never moves nowhere.
-      const NEVER = `let v: { data: { k: 'x' }; at?: never } = { data: { k: 'x' } }\nv = { data: ${DATUM} }`
+      // Nor does an at its type leaves optional (`at?: never`): a value of a type that leaves at out may be given it.
+      const OPTIONAL = `let v: { data: { k: 'x' }; at?: never } = { data: { k: 'x' } }\nconst withAt = { data: ${DATUM}, at: 'c' as const }\nconst loose: { data: { k: 'x' } } = withAt\nv = loose`
+      const optional = await readAndRun(handlerOf(`() => v`, OPTIONAL), true)
+      strictEqual(optional.went, 'c', 'the kernel goes where the at the value carries says')
+      strictEqual(optional.graph.complete, false)
+      deepStrictEqual(optional.graph.unknown, [{ from: 'anywhere', on: 'GO' }])
+      // An at its type requires is what the graph reads: at: undefined moves nowhere.
+      const NEVER = `let v: { data: { k: 'x' }; at: undefined } = { data: { k: 'x' }, at: undefined }\nv = { data: ${DATUM}, at: undefined }`
       const stays = await readAndRun(handlerOf(`() => v`, NEVER), true)
       strictEqual(stays.went, 'a')
       strictEqual(stays.graph.complete, true)

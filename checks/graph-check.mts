@@ -1084,7 +1084,7 @@ export const begins = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(starts('some'), [
         'p.y.z2 is never entered',
         q,
-        'could not statically read initial in p: it is any; give it a type that names the state names',
+        'could not statically read initial in p: some is any; give it a type that names the state names',
       ])
       // Entered only at a state inside it, it is not entered at what it starts at.
       deepStrictEqual(starts('none'), [
