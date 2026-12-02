@@ -596,6 +596,7 @@ const analyseState = (
           // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
           readValueNames(target, {
             env,
+            cache: spreadCache,
             strict: Boolean(options?.strict),
             path: at.state,
             what: 'arm',
@@ -856,6 +857,7 @@ const analyseState = (
       readWritten(fn, {
         env,
         library,
+        cache: spreadCache,
         strict: Boolean(options?.strict),
         path,
         on,
@@ -1361,6 +1363,7 @@ const analyseState = (
           real(env, propType).some((k) => k.getCallSignatures().length > 0)
         const initialHost: ReadInitialHost = {
           env,
+          cache: spreadCache,
           strict: Boolean(options?.strict),
           library,
           path,

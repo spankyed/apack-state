@@ -19,7 +19,6 @@
 // whatever it is computed through (`flowOf`).
 import type * as TS from 'typescript'
 import {
-  createSpreadCache,
   findFlattenedOption,
   flattenObjectLiteral,
   isReadOnlyConst,
@@ -48,6 +47,8 @@ import {
 export interface ReadWrittenHost {
   readonly env: GraphEnv
   readonly library: TS.SourceFile | undefined
+  /** What the state being read knows of the literals it reads: the kernel's `state` is the one its library declares. */
+  readonly cache: SpreadCache
   readonly strict: boolean
   readonly path: string
   readonly on: string
@@ -59,6 +60,8 @@ export interface ReadWrittenHost {
 export interface ReadInitialHost {
   readonly env: GraphEnv
   readonly strict: boolean
+  /** What the state being read knows of the literals it reads: the kernel's `state` is the one its library declares. */
+  readonly cache: SpreadCache
   readonly path: string
   /** The file the package's `State` is declared in, where it is known: what it declares is the kernel's, not unchecked. */
   readonly library?: TS.SourceFile | undefined
@@ -105,23 +108,16 @@ interface Reading {
   readonly things: string
 }
 
-const caches = new WeakMap<TS.Program, SpreadCache>()
-const cacheOf = (env: GraphEnv): SpreadCache => {
-  let cache = caches.get(env.program)
-  if (!cache) {
-    cache = createSpreadCache(undefined)
-    caches.set(env.program, cache)
-  }
-  return cache
-}
-
-const memos = new WeakMap<TS.Program, Map<string, Reading['memo']>>()
-/** What values read in a program were read as, for a reading of one kind: what is said of one depends on its kind. */
-const memoOf = (env: GraphEnv, kind: string): Reading['memo'] => {
-  let byKind = memos.get(env.program)
+const memos = new WeakMap<SpreadCache, Map<string, Reading['memo']>>()
+/**
+ * What values read under a cache were read as, for a reading of one kind: what is said of one depends on its kind, and
+ * on what the cache knows of the kernel (a `state` of another file is not the kernel's).
+ */
+const memoOf = (cache: SpreadCache, kind: string): Reading['memo'] => {
+  let byKind = memos.get(cache)
   if (!byKind) {
     byKind = new Map()
-    memos.set(env.program, byKind)
+    memos.set(cache, byKind)
   }
   let memo = byKind.get(kind)
   if (!memo) {
@@ -1213,12 +1209,18 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
   return movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
 }
 
-const readingOf = (env: GraphEnv, strict: boolean, library: TS.SourceFile | undefined, things: string): Reading => ({
+const readingOf = (
+  env: GraphEnv,
+  strict: boolean,
+  library: TS.SourceFile | undefined,
+  cache: SpreadCache,
+  things: string,
+): Reading => ({
   env,
   strict,
   library,
-  cache: cacheOf(env),
-  memo: memoOf(env, `${strict} ${things}`),
+  cache,
+  memo: memoOf(cache, `${strict} ${things}`),
   local: new Map(),
   cuts: { count: 0 },
   depth: 0,
@@ -1230,7 +1232,7 @@ const readingOf = (env: GraphEnv, strict: boolean, library: TS.SourceFile | unde
  * `answers` returns its answer, and goes somewhere only as an answer that comes with a change (`answered`).
  */
 export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHost): void => {
-  const r = readingOf(host.env, host.strict, host.library, 'state names')
+  const r = readingOf(host.env, host.strict, host.library, host.cache, 'state names')
   const mode: Mode = host.table === 'answers' ? 'answer' : 'next'
   for (const returned of returnsOf(host.env.ts, fn)) {
     const moves = movesOf(r, returned, mode, 0)
@@ -1241,7 +1243,13 @@ export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHos
 }
 
 const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
-  const r = readingOf(host.env, host.strict, host.library, host.what === 'arm' ? 'timer names' : 'state names')
+  const r = readingOf(
+    host.env,
+    host.strict,
+    host.library,
+    host.cache,
+    host.what === 'arm' ? 'timer names' : 'state names',
+  )
   const names = namesOf(r, value, 0)
   if (isUnread(names))
     host.markAny(`could not statically read ${where(host.path, host.what ?? 'initial')}: ${names.why}`, names.node)

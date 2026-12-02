@@ -325,6 +325,27 @@ state()(sub)
     },
   ],
   [
+    'a state() of the file the call is in may write a timer name a handler reads, before the state is built',
+    async () => {
+      const source = `import { state as kernel } from '${INDEX}'
+type Shape = { arms: { keep: 'single'; drop: 'single' }; states: { a: {} } }
+type Timer = 'keep' | 'drop'
+type Named = { k: Timer }
+interface State {
+  def: Named
+  _: 0
+}
+const state = () => (def: Named): State => {
+  def.k = 'drop'
+  return { def, _: 0 }
+}
+const T: Named = { k: 'keep' }
+state()(T)
+${keepOrDrop('arm(T.k)').replace('export const g = state<', 'export const g = kernel<')}`
+      armsDropAsSaid(await seen(source, { steps: ['GO'] }))
+    },
+  ],
+  [
     'a function in data hands back a const it closes over to whoever reads the data, which writes it',
     async () => {
       const other = `const other = make<{ data: { leak: () => Table }; states: { x: {} } }>()({
