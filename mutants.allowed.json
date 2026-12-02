@@ -245,11 +245,6 @@
     "why": "A state that is left is always followed by another entered in its place, which sets inside again (go enters at least the last name of its path), and a top's root has nothing around it"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (!found) { | true",
-    "original": "!found",
-    "why": "Declarations read afresh each time are the same ones, made by the same functions from the same definition: only what it costs differs"
-  },
-  {
     "key": "src/kernel.ts | ArrayDeclaration | const frames = error instanceof Error && error.stack ? error.stack.split('\\n').slice(1) : [] | [\"Stryker was here\"]",
     "original": "[]",
     "why": "Where a DEFECT says the throw came from: the stack's first line is the message, which names no file; the kernel's files are .ts and built .js, never .mts; and every handler checked is in a .mts file. These change the pattern only for files that are not there"
@@ -508,5 +503,10 @@
     "key": "src/kernel.ts | ConditionalExpression | if (poll) polls.set(entry, poll) | true",
     "original": "poll",
     "why": "a load with no every has no poll: setting it to undefined reads back as the undefined a missing entry reads as, and nothing asks whether an entry is there"
+  },
+  {
+    "key": "src/kernel.ts | StringLiteral | const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' }) | \"\"",
+    "original": "'later'",
+    "why": "with no freeze option produce tracks no copies, so seal freezes the whole value instead of only what the edit wrote and the containers it copied: the same frozen value, reached by more work"
   }
 ]
