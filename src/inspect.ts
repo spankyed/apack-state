@@ -142,6 +142,17 @@ export interface ExportedTrace {
   readonly ignored: readonly IgnoredEntry[]
 }
 
+/** Versioned JSON envelope emitted by `apack-state-graph --json`. */
+export interface GraphJson {
+  /** Envelope schema version (always `1`). */
+  readonly version: 1
+  /** Analysed source files and the static `StateGraph`s discovered in each. */
+  readonly files: ReadonlyArray<{
+    readonly file: string
+    readonly graphs: readonly StateGraph[]
+  }>
+}
+
 /** Options for `createInspector`. */
 export interface InspectorOptions {
   /**
@@ -154,11 +165,15 @@ export interface InspectorOptions {
   readonly captureSnapshots?: boolean
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
-   * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-   * resolver; running refs with no matching graph are left unchecked. A record with a value that is not a graph, or
-   * `apack-state-graph --json`'s `{ version, files }` output given as it is, is refused with a `TypeError`.
+   * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by
+   * `apack-state-graph --json` (matched to running refs by exact title, unique case-insensitive title, or child-ref
+   * segment), or a `(ref, system) => StateGraph | undefined` resolver; running refs with no matching graph are left
+   * unchecked. Malformed records, malformed `--json` envelopes, or ambiguous title matches are refused with a `TypeError`.
    */
-  readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
+  readonly graphs?:
+    | Readonly<Record<string, StateGraph>>
+    | GraphJson
+    | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), entered an initial state outside `graph.initials`
@@ -243,7 +258,10 @@ export interface Inspector {
    * to the `graphs` passed to `createInspector`, if any.
    */
   coverage(
-    graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined),
+    graphs?:
+      | Readonly<Record<string, StateGraph>>
+      | GraphJson
+      | ((ref: string, system: string) => StateGraph | undefined),
   ): readonly StateCoverage[]
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
   snapshots(): Readonly<Record<string, Record<string, unknown>>>
@@ -420,7 +438,10 @@ interface UndeclaredMove {
   readonly to: string
 }
 
-type GraphsInput = Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
+type GraphsInput =
+  | Readonly<Record<string, StateGraph>>
+  | GraphJson
+  | ((ref: string, system: string) => StateGraph | undefined)
 
 interface ResolvedGraphs {
   readonly resolve: (ref: string, system: string) => StateGraph | undefined
@@ -451,7 +472,7 @@ const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
 const notAGraph = (value: unknown): string | undefined => {
   if (!isObject(value)) return 'it is not an object'
   if (isJsonEnvelope(value))
-    return "it is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }"
+    return "it is apack-state-graph's --json output ({ version, files }), not a single StateGraph: pass it directly as graphs, not as one entry"
   if (typeof value.title !== 'string') return 'its title is not a string'
   if (!isNames(value.states)) return 'its states are not a list of names'
   if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
@@ -475,6 +496,63 @@ const notAGraph = (value: unknown): string | undefined => {
   return undefined
 }
 
+const indexGraph = (map: Map<string, StateGraph[]>, key: string, graph: StateGraph): void => {
+  const list = map.get(key)
+  if (list) list.push(graph)
+  else map.set(key, [graph])
+}
+
+const parseGraphJson = (version: unknown, files: readonly unknown[]): ResolvedGraphs => {
+  if (version !== 1) throw new TypeError(`graphs has unsupported --json version ${String(version)}: expected 1`)
+  const byTitle = new Map<string, StateGraph[]>()
+  const byLower = new Map<string, StateGraph[]>()
+  for (let i = 0; i < files.length; i++) {
+    const entry = files[i]
+    if (!isObject(entry)) throw new TypeError(`graphs.files[${i}] is not an object`)
+    const file = entry.file
+    const list = entry.graphs
+    if (typeof file !== 'string') throw new TypeError(`graphs.files[${i}].file is not a string`)
+    if (!Array.isArray(list)) throw new TypeError(`graphs.files[${i}].graphs is not a list`)
+    for (let j = 0; j < list.length; j++) {
+      const graph = list[j]
+      const why = notAGraph(graph)
+      if (why) throw new TypeError(`graphs.files[${i}].graphs[${j}] is not a StateGraph: ${why}`)
+      const valid = graph as StateGraph
+      indexGraph(byTitle, valid.title, valid)
+      indexGraph(byLower, valid.title.toLowerCase(), valid)
+    }
+  }
+  const pick = (name: string, ref: string): StateGraph | undefined => {
+    const exact = byTitle.get(name)
+    if (exact) {
+      if (exact.length === 1) return exact[0]
+      throw new TypeError(
+        `graphs matches ${exact.length} graphs titled '${name}' for ref '${ref}': pass a Record<string, StateGraph> or resolver to disambiguate`,
+      )
+    }
+    const lower = byLower.get(name.toLowerCase())
+    if (lower) {
+      if (lower.length === 1) return lower[0]
+      throw new TypeError(
+        `graphs matches ${lower.length} graphs for ref '${ref}' (case-insensitive '${name}'): pass a Record<string, StateGraph> or resolver to disambiguate`,
+      )
+    }
+    return undefined
+  }
+  return {
+    resolve: (ref) => {
+      const direct = pick(ref, ref)
+      if (direct) return direct
+      const slash = ref.lastIndexOf('/')
+      if (slash < 0) return undefined
+      const tail = ref.slice(slash + 1)
+      const colon = tail.indexOf(':')
+      return pick(colon < 0 ? tail : tail.slice(0, colon), ref)
+    },
+    entries: [],
+  }
+}
+
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   if (typeof graphs === 'function') {
     return {
@@ -490,18 +568,16 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   }
   if (!isObject(graphs) || graphs instanceof Map || graphs instanceof Set) {
     throw new TypeError(
-      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array, Map, Set, or primitive',
+      'graphs must be a Record<string, StateGraph>, a GraphJson envelope, or a (ref, system) => StateGraph | undefined resolver, not an array, Map, Set, or primitive',
     )
   }
   // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
   // Each is read once, so the value checked is the value kept, whatever reading it again would give.
-  const given: Readonly<Record<string, unknown>> = graphs
+  const given: Readonly<Record<string, unknown>> = graphs as Readonly<Record<string, unknown>>
   const read = Object.entries(given)
   const byRef = new Map<string, unknown>(read)
   if (byRef.has('version') && Array.isArray(byRef.get('files'))) {
-    throw new TypeError(
-      "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
-    )
+    return parseGraphJson(byRef.get('version'), byRef.get('files') as readonly unknown[])
   }
   for (const [key, value] of byRef) {
     const why = notAGraph(value)

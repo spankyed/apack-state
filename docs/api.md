@@ -355,10 +355,15 @@ Zero-dependency causal inspector over `StepLog`, `Defect`, and `StateGraph` (bro
 function createInspector(options?: InspectorOptions): Inspector
 function formatCausalTrace(steps: readonly InspectedStep[], defects?: readonly InspectedDefect[]): string
 
+interface GraphJson {
+  readonly version: 1
+  readonly files: ReadonlyArray<{ readonly file: string; readonly graphs: readonly StateGraph[] }>
+}
+
 interface InspectorOptions {
   readonly limit?: number             // retained steps & bounds (default 500; floored and clamped to >= 1, NaN -> 1)
   readonly captureSnapshots?: boolean // capture sys.snapshot() per step for bound systems
-  readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
+  readonly graphs?: Readonly<Record<string, StateGraph>> | GraphJson | ((ref: string, system: string) => StateGraph | undefined)
   readonly onUndeclared?: (move: {
     readonly system: string
     readonly step: number
@@ -371,7 +376,7 @@ interface InspectorOptions {
 }
 ```
 
-- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined` resolver; arrays are rejected at runtime with `TypeError`, and so is a record with a value that is not a graph (its `states`, `initials`, `moves`, `arms`, `unreadArms` or `unknown` not what a `StateGraph` holds there), naming its key, and `apack-state-graph --json`'s `{ version, files }` output given as it is (key each of its `files[].graphs` by the ref its state runs under). `coverage(graphs)` refuses the same. A record's values are each read once, as it is given, so the graph checked is the graph kept. A resolver is asked once for each ref a step checks; a value from it that is not a graph (other than `undefined`) is one `TypeError` naming `graphs(ref, system)` and why, thrown by the step's `log` hook after the step is recorded. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement, or armed timer) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
+- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by `apack-state-graph --json` (`{ version: 1, files: [{ file, graphs }] }`, matched to running refs by exact title, unique case-insensitive title, or child-ref last segment before `:key`), or a `(ref, system) => StateGraph | undefined` resolver. Arrays, `Map`, `Set`, primitives, records with a non-graph value (naming the key), malformed `--json` envelopes (unsupported `version`, invalid `files[]` entries, or non-graph elements), and ambiguous title matches inside a `--json` envelope are rejected with `TypeError`. `coverage(graphs)` validates the same. A record's values are each read once, as it is given, so the graph checked is the graph kept. A resolver is asked once for each ref a step checks; a value from it that is not a graph (other than `undefined`) is one `TypeError` naming `graphs(ref, system)` and why, thrown by the step's `log` hook after the step is recorded. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement, or armed timer) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
 - `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`), enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`), or arms a timer that neither `graph.arms` nor `graph.unreadArms` names as declared by the state it was armed in or one around it (reported with `from` the state it was in, `''` for a state with no states of its own and where that is not known, `on: '(arm)'` and `to` the timer's name; a graph lists only the timers it says can be armed, and an arm is held to the timer the kernel armed, so a timer of that name another state declares is not it; an arm the kernel did not make, of a name neither the state it was made in nor one around it declares, by a state the step has since left, refused, or ignored while its timer is armed, is not logged and so is not checked), once for each, in the order the step made them: a placement where the log's `started[].after` puts it among the step's handled entries, so a state's placement comes before a move it made from there and after one it made before it was started again. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
 
 ```ts
@@ -393,7 +398,7 @@ const unbind = inspector.bind('window', win)
 | `inFlight` | `inFlight(): readonly InFlightOp[]` | Active asks (on caller and responder), own work, and follows (`kind`, `system`, `opId`, `startedStep`, `startedAt?`, `to`, `name`). |
 | `whyIgnored` | `whyIgnored(ref?: string): readonly IgnoredEntry[]` | Ignored events (`unhandled` / `internal`), dropped/failed peer tells, and defects (optionally filtered to `ref`). |
 | `explain` | `explain(ref: string, options?: { field?: string; system?: string }): CausalExplanation` | Walks causal edges backward from the latest step touching `ref` (and optional `field`/`system`), returning `{ ref, field?, steps, edges, text }`. |
-| `coverage` | `coverage(graphs?: Readonly<Record<string, StateGraph>> \| ((ref, system) => StateGraph \| undefined)): readonly StateCoverage[]` | Overlays runtime states, moves, and defects onto static `StateGraph`s (`graphs` is optional and defaults to `InspectorOptions.graphs`, and with neither returns `[]`; arrays throw `TypeError`). One `StateCoverage` for each system that ran a state, or had a defect reported of one, under a ref the graphs give a graph for, and one without `system` for each ref of a `Record` that no system ran. |
+| `coverage` | `coverage(graphs?: Readonly<Record<string, StateGraph>> \| GraphJson \| ((ref, system) => StateGraph \| undefined)): readonly StateCoverage[]` | Overlays runtime states, moves, and defects onto static `StateGraph`s (`graphs` is optional and defaults to `InspectorOptions.graphs`, and with neither returns `[]`; invalid inputs throw `TypeError`). One `StateCoverage` for each system that ran a state, or had a defect reported of one, under a ref the graphs give a graph for, and one without `system` for each ref of a `Record` that no system ran. |
 | `snapshots` | `snapshots(): Readonly<Record<string, Record<string, unknown>>>` | Current `snapshot()` of every bound system, keyed by system name. |
 | `format` | `format(options?: FormatOptions): string` | Formats steps, defects, and causal links (`FormatOptions`: `{ last?, system?, ref? }`). |
 | `export` | `export(): ExportedTrace` | Returns JSON-serializable `{ version: 1, systems, steps, defects, inFlight, ignored }` (payload-free unless `captureSnapshots: true`). |
@@ -424,7 +429,7 @@ interface StateCoverage {
 - `undeclaredMoves`: runtime moves in neither `moves` nor `unknown`, plus initial placements outside `initials` (with `from: ''` and `on: '(start)'`) and armed timers outside `arms` / `unreadArms` (with `on: '(arm)'` and `to` the timer's name). `unknownMoves`: runtime moves through a handler in `graph.unknown`.
 - `defects`: how many kernel defects were reported of this ref in this system (undeclared moves are not counted). `currentAt`: the last `at` recorded for it in this system, when there is one.
 
-Exported types: `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `StateGraph`, `GraphFinding`.
+Exported types: `GraphJson`, `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `StateGraph`, `GraphFinding`.
 
 ---
 
@@ -437,8 +442,9 @@ Zero-dependency testing helpers with no optional peer dependencies (`@apackdev/o
 | `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` whose time is `start` until it is advanced. Throws `RangeError` for a non-finite `start`. |
 | `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Rejects at once with a `RangeError` if `timeout` is given and is not a finite number 0 or more, whichever clock would schedule it; then with `signal.reason` if `options.signal` has already aborted; then reads the current value, rejecting if the state is not running and resolving if it matches. After that it rejects if the state stops before matching, `predicate` throws, `options.signal` aborts, `timeout` elapses, or `clock.after` throws (with what it threw). `timeout` is scheduled with `options.clock.after`, or without a clock with `setTimeout`, which waits out a timeout longer than a timer holds (2^31 - 1 ms) in parts rather than firing at once. Once it settles it holds no subscription, abort listener or timer: it cancels its timer, including when it settled while the timer was being set. |
 | `defectGuard` | `defectGuard(forward?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Makes a `DefectGuard`. Given a function, it also passes each defect it records to that function; given an inspector, it watches it, as `guard.watch(inspector)` does. |
+| `exploreState` | `exploreState(options: ExploreStateOptions<S, E, A, G>): Promise<ExploreStateResult>` | Zero-peer seeded state explorer: runs `runs` (default `20`) deterministic runs of up to `steps` (default `50`) actions from `seed` (default `1`), driving `manualClock`, `createInspector({ graphs })`, and `defectGuard`. Sends random events from `events` and advances `manualClock.run(ms)` by `tickMs` when timers are pending (or when no events are given), checking `invariant` and kernel/graph defects after startup and every step. Accepts a single `StateGraph` (bound to `ref`), `Record<string, StateGraph>`, `GraphJson` (`--json` envelope; automatically defaults `ref` to the sole graph's `title` when `ref` is omitted and the envelope holds one graph), or resolver in `graphs`, throwing if `graphs` is provided and matches no graph for `ref`, and returning aggregated `coverage`. On the first failure, shrinks the failing prefix to a 1-minimal action trace and rejects with an `Error` naming the seed, minimal trace, and causal trace captured before teardown (with the failure as `cause`). |
 
-Exported types: `Defect`, `DefectGuard`, `ManualClock`, `WaitForOptions`.
+Exported types: `Defect`, `DefectGuard`, `ExploreStateOptions`, `ExploreStateResult`, `ManualClock`, `Random`, `WaitForOptions`.
 
 ```ts
 const clock = manualClock()
@@ -480,11 +486,31 @@ interface WaitForOptions {
 | `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches. Its `cause` is the `error` of the first of those defects that has one, and it has none when none of them does. |
 | `[Symbol.dispose]` | `[Symbol.dispose](): void` | Runs `assertNone()`, then stops watching every inspector, whether or not it threw. |
 
+#### `ExploreStateResult`
+
+```ts
+interface ExploreStateResult {
+  readonly runs: number
+  readonly steps: number
+  readonly seed: number
+  readonly coverage: readonly StateCoverage[]
+}
+```
+
+#### `Random`
+
+```ts
+interface Random {
+  int(below: number): number
+  pick<T>(from: readonly T[]): T
+}
+```
+
 ---
 
 ## `@apackdev/state/testing`
 
-Deterministic interleaving, link wiring, and event fuzzing (requires optional peers `@apackdev/orderings` and `@apackdev/link`). Re-exports every value and type from `@apackdev/state/testing/core` (`waitFor`, `defectGuard`, `manualClock`, `ManualClock`, `DefectGuard`, `WaitForOptions`, `Defect`).
+Deterministic interleaving, link wiring, and event fuzzing (requires optional peers `@apackdev/orderings` and `@apackdev/link`). Re-exports every value and type from `@apackdev/state/testing/core` (`waitFor`, `defectGuard`, `manualClock`, `exploreState`, `ManualClock`, `DefectGuard`, `WaitForOptions`, `ExploreStateOptions`, `ExploreStateResult`, `Random`, `Defect`).
 
 | Export | Signature | Semantics |
 |---|---|---|
@@ -493,7 +519,7 @@ Deterministic interleaving, link wiring, and event fuzzing (requires optional pe
 | `fromEvents` | `fromEvents(options: FromEvents<S, E, A, G>): Promise<void>` | Runs `runs` scenarios of `state` seeded from `seed`, sending `steps` random declared `on` events from `events: Makers<E>` (given `Random`: `{ int(below), pick(from) }`) and checking `always(value, sent)` after every changing step (optional `around(system, schedule)` setup; `given` required iff root marks fields `given`). Each run starts `state` on a `'window'` system under an ordering drawn from the run's seed. The returned promise rejects, before any run, if a declared `on` event type has no maker in `events` or the state declares no `on` events at all; and for the first run that fails, with its seed, the events it sent, and its causal trace. |
 | `inspectOrder` | `inspectOrder(scenario: (schedule, hooks) => () => void \| Promise<void>, options?: InspectOrderOptions): Promise<Explored>` | Runs `explore()` with a fresh `createInspector()` per ordering (`InspectOrderOptions extends ExploreOptions` adds `last?: number`, default `30`). If an ordering fails, the returned promise rejects with an `Error` whose `cause` is the failure, naming what the ordering took, its `replay` choices, and the causal trace of its last `last` steps. |
 
-Exported types: `Connected`, `FromEvents`, `InspectOrderOptions`, `Makers`, `Random`, plus `@apackdev/state/testing/core` re-exports (`waitFor`, `defectGuard`, `manualClock`, `ManualClock`, `DefectGuard`, `WaitForOptions`, `Defect`).
+Exported types: `Connected`, `FromEvents`, `InspectOrderOptions`, `Makers`, plus `@apackdev/state/testing/core` re-exports (`waitFor`, `defectGuard`, `manualClock`, `exploreState`, `ManualClock`, `DefectGuard`, `WaitForOptions`, `ExploreStateOptions`, `ExploreStateResult`, `Random`, `Defect`).
 
 #### Re-exports from `@apackdev/orderings` (and `InspectorHooks`)
 
