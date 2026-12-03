@@ -33,6 +33,7 @@ export const KERNEL = [
   '!checks/graph-oracle.mts',
   '!checks/analyser.mts',
   '!checks/analyser-in-process.mts',
+  '!checks/api-doc-check.mts',
   'examples/**',
   'stryker.config.mjs',
   'vitest.config.mts',

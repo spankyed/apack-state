@@ -2252,7 +2252,13 @@ export function system<N extends Net = Net>(host: {
       // An array's own keys are listed as its items in order, then `length`, which it is made with, then the rest. An
       // item is copied, so a hole is left a hole, and the rest are kept as they are.
       let at = 0
-      for (; keys[at] !== 'length'; at++) out[keys[at] as never] = copy(from[keys[at] as never])
+      for (; keys[at] !== 'length'; at++) {
+        const key = keys[at]!
+        Object.defineProperty(out, key, {
+          value: copy(from[key as never]),
+          enumerable: Reflect.getOwnPropertyDescriptor(from, key)!.enumerable,
+        })
+      }
       for (at++; at < keys.length; at++)
         Object.defineProperty(out, keys[at]!, Reflect.getOwnPropertyDescriptor(from, keys[at]!)!)
       return Object.freeze(out)
@@ -2581,7 +2587,7 @@ export function system<N extends Net = Net>(host: {
     for (const [field, to] of Object.entries(entering)) {
       if (!Object.hasOwn(before, field) || Object.is(before[field], to)) continue
       touched.push([field])
-      ;(nextData ??= { ...before })[field] = to
+      put((nextData ??= { ...before }), field, to)
     }
     // Frozen as it is made, so that a change refused before then leaves what it was given as it was.
     const made = nextData ?? before

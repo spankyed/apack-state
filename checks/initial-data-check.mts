@@ -770,6 +770,47 @@ const given_: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
     },
   ],
   [
+    'initial copies array indices via defineProperty: avoids inherited setters and preserves non-enumerable indices',
+    async () => {
+      let setterCalls = 0
+      class Guarded<T> extends Array<T> {
+        set 0(_v: T) {
+          setterCalls++
+        }
+      }
+      const sub = new Guarded<{ n: number }>()
+      Object.defineProperty(sub, '0', { value: { n: 1 }, writable: true, enumerable: true, configurable: true })
+      const [seenSub] = await seenAndHeld(sub, (o) => {
+        const arr = o as Guarded<{ n: number }>
+        return [
+          arr instanceof Guarded,
+          arr[0]!.n,
+          Object.isFrozen(arr[0]),
+          Object.prototype.propertyIsEnumerable.call(arr, '0'),
+        ]
+      })
+      deepStrictEqual(seenSub, [true, 1, true, true])
+      strictEqual(setterCalls, 0)
+
+      const hiddenInner = { k: 2 }
+      const hiddenArr: unknown[] = []
+      Object.defineProperty(hiddenArr, '0', {
+        value: hiddenInner,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      })
+      const [seenHidden, heldHidden] = await seenAndHeld(hiddenArr, (o) => [
+        Object.prototype.propertyIsEnumerable.call(o, '0'),
+        Object.isFrozen((o as unknown[])[0]),
+        (o as unknown[])[0],
+      ])
+      deepStrictEqual(seenHidden, [false, true, { k: 2 }])
+      deepStrictEqual(seenHidden, heldHidden)
+      strictEqual(Object.isFrozen(hiddenInner), true)
+    },
+  ],
+  [
     'initial is given what a getter of the data returns as freeze reads it: copied and frozen',
     async () => {
       for (const [where, holding] of gettersOf) {

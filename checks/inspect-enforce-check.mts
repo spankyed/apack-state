@@ -342,7 +342,7 @@ await run([
     'primitive and null graphs inputs are refused by both createInspector and coverage',
     () => {
       const expected = { name: 'TypeError', message: /graphs must be a Record<string, StateGraph>/ }
-      for (const bad of [42, true, null, 'abc'] as const) {
+      for (const bad of [42, true, null, 'abc', new Map([['mover', moverGraph]]), new Set([moverGraph])] as const) {
         throws(() => createInspector({ graphs: bad as never }), expected, String(bad))
         throws(() => createInspector().coverage(bad as never), expected, String(bad))
       }
@@ -383,6 +383,9 @@ await run([
     'a graph is refused for each part of it the inspector reads that is not what a graph holds there',
     () => {
       const broken: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+        ['title', { title: Symbol('x') }],
+        ['title', { title: Object.create(null) }],
+        ['title', { title: undefined }],
         ['states', { states: [1] }],
         ['initials', { initials: { '': 'a' } }],
         ['initials', { initials: [] }],
@@ -1013,6 +1016,49 @@ await run([
         { from: '', on: '(arm)', to: 'v' },
         { from: 'x', on: 'E0', to: 'y' },
       ])
+    },
+  ],
+  [
+    'a graphs record reads files once and ignores inherited files when checking for a --json envelope',
+    () => {
+      let fileReads = 0
+      const withGetter = {
+        version: moverGraph,
+        get files() {
+          fileReads++
+          return moverGraph
+        },
+      }
+      createInspector({ graphs: withGetter as never })
+      strictEqual(fileReads, 1)
+
+      // Inherited `files: []` on prototype with own `version` is not mistaken for a --json envelope.
+      const inheritedRecord = Object.assign(Object.create({ files: [] }), { version: moverGraph })
+      createInspector({ graphs: inheritedRecord as never })
+
+      const inheritedGraph = Object.assign(Object.create({ files: [] }), { ...moverGraph, version: 1 })
+      const resolved = createInspector({ graphs: () => inheritedGraph as never })
+      const hooks = resolved.hooks('one')
+      hooks.log(stepOf(1, [], [['idle', 0]]))
+      strictEqual(resolved.defects.length, 0)
+    },
+  ],
+  [
+    'a synthetic StepLog with empty started: [] still checks the first-seen state against graph.initials',
+    () => {
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { q: graphOf({ title: 'Q', initials: { '': ['z'] } }) },
+        onUndeclared: (move) => said.push(`${move.ref} ${move.from || '(nowhere)'} -> ${move.to}`),
+      })
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'q', name: 'E0', from: 'x' }],
+        changed: { q: { fields: ['n'], moved: false, pending: false, armed: false, at: 'x', started: [] } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['q (nowhere) -> x'])
     },
   ],
   [

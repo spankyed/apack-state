@@ -3073,6 +3073,27 @@ const moves: Array<[string, () => void]> = [
       sys.stop()
     },
   ],
+  [
+    'workOut updates a plain __proto__ data field via put without mutating the data prototype',
+    () => {
+      const protoState = {
+        def: {
+          data: { ['__proto__']: { tag: 'first' } },
+          on: {
+            UPDATE: () => ({ data: { ['__proto__']: { tag: 'second' } } }),
+          },
+        },
+      }
+      const sys = system({ side: 'backend' })
+      const h = sys.start('protoField', protoState as never)
+      sys.send(h as never, { type: 'UPDATE' } as never)
+      const data = (sys.read(h as never) as { data: Record<string, unknown> }).data
+      strictEqual(Object.getPrototypeOf(data), Object.prototype)
+      strictEqual(Object.hasOwn(data, '__proto__'), true)
+      deepStrictEqual(Object.getOwnPropertyDescriptor(data, '__proto__')?.value, { tag: 'second' })
+      sys.stop()
+    },
+  ],
 ]
 
 async function makeBadResolverFixture() {
