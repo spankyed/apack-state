@@ -56,7 +56,7 @@ export interface ArmedEach<R, H extends string, E extends AnyEvent, N extends Ne
     // (undocumented)
     readonly after?: number;
     // (undocumented)
-    readonly expired?: (scope: object) => unknown;
+    readonly expired?: (this: void, scope: object) => unknown;
     // (undocumented)
     readonly kind: 'each';
     // (undocumented)
@@ -76,7 +76,7 @@ export interface ArmedSingle<R, H extends string, E extends AnyEvent, N extends 
     // (undocumented)
     readonly after?: number;
     // (undocumented)
-    readonly expired?: (scope: object) => unknown;
+    readonly expired?: (this: void, scope: object) => unknown;
     // (undocumented)
     readonly kind: 'single';
     // (undocumented)
@@ -144,11 +144,11 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: (key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown;
+    readonly args?: (this: void, key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: (outcome: Outcome<unknown, {
+    readonly done: (this: void, outcome: Outcome<unknown, {
         readonly kind: string;
         readonly message: string;
     }>, scope: object) => unknown;
@@ -157,7 +157,7 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
+    readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
     readonly work?: OwnWork<unknown, unknown>;
 }
@@ -173,11 +173,11 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown;
+    readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: (outcome: Outcome<unknown, {
+    readonly done: (this: void, outcome: Outcome<unknown, {
         readonly kind: string;
         readonly message: string;
     }>, scope: object) => unknown;
@@ -186,7 +186,7 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
+    readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
     readonly work?: OwnWork<unknown, unknown>;
 }
@@ -202,11 +202,11 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
         i: (input: I) => I;
     };
     // (undocumented)
-    readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown;
+    readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown;
     // (undocumented)
     readonly ask?: string;
     // (undocumented)
-    readonly done: (outcome: Outcome<unknown, {
+    readonly done: (this: void, outcome: Outcome<unknown, {
         readonly kind: string;
         readonly message: string;
     }>, scope: object) => unknown;
@@ -215,7 +215,7 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
     // (undocumented)
     readonly of?: string;
     // (undocumented)
-    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
+    readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown;
     // (undocumented)
     readonly work?: OwnWork<unknown, unknown>;
 }
@@ -260,7 +260,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
     on?: On<R, H, E, E, N>;
     internal?: On<R, H, InternalOf<R>, E, N>;
     answers?: Answering<R, H, E, A, N>;
-    listen?: (scope: EventScope<R, H, E, N>) => (() => void | PromiseLike<void>) | void;
+    listen?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void;
 } & Work<R, H, E, N> & ([keyof DataOf<S>] extends [never] ? {
     data?: never;
 } : {
@@ -270,16 +270,16 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
 }) & ([keyof StartsOf<S>] extends [never] ? {
     starts?: never;
 } : {
-    starts: (start: Start<DataAt<R, H>>) => {
+    starts: (this: void, start: Start<DataAt<R, H>>) => {
         [K in keyof StartsOf<S>]: StartsOf<S>[K] extends Each<infer X> ? EachOf<DataAt<R, H>, X> : NeedsGiven<StartsOf<S>[K]> extends true ? OneOf<DataAt<R, H>, StartsOf<S>[K]> : StartsOf<S>[K] | OneOf<DataAt<R, H>, StartsOf<S>[K]>;
     };
 }) & {
-    follows?: (follow: Follow<R, H, E, N>) => Record<string, Followed<R, H, E, N>>;
-    loads?: (load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>;
+    follows?: (this: void, follow: Follow<R, H, E, N>) => Record<string, Followed<R, H, E, N>>;
+    loads?: (this: void, load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>;
 } & ([keyof CallsOf<S>] extends [never] ? {
     calls?: never;
 } : {
-    calls: (calls: {
+    calls: (this: void, calls: {
         single: CallSingle<R, H, E, N>;
         each: CallEach<R, H, E, N>;
         many: CallMany<R, H, E, N>;
@@ -289,7 +289,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
 }) & ([keyof ArmsOf<S>] extends [never] ? {
     arms?: never;
 } : {
-    arms: (arms: {
+    arms: (this: void, arms: {
         single: ArmSingle<R, H, E, N>;
         each: ArmEach<R, H, E, N>;
     }) => {
@@ -301,7 +301,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
 } : {
     initial: {
         [K in Names<S>]: K;
-    }[Names<S>] | ((data: Read<DataAt<R, H>>) => {
+    }[Names<S>] | ((this: void, data: Read<DataAt<R, H>>) => {
         [K in Names<S>]: K;
     }[Names<S>]);
     states: {
@@ -332,7 +332,7 @@ export interface EachOf<D, X> {
     // Warning: (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
-    readonly given: (key: string, data: Read<D>) => RootGiven<X>;
+    readonly given: (this: void, key: string, data: Read<D>) => RootGiven<X>;
     // (undocumented)
     readonly state: X;
 }
@@ -358,7 +358,7 @@ export interface Failure {
 export type Follow<R, H extends string, E extends AnyEvent, N extends Net> = <F extends keyof N['views'] & string, V extends keyof N['views'][F] & string, K extends keyof DataAt<R, H> & string = never, Many extends KeysField<DataAt<R, H>> | undefined = undefined, From extends readonly Exclude<[K] extends [never] ? keyof DataAt<R, H> & string : K, Many>[] | undefined = [
 K
 ] extends [never] ? undefined : readonly Exclude<K, Many>[]>(feature: F, view: V, options: StandingArgsOpt<R, H, From, Many, N['views'][F][V]['args']> & EachOpt<Many> & {
-    updated: (update: ViewUpdate<N['views'][F][V]['result']>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
+    updated: (this: void, update: ViewUpdate<N['views'][F][V]['result']>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void;
 }) => Followed<R, H, E, N>;
 
 // Warning: (ae-forgotten-export) The symbol "StandingArgs" needs to be exported by the entry point index.d.ts
@@ -367,7 +367,7 @@ K
 export type Followed<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
     readonly feature: string;
     readonly view: string;
-    readonly updated: (update: ViewUpdate<unknown>, scope: object) => unknown;
+    readonly updated: (this: void, update: ViewUpdate<unknown>, scope: object) => unknown;
     readonly _?: {
         r: R;
         h: H;
@@ -449,11 +449,11 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
         readonly ms: number;
         readonly first?: 'immediately' | 'after';
     };
-    readonly done: (outcome: Outcome<unknown, {
+    readonly done: (this: void, outcome: Outcome<unknown, {
         readonly kind: string;
         readonly message: string;
     }>, scope: object) => unknown;
-    readonly progress?: (updates: readonly unknown[], scope: object) => unknown;
+    readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown;
     readonly _?: {
         r: R;
         h: H;
@@ -483,7 +483,7 @@ export type Net = {
 // @public
 export interface OneOf<D, X> {
     // (undocumented)
-    readonly given: (data: Read<D>) => RootGiven<X>;
+    readonly given: (this: void, data: Read<D>) => RootGiven<X>;
     // (undocumented)
     readonly state: X;
 }
@@ -502,21 +502,21 @@ export type OutcomeOf<A extends AskShape> = Outcome<A['answer'], AskFailure<A>>;
 
 // @public
 export type OutsideOptions<T> = {
-    readonly defer: (value: T) => void | PromiseLike<void>;
+    readonly defer: (this: void, value: T) => void | PromiseLike<void>;
     readonly onExit?: never;
     readonly onCancel?: never;
 } | {
-    readonly onExit: (value: T) => void | PromiseLike<void>;
+    readonly onExit: (this: void, value: T) => void | PromiseLike<void>;
     readonly defer?: never;
     readonly onCancel?: never;
 } | {
-    readonly onCancel: (value: T) => void | PromiseLike<void>;
+    readonly onCancel: (this: void, value: T) => void | PromiseLike<void>;
     readonly defer?: never;
     readonly onExit?: never;
 };
 
 // @public
-export type OwnWork<A, T> = (args: A, scope: WorkScope) => T | PromiseLike<T>;
+export type OwnWork<A, T> = (this: void, args: A, scope: WorkScope) => T | PromiseLike<T>;
 
 // @public
 export type PeerPort = Pick<Port, 'tell'>;
@@ -557,9 +557,9 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     // Warning: (ae-forgotten-export) The symbol "ArmParams" needs to be exported by the entry point index.d.ts
     arm<K extends keyof ArmsAt<R, H> & string>(name: K, ...rest: ArmParams<ArmsAt<R, H>[K]>): void;
     // Warning: (ae-forgotten-export) The symbol "AskOf" needs to be exported by the entry point index.d.ts
-    ask<K extends SystemsOf<N>, Q extends keyof N['systems'][K]['asks'] & string>(of: K, name: Q, args: Read<AskOf<N, K, Q>['args']>, progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, K, Q>>>) => void): Promise<OutcomeOf<AskOf<N, K, Q>>>;
+    ask<K extends SystemsOf<N>, Q extends keyof N['systems'][K]['asks'] & string>(of: K, name: Q, args: Read<AskOf<N, K, Q>['args']>, progress?: (this: void, updates: ReadonlyArray<ProgressOf<AskOf<N, K, Q>>>) => void): Promise<OutcomeOf<AskOf<N, K, Q>>>;
     // (undocumented)
-    ask<A2 extends Asks, Q extends keyof A2 & string>(of: Handle<unknown, never, A2>, name: Q, args: Read<A2[Q]['args']>, progress?: (updates: ReadonlyArray<ProgressOf<A2[Q]>>) => void): Promise<OutcomeOf<A2[Q]>>;
+    ask<A2 extends Asks, Q extends keyof A2 & string>(of: Handle<unknown, never, A2>, name: Q, args: Read<A2[Q]['args']>, progress?: (this: void, updates: ReadonlyArray<ProgressOf<A2[Q]>>) => void): Promise<OutcomeOf<A2[Q]>>;
     broadcast<K extends keyof N['surfaces'] & string>(to: K, event: Read<N['surfaces'][K]['events']>): void;
     // Warning: (ae-forgotten-export) The symbol "CallsAt" needs to be exported by the entry point index.d.ts
     // Warning: (ae-forgotten-export) The symbol "CallParams" needs to be exported by the entry point index.d.ts
@@ -569,12 +569,12 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     // Warning: (ae-forgotten-export) The symbol "StartsAt" needs to be exported by the entry point index.d.ts
     child<K extends keyof StartsAt<R, H> & string>(name: K, ...key: StartsAt<R, H>[K] extends Each<any> ? [key: string] : []): HandleOf<StartsAt<R, H>[K]>;
     readonly data: Read<DataAt<R, H>>;
-    defer(release: () => void | PromiseLike<void>): () => void;
+    defer(release: (this: void) => void | PromiseLike<void>): () => void;
     // Warning: (ae-forgotten-export) The symbol "DisarmParams" needs to be exported by the entry point index.d.ts
     disarm<K extends keyof ArmsAt<R, H> & string>(name: K, ...key: DisarmParams<ArmsAt<R, H>[K]>): void;
     readonly now: number;
-    onExit(release: () => void | PromiseLike<void>): void;
-    outside<T>(work: (signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>;
+    onExit(release: (this: void) => void | PromiseLike<void>): void;
+    outside<T>(work: (this: void, signal: AbortSignal) => PromiseLike<T> | T, options?: OutsideOptions<Awaited<T>>): Promise<Awaited<T>>;
     raise(event: Read<E | InternalOf<R>>): void;
     read<V2>(of: Started<V2, never, Asks, any>): V2 | undefined;
     read<V2>(of: Handle<V2, never, Asks>): V2;
@@ -638,11 +638,11 @@ export interface Start<D> {
     // (undocumented)
     <X extends AnyState>(state: X, options: {
         each: KeysField<D>;
-        given: (key: string, data: Read<D>) => RootGiven<X>;
+        given: (this: void, key: string, data: Read<D>) => RootGiven<X>;
     }): EachOf<D, X>;
     // (undocumented)
     <X extends AnyState>(state: X, options: {
-        given: (data: Read<D>) => RootGiven<X>;
+        given: (this: void, data: Read<D>) => RootGiven<X>;
     }): OneOf<D, X>;
 }
 

@@ -114,3 +114,31 @@ netState<Shape, Event>()({
   async listen() {},
   states: { a: {}, b: {} },
 })
+
+// Callbacks declare `this: void` and are called unbound: none may depend on a `this` receiver.
+netState<Shape, Event, { READ: { args: {}; answer: number } }>()({
+  data: { count: 0 },
+  // @ts-expect-error `initial` is called unbound (`this: void`), so it cannot declare a `this` receiver
+  initial(this: { a: number }) { void this.a; return 'a' as const },
+  // @ts-expect-error `listen` is called unbound (`this: void`), so it cannot declare a `this` receiver
+  listen(this: { a: number }) { void this.a },
+  // @ts-expect-error `run` is called unbound (`this: void`), so it cannot declare a `this` receiver
+  run(this: { a: number }) { void this.a },
+  // @ts-expect-error `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver
+  failed(this: { a: number }) { void this.a },
+  on: {
+    // @ts-expect-error `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver
+    GO(this: { a: number }) { void this.a },
+  },
+  internal: {
+    // @ts-expect-error `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver
+    TICK(this: { a: number }) { void this.a },
+  },
+  answers: {
+    // @ts-expect-error `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver
+    READ(this: { a: number }) { void this.a; return 0 },
+  },
+  // @ts-expect-error table builders are called unbound (`this: void`), so they cannot declare a `this` receiver
+  loads(this: { a: number }) { void this.a; return {} },
+  states: { a: {}, b: {} },
+})
