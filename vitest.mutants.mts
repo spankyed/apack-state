@@ -17,7 +17,12 @@ import { node, shared } from './vitest.config.mts'
 
 /** The checks whose subject is the graph analyser. */
 export const graphChecks = ['checks/graph*-check.mts']
-const scripts = ['checks/mutants-check.mts', 'checks/mutants-graph-check.mts', 'checks/master-status-check.mts']
+const scripts = [
+  'checks/mutants-check.mts',
+  'checks/mutants-graph-check.mts',
+  'checks/master-status-check.mts',
+  'checks/api-doc-check.mts',
+]
 
 /** Whether a Stryker pattern names the analyser: `src/graph.ts` or a file under `src/graph/`, whole or in part. */
 const ofAnalyser = (pattern: string): boolean => /^src\/graph(\.ts|\/)/.test(pattern)

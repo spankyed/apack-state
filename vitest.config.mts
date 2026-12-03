@@ -18,6 +18,7 @@ const nodeOnly = [
   'checks/mutants-check.mts',
   'checks/mutants-graph-check.mts',
   'checks/master-status-check.mts',
+  'checks/api-doc-check.mts',
 ]
 
 /** What every run of the checks is given. */
