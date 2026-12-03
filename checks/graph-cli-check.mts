@@ -67,14 +67,26 @@ await run([
         const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
         ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
 
-        // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly.
+        // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly,
+        // and calling analyseGraphs without options works both with an invalid auto-discovered tsconfig and with none.
         const autoDir = join(work, 'auto')
         mkdirSync(autoDir)
-        writeFileSync(join(autoDir, 'tsconfig.json'), '{ broken')
+        const autoTsconfig = join(autoDir, 'tsconfig.json')
+        writeFileSync(autoTsconfig, '{ broken')
         const autoFile = join(autoDir, 'empty.ts')
         writeFileSync(autoFile, 'export const x = 1\n')
         const autoRes = runCli(autoFile)
         strictEqual(autoRes.status, 0, autoRes.err)
+        deepStrictEqual(analyseGraphs([autoFile]).get(autoFile), [])
+        // Explicitly passing that same bad tsconfig still throws after auto-discovery.
+        const autoExplicit = runCli('--tsconfig', autoTsconfig, autoFile)
+        ok(autoExplicit.status !== 0 && autoExplicit.err.includes('Invalid tsconfig'), autoExplicit.err)
+        // Without options and with no tsconfig above the file, analyseGraphs does not validate an absent tsconfig.
+        const noCfgDir = join(work, 'nocfg')
+        mkdirSync(noCfgDir)
+        const noCfgFile = join(noCfgDir, 'empty.ts')
+        writeFileSync(noCfgFile, 'export const y = 1\n')
+        deepStrictEqual(analyseGraphs([noCfgFile]).get(noCfgFile), [])
 
         if (process.platform !== 'win32') {
           const nonFile = runCli('/dev/null')

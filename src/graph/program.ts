@@ -1,7 +1,7 @@
 // Cached TypeScript compiler loading, tsconfig option parsing, and SourceFile reuse for `@apackdev/state/graph`.
 import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type * as TS from 'typescript'
 
 export type TsModule = typeof TS
@@ -113,12 +113,11 @@ export const loadTs = (fromDir: string): TsModule => {
 export const readConfigOptions = (
   ts: TsModule,
   configPath: string,
-  explicit = false,
+  explicit: boolean,
 ): TS.CompilerOptions | undefined => {
   if (explicit) {
-    const raw = ts.readConfigFile(configPath, ts.sys.readFile)
-    if (raw.error)
-      throw new Error(`Invalid tsconfig ${configPath}: ${ts.flattenDiagnosticMessageText(raw.error.messageText, '\n')}`)
+    const raw = ts.parseConfigFileTextToJson(basename(configPath), ts.sys.readFile(configPath)!)
+    if (raw.error) throw new Error(`Invalid tsconfig: ${configPath} (TS${raw.error.code})`)
   }
   const cache = cacheFor(ts)
   const hit = cache.configs.get(configPath)

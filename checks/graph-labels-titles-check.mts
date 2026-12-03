@@ -453,33 +453,38 @@ keep(state<{
     },
   ],
   [
-    'each: undefined is treated as absent, and an unread spread before from marks unknown options with ?',
+    'each: undefined is treated as absent, and unread spreads around from/every/each format ? accurately',
     () => {
       const [g] = graphsIn(`
 type Shape = { data: { id: number; items: Record<string, number> }; states: { a: {} } }
-let later: { every?: number } = { every: 9000 }
+let later: { every?: number; each?: 'items' } = { every: 9000 }
 export const s = state<Shape>()({
   data: { id: 0, items: {} },
   initial: 'a',
   loads: (load) => ({
     absentEach: load({ each: undefined, work: async () => 1, done: () => {} }),
-    spreadBeforeFrom: load({ ...later, from: ['id'], work: async () => 1, done: () => {} }),
+    spreadBeforeFrom: load({ ...later, from: ['id'], every: 500, work: async () => 1, done: () => {} }),
+    everyOverwritten: load({ every: 500, ...later, from: ['id'], work: async () => 1, done: () => {} }),
+    eachOverwritten: load({ each: 'items', ...later, work: async () => 1, done: () => {} }),
   }),
   states: { a: {} },
 })`)
       deepStrictEqual(g!.loads, [
         'absentEach: its own work, from nothing: once',
-        'spreadBeforeFrom: its own work, from id, ?',
+        'spreadBeforeFrom: its own work, from id, every 500ms, ?',
+        'everyOverwritten: its own work, from id, every ?',
+        'eachOverwritten: its own work, each ?',
       ])
     },
   ],
   [
-    'a mapped shape is titled by its type through a builder bound by let, as when written in place',
+    'a mapped shape is titled by its type both directly and through a builder bound by let',
     () => {
       deepStrictEqual(
-        titlesOf(`let b = state<{ [K in 'states']: { a: {} } }>()
+        titlesOf(`export const direct = state<{ [K in 'states']: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+let b = state<{ [K in 'states']: { a: {} } }>()
 export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['{ states: { a: {}; }; }'],
+        ["{ [K in 'states']: { a: {} } }", '{ states: { a: {}; }; }'],
       )
     },
   ],

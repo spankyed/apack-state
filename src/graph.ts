@@ -149,12 +149,13 @@ export function analyseGraphs(
     : resolved[0]
       ? ts.findConfigFile(dirname(resolved[0]), ts.sys.fileExists, 'tsconfig.json')
       : undefined
-  if (options?.tsconfig) {
+  const explicit = Boolean(options?.tsconfig)
+  if (explicit) {
     const why = checkReadableFile(configPath!, 'tsconfig')
     if (why) throw new Error(why)
   }
 
-  const configOptions = configPath ? readConfigOptions(ts, configPath, Boolean(options?.tsconfig)) : undefined
+  const configOptions = configPath ? readConfigOptions(ts, configPath, explicit) : undefined
   const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const env = createGraphEnv(ts, program)
 

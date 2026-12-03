@@ -810,7 +810,7 @@ const analyseState = (
             )
           }
           const changes = returned.filter(
-            (value) => value.symbol?.name === 'Answered' && value.symbol.declarations?.[0]?.getSourceFile() === library,
+            (value) => value.symbol?.name === 'Answered' && value.symbol.declarations![0]!.getSourceFile() === library,
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
           if (nexts.some((next) => Boolean(next.flags & ts.TypeFlags.Any))) here.anywhere = true

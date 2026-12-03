@@ -1980,16 +1980,22 @@ export const gDone = state<{ data: { x: number }; arms: { t: 'single' }; states:
   [
     'plain answers objects with answer/next fields do not emit false dynamic move targets while real answered() does',
     () => {
-      const [plain, fakeInterface, realAnswered] = graphsIn(`
+      const [_other, plain, fakeInterface, numAns, stateAns, realAnswered] = graphsIn(`
 declare const someStr: string
 interface Answered { answer: number; next: { at: string } }
+const other = state<{ states: { x: {} } }>()({ initial: 'x', states: { x: {} } })
+declare const plainFn: () => { answer: number; next: { at: string } }
+declare const fakeFn: () => Answered
+declare const numFn: () => number
+declare const stateFn: () => typeof other
+declare const realFn: () => ReturnType<typeof answered<number, { at: 'b' }>>
 export const plainAns = state<
   { states: { a: {}; b: {} } },
   never,
   { Q: { args: {}; answer: { answer: number; next: { at: string } } } }
 >()({
   initial: 'a',
-  answers: { Q: () => ({ answer: 1, next: { at: someStr } }) },
+  answers: { Q: plainFn },
   states: { a: {}, b: {} },
 })
 export const fakeAns = state<
@@ -1998,7 +2004,25 @@ export const fakeAns = state<
   { Q: { args: {}; answer: Answered } }
 >()({
   initial: 'a',
-  answers: { Q: () => ({ answer: 1, next: { at: someStr } }) as Answered },
+  answers: { Q: fakeFn },
+  states: { a: {}, b: {} },
+})
+export const numAnsState = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: number } }
+>()({
+  initial: 'a',
+  answers: { Q: numFn },
+  states: { a: {}, b: {} },
+})
+export const stateAnsState = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: typeof other } }
+>()({
+  initial: 'a',
+  answers: { Q: stateFn },
   states: { a: {}, b: {} },
 })
 export const realAns = state<
@@ -2007,18 +2031,18 @@ export const realAns = state<
   { Q: { args: {}; answer: number } }
 >()({
   initial: 'a',
-  answers: { Q: () => answered(1, { at: someStr as any }) },
+  answers: { Q: realFn },
   states: { a: {}, b: {} },
 })`)
-      deepStrictEqual(
-        messages(plain!).filter((m) => m.includes('dynamic') || m.includes('could not statically read')),
-        [],
-      )
-      deepStrictEqual(
-        messages(fakeInterface!).filter((m) => m.includes('dynamic') || m.includes('could not statically read')),
-        [],
-      )
-      ok(messages(realAnswered!).some((m) => m.includes('could not statically read moves of Q (answering)')))
+      for (const g of [plain!, fakeInterface!, numAns!, stateAns!]) {
+        deepStrictEqual(
+          messages(g).filter((m) => m.includes('dynamic') || m.includes('moves of')),
+          [],
+          g.title,
+        )
+        deepStrictEqual(g.moves, [], g.title)
+      }
+      deepStrictEqual(realAnswered!.moves, [{ from: 'anywhere', on: 'Q (answering)', to: ['b'] }])
     },
   ],
   [
@@ -2037,19 +2061,38 @@ export const s = state<{ arms: { top: 'single' }; states: { a: {} } }, { type: '
     },
   ],
   [
-    'readerNoted is keyed by handler table so an unread on handler does not suppress an internal handler of the same name',
+    'readerNoted and typeNotes are keyed by handler table without dropping shared messages or duplicating any-notes',
     () => {
-      const [g] = graphsIn(`
+      const [sharedMsg, loadDone, answerAny] = graphsIn(`
 declare const anyOn: any
-declare const dynInternal: () => { at: string }
+declare const dynAny: () => any
 export const s = state<{ internal: { type: 'TICK' }; states: { a: {}; b: {} } }, { type: 'TICK' }>()({
   initial: 'a',
   on: { TICK: () => anyOn },
-  internal: { TICK: dynInternal },
+  internal: { TICK: dynAny },
   states: { a: {}, b: {} },
+})
+export const loadAny = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ p: load({ work: async () => 1, done: () => anyOn }) }),
+  states: { a: {} },
+})
+export const ansAny = state<{ states: { a: {} } }, never, { Q: { args: {}; answer: number } }>()({
+  initial: 'a',
+  answers: { Q: () => anyOn },
+  states: { a: {} },
 })`)
-      ok(messages(g!).some((m) => m.includes('could not statically read moves of TICK: anyOn is any')))
-      ok(messages(g!).some((m) => m.includes('dynamic move target in TICK (at is string)')))
+      deepStrictEqual(messages(sharedMsg!), [
+        'could not statically read moves of TICK (returns any)',
+        'could not statically read moves of TICK: anyOn is any; give it a type that names the state names it moves to',
+        'could not statically read TICK',
+      ])
+      deepStrictEqual(messages(loadDone!), [
+        'could not statically read moves of p (done): anyOn is any; give it a type that names the state names it moves to',
+      ])
+      deepStrictEqual(messages(answerAny!), [
+        'could not statically read moves of Q (answering): anyOn is any; give it a type that names the state names it moves to',
+      ])
     },
   ],
 ])

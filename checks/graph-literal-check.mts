@@ -862,34 +862,42 @@ export const g = net<{ data: { id: number } }, never>()({
   [
     'a depth-capped from array chain does not poison cache.keys for shallower reads of inner arrays',
     () => {
-      const chain = Array.from({ length: 66 }, (_, i) => `const k${i + 1} = [...k${i}]`)
+      const chain = Array.from({ length: 65 }, (_, i) => `const k${i + 1} = [...k${i}]`)
       const source = `${LOADING}
 const k0 = ['id'] as const
 ${chain.join('\n')}
 export const g = net<{ data: { id: number } }, never>()({
   data: { id: 0 },
   loads: (load) => ({
-    deep: load('svc', 'PING', { from: k66 as never, args: () => ({}), done: () => {} }),
-    shallow: load('svc', 'PING', { from: k1 as never, args: () => ({}), done: () => {} }),
+    deep: load('svc', 'PING', { from: k65 as never, args: () => ({}), done: () => {} }),
+    exact: load('svc', 'PING', { from: k64 as never, args: () => ({}), done: () => {} }),
+    shallow: load('svc', 'PING', { from: k10 as never, args: () => ({}), done: () => {} }),
   }),
 })
 `
       const read = readWithin(source)
-      deepStrictEqual(read.loads, ['deep: svc PING, from what k66 as never names', 'shallow: svc PING, from id'])
+      deepStrictEqual(read.loads, [
+        'deep: svc PING, from what k65 as never names',
+        'exact: svc PING, from id',
+        'shallow: svc PING, from id',
+      ])
     },
   ],
   [
     'redeclared var is not treated as unassigned by isUnassigned',
     () => {
       const source = `${LOADING}
+declare const flag: boolean
 var field: 'id' | 'name' = 'id'
-var field: 'id' | 'name' = 'name'
 export const g = net<{ data: { id: number; name: number } }, never>()({
   data: { id: 0, name: 0 },
   loads: (load) => ({
     p: load('svc', 'PING', { from: [field], args: () => ({}), done: () => {} }),
   }),
 })
+if (flag) {
+  var field: 'id' | 'name' = 'name'
+}
 `
       deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id, name'])
     },

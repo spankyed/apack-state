@@ -760,7 +760,7 @@ const keysOf = (
   node: TS.Node,
   cache: SpreadCache,
   depth: number,
-  capped: { hit: boolean },
+  capped: { hit?: boolean },
 ): readonly string[] | undefined => {
   const { ts } = env
   if (depth > DEEPEST) {
@@ -779,7 +779,7 @@ const keysOf = (
   cache.keys.set(written, undefined)
   const keys = new Set<string>()
   let whole = true
-  const sub = { hit: false }
+  const sub: { hit?: boolean } = {}
   for (const el of written.elements) {
     if (ts.isOmittedExpression(el)) whole = false
     else if (ts.isSpreadElement(el)) {
@@ -832,13 +832,8 @@ const isUnassigned = (env: GraphEnv, symbol: TS.Symbol, cache: SpreadCache): boo
   if (decl && (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl))) {
     const file = decl.getSourceFile()
     if (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) answer = true
-    else if (
-      !file.isDeclarationFile &&
-      ts.isExternalModule(file) &&
-      ts.isIdentifier(decl.name) &&
-      symbol.declarations!.length === 1
-    )
-      answer = neverWritten(env, symbol, decl.name, cache)
+    else if (!file.isDeclarationFile && ts.isExternalModule(file) && ts.isIdentifier(decl.name))
+      answer = symbol.declarations!.length === 1 && neverWritten(env, symbol, decl.name, cache)
   }
   cache.unassigned.set(symbol, answer)
   return answer
@@ -906,7 +901,7 @@ export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): r
  * what to show, where it is anything else.
  */
 export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCache): ResolvedFrom => {
-  const keys = keysOf(env, expr, cache, 0, { hit: false })
+  const keys = keysOf(env, expr, cache, 0, {})
   if (keys) return { kind: 'static', keys: [...new Set(keys)] }
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
