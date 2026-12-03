@@ -889,15 +889,16 @@ export const g = net<{ data: { id: number } }, never>()({
       const source = `${LOADING}
 declare const flag: boolean
 var field: 'id' | 'name' = 'id'
-export const g = net<{ data: { id: number; name: number } }, never>()({
-  data: { id: 0, name: 0 },
-  loads: (load) => ({
-    p: load('svc', 'PING', { from: [field], args: () => ({}), done: () => {} }),
-  }),
-})
+const options = { from: [field] }
 if (flag) {
   var field: 'id' | 'name' = 'name'
 }
+export const g = net<{ data: { id: number; name: number } }, never>()({
+  data: { id: 0, name: 0 },
+  loads: (load) => ({
+    p: load('svc', 'PING', { ...options, args: () => ({}), done: () => {} }),
+  }),
+})
 `
       deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id, name'])
     },

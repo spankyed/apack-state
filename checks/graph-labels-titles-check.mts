@@ -478,13 +478,14 @@ export const s = state<Shape>()({
     },
   ],
   [
-    'a mapped shape is titled by its type both directly and through a builder bound by let',
+    'a mapped or indexed shape is titled by its type rather than its binding name',
     () => {
       deepStrictEqual(
-        titlesOf(`export const direct = state<{ [K in 'states']: { a: {} } }>()({ initial: 'a', states: { a: {} } })
+        titlesOf(`type Holder = { inner: { states: { a: {} } } }
+export const indexed = state<Holder['inner']>()({ initial: 'a', states: { a: {} } })
 let b = state<{ [K in 'states']: { a: {} } }>()
 export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ["{ [K in 'states']: { a: {} } }", '{ states: { a: {}; }; }'],
+        ["Holder['inner']", '{ states: { a: {}; }; }'],
       )
     },
   ],

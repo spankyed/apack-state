@@ -1303,8 +1303,8 @@ const analyseState = (
       }
     }
     const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
-    const rawEach = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
-    const each = rawEach && !isNothing(rawEach) ? rawEach : undefined
+    const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
+    const eachKey = each && !isNothing(each) ? each : undefined
     const helper = helperOf(entry.initializer.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const named =
@@ -1313,8 +1313,8 @@ const analyseState = (
         : readFromLabel(optionOf(entries, 'from'), where(path, `${name}.${entryName}`), hasAccessor)
     const interval = name === 'loads' ? readEveryLabel(optionOf(entries, 'every'), hasAccessor) : undefined
     const parts = [
-      eachOption === '?' ? 'each ?' : each ? `one for each key of ${nodeText(ts, each)}` : undefined,
-      named && each ? `each ${named}` : named,
+      eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
+      named && eachKey ? `each ${named}` : named,
       interval,
     ].filter((part): part is string => part !== undefined)
     const depends =
