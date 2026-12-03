@@ -16,17 +16,7 @@ import { defineConfig } from 'vitest/config'
 import { node, shared } from './vitest.config.mts'
 
 /** The checks whose subject is the graph analyser. */
-export const graphChecks = [
-  'checks/graph-check.mts',
-  'checks/graph-soundness-check.mts',
-  'checks/graph-completeness-check.mts',
-  'checks/graph-cli-check.mts',
-  'checks/graph-cli-exits-check.mts',
-  'checks/graph-labels-titles-check.mts',
-  'checks/graph-initial-soundness-check.mts',
-  'checks/graph-spread-escapes-check.mts',
-  'checks/graph-oracle-check.mts',
-]
+export const graphChecks = ['checks/graph*-check.mts']
 const scripts = ['checks/mutants-check.mts', 'checks/mutants-graph-check.mts', 'checks/master-status-check.mts']
 
 /** Whether a Stryker pattern names the analyser: `src/graph.ts` or a file under `src/graph/`, whole or in part. */

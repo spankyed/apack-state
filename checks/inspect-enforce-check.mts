@@ -781,6 +781,31 @@ await run([
     },
   ],
   [
+    'a timer each state of a path declares is armed in the states inside it, and no other, whatever they are called',
+    () => {
+      const graph = graphOf({
+        title: 'Nested',
+        states: ['outer', 'outer.middle', 'outer.middle.inner'],
+        initials: { '': ['outer'], outer: ['middle'], 'outer.middle': ['inner'] },
+        arms: ['wide in outer: 5ms', 'deep in outer.middle: 5ms', 'other in middle: 5ms'],
+      })
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { r: graph },
+        onUndeclared: (one) => said.push(`${one.on} ${one.to}`),
+      })
+      const at = 'outer.middle.inner'
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: ['wide', 'deep', 'other'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
+        changed: { r: { fields: [], moved: false, at, pending: false, armed: true, started: [{ at, after: 0 }] } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['(arm) other'])
+    },
+  ],
+  [
     "a timer whose name is another's with a colon after it is not that other",
     () => {
       const graph = graphOf({
