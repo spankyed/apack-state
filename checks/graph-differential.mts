@@ -53,12 +53,42 @@ try {
   const old = (await import(pathToFileURL(from).href)) as { analyseGraphs: Analyser }
   const programs = Array.from({ length: seeds }, (_, i) => generate(first + i, true))
   const now = await examine(programs, analyseGraphs)
-  // A reference from before a graph said which arms it could not read says none: what the inspector asks of one.
+  const parseLegacyArm = (entry: string | StateGraph['arms'][number]): StateGraph['arms'][number] => {
+    if (typeof entry !== 'string') return entry
+    const cut = entry.indexOf(': ')
+    const head = cut >= 0 ? entry.slice(0, cut) : entry
+    const rest = cut >= 0 ? entry.slice(cut + 2) : ''
+    const inAt = head.lastIndexOf(' in ')
+    const name = inAt >= 0 ? head.slice(0, inAt) : head
+    const scope = inAt >= 0 ? head.slice(inAt + 4) : ''
+    const parts = rest.split(', ')
+    return {
+      name,
+      in: scope,
+      kind: parts[1] === 'for each key it is told' ? 'each' : 'single',
+      after: parts[0] ?? 'ms at arm',
+      whenArmed: parts.includes('ignored while armed') ? 'ignore' : 'restart',
+    }
+  }
+  const parseLegacyUnreadArm = (entry: string | StateGraph['unreadArms'][number]): StateGraph['unreadArms'][number] => {
+    if (typeof entry !== 'string') return entry
+    const inAt = entry.lastIndexOf(' in ')
+    return inAt >= 0 ? { name: entry.slice(0, inAt), in: entry.slice(inAt + 4) } : { name: entry, in: '' }
+  }
+  // A reference from before structured arms / unreadArms returns string entries (or no unreadArms); normalize for inspect.
   const before: Analyser = (...args) =>
     new Map(
       [...old.analyseGraphs(...args)].map(([file, graphs]) => [
         file,
-        graphs.map((graph) => ({ ...graph, unreadArms: (graph as Partial<StateGraph>).unreadArms ?? [] })),
+        graphs.map((graph) => ({
+          ...graph,
+          arms: (graph.arms as ReadonlyArray<string | StateGraph['arms'][number]>).map(parseLegacyArm),
+          unreadArms: (
+            ((graph as Partial<StateGraph>).unreadArms ?? []) as ReadonlyArray<
+              string | StateGraph['unreadArms'][number]
+            >
+          ).map(parseLegacyUnreadArm),
+        })),
       ]),
     )
   const was = await examine(programs, before)

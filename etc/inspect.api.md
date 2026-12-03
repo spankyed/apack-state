@@ -285,7 +285,13 @@ export interface StateCoverage {
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
-    readonly arms: readonly string[];
+    readonly arms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+        readonly kind: 'single' | 'each';
+        readonly after: string;
+        readonly whenArmed: 'restart' | 'ignore';
+    }>;
     // (undocumented)
     readonly calls: readonly string[];
     readonly complete: boolean;
@@ -317,7 +323,10 @@ export interface StateGraph {
         readonly from: string;
         readonly on: string;
     }>;
-    readonly unreadArms: readonly string[];
+    readonly unreadArms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+    }>;
 }
 
 // @public

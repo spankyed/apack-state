@@ -906,7 +906,7 @@ await run([
         follows: [],
         loads: [],
         calls: [],
-        arms: ['patience: 50ms, one at a time'],
+        arms: [{ name: 'patience', in: '', kind: 'single', after: '50ms', whenArmed: 'restart' }],
         unreadArms: [],
         reaches: [],
         findings: [],
@@ -4400,7 +4400,7 @@ await run([
         title: 'Armed',
         states: ['idle', 'wrong'],
         initials: { '': ['idle'] },
-        arms: ['tick: 100ms, one at a time'],
+        arms: [{ name: 'tick', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' }],
         unreadArms: [],
       })
       const violations: Array<{ ref: string; from: string; on: string; to: string }> = []
