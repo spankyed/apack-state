@@ -989,7 +989,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (!change.started && !wasRunning && !movedIn.has(ref)) checkInitial(ref, change.at)
+        if (change.started || movedIn.has(ref)) continue
+        // Where an arm in this step was made, where nothing seen before says it.
+        lastAt.set(`${systemName}\0${ref}`, change.at)
+        if (!wasRunning) checkInitial(ref, change.at)
       }
       // Each start in the step, where it falls among what the step handled: the log says how many came before it.
       const starts = Object.entries(log.changed)

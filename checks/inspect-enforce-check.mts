@@ -806,6 +806,31 @@ await run([
     },
   ],
   [
+    'a timer armed in a state first seen as it arms is held to where that state is, which the step says',
+    () => {
+      const graph = graphOf({
+        title: 'Late',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        arms: ['mine in a: 5ms', 'theirs in b: 5ms'],
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { r: graph },
+        onUndeclared: (one) => said.push(`${one.from} ${one.on} ${one.to}`),
+      })
+      inspector.hooks('one').log({
+        number: 7,
+        status: 'committed',
+        handled: ['mine', 'theirs'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
+        changed: { r: { fields: [], moved: false, at: 'a', pending: false, armed: true } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['a (arm) theirs'])
+    },
+  ],
+  [
     "a timer whose name is another's with a colon after it is not that other",
     () => {
       const graph = graphOf({
