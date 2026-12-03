@@ -206,6 +206,33 @@ dynamic service locator:
   non-empty-string validation runs inside `useState(name)` so a broken resolver fails fast in Vue `setup()` rather than
   silently rendering `undefined`.
 
+## Static graph boundary
+
+- **A complete graph is complete as far as TypeScript's static types are right at run time.** `StateGraph.complete`
+  says every move, initial, arm and start the graph names covers what the kernel can do, provided each value is what
+  its static type says. A value whose static type is wrong at run time is outside it, whether a lie made it so (a cast
+  that lies, `any`, `eval`, a Proxy, a write that contradicts the type, through a wider name, `defineProperty`,
+  `Object.assign` or `Reflect.set`, a getter that writes, `__proto__`) or one of TypeScript's own holes: a
+  narrowing kept past a call that undoes it, and everything made from the narrowed name; `in` on a union keeping only
+  the members that declare the name; a spread or a merge of type parameters typed as if what is spread held nothing
+  its type leaves out; and an `answered(...)` merged with other fields and handed on under a type that requires them.
+- **What is wrong at run time is caught where it runs.** `createInspector({ graphs })` records a step that makes a
+  move, places a state at a start, or arms a timer the graph does not name (a timer the graph says nothing can arm is
+  not among its `arms`), and `defectGuard` fails on it, for each path a test runs. A path no test runs is not checked.
+- **What says too little is said.** An honest value whose type does not say which state it names leaves the graph
+  `complete: false`, with a finding that names the value, its type and one fix: a `let` without an annotation, a
+  dynamic key, a spread that is not a `const` literal nothing writes, a result typed `void`, one whose `at` is optional
+  or only an index signature's (`at?: never` included) or not declared at all (fix: an `at` its type requires,
+  `at: undefined` where it stays, or an object written out), an answer of a type `answered(...)` is assignable to, and
+  what `Object.assign` or a merge of type parameters makes where a source says nothing of `at`. A definition held in a
+  name is not read where it is written, and each handler, event, ask and timer it may hear is unknown.
+- **Under `strict`, nothing unchecked is relied on.** A value computed, through any name, parameter, return, property
+  or spread of the program's code, from one declared without a value TypeScript checked (`declare`, a declaration file
+  outside the default library and this package) is not read by its type, and its finding names that declaration.
+- **A definition is frozen as it is built**, so nothing rewrites a table after construction; a write to a shared
+  template before the definition is built is a write to what it is made from, and a template written so is not read as
+  written.
+
 ## Trusted-host boundary
 
 Every callback supplied to `system(...)` has a defined failure contract:

@@ -13,6 +13,7 @@ import { runInThisContext } from 'node:vm'
 import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import type { State, ViewHost, ViewUpdate } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { analyseGraphs } from './analyser.mts'
 import { rest, run, system } from './checks.mts'
 import { messages, root } from './graph-helpers.mts'
@@ -114,6 +115,8 @@ interface Seen {
   readonly graph: StateGraph
   /** Whether the kernel, having started `g` and sent it its events, has `u` armed. */
   readonly armed: boolean
+  /** What the inspector, given the graph read of `g`, said `g` did that the graph does not name, as `from on to`. */
+  readonly undeclared?: readonly string[]
   /** Where `g` is then. */
   readonly at: string
   /** The module `g` was run from, as its exports are once it has run. */
@@ -189,7 +192,12 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       heard.push(hear)
       return () => {}
     }
-    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views })
+    const undeclared: string[] = []
+    const inspector = createInspector({
+      graphs: { g: graph },
+      onUndeclared: (said) => void undeclared.push(`${said.from} ${said.on} ${said.to}`),
+    })
+    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views, ...inspector.hooks('one') })
     if (alongside) sys.start(alongside, mod[alongside] as G)
     const at = sys.start('g', g)
     for (let i = 0; i < updates; i++) for (const hear of heard) hear({ ok: true, value: i })
@@ -198,7 +206,7 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
     for (const type of events) sys.send(at, { type } as { type: 'GO' })
     const { armed, at: where } = sys.read(at)
-    return { graph, armed: armed.u === true, at: where, mod }
+    return { graph, armed: armed.u === true, at: where, mod, undeclared }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -208,6 +216,20 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
 const notDenied = ({ graph, armed }: Seen): void => {
   ok(armed, 'the kernel arms u')
   ok(!messages(graph).some((m) => m.startsWith('nothing arms u')), messages(graph).join('; '))
+}
+
+/**
+ * What makes a table other than its type says (a suppressed type error, a cast, a getter that writes) is outside what
+ * the reader is held to: it reads the table as written and typed, complete, and says nothing arms `u`, which the kernel
+ * arms. The inspector given that graph says so as the kernel arms it.
+ */
+const outsideTheContract = ({ graph, armed, undeclared = [] }: Seen): void => {
+  ok(armed, 'the kernel arms u')
+  saysNothingArms(graph)
+  ok(
+    undeclared.some((said) => said.endsWith(' (arm) u')),
+    `the inspector says nothing of u being armed: ${undeclared.join('; ')}`,
+  )
 }
 
 /** The graph, read to the end, says that nothing arms `u`. */
@@ -347,14 +369,14 @@ await run([
     },
   ],
   [
-    'a property read typed never is not a primitive: the table it is leaves',
+    'a table written through a property typed never is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const source = `// @ts-expect-error the annotation says on is never
 const sub: { on: never } = { on: { GO: ${QUIET} } }
 const leaked = sub.on
 ;(leaked as unknown as On).GO = armsU
 `
-      notDenied(await seen(source + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -835,13 +857,13 @@ ${armedThrough('made')}
     },
   ],
   [
-    'a table read by a key whose type says another property is the table, and leaves',
+    'a table written through a key whose type says another is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }
 ${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
 ;(leaked as On).GO = armsU
 `
-      notDenied(await seen(source + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -1091,11 +1113,11 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     },
   ],
   [
-    'a getter of one state runs as it is frozen, before what is under it is, and changes the table it shares',
+    'a getter that writes a shared table as one state is frozen is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...sub, ${getter} } } })\n`
-      notDenied(await seen(SUB + first + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(SUB + first + stateWith('{ ...sub }')))
     },
   ],
   [
@@ -1109,11 +1131,11 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     },
   ],
   [
-    'a getter under a key whose type says another, which holds the states, changes the table it shares',
+    'a getter under a lying key that writes a shared table is outside the contract, and the inspector catches the timer it arms',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', [keys.k]: { a: { ...sub, ${getter} } } })\n`
-      notDenied(await seen(SUB + lyingKey('states') + first + stateWith('{ ...sub }')))
+      outsideTheContract(await seen(SUB + lyingKey('states') + first + stateWith('{ ...sub }')))
     },
   ],
   [

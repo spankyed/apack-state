@@ -1107,12 +1107,12 @@ const checks: Array<[string, () => Promise<void>]> = [
       manual.advance(100)
       strictEqual(sys.read(h).armed.parentTimer, false)
 
-      // Unknown timer name via cast is a safe no-op and does not record a bogus key in StepLog.
+      // Unknown timer name via cast is a safe no-op: nothing is armed, so the step log says no arm was made.
       const afterUnknown = manual.afterCalls()
       sys.send(h, { type: 'UNKNOWN' })
       strictEqual(manual.afterCalls(), afterUnknown)
       const unknownHandled = logs.flatMap((l) => l.handled).find((x) => x.kind === 'arm' && x.name === 'missing')
-      deepStrictEqual(unknownHandled, { kind: 'arm', ref: 'm', name: 'missing' })
+      strictEqual(unknownHandled, undefined)
 
       // Re-enter, arm, then leave: cancel called and armed: true reported.
       sys.send(h, { type: 'ENTER' })

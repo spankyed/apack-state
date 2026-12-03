@@ -7,6 +7,7 @@ import { run, system } from './checks.mts'
 import { state, type StepLog } from '../src/index.ts'
 import type { StateGraph } from '../src/graph.ts'
 import { createInspector } from '../src/inspect.ts'
+import { defectGuard } from '../src/testing.ts'
 
 /** A graph as `@apackdev/state/graph` reads one, with what a case says of it. */
 const graphOf = (overrides: Partial<StateGraph> = {}): StateGraph => ({
@@ -22,11 +23,161 @@ const graphOf = (overrides: Partial<StateGraph> = {}): StateGraph => ({
   loads: [],
   calls: [],
   arms: [],
+  unreadArms: [],
   reaches: [],
   findings: [],
   complete: true,
   text: 'Graph',
   ...overrides,
+})
+
+/** Arms `u` on `U` and `v` on `V`, as the timers it declares, and on `W` a `w` it does not declare, through a cast. */
+const timed = state<
+  { arms: { u: 'single'; v: 'single' }; states: { a: {} } },
+  { type: 'U' } | { type: 'V' } | { type: 'W' }
+>()({
+  initial: 'a',
+  arms: ({ single }) => ({ u: single({ after: 5 }), v: single({ after: 5 }) }),
+  on: {
+    U: (_, { arm }) => {
+      arm('u')
+    },
+    V: (_, { arm }) => {
+      arm('v')
+    },
+    W: (_, { arm }) => {
+      ;(arm as (name: string) => void)('w')
+    },
+  },
+  states: { a: {} },
+})
+/** What the graph tool reads of `timed` where nothing it reads arms `v`. */
+const timedGraph = graphOf({
+  title: 'Timed',
+  states: ['a'],
+  initials: { '': ['a'] },
+  stays: ['U', 'V'],
+  arms: ['u: 5ms, one at a time'],
+})
+/**
+ * `def` (`timed` unless said) run as `t` under an inspector given `graph` (`timedGraph` unless said), with a clock that
+ * never expires a timer, sent `send`, and what it and a guard on it said, and the timers its steps log as armed.
+ */
+const armedUnder = (
+  send: readonly string[],
+  { def = timed as unknown, graph = timedGraph }: { readonly def?: unknown; readonly graph?: StateGraph } = {},
+) => {
+  const said: Array<{ from: string; on: string; to: string }> = []
+  const inspector = createInspector({
+    graphs: { t: graph },
+    onUndeclared: (one) => void said.push({ from: one.from, on: one.on, to: one.to }),
+  })
+  const guard = defectGuard(inspector)
+  const sys = system({ side: 'backend', clock: { now: () => 0, after: () => () => {} }, ...inspector.hooks('one') })
+  const h = sys.start('t', def as typeof timed)
+  for (const type of send) sys.send(h, { type } as never)
+  sys.stop()
+  const logged = inspector.steps.flatMap((step) => step.log.handled.filter((h) => h.kind === 'arm').map((h) => h.name))
+  return { said, defects: inspector.defects.map((d) => d.message), guard, logged }
+}
+
+/** `x` and `y` each declare a timer `t` and arm it on `T`; `Y` moves to `y`. */
+const twins = state<
+  { states: { x: { arms: { t: 'single' } }; y: { arms: { t: 'single' } } } },
+  { type: 'T' } | { type: 'Y' }
+>()({
+  initial: 'x',
+  on: { Y: () => ({ at: 'y' }) },
+  states: {
+    x: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      on: {
+        T: (_, { arm }) => {
+          arm('t')
+        },
+      },
+    },
+    y: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      on: {
+        T: (_, { arm }) => {
+          arm('t')
+        },
+      },
+    },
+  },
+})
+const twinsGraph = (arms: Partial<StateGraph>): StateGraph =>
+  graphOf({
+    title: 'Twins',
+    states: ['x', 'y'],
+    initials: { '': ['x'] },
+    moves: [{ from: 'anywhere', on: 'Y', to: ['y'] }],
+    ...arms,
+  })
+
+/** `p` declares a timer `t`, which its state `c`, where it starts, arms on `T`. */
+const parent = state<{ states: { p: { arms: { t: 'single' }; states: { c: {} } } } }, { type: 'T' }>()({
+  initial: 'p',
+  states: {
+    p: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      initial: 'c',
+      states: {
+        c: {
+          on: {
+            T: (_, { arm }) => {
+              arm('t')
+            },
+          },
+        },
+      },
+    },
+  },
+})
+
+/** Declares `r:s` and `r`, and arms `r` on `R`. */
+const colons = state<{ arms: { 'r:s': 'single'; r: 'single' }; states: { a: {} } }, { type: 'R' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ 'r:s': single({ after: 5 }), r: single({ after: 5 }) }),
+  on: {
+    R: (_, { arm }) => {
+      arm('r')
+    },
+  },
+  states: { a: {} },
+})
+
+/** `a` declares `t`, and on `GO` arms it and moves on to `b`, which leaves `a` and so drops it. */
+const leaving = state<{ states: { a: { arms: { t: 'single' } }; b: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: {
+      arms: ({ single }) => ({ t: single({ after: 5 }) }),
+      on: {
+        GO: (_, { arm }) => {
+          arm('t')
+          return { at: 'b' }
+        },
+      },
+    },
+    b: {},
+  },
+})
+
+/** Declares `e`, one for each key, and `i`, ignored while armed, and arms `e` for `k` on `E` and `i` on `I`. */
+const keyed = state<{ arms: { e: 'each'; i: 'single' }; states: { a: {} } }, { type: 'E' } | { type: 'I' }>()({
+  initial: 'a',
+  arms: ({ each, single }) => ({ e: each({ after: 5 }), i: single({ after: 5, whenArmed: 'ignore' }) }),
+  on: {
+    E: (_, { arm }) => {
+      arm('e', 'k')
+    },
+    I: (_, { arm }) => {
+      arm('i')
+    },
+  },
+  states: { a: {} },
 })
 
 /** Idle until told to go; `STRAY` makes for somewhere it has no state for, which is a defect and no move. */
@@ -105,15 +256,32 @@ const kidPlacements = (): { inspector: ReturnType<typeof createInspector>; said:
 }
 
 /** Where `r` is said to be placed and moved, in the order onUndeclared hears it: its graph declares none of it. */
-const placements = (): { hooks: ReturnType<ReturnType<typeof createInspector>['hooks']>; said: string[] } => {
+const placements = (
+  overrides: Partial<StateGraph> = {},
+): { hooks: ReturnType<ReturnType<typeof createInspector>['hooks']>; said: string[] } => {
   const said: string[] = []
-  const graph = graphOf({ title: 'R', states: ['a', 'b', 'c', 'w', 'x', 'y'], initials: { '': ['z'] } })
+  const graph = graphOf({ title: 'R', states: ['a', 'b', 'c', 'w', 'x', 'y'], initials: { '': ['z'] }, ...overrides })
   const inspector = createInspector({
     graphs: { r: graph },
-    onUndeclared: (move) => said.push(move.on === '(start)' ? `start ${move.to}` : `${move.from}->${move.to}`),
+    onUndeclared: (move) =>
+      said.push(
+        move.on === '(start)'
+          ? `start ${move.to}`
+          : move.on === '(arm)'
+            ? `arm ${move.to} from ${move.from || '(nowhere)'}`
+            : `${move.from}->${move.to}`,
+      ),
   })
   return { hooks: inspector.hooks('one'), said }
 }
+/** A committed step of `r` that handled each of `handled` and changed nothing of it. */
+const handledBy = (number: number, handled: StepLog['handled']): StepLog => ({
+  number,
+  status: 'committed',
+  handled,
+  changed: {},
+  sent: [],
+})
 /**
  * A committed step of `r`, as a log says it: what moved it, from where to where, in order, and where it was started,
  * each after how many of those moves.
@@ -211,6 +379,10 @@ await run([
         ['unknown', { unknown: [{ on: 'GO' }] }],
         ['unknown', { unknown: [{ from: 'idle', on: 1 }] }],
         ['unknown', { unknown: {} }],
+        ['arms', { arms: ['u: 5ms, one at a time', 1] }],
+        ['arms', { arms: 'u: 5ms, one at a time' }],
+        ['unreadArms', { unreadArms: [1] }],
+        ['unreadArms', { unreadArms: undefined }],
       ]
       for (const [part, overrides] of broken) {
         const graphs = { bad: { ...moverGraph, ...overrides } } as never
@@ -546,6 +718,259 @@ await run([
         ),
       )
       deepStrictEqual(inspector.coverage()[0]!.visitedStates, ['a', 'b', 'c'])
+    },
+  ],
+  [
+    'a timer armed that the graph names among what the state arms is no violation',
+    () => {
+      const { said, defects, guard } = armedUnder(['U', 'U'])
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+      guard.assertNone()
+    },
+  ],
+  [
+    'a timer armed that the graph does not name among what the state arms is said, as a defect a guard fails on',
+    () => {
+      const { said, defects, guard } = armedUnder(['U', 'V'])
+      deepStrictEqual(said, [{ from: 'a', on: '(arm)', to: 'v' }])
+      deepStrictEqual(defects, ['Undeclared arm on t (Timed): v'])
+      throws(() => guard.assertNone(), /Undeclared arm on t \(Timed\): v/)
+    },
+  ],
+  [
+    'a graph whose arms are not a list of timers is refused where it is given',
+    () => {
+      throws(
+        () => createInspector({ graphs: { t: { ...timedGraph, arms: undefined as never } } }),
+        /arms are not a list of timers/,
+      )
+    },
+  ],
+  [
+    'a timer armed twice that the graph does not name is said each time, though arming it again changes nothing the log says changed',
+    () => {
+      const { said } = armedUnder(['V', 'V'])
+      deepStrictEqual(said, [
+        { from: 'a', on: '(arm)', to: 'v' },
+        { from: 'a', on: '(arm)', to: 'v' },
+      ])
+    },
+  ],
+  [
+    "a timer is held to the state it is armed in: another state's timer of that name the graph names is not it",
+    () => {
+      const graph = twinsGraph({ arms: ['t in x: 5ms, one at a time'] })
+      deepStrictEqual(armedUnder(['T'], { def: twins, graph }).said, [])
+      deepStrictEqual(armedUnder(['Y', 'T'], { def: twins, graph }).said, [{ from: 'y', on: '(arm)', to: 't' }])
+    },
+  ],
+  [
+    'a timer a state declares is armed in each state inside it',
+    () => {
+      const graph = graphOf({
+        title: 'Parent',
+        states: ['p', 'p.c'],
+        initials: { '': ['p'], p: ['c'] },
+        stays: ['p.c.T'],
+        arms: ['t in p: 5ms, one at a time'],
+      })
+      const { said, defects } = armedUnder(['T'], { def: parent, graph })
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+    },
+  ],
+  [
+    'a timer each state of a path declares is armed in the states inside it, and no other, whatever they are called',
+    () => {
+      const graph = graphOf({
+        title: 'Nested',
+        states: ['outer', 'outer.middle', 'outer.middle.inner'],
+        initials: { '': ['outer'], outer: ['middle'], 'outer.middle': ['inner'] },
+        arms: ['wide in outer: 5ms', 'deep in outer.middle: 5ms', 'other in middle: 5ms'],
+      })
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { r: graph },
+        onUndeclared: (one) => said.push(`${one.on} ${one.to}`),
+      })
+      const at = 'outer.middle.inner'
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: ['wide', 'deep', 'other'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
+        changed: { r: { fields: [], moved: false, at, pending: false, armed: true, started: [{ at, after: 0 }] } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['(arm) other'])
+    },
+  ],
+  [
+    'a timer armed in a state first seen as it arms is held to where that state is, which the step says',
+    () => {
+      const graph = graphOf({
+        title: 'Late',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        arms: ['mine in a: 5ms', 'theirs in b: 5ms'],
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { r: graph },
+        onUndeclared: (one) => said.push(`${one.from} ${one.on} ${one.to}`),
+      })
+      inspector.hooks('one').log({
+        number: 7,
+        status: 'committed',
+        handled: ['mine', 'theirs'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
+        changed: { r: { fields: [], moved: false, at: 'a', pending: false, armed: true } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['a (arm) theirs'])
+    },
+  ],
+  [
+    "a timer whose name is another's with a colon after it is not that other",
+    () => {
+      const graph = graphOf({
+        title: 'Colons',
+        states: ['a'],
+        initials: { '': ['a'] },
+        arms: ['r:s: 5ms, one at a time'],
+      })
+      deepStrictEqual(armedUnder(['R'], { def: colons, graph }).said, [{ from: 'a', on: '(arm)', to: 'r' }])
+      const both = graphOf({ ...graph, arms: ['r:s: 5ms, one at a time', 'r: 5ms, one at a time'] })
+      deepStrictEqual(armedUnder(['R'], { def: colons, graph: both }).said, [])
+    },
+  ],
+  [
+    'a timer whose arms entry the graph could not read is no violation where the graph says it may be armed, and is held to its state',
+    () => {
+      const unread = graphOf({ ...timedGraph, arms: [], unreadArms: ['u', 'v'] })
+      const { said, defects } = armedUnder(['U', 'V'], { graph: unread })
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+      const graph = twinsGraph({ unreadArms: ['t in x'] })
+      deepStrictEqual(armedUnder(['T'], { def: twins, graph }).said, [])
+      deepStrictEqual(armedUnder(['Y', 'T'], { def: twins, graph }).said, [{ from: 'y', on: '(arm)', to: 't' }])
+    },
+  ],
+  [
+    'a timer is said by its name, though it is one for each key',
+    () => {
+      const graph = graphOf({ title: 'Keyed', states: ['a'], initials: { '': ['a'] } })
+      deepStrictEqual(armedUnder(['E'], { def: keyed, graph }).said, [{ from: 'a', on: '(arm)', to: 'e' }])
+      const named = graphOf({ ...graph, arms: ['e: 5ms, for each key it is told'] })
+      deepStrictEqual(armedUnder(['E'], { def: keyed, graph: named }).said, [])
+    },
+  ],
+  [
+    'an arm its state leaves in the same step is not logged and not said, since nothing was armed',
+    () => {
+      const graph = graphOf({
+        title: 'Leaving',
+        states: ['a', 'b'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'a', on: 'GO', to: ['b'] }],
+      })
+      const { said, defects, logged } = armedUnder(['GO'], { def: leaving, graph })
+      deepStrictEqual(said, [])
+      deepStrictEqual(defects, [])
+      deepStrictEqual(logged, [])
+    },
+  ],
+  [
+    'an arm of a name no state declares is not logged and not said, since nothing was armed',
+    () => {
+      const { said, logged } = armedUnder(['W'])
+      deepStrictEqual(said, [])
+      deepStrictEqual(logged, [])
+    },
+  ],
+  [
+    'an arm of a timer already armed and ignored while armed is not logged and not said again, since nothing was armed',
+    () => {
+      const graph = graphOf({ title: 'Keyed', states: ['a'], initials: { '': ['a'] } })
+      const { said, logged } = armedUnder(['I', 'I'], { def: keyed, graph })
+      deepStrictEqual(said, [{ from: 'a', on: '(arm)', to: 'i' }])
+      deepStrictEqual(logged, ['i'])
+    },
+  ],
+  [
+    'an arm is said where it falls among the placements of its step, from where the state was when it was armed',
+    () => {
+      const { hooks, said } = placements()
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'arm', ref: 'r', name: 'v' }],
+        changed: {
+          r: { fields: [], moved: true, at: 'a', pending: false, armed: true, started: [{ at: 'a', after: 0 }] },
+        },
+        sent: [],
+      })
+      deepStrictEqual(said, ['start a', 'arm v from a'])
+    },
+  ],
+  [
+    'an arm between two moves of a step is from where the first moved it',
+    () => {
+      const { hooks, said } = placements()
+      hooks.log(stepOf(1, [], [['a', 0]]))
+      hooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [
+          { kind: 'event', ref: 'r', name: 'E0', from: 'a', at: 'b' },
+          { kind: 'arm', ref: 'r', name: 'v' },
+          { kind: 'event', ref: 'r', name: 'E1', from: 'b', at: 'c' },
+        ],
+        changed: { r: { fields: [], moved: true, at: 'c', pending: false, armed: true } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['start a', 'a->b', 'arm v from b', 'b->c'])
+    },
+  ],
+  [
+    'an arm in a step that changed nothing of its state is from where it was',
+    () => {
+      const { hooks, said } = placements()
+      hooks.log(stepOf(1, [], [['a', 0]]))
+      hooks.log(handledBy(2, [{ kind: 'arm', ref: 'r', name: 'v' }]))
+      deepStrictEqual(said, ['start a', 'arm v from a'])
+    },
+  ],
+  [
+    'an arm of a state not known to be anywhere is held to every state, and said from nowhere, though the step moves it on',
+    () => {
+      const { hooks, said } = placements({ arms: ['t in x: 5ms, one at a time'] })
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [
+          { kind: 'arm', ref: 'r', name: 't' },
+          { kind: 'arm', ref: 'r', name: 'v' },
+          { kind: 'event', ref: 'r', name: 'E0', from: 'x', at: 'y' },
+        ],
+        changed: { r: { fields: [], moved: true, at: 'y', pending: false, armed: true } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['arm v from (nowhere)', 'x->y'])
+    },
+  ],
+  [
+    'a disarm or an expiry of a timer the graph does not name is no violation',
+    () => {
+      const { hooks, said } = placements()
+      hooks.log(stepOf(1, [], [['a', 0]]))
+      hooks.log(
+        handledBy(2, [
+          { kind: 'disarm', ref: 'r', name: 'v' },
+          { kind: 'expired', ref: 'r', name: 'v' },
+        ]),
+      )
+      deepStrictEqual(said, ['start a'])
     },
   ],
 ])

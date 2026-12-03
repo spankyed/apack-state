@@ -337,6 +337,56 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   structured `{ message, ref?, error? }` record (preserving original `Error` stacks) in addition to `trace('DEFECT: …')`.
   `System`, `Connected`, and `DefectGuard` implement `[Symbol.dispose]()` so tests and callers can clean up with `using`.
 
+## What the graph says
+
+`apack-state-graph` (`@apackdev/state/graph`) reads each state's graph off its source without running it: its states,
+where each handler can move it, what it starts at, what it arms, starts, follows, loads and calls. It reads what
+TypeScript's declared types say. A handler's result is read by the type of each value it returns, a name by the type
+it was declared with and not the one it is narrowed to, and what is written out (a literal, a `const` given one, an
+object literal nothing writes, a helper's code) as written, which never says more than its type.
+
+So `complete: true` means: every move, initial, arm and start the graph names covers what the kernel can do,
+**as far as TypeScript's static types are right at run time**. A value whose static type is wrong at run time is
+outside it, whatever made it so: a lie (a cast that lies, `any`, `eval`, a Proxy that lies, a write that contradicts
+the type, through a wider name or not, a getter that writes, a `__proto__` trick), or one of TypeScript's own holes,
+which no lie is needed for. A write through a wider name that contradicts no type, such as of an `at` a type leaves
+out, is inside it: what it may have written is not read as written. The known holes are these:
+
+- a narrowing kept past a call that undoes it: `if (cur === 'b') { bump(); return { at: cur } }` keeps `cur` as `'b'`
+  after `bump()` sets it to `'c'`, and so does everything made from it (`let w = cur`, `id(cur)`, `` `${cur}` ``,
+  `[cur][0]`, a destructured binding). Where a handler, a table or an option is itself such a name, it is read as it
+  is held rather than as narrowed, so this hole reaches it only through what is made from the name;
+- `in` on a union, which keeps only the members that declare the name, though a value of another may hold it, and so
+  everything made from it (`const hook = 'hook' in u ? u.hook : undefined`);
+- a spread, and a merge of type parameters, typed as if what is spread held nothing its type leaves out
+  (`{ at: 'b', ...plain }` and `merge(toB, plain): A & B` keep `'b'` where `plain` carries another `at`);
+- an `answered(...)` merged with other fields (`Object.assign(answered(1, next), { count: 1 })`) and handed on under
+  a type that requires those fields, which is read as the answer it is typed as.
+
+Each is caught where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard`
+fails a test on a move, a placement or an armed timer the graph does not name, whenever a test runs that path. A
+graph's `arms` are the timers it says can be armed: one nothing can arm is said by its finding, and is not among them.
+
+Where the code is honest but its type says too little, the graph is `complete: false`, with a finding that names the
+value, its type and one fix: an unannotated `let` read as `string`, a key worked out at run time, a spread of what is
+not a `const` literal, and a result whose type does not say which state it names. Such a type is not read as saying
+more than it does: `void`, which a function returning anything may be given; an `at` its type leaves optional or
+takes only by an index signature (`at?: never` included), which a value of a type that leaves `at` out may carry with
+any name; no `at` at all; an answer of a type `answered(...)` is assignable to (`{ answer: string }`, a record, `Json`),
+which may come with any move; and what `Object.assign` or a merge of type parameters makes, whose later source may
+replace an `at` its type does not declare. A result says where it stays with an `at` its type requires
+(`at: undefined`), or by being written out. A definition held in a name rather than written where `state()` is called
+is not read where it is written: each handler its type names, and each event, ask and timer it may hear, is unknown.
+
+`strict: true` also refuses to rely on a type no value was checked against, where the value read is made from one
+declared without a value TypeScript checked (`declare`, a declaration file outside the default library and this
+package): what is read off it or called on it, each operand, what a call whose code is not read is handed, what a name
+is given where it is declared, and what a helper's code returns (`uncheckedIn`, `src/graph/declared.ts`). It is no
+more than that. A value that gets there another way is read by its type: one assigned to a name later, written under
+a property or a class's field, held by a state's data, or passed as an argument. Following those is an analysis of the
+whole program, in which a value kept under one name makes every property of that name unchecked. The inspector catches
+what it misses.
+
 ## What holds, always
 
 - **Only a handler changes data.** The kernel never does. What is in flight is its own record, beside the data.

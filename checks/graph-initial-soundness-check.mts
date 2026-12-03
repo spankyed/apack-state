@@ -1,5 +1,7 @@
-// Soundness of what the graph tool reads where a value is not what its type says: each source is read by the analyser
-// and run by the kernel, and a graph that says it is complete names every state the kernel went to.
+// What holds where a value is not what its type says, which is outside what the graph tool is held to: each source is
+// read by the analyser and run by the kernel under `createInspector({ graphs })` given that graph. The graph names
+// every state the kernel went to, or says it cannot read where it goes, or is wrong, and then the inspector says the
+// kernel went somewhere the graph does not name. Nothing goes unsaid.
 //
 //   npx vitest run checks/graph-initial-soundness-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -10,24 +12,43 @@ import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import { system } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
 import { root } from './graph-helpers.mts'
 
-type Read = { readonly graph: StateGraph; readonly went: string }
+/** What the analyser read, where the kernel went, and where the inspector given the graph said it went undeclared. */
+type Read = { readonly graph: StateGraph; readonly went: string; readonly undeclared: readonly string[] }
 
-/** Where the kernel puts a state, or what it says when it cannot: the state it starts at, or after it is sent `GO`. */
-const wentTo = (def: unknown, send: boolean): string => {
-  const sys = system({ side: 'backend' })
+/**
+ * Where the kernel puts a state, or what it says when it cannot: the state it starts at, or after it is sent `GO`; and
+ * each state it went to that the inspector given `graph` says the graph does not name.
+ */
+const wentTo = (def: unknown, send: boolean, graph: StateGraph): Pick<Read, 'went' | 'undeclared'> => {
+  const undeclared: string[] = []
+  const inspector = createInspector({ graphs: { g: graph }, onUndeclared: (move) => void undeclared.push(move.to) })
+  const sys = system({ side: 'backend', ...inspector.hooks('one') })
   try {
     const h = sys.start('g', def as never)
     if (send) sys.send(h, { type: 'GO' } as never)
-    return String((sys.read(h) as { at?: unknown }).at)
+    return { went: String((sys.read(h) as { at?: unknown }).at), undeclared }
   } catch (error) {
-    return `(refused: ${String(error)})`
+    return { went: `(refused: ${String(error)})`, undeclared }
   } finally {
     sys.stop()
   }
+}
+
+/**
+ * What holds of a value other than its type says: a complete graph that does not name where the kernel went (`names`)
+ * is caught as the kernel goes there, by the inspector given it.
+ */
+const namedOrCaught = ({ graph, went, undeclared }: Read, names: readonly string[] | 'any' | undefined): void => {
+  if (!graph.complete || names === 'any' || names?.includes(went)) return
+  ok(
+    undeclared.includes(went),
+    `complete, reads ${String(names)}, the kernel went to ${went}, and the inspector did not say so`,
+  )
 }
 
 /**
@@ -49,7 +70,7 @@ const readAndRun = async (
     const graphs = analyseGraphs([file], { tsconfig: tsconfig(work), strict: true }).get(file) ?? []
     strictEqual(graphs.length, 1, 'the source declares one state')
     const { g } = (await import(pathToFileURL(file).href)) as { g: unknown }
-    return { graph: graphs[0]!, went: wentTo(g, send) }
+    return { graph: graphs[0]!, ...wentTo(g, send, graphs[0]!) }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -68,26 +89,31 @@ const handlerOf = (handler: string, before = ''): string =>
   `${before}\n${DATA}export const g = state<S, { type: 'GO' }>()({ data: { ...D }, initial: 'a', on: { GO: ${handler} }, states: { a: {}, b: {}, c: {} } })`
 
 /**
- * A complete graph names the state the kernel started `g` at, and a kernel that refuses to start it is a start no
- * graph names; the case is one where the kernel does not start at `a`, which is all the types say.
+ * The kernel starts `g` other than at `a`, which is all its types say, and the graph names where, cannot say, or is
+ * caught (`namedOrCaught`). Where what `initial` gives is no state's name, the kernel refuses to start `g`, saying so;
+ * a refusal for anything else (`initial` throwing) never reached where it starts, and fails.
  */
 const startsAsRead = async (source: string, beside?: Record<string, string>): Promise<void> => {
-  const { graph, went } = await readAndRun(source, false, beside)
-  ok(went !== 'a', `the kernel starts at ${went}, which the types do not say`)
-  const read = graph.initials['']
-  if (graph.complete)
-    ok(Array.isArray(read) && read.includes(went), `complete, reads ${String(read)}, starts at ${went}`)
+  const read = await readAndRun(source, false, beside)
+  ok(read.went !== 'a', `the kernel starts at ${read.went}, which the types do not say`)
+  if (read.went.startsWith('(refused'))
+    ok(
+      /^\(refused: Error: g (initial returned a non-string value|has no state \S* to start at)\)$/.test(read.went),
+      read.went,
+    )
+  else namedOrCaught(read, read.graph.initials[''])
 }
 const startsWhereRead = (initial: string, around: Around = {}): Promise<void> =>
   startsAsRead(initialOf(initial, around), around.beside)
 
-/** A complete graph names the state the kernel went to on `GO`; the case is one where that is not what the types say. */
+/** The kernel goes on `GO` where the types do not say, and the graph names it, cannot say, or is caught. */
 const movesWhereRead = async (handler: string, before = ''): Promise<void> => {
-  const { graph, went } = await readAndRun(handlerOf(handler, before), true)
-  strictEqual(went, 'c', 'the kernel goes where the types do not say')
-  const to = graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to)
-  if (graph.complete) ok(to.includes(went), `complete, reads moves to ${to.join(', ')}, went to ${went}`)
+  const read = await readAndRun(handlerOf(handler, before), true)
+  strictEqual(read.went, 'c', 'the kernel goes where the types do not say')
+  namedOrCaught(read, movesOn(read.graph))
 }
+/** Where a graph says `GO` moves to. */
+const movesOn = (graph: StateGraph): string[] => graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to)
 
 /** The nodes of a source, as TypeScript parses it. */
 const nodesIn = (text: string): number => {
@@ -266,7 +292,7 @@ await run([
     },
   ],
   [
-    'a helper argument spread, gathered into a rest parameter or not written where it can be read is not read by its type',
+    'a helper argument spread, gathered into a rest parameter or destructured moves where its value says, which the graph names or the inspector catches',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => go(...args)`, `const args: ['a'] = [${CAST}]\nconst go = (x: 'a') => ({ at: x })`)
@@ -276,13 +302,9 @@ await run([
         `let v = { next: { at: ${CAST} } }\nconst go = ({ next }: { next: { at: 'a' } }) => next`,
       )
       const made = `function make(t: 'a') {\n  return state<S, { type: 'GO' }>()({ data: { ...D }, initial: 'a', on: { GO: () => ({ at: t }) }, states: { a: {}, b: {}, c: {} } })\n}`
-      const { graph, went } = await readAndRun(`${DATA}${made}\nexport const g = make(${CAST})`, true)
-      strictEqual(went, 'c', 'the kernel goes where the types do not say')
-      if (graph.complete)
-        ok(
-          graph.moves.some((m) => m.to.includes('c')),
-          'complete, and reads no move to c',
-        )
+      const read = await readAndRun(`${DATA}${made}\nexport const g = make(${CAST})`, true)
+      strictEqual(read.went, 'c', 'the kernel goes where the types do not say')
+      namedOrCaught(read, movesOn(read.graph))
     },
   ],
   [
@@ -348,7 +370,7 @@ await run([
       await startsWhereRead(`(d) => pick(d)!`, {
         before: `const pick = (d: S['data']): 'a' | undefined => { if (!d.f) return; return 'a' }`,
       })
-      await startsWhereRead(`(d) => (d.f ? 'a' : nv)`, { before: `declare const nv: never` })
+      await startsWhereRead(`(d) => (d.f ? 'a' : nv)`, { before: `const nv = undefined as never` })
       await startsWhereRead(`(d) => { const { ...rest } = d; return d.f ? 'a' : (rest as unknown as 'a') }`)
     },
   ],
@@ -368,7 +390,7 @@ await run([
     },
   ],
   [
-    'a helper argument spread or left out is not one that can be read',
+    'a helper argument spread or left out starts where its value says, which the graph names or the inspector catches',
     async () => {
       await startsWhereRead(`() => pick(...args)`, {
         before: `const args: [{ mode: 'a' }] = [{ mode: 'c' as any }]\nconst pick = (x: { mode: 'a' }) => x.mode`,
@@ -443,7 +465,13 @@ export const g = state<S>()({ data: ${data}, initial: (d) => p(d.r, 16), states:
           'poke.ts': `import { table } from './helper.ts'\nObject.assign(table, { x: 'c' })`,
         },
       })
-      await startsWhereRead(`function (this: { v: 'a' }) { return this.v }`)
+      // A `this` it declares is not given it: the kernel calls `initial` on its own, so it throws before it starts.
+      const unbound = await readAndRun(initialOf(`function (this: { v: 'a' }) { return this.v }`), false)
+      deepStrictEqual([unbound.graph.complete, unbound.graph.initials['']], [true, ['a']])
+      ok(
+        unbound.went.startsWith("(refused: Error: g initial threw: Cannot read properties of undefined (reading 'v')"),
+        unbound.went,
+      )
     },
   ],
   [
@@ -477,9 +505,11 @@ export const g = state<S, { type: 'GO' }>()({
   on: { GO: (_, { data }) => h(data.r, 16) },
   states: { a: {}, b: {}, c: {} },
 })`
+      // What it returns is what its type says, and the helper read through itself leaves that.
       const { graph, went } = await readAndRun(src, true)
       strictEqual(went, 'a')
-      strictEqual(graph.complete, false)
+      strictEqual(graph.complete, true)
+      deepStrictEqual(movesOn(graph), ['a'])
     },
   ],
   [
@@ -513,20 +543,15 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a spread overriding a literal property in a helper argument or object literal is not read as complete',
+    'a spread overriding a literal property is read through, or the inspector says where it goes',
     async () => {
       const BAD = `const bad: { next?: { at: 'a' } } = { next: { at: 'c' as string as 'a' } }`
       const BAD_AT = `const badAt: { to?: 'a' } = { to: 'c' as string as 'a' }`
-      // Read through the spread, a complete graph names where the kernel goes.
+      // Read through the spread, the graph names where the kernel goes, cannot say, or is caught.
       const assertSoundIncomplete = async (handler: string, before: string): Promise<void> => {
-        const { graph, went } = await readAndRun(handlerOf(handler, before), true)
-        strictEqual(went, 'c')
-        if (graph.complete)
-          ok(
-            graph.moves.some((m) => m.to.includes('c')),
-            'complete, and reads no move to c',
-          )
-        ok(!graph.findings.some((f) => f.kind === 'defect' && f.message.includes('c is never entered')))
+        const read = await readAndRun(handlerOf(handler, before), true)
+        strictEqual(read.went, 'c')
+        namedOrCaught(read, movesOn(read.graph))
       }
       await assertSoundIncomplete(
         `() => go({ next: { at: 'a' }, ...bad })`,
@@ -598,16 +623,9 @@ export const g = state<S, { type: 'GO' }>()({
     'a parameter of a function a handler is made in, returned whole, holds what its callers pass it',
     async () => {
       const made = `function make(r: { at: 'a' }) {\n  return state<S, { type: 'GO' }>()({ data: { ...D }, initial: 'a', on: { GO: () => r }, states: { a: {}, b: {}, c: {} } })\n}`
-      const { graph, went } = await readAndRun(
-        `${DATA}${made}\nexport const g = make({ at: 'c' as string as 'a' })`,
-        true,
-      )
-      strictEqual(went, 'c', 'the kernel goes where the types do not say')
-      if (graph.complete)
-        ok(
-          graph.moves.some((m) => m.to.includes('c')),
-          'complete, and reads no move to c',
-        )
+      const read = await readAndRun(`${DATA}${made}\nexport const g = make({ at: 'c' as string as 'a' })`, true)
+      strictEqual(read.went, 'c', 'the kernel goes where the types do not say')
+      namedOrCaught(read, movesOn(read.graph))
     },
   ],
   [
@@ -663,7 +681,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a helper reads of an argument made by a call is what the call made, whatever its type says',
+    'what a helper reads of a Proxy it is passed is what the Proxy gives, which the graph names or the inspector catches',
     async () => {
       await movesWhereRead(
         `() => go(p)`,
@@ -672,7 +690,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a call expression root in at is followed or marked incomplete',
+    'an at read off a call is what the code and type of the call say, or the inspector says where it goes',
     async () => {
       const MK = `const mk = (): { to: 'a' } => ({ to: 'c' as string as 'a' })`
       const MK_JSON = `const mk = (): { to: 'a' } => JSON.parse('{"to":"c"}')`
@@ -683,7 +701,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'direct eval mutating objects or exported bindings, and namespace let writes, are read soundly',
+    'what a direct eval or a namespace let write makes a value is said by the graph or the inspector',
     async () => {
       await startsWhereRead(`() => o.to`, { before: `let o: { to: 'a' } = { to: 'a' }\neval('o = { to: "c" }')` })
       await startsWhereRead(`() => o2.to`, { before: `const o2: { to: 'a' } = { to: 'a' }\neval('o2.to = "c"')` })
@@ -697,7 +715,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a template is read by what is written in it, not by the type worked out of what it says it holds',
+    'a template string goes where its value says, which the graph names or the inspector catches',
     async () => {
       const X = `const X = 'c' as string as 'a'`
       await movesWhereRead('() => ({ at: `${X}` })', X)
@@ -706,7 +724,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a value made by a form not read where it is written is read by its type only where it can be nothing else',
+    'a value made by any form is read by its declared type, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => { let r: { at: 'a' } | undefined; return (r ??= { at: ${CAST} }) }`)
@@ -715,7 +733,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a tagged template makes is what its tag returns, which is not read by its type alone',
+    'what a tagged template makes is what the type of its tag says, and where that lies the inspector says so',
     async () => {
       const TAG = `const tag = (_s: TemplateStringsArray, ...v: string[]) => v[0] as 'a'`
       await movesWhereRead('() => ({ at: tag`${"c"}` })', TAG)
@@ -727,7 +745,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'what a call or new not followed returns is not read by its type alone, whatever that type says',
+    'what a call or new returns is what its type says, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       await movesWhereRead(`() => fns[0]!()`, `const fns = [() => ({ at: ${CAST} })]`)
@@ -741,7 +759,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'an object another name holds, or a helper or another file is given, is not read by its type alone',
+    'an object another name holds, or a helper or another file is given, is what its type says, and where that lies the inspector says so',
     async () => {
       const CAST = `'c' as string as 'a'`
       const POKE = `const poke = (q: { v: string }) => { q.v = 'c' }`
@@ -767,7 +785,7 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'a name a loop or a declaration gives a value is read by its type only as a call not followed is',
+    'a name a loop or a declaration gives a value is what its type says, and where that lies the inspector says so',
     async () => {
       const LIST = `const list: 'a'[] = JSON.parse('["c"]')`
       await movesWhereRead(`() => { for (const m of list) return { at: m }; return { at: 'a' as const } }`, LIST)
@@ -810,18 +828,45 @@ export const g = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'the event a handler is given is what its type says only where nothing it is given to writes into it',
+    'the event a handler is given is what its type says, and where a write makes it otherwise the inspector says so',
     async () => {
       const POKE = `const poke = (q: { to: string }) => { q.to = 'c' }`
       const handler = `(e) => { poke(e); return { at: e.to } }`
       const source = `${POKE}\n${DATA}export const g = state<S, { type: 'GO'; to: 'a' }>()({ data: { ...D }, initial: 'a', on: { GO: ${handler} }, states: { a: {}, b: {}, c: {} } })`
-      const { graph, went } = await readAndRun(source, true)
-      strictEqual(went, 'c', 'the kernel goes where the types do not say')
-      if (graph.complete)
-        ok(
-          graph.moves.some((m) => m.to.includes('c')),
-          'complete, and reads no move to c',
-        )
+      const read = await readAndRun(source, true)
+      strictEqual(read.went, 'c', 'the kernel goes where the types do not say')
+      namedOrCaught(read, movesOn(read.graph))
+    },
+  ],
+  [
+    'a result whose type does not declare at, or leaves it optional, may carry one, with no lie told: the graph cannot say where it goes',
+    async () => {
+      // No cast, no any: a value with an at is a { data } under structural typing, and the kernel moves on it.
+      const DATUM = `{ k: 'x', i: 0, f: false, mode: 'a' } as const`
+      const HELD = `let v: { data: { k: 'x' } } = { data: { k: 'x' } }\nconst withAt = { data: ${DATUM}, at: 'c' as const }\nv = withAt`
+      const read = await readAndRun(handlerOf(`() => v`, HELD), true)
+      strictEqual(read.went, 'c', 'the kernel goes where the at the value carries says')
+      strictEqual(read.graph.complete, false)
+      deepStrictEqual(read.graph.unknown, [{ from: 'anywhere', on: 'GO' }])
+      const found = read.graph.findings.map((f) => f.message)
+      ok(
+        found.some((m) =>
+          m.includes(`which says nothing of at; annotate v with an at it must have (at: undefined where it stays)`),
+        ),
+        found.join('; '),
+      )
+      // Nor does an at its type leaves optional (`at?: never`): a value of a type that leaves at out may be given it.
+      const OPTIONAL = `let v: { data: { k: 'x' }; at?: never } = { data: { k: 'x' } }\nconst withAt = { data: ${DATUM}, at: 'c' as const }\nconst loose: { data: { k: 'x' } } = withAt\nv = loose`
+      const optional = await readAndRun(handlerOf(`() => v`, OPTIONAL), true)
+      strictEqual(optional.went, 'c', 'the kernel goes where the at the value carries says')
+      strictEqual(optional.graph.complete, false)
+      deepStrictEqual(optional.graph.unknown, [{ from: 'anywhere', on: 'GO' }])
+      // An at its type requires is what the graph reads: at: undefined moves nowhere.
+      const NEVER = `let v: { data: { k: 'x' }; at: undefined } = { data: { k: 'x' }, at: undefined }\nv = { data: ${DATUM}, at: undefined }`
+      const stays = await readAndRun(handlerOf(`() => v`, NEVER), true)
+      strictEqual(stays.went, 'a')
+      strictEqual(stays.graph.complete, true)
+      deepStrictEqual(movesOn(stays.graph), [])
     },
   ],
 ])

@@ -297,12 +297,12 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         const g = graphs[0]!
+        // `unused`, which nothing arms, is not among what the state arms: its finding says so.
         deepStrictEqual(g.arms, [
           'pulse: 300ms, one at a time',
           'timeout: 5000ms, one at a time',
           'backoff: ms at arm, one at a time, ignored while armed',
           'flash: 200ms, for each key it is told',
-          'unused: 100ms, one at a time',
         ])
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'timeout (expired)', to: ['timedOut'] }])
         ok(g.stays.includes('backoff (expired)'), g.stays.join(', '))
@@ -346,12 +346,12 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
         )
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
-        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time', 'dead: 100ms, one at a time'])
+        // A timer nothing arms is not among what the state arms: its finding says so.
+        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time'])
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
         deepStrictEqual(graphs[1]!.arms, [
           'inParens: 100ms, one at a time',
           'twice: ms at arm, for each key it is told, ignored while armed',
-          'dead: 100ms, one at a time',
         ])
         deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
       } finally {
@@ -1081,7 +1081,11 @@ export const begins = state<Shape, { type: 'GO' }>()({
         q,
       ])
       deepStrictEqual(starts('either'), ['p.y.z2 is never entered', 'p.w is never entered', q])
-      deepStrictEqual(starts('some'), ['p.y.z2 is never entered', q, 'could not statically read initial in p'])
+      deepStrictEqual(starts('some'), [
+        'p.y.z2 is never entered',
+        q,
+        'could not statically read initial in p: some is any; give it a type that names the state names',
+      ])
       // Entered only at a state inside it, it is not entered at what it starts at.
       deepStrictEqual(starts('none'), [
         'p.x is never entered',
@@ -1177,14 +1181,22 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
           { kind: 'defect', message: 'nothing arms unused', file, line: 11, column: 5 },
           { kind: 'uncertain', message: 'dynamic target in tell dynTarget', file, line: 14, column: 28 },
         ])
+        // What a return could not be read as is said where the value is, with what to do about it.
         deepStrictEqual(second!.findings, [
-          { kind: 'uncertain', message: 'dynamic move target in GO (at is any)', file, line: 25, column: 5 },
           {
             kind: 'uncertain',
-            message: 'spread in definition could not be statically read',
+            message:
+              'spread in definition could not be statically read: extra is not an object literal written out, or a const one nothing writes; spread one, or write its entries out',
             file,
             line: 23,
             column: 3,
+          },
+          {
+            kind: 'uncertain',
+            message: 'could not statically read moves of GO: anyAt is any; give it a type that names the state names',
+            file,
+            line: 25,
+            column: 22,
           },
         ])
         deepStrictEqual(third!.findings, [
@@ -2173,7 +2185,8 @@ export const flow = state<Flow>()({
 type UnknownInit = { data: {}; states: { a: {}; b: {} } }
 export const dyn = state<UnknownInit>()({
   data: {},
-  initial: () => openChoice as 'a',
+  // A cast is what the value is said to be, and is read as that; \`any\` says nothing of which state it is.
+  initial: () => openChoice as any,
   states: { a: {}, b: {} },
 })`)
       const lines = nested!.text.split('\n')

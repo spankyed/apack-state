@@ -13,13 +13,13 @@ export interface GraphOptions {
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
-   * When `true`, a value read by its declared type alone fails rather than being relied on: what a call, `new`
-   * expression or tagged template the analyser does not follow returns (an injected port, an interface method, an
-   * ambient `.d.ts` helper; `Object.freeze(...)` is read as what it is given), and a `const` declared without its value
-   * (`declare const`, a loop's binding). Either fails wherever its value is read as a change, an `initial` or a timer,
-   * whatever type it is said to have; in `answers`, an answer that cannot carry a change (one whose type is not
-   * `unknown`, `object`, `{}`, `Record<string, unknown>`, `Record<string, any>`, or an unconstrained or openly
-   * constrained type parameter) is not read for one. Without it, each such value still makes the graph incomplete.
+   * When `true`, a type no value was checked against is not relied on: a value read for a move, an `initial` or an
+   * `arm` that is computed, through any name, parameter, function's return, property or spread of the program's code,
+   * from one declared without a value TypeScript checked (`declare`, a declaration file outside the default library
+   * and this package) is unknown, with a finding naming that declaration. A property is followed by its name, since a
+   * value read off an object may have been written into any object and handed on; a function written against a
+   * function type is given what each call through that type passes. In `answers`, only an answer that may be
+   * `answered(...)` with a move is read for it. Without it, every static type is relied on.
    */
   readonly strict?: boolean
 }
@@ -53,11 +53,40 @@ export interface StateGraph {
   readonly follows: readonly string[]
   readonly loads: readonly string[]
   readonly calls: readonly string[]
+  /**
+   * The timers it may arm whose entry in an `arms` table was read, each `<name>: …` (or `<name> in <state>: …`, for one
+   * a state other than the root declares): how long it runs and how it is armed. A timer nothing can arm is in neither
+   * this nor `unreadArms`, and a finding says so: where the state that declares it can be entered, one names the timer
+   * after `nothing arms` (`nothing arms u, so nothing arms v`); where it cannot, one names that state as never entered
+   * (`b is never entered`, `p is never entered, so nothing enters p.b`), and not the timer.
+   */
   readonly arms: readonly string[]
+  /**
+   * The timers it may arm whose entry in an `arms` table could not be read, each `<name>` (or `<name> in <state>`): the
+   * table is not an arrow function returning an object literal, the entry is spread in or is not a call of `single` or
+   * `each`, or the definition is not an inline object literal. An `uncertain` finding says what was not read.
+   * `createInspector({ graphs })` holds an arm of one to the state that declares it, as it does one in `arms`.
+   */
+  readonly unreadArms: readonly string[]
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
-  /** `true` when every handler, move target, table, arm target, and `initial` was statically read without uncertainty and without relying on the declared type alone of an unfollowed call, `new` expression or tagged template, or of a `const` declared without its value (`declare const`, a loop's binding). */
+  /**
+   * `true` when every handler, move target, table, arm target and `initial` was read without uncertainty: every move,
+   * initial, arm and start the graph names covers what the kernel can do, as far as TypeScript's static types are
+   * right at run time. A type is not read as saying more than it does: a result typed `void`, one whose `at` is
+   * optional or only an index signature's (`at?: never` included), one that declares no `at`, an answer of a type
+   * `answered(...)` is assignable to, and what `Object.assign` or a merge of type parameters makes where a source says
+   * nothing of `at`, each leaves the graph incomplete with a finding naming the value, its type and one fix (an `at`
+   * its type requires, `at: undefined` where it stays, or an object written out). So does a definition held in a name,
+   * which is not read where it is written. A value whose static type is wrong at run time is outside it, whether a lie
+   * made it so (a cast that lies, `any`, `eval`, a Proxy, a write through a wider name or one the type does not allow,
+   * a getter that writes, `__proto__`) or one of TypeScript's own holes: a narrowing kept past a call that undoes it
+   * (and what is made from the narrowed name), `in` on a union, a spread or a merge of type parameters typed as if
+   * what is spread held nothing more, an `answered(...)` merged with fields a type requires and, under `strict`, a
+   * function called through a function type it is not written against. `createInspector({ graphs })` catches the
+   * move, placement or armed timer such a value makes that the graph does not name, where a run goes through it.
+   */
   readonly complete: boolean
   readonly text: string
 }

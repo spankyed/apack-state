@@ -11,10 +11,6 @@ export interface GraphFlags {
   readonly instantiable: number
   readonly opaque: number
   readonly primitive: number
-  readonly tsPrimitive: number
-  readonly assignOps: ReadonlySet<TS.SyntaxKind>
-  readonly safeCompareOps: ReadonlySet<TS.SyntaxKind>
-  readonly logicalOps: ReadonlySet<TS.SyntaxKind>
 }
 
 export interface GraphEnv {
@@ -43,34 +39,6 @@ export const createGraphEnv = (ts: TsModule, program: TS.Program): GraphEnv => (
       ts.TypeFlags.Undefined |
       ts.TypeFlags.Void |
       ts.TypeFlags.Never,
-    tsPrimitive:
-      ts.TypeFlags.StringLike |
-      ts.TypeFlags.NumberLike |
-      ts.TypeFlags.BigIntLike |
-      ts.TypeFlags.BooleanLike |
-      ts.TypeFlags.EnumLike |
-      ts.TypeFlags.ESSymbolLike |
-      ts.TypeFlags.VoidLike |
-      ts.TypeFlags.Null,
-    assignOps: new Set([
-      ts.SyntaxKind.EqualsToken,
-      ts.SyntaxKind.BarBarEqualsToken,
-      ts.SyntaxKind.QuestionQuestionEqualsToken,
-      ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-    ]),
-    safeCompareOps: new Set([
-      ts.SyntaxKind.EqualsEqualsToken,
-      ts.SyntaxKind.EqualsEqualsEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsEqualsToken,
-      ts.SyntaxKind.InKeyword,
-      ts.SyntaxKind.InstanceOfKeyword,
-    ]),
-    logicalOps: new Set([
-      ts.SyntaxKind.BarBarToken,
-      ts.SyntaxKind.AmpersandAmpersandToken,
-      ts.SyntaxKind.QuestionQuestionToken,
-    ]),
   },
 })
 
@@ -107,207 +75,6 @@ export const literalsOf = (type: TS.Type): string[] =>
 export const isUndefined = (env: GraphEnv, node: TS.Node): boolean =>
   Boolean(env.checker.getTypeAtLocation(node).flags & env.ts.TypeFlags.Undefined)
 
-export const isPrimitiveOnlyType = (env: GraphEnv, type: TS.Type): boolean =>
-  members(type).every((m) => Boolean(m.flags & env.flags.primitive))
-
-const isEmptyObjectType = (env: GraphEnv, member: TS.Type): boolean =>
-  Boolean(member.flags & env.ts.TypeFlags.Object) &&
-  member.getProperties().length === 0 &&
-  !env.checker.getIndexTypeOfType(member, env.ts.IndexKind.String) &&
-  !env.checker.getIndexTypeOfType(member, env.ts.IndexKind.Number) &&
-  member.getCallSignatures().length === 0 &&
-  member.getConstructSignatures().length === 0
-
-const isOpaquePropContainer = (env: GraphEnv, member: TS.Type): boolean =>
-  Boolean(member.flags & env.flags.opaque) || isEmptyObjectType(env, member)
-
-export const isOpaqueLeaf = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): boolean => {
-  if (isOpaquePropContainer(env, type)) return true
-  if (type.flags & env.flags.instantiable) {
-    if (seen.has(type)) return true
-    seen.add(type)
-    const base = env.checker.getBaseConstraintOfType(type)
-    return !base || real(env, base).some((m) => isOpaqueLeaf(env, m, seen))
-  }
-  return false
-}
-
-const memberPropTypes = (
-  env: GraphEnv,
-  member: TS.Type,
-  prop: string | undefined,
-  numeric: boolean,
-  seen = new Set<TS.Type>(),
-): { types: TS.Type[]; opaque: boolean } => {
-  if (isOpaquePropContainer(env, member)) return { types: [], opaque: true }
-  if (member.flags & env.flags.instantiable) {
-    if (seen.has(member)) return { types: [], opaque: true }
-    seen.add(member)
-    const base = env.checker.getBaseConstraintOfType(member)
-    if (!base) return { types: [], opaque: true }
-    const out: TS.Type[] = []
-    let opaque = false
-    for (const sub of real(env, base)) {
-      const res = memberPropTypes(env, sub, prop, numeric, seen)
-      out.push(...res.types)
-      if (res.opaque) opaque = true
-    }
-    return { types: out, opaque }
-  }
-  if (prop !== undefined) {
-    const propSym = member.getProperty(prop)
-    if (propSym) return { types: [typeOf(env, propSym)], opaque: false }
-  }
-  const out: TS.Type[] = []
-  const strIdx = env.checker.getIndexTypeOfType(member, env.ts.IndexKind.String)
-  if (strIdx) out.push(strIdx)
-  if (numeric || prop === undefined) {
-    const numIdx = env.checker.getIndexTypeOfType(member, env.ts.IndexKind.Number)
-    if (numIdx) out.push(numIdx)
-  }
-  if (prop === undefined && !strIdx) {
-    for (const p of member.getProperties()) out.push(typeOf(env, p))
-  }
-  return { types: out, opaque: false }
-}
-
-export const declaredPropTypes = (
-  env: GraphEnv,
-  rootType: TS.Type,
-  props: readonly (string | undefined)[],
-): { types: TS.Type[]; opaque: boolean } => {
-  let current: TS.Type[] = [rootType]
-  let opaque = false
-  for (const prop of props) {
-    const numeric = prop !== undefined && /^\d+$/.test(prop)
-    const next: TS.Type[] = []
-    for (const m of current.flatMap((t) => real(env, t))) {
-      const res = memberPropTypes(env, m, prop, numeric)
-      next.push(...res.types)
-      if (res.opaque) opaque = true
-    }
-    current = next
-    if (!current.length) return { types: [], opaque }
-  }
-  return { types: current, opaque }
-}
-
-export interface StrictPropStep {
-  readonly prop: string | undefined
-  readonly optional?: boolean
-  readonly inChain?: boolean
-}
-
-const isProtoKey = (prop: string): boolean => prop === '__proto__' || prop in Object.prototype
-
-const strictMemberPropTypes = (
-  env: GraphEnv,
-  member: TS.Type,
-  prop: string,
-  numeric: boolean,
-  optional: boolean,
-  seen = new Set<TS.Type>(),
-): { types: TS.Type[]; opaque: boolean; shortCircuit: boolean } => {
-  const { ts, checker } = env
-  if (member.flags & ts.TypeFlags.Never) return { types: [], opaque: false, shortCircuit: false }
-  if (member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void))
-    return optional
-      ? { types: [], opaque: false, shortCircuit: true }
-      : { types: [], opaque: true, shortCircuit: false }
-  if (isOpaquePropContainer(env, member)) return { types: [], opaque: true, shortCircuit: false }
-  if (member.flags & env.flags.instantiable) {
-    if (seen.has(member)) return { types: [], opaque: true, shortCircuit: false }
-    const nextSeen = new Set(seen)
-    nextSeen.add(member)
-    const base = checker.getBaseConstraintOfType(member)
-    if (!base) return { types: [], opaque: true, shortCircuit: false }
-    const out: TS.Type[] = []
-    let opaque = false
-    let shortCircuit = false
-    for (const sub of members(base)) {
-      const res = strictMemberPropTypes(env, sub, prop, numeric, optional, nextSeen)
-      out.push(...res.types)
-      if (res.opaque) opaque = true
-      if (res.shortCircuit) shortCircuit = true
-    }
-    return { types: out, opaque, shortCircuit }
-  }
-  const propSym = member.getProperty(prop)
-  if (propSym) return { types: [typeOf(env, propSym)], opaque: false, shortCircuit: false }
-  if (isProtoKey(prop)) return { types: [], opaque: true, shortCircuit: false }
-  const out: TS.Type[] = []
-  const strIdx = checker.getIndexTypeOfType(member, ts.IndexKind.String)
-  if (strIdx) out.push(strIdx)
-  if (numeric) {
-    const numIdx = checker.getIndexTypeOfType(member, ts.IndexKind.Number)
-    if (numIdx) out.push(numIdx)
-  }
-  if (!out.length) return { types: [], opaque: true, shortCircuit: false }
-  out.push(checker.getUndefinedType())
-  return { types: out, opaque: false, shortCircuit: false }
-}
-
-/** Strict property-chain resolution for `InitialReader`: preserves nullish/index-signature `undefined` and flags missing union properties or unchecked dynamic keys as opaque. */
-export const declaredPropTypesStrict = (
-  env: GraphEnv,
-  rootType: TS.Type,
-  steps: readonly StrictPropStep[],
-): { types: TS.Type[]; opaque: boolean } => {
-  let current: TS.Type[] = [rootType]
-  let shortCircuit = false
-  for (const step of steps) {
-    if (!step.inChain && shortCircuit) {
-      current.push(env.checker.getUndefinedType())
-      shortCircuit = false
-    }
-    if (step.prop === undefined) return { types: [], opaque: true }
-    const numeric = /^\d+$/.test(step.prop)
-    const next: TS.Type[] = []
-    let opaque = false
-    for (const m of current.flatMap(members)) {
-      const res = strictMemberPropTypes(env, m, step.prop, numeric, Boolean(step.optional))
-      next.push(...res.types)
-      if (res.opaque) opaque = true
-      if (res.shortCircuit) shortCircuit = true
-    }
-    if (opaque) return { types: [], opaque: true }
-    current = next
-  }
-  if (shortCircuit) current.push(env.checker.getUndefinedType())
-  return { types: current, opaque: false }
-}
-
-export const stringableMembers = (env: GraphEnv, type: TS.Type, seen = new Set<TS.Type>()): TS.Type[] =>
-  real(env, type).filter((m) => {
-    if (
-      m.flags & (env.ts.TypeFlags.Any | env.ts.TypeFlags.Unknown | env.ts.TypeFlags.StringLike) ||
-      isEmptyObjectType(env, m)
-    )
-      return true
-    if (m.flags & env.flags.instantiable) {
-      if (seen.has(m)) return true
-      seen.add(m)
-      const base = env.checker.getBaseConstraintOfType(m)
-      return !base || stringableMembers(env, base, seen).length > 0
-    }
-    return false
-  })
-
-export const mayCarryAnswered = (env: GraphEnv, made: TS.Type, seen = new Set<TS.Type>()): boolean => {
-  if (made.flags & env.flags.opaque) return true
-  if (made.isUnion()) return made.types.some((member) => mayCarryAnswered(env, member, seen))
-  if (made.isIntersection()) return made.types.every((member) => mayCarryAnswered(env, member, seen))
-  if (made.flags & env.flags.instantiable) {
-    if (seen.has(made)) return true
-    seen.add(made)
-    const base = env.checker.getBaseConstraintOfType(made)
-    return !base || mayCarryAnswered(env, base, seen)
-  }
-  const strIdx = env.checker.getIndexTypeOfType(made, env.ts.IndexKind.String)
-  if (strIdx && Boolean(strIdx.flags & (env.ts.TypeFlags.Any | env.ts.TypeFlags.Unknown))) return true
-  return isEmptyObjectType(env, made)
-}
-
 export const unwrapParens = (ts: TsModule, node: TS.Node | undefined): TS.Node | undefined => {
   let cur = node
   while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression
@@ -328,13 +95,6 @@ export const unwrapAssertions = (ts: TsModule, node: TS.Node | undefined): TS.No
     else break
   }
   return cur
-}
-
-/** A call of `eval` itself, which runs in the scope it is written in. One made optionally (`eval?.()`) is indirect. */
-export const isDirectEvalCall = (ts: TsModule, node: TS.Node): boolean => {
-  if (!ts.isCallExpression(node) || node.questionDotToken) return false
-  const callee = unwrapAssertions(ts, node.expression)
-  return Boolean(callee && ts.isIdentifier(callee) && callee.text === 'eval')
 }
 
 /** Whether `node` is a pure type-level AST node (excluding runtime `class extends <expr>` heritage clauses). */
@@ -374,16 +134,6 @@ export const enclosingFunction = (ts: TsModule, node: TS.Node | undefined): TS.S
   let cur = node?.parent as TS.Node | undefined
   while (cur && !ts.isFunctionLike(cur)) cur = cur.parent as TS.Node | undefined
   return cur
-}
-
-export const bodyOf = (node: TS.Node | undefined): TS.ConciseBody | undefined =>
-  node && 'body' in node ? (node as { body?: TS.ConciseBody }).body : undefined
-
-export const isTsSymbol = (value: TS.Symbol | TS.Node): value is TS.Symbol => 'escapedName' in value
-
-export const isWithin = (inner: TS.Node | undefined, outer: TS.Node): boolean => {
-  for (let cur = inner; cur; cur = cur.parent as TS.Node | undefined) if (cur === outer) return true
-  return false
 }
 
 export const symbolOfExpr = (env: GraphEnv, node: TS.Node): TS.Symbol | undefined => {
@@ -541,41 +291,6 @@ export const isNonComputedProtoProp = (env: GraphEnv, prop: TS.ObjectLiteralElem
   !env.ts.isComputedPropertyName(prop.name) &&
   propName(env, prop.name) === '__proto__'
 
-export const staticElementKey = (env: GraphEnv, arg: TS.Expression): string | undefined => {
-  const { ts, checker } = env
-  const seen = new Set<TS.Node>()
-  let cur = unwrapAssertions(ts, arg)
-  while (cur && !seen.has(cur)) {
-    seen.add(cur)
-    if (ts.isStringLiteralLike(cur) || ts.isNumericLiteral(cur)) return cur.text
-    if (!ts.isIdentifier(cur)) return undefined
-    const decl = constOf(env, cur)
-    if (!decl) return undefined
-    if (decl.initializer) {
-      cur = unwrapAssertions(ts, decl.initializer)
-      continue
-    }
-    if (!decl.parent?.parent || !ts.isVariableStatement(decl.parent.parent)) return undefined
-    const symbol = resolveAlias(env, symbolOfExpr(env, cur))
-    if (!symbol) return undefined
-    const nonEmpty = real(env, checker.getTypeOfSymbolAtLocation(symbol, decl))
-    if (nonEmpty.length !== 1) return undefined
-    const only = nonEmpty[0]!
-    if (only.isStringLiteral()) return only.value
-    if (only.isNumberLiteral()) return String(only.value)
-    return undefined
-  }
-  return undefined
-}
-
-export const staticPropName = (env: GraphEnv, nameNode: TS.PropertyName): string | undefined => {
-  const { ts } = env
-  if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode) || ts.isNumericLiteral(nameNode))
-    return nameNode.text
-  if (ts.isComputedPropertyName(nameNode)) return staticElementKey(env, nameNode.expression)
-  return undefined
-}
-
 export const isObjectFreeze = (env: GraphEnv, expr: TS.Node): expr is TS.CallExpression => {
   const { ts, checker, program } = env
   if (!ts.isCallExpression(expr) || !expr.arguments[0] || ts.isSpreadElement(expr.arguments[0])) return false
@@ -590,24 +305,6 @@ export const isObjectFreeze = (env: GraphEnv, expr: TS.Node): expr is TS.CallExp
   return Boolean(decl && program.isSourceFileDefaultLibrary(decl.getSourceFile()))
 }
 
-export const unwrapCallBase = (
-  env: GraphEnv,
-  node: TS.Node | undefined,
-): { base: TS.Node | undefined; awaited: boolean } => {
-  const { ts } = env
-  let base = unwrapAssertions(ts, node)
-  let awaited = false
-  while (base) {
-    if (ts.isAwaitExpression(base)) {
-      awaited = true
-      base = unwrapAssertions(ts, base.expression)
-    } else if (isObjectFreeze(env, base)) {
-      base = unwrapAssertions(ts, base.arguments[0])
-    } else break
-  }
-  return { base, awaited }
-}
-
 /** Whether what is called is the `answered` of this package, by whatever name it was imported under. */
 export const isAnswered = (env: GraphEnv, callee: TS.Node, library: TS.SourceFile | undefined): boolean => {
   const inner = unwrapParens(env.ts, callee)
@@ -619,7 +316,8 @@ export const isAnswered = (env: GraphEnv, callee: TS.Node, library: TS.SourceFil
 }
 
 /**
- * The one function a name is, where that is read off its own code: a function declared with its body, or a
+ * The one function a name is, where that is read off its own code: a function declared with its body (the
+ * implementation, where it is declared with overloads), or a
  * `const` given no type that is a function written out, or the name of one. A type written beside a name may
  * say less than its function returns, and so may the type of one chosen between two.
  */
@@ -630,7 +328,10 @@ export const namedFunction = (
 ): TS.FunctionDeclaration | TS.ArrowFunction | TS.FunctionExpression | undefined => {
   const { ts, checker } = env
   const named = resolveAlias(env, symbol)
-  const decl = named?.valueDeclaration
+  // A function declared with overloads is its implementation, the one of its declarations with a body.
+  const decl =
+    named?.declarations?.find((d): d is TS.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body)) ??
+    named?.valueDeclaration
   if (!decl || seen.has(decl)) return undefined
   seen.add(decl)
   if (ts.isFunctionDeclaration(decl)) return decl.body ? decl : undefined

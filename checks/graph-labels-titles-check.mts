@@ -35,7 +35,7 @@ const ALSO_D = `export function f() { const d = ${S}; return d }`
 
 await run([
   [
-    'an every read past a getter that may write it is shown as written, though the getter is read as a number',
+    'an every read past a getter that writes it is shown as written: a label never claims a value a getter can change',
     () => {
       const prelude = `
 const config = {
@@ -46,6 +46,7 @@ const config = {
   },
 }
 const counted: number = config.count`
+      // The program runs at 9000ms: what a getter does as it is read is not followed, so what it may write is not said.
       deepStrictEqual(pollingOf(prelude, polling('p', 'config.poll')), ['p: svc PING, every config.poll'])
     },
   ],
@@ -336,7 +337,8 @@ written.poll.ms++`
           'aliased: svc PING, every aliased.poll',
           'exported: svc PING, every exported.poll',
           'getter: svc PING, every getter.poll',
-          'shared: svc PING, every shared.poll',
+          // Two names for an object nothing writes, through either of which it reaches only the kernel, read as written.
+          'shared: svc PING, every 500ms',
           'spreadOver: svc PING, every spreadOver.poll',
           'written: svc PING, every written.poll',
         ],
@@ -344,7 +346,7 @@ written.poll.ms++`
     },
   ],
   [
-    "a getter in a load's options or its table runs as they are frozen, so what is under it is shown as written",
+    "a getter in a load's options runs as they are frozen, so what is beside it is shown as written; one in its table is not read",
     () => {
       const [g] = graphsIn(`
 type Shape = { data: { q: string }; states: { a: {} } }
@@ -373,7 +375,9 @@ export const s = state<Shape>()({
       deepStrictEqual(g!.loads, [
         'named: its own work, from what FROM names, every poll',
         "written: its own work, from what ['q'] names, every { ms: 500 }",
-        'inTable in a: its own work, from what TABLE_FROM names, every tablePoll',
+        // A getter beside an entry in its table does not write what the entry is given: a getter that writes is outside
+        // what is read.
+        'inTable in a: its own work, from q, every 500ms',
       ])
     },
   ],
