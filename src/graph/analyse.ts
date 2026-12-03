@@ -1,4 +1,4 @@
-// State discovery, declaration scanning, reachability, dead-state causes, and graph formatting for `@apackdev/state/graph`.
+// State discovery, declaration scanning, reachability, and dead-state causes for `@apackdev/state/graph`.
 import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
@@ -16,6 +16,7 @@ import {
   type FlattenedEntry,
   type SpreadCache,
 } from './literal.ts'
+import { graphText, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
   getTypeArguments,
@@ -348,6 +349,8 @@ const analyseState = (
   const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
+  /** Each non-arm entry by name, with the state it is written in, for the outline. */
+  const placed: PlacedEntry[] = []
   const reachesSet = new Set<string>()
   const uncertain = new Map<string, TS.Node | undefined>()
   let unreadEvents = false
@@ -390,9 +393,9 @@ const analyseState = (
     const started = of.getProperty('starts')
     if (started) {
       for (const each of typeOf(env, started).getProperties()) {
-        startsStates.push(
-          `${each.name}${typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''}${within ? ` in ${within}` : ''}`,
-        )
+        const forEach = typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''
+        startsStates.push(`${each.name}${forEach}${within ? ` in ${within}` : ''}`)
+        placed.push({ path: within, kind: 'starts', name: `${each.name}${forEach}`, detail: '' })
       }
     }
     const armed = of.getProperty('arms')
@@ -489,8 +492,6 @@ const analyseState = (
   const initialOf = new Map<string, readonly string[] | 'any'>()
   /** States whose `initial` is read where it is written. */
   const readInitials = new Set<string>()
-  /** States whose `initial` is written as a function (data-dependent). */
-  const functionInitials = new Set<string>()
 
   /**
    * What a handler returns, by its type. One with more than one way to be called, or that may be either of two
@@ -770,6 +771,7 @@ const analyseState = (
           heardByType.push({ path, on: `${h.name} (answering)`, table: 'answers' })
           takes.add(h.name)
           answers.push(where(path, h.name))
+          placed.push({ path, kind: 'answers', name: h.name, detail: '' })
           const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
           const label = `${h.name} (answering)`
           if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
@@ -796,7 +798,6 @@ const analyseState = (
       } else if (property.name === 'listen') {
         working.add(path)
       } else if (property.name === 'initial') {
-        if (kinds.some((k) => k.getCallSignatures().length > 0)) functionInitials.add(path)
         const readInitial = readInitialTypes(kinds)
         initialByType.set(path, {
           names: readInitial,
@@ -1295,9 +1296,11 @@ const analyseState = (
           : anyUnread(entries)
             ? 'from ?'
             : 'from nothing: once'
+    const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
+      `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,
     )
+    placed.push({ path, kind: name, name: entryName, detail })
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
@@ -1397,7 +1400,6 @@ const analyseState = (
         // An `initial` given as a value is read where it is written, as one a function returns is.
         if (!isFnInitial && given && ts.isExpression(given)) readValueNames(given, initialHost)
         if (isFnInitial) {
-          functionInitials.add(path)
           const fn = ts.isMethodDeclaration(property)
             ? property.body
               ? property
@@ -1545,39 +1547,12 @@ const analyseState = (
   const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
   const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
 
-  const lines: string[] = [title]
-  if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
-  for (const [path, choices] of initialOf) {
-    if (!functionInitials.has(path) && choices !== 'any' && choices.length <= 1) continue
-    const label = path ? `${path} (initial)` : '(initial)'
-    const targets = choices === 'any' || !choices.length ? ['?'] : choices.map((child) => joinPath(path, child))
-    lines.push(`  ${label} → ${targets.join(' | ')}`)
-  }
-  for (const each of handled) {
-    if (!each.to.size && !each.unknown) continue
-    const from = each.path || 'anywhere'
-    const targets = [...each.to, ...(each.unknown ? ['?'] : [])]
-    lines.push(`    ${from.padEnd(16)} ${each.on.padEnd(18)} → ${targets.join(' | ')}`)
-  }
-  if (stays.length) lines.push(`  changes data only: ${stays.join(', ')}`)
-  if (answers.length) lines.push(`  answers: ${answers.join(', ')}`)
-  if (startsStates.length) lines.push(`  starts: ${startsStates.join(', ')}`)
-  for (const followed of follows) lines.push(`  follows ${followed}`)
-  for (const loaded of loads) lines.push(`  loads   ${loaded}`)
-  for (const called of calls) lines.push(`  calls   ${called}`)
   // A timer nothing can arm is said by its finding, and is not among what the state arms.
   const armed = arms.filter((_, i) => liveTimers.has(armKeys[i]!))
-  for (const entry of armed) {
-    lines.push(
-      `  arms    ${entry.name}${entry.in ? ` in ${entry.in}` : ''}: ${entry.after}, ${entry.kind === 'each' ? 'for each key it is told' : 'one at a time'}${entry.whenArmed === 'ignore' ? ', ignored while armed' : ''}`,
-    )
-  }
   // A timer that can be armed and whose entry was not read is named without what its entry says.
   const unreadArmed = declaredTimers
     .filter((timer) => liveTimers.has(timer.key) && !armKeys.includes(timer.key))
     .map((timer) => ({ name: timer.name, in: timer.within }))
-  if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
-  lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
 
   return {
     title,
@@ -1596,7 +1571,16 @@ const analyseState = (
     reaches,
     findings,
     complete,
-    text: lines.join('\n').replaceAll('\r\n', '\n'),
+    text: graphText({
+      title,
+      childrenOf,
+      initialOf,
+      handled,
+      placed,
+      arms: armed,
+      reaches,
+      findings: findings.map((entry) => entry.message),
+    }),
   }
 }
 

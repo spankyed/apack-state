@@ -266,7 +266,7 @@ export const hides = state<Shape, { type: 'FIRST' } | { type: 'GO' } | { type: '
         // Where its handler is written, among the others.
         deepStrictEqual(graph.moves, [around[0], { from: 'anywhere', on: 'GO', to: ['dead'] }, around[1]], handler)
         deepStrictEqual(graph.stays, ['GO in dead'], handler)
-        ok(/\n +anywhere +GO +→ dead\n/.test(graph.text), graph.text)
+        ok(graph.text.split('\n').includes('  on GO → dead'), graph.text)
       }
       // An event a state takes from others and from itself is listed for each, with where each goes.
       const both = graphsIn(`

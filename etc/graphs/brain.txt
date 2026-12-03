@@ -1,26 +1,36 @@
 # Generated from the source by `npm run graph:update`; `npm run graph:check` holds it to the source.
 
 StepShape
-  states: executing, completed, failed
-    executing        (its work ends)    → completed
-    executing        (its work fails)   → failed
+  initial → executing
+  executing
+    run ends → completed
+    run fails → failed
+  completed
+  failed
   reaches: tell { peer: 'runHistory' }
   findings: none
 
 FlowShape
-  states: active, completed, failed
-    active           STEP_DONE          → completed | failed
-    active           FLOW_DONE          → completed | failed
-  changes data only: TRIGGER in active
-  starts: step (one for each key) in active, subflow (one for each key) in active
+  initial → active
+  active
+    on TRIGGER: data only
+    on STEP_DONE → completed | failed
+    on FLOW_DONE → completed | failed
+    starts step (one for each key)
+    starts subflow (one for each key)
+  completed
+  failed
   reaches: tell its 'subflow', tell { peer: 'runHistory' }
   findings: none
 
 BrainShape
-  states: stopped, running
-    stopped          START_BRAIN        → running
-    running          KILL_BRAIN         → stopped
-  changes data only: TRIGGER_BRAIN_EVENT in running, FLOW_DONE in running
-  starts: rootFlow in running
+  initial → stopped
+  stopped
+    on START_BRAIN → running
+  running
+    on TRIGGER_BRAIN_EVENT: data only
+    on KILL_BRAIN → stopped
+    on FLOW_DONE: data only
+    starts rootFlow
   reaches: tell { peer: 'runHistory' }, broadcast 'brain', tell its 'rootFlow'
   findings: none
