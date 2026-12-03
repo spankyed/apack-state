@@ -34,20 +34,19 @@ export interface GraphTextInput {
 }
 
 /** The labels the analysis gives a state's own work ending and failing. */
-export const WORK_ENDS = '(its work ends)'
-export const WORK_FAILS = '(its work fails)'
+const WORK_ENDS = '(its work ends)'
+const WORK_FAILS = '(its work fails)'
 
+/** The order entries are written in under a state, whatever order they are written in the source. */
+const KINDS: ReadonlyArray<PlacedEntry['kind']> = ['answers', 'starts', 'follows', 'loads', 'calls', 'arms']
 /** What each kind of entry hears, as the analysis labels its handlers `<name> (<heard>)`. */
-const HEARS: Readonly<Record<PlacedEntry['kind'], readonly string[]>> = {
+const HEARS: Partial<Record<PlacedEntry['kind'], readonly string[]>> = {
   answers: ['answering'],
-  starts: [],
   follows: ['updated'],
   loads: ['done', 'progress'],
   calls: ['done', 'progress'],
   arms: ['expired'],
 }
-/** The order entries are written in under a state, whatever order they are written in the source. */
-const KINDS = Object.keys(HEARS) as ReadonlyArray<PlacedEntry['kind']>
 
 const armDetail = (arm: StateGraph['arms'][number]): string =>
   `${arm.after}, ${arm.kind === 'each' ? 'for each key it is told' : 'one at a time'}${arm.whenArmed === 'ignore' ? ', ignored while armed' : ''}`
@@ -78,7 +77,7 @@ export function graphText(input: GraphTextInput): string {
       const split = each.on.lastIndexOf(' (')
       const name = each.on.slice(0, split)
       const heard = each.on.slice(split + 2, -1)
-      const entry = entries.find((one) => one.name === name && HEARS[one.kind].includes(heard))
+      const entry = entries.find((one) => one.name === name && HEARS[one.kind]?.includes(heard))
       return entry ? { entry, heard } : undefined
     }
 

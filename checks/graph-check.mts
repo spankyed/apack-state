@@ -2553,8 +2553,9 @@ export const r = net<Rich, { type: 'GO' } | { type: 'got (done)' }, { GET: { arg
   answers: { GET: () => ({ answer: 1, next: { at: 'done' } }) },
   internal: { STEP: () => ({ at: 'done' }), 'got (done)': () => ({ at: 'ready' }) },
   on: {
-    GO: (_, { arm }) => {
+    GO: (_, { arm, disarm }) => {
       arm('pulse', 'k')
+      disarm('pulse', 'k')
       if (flag) return { at: 'ready' }
       return anyNext()
     },
@@ -2571,7 +2572,7 @@ export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
     ghost2: { follows: (follow) => ({ w: follow('svc', 'v', {}) }) },
   },
 })
-export const leaf = state<{ states: {} }>()({ initial: 'a', states: {} })`)
+export const leaf = state<{}>()({ initial: 'a' })`)
       deepStrictEqual(rich!.starts, ['ping', 'kid (one for each key) in ready'])
       strictEqual(
         rich!.text,
@@ -2600,7 +2601,7 @@ export const leaf = state<{ states: {} }>()({ initial: 'a', states: {} })`)
           '  ready',
           '    starts kid (one for each key)',
           '  done',
-          "  reaches: arm 'pulse'",
+          "  reaches: arm 'pulse', disarm 'pulse'",
           '  findings: nothing arms drop; could not statically read moves of GO: anyNext() is any; give it a type that names the state names it moves to',
         ].join('\n'),
       )
