@@ -27,7 +27,6 @@ import {
   isPureTypeNode,
   isScopeReceiver,
   isStateBuilderCall,
-  isUndefined,
   joinPath,
   literalsOf,
   memberOf,
@@ -597,6 +596,7 @@ const analyseState = (
           readValueNames(target, {
             env,
             cache: spreadCache,
+            library: spreadCache.library,
             strict: Boolean(options?.strict),
             path: at.state,
             what: 'arm',
@@ -613,6 +613,17 @@ const analyseState = (
       }
     }
     ts.forEachChild(inner, (child) => scan(child, at, scopeCtx))
+  }
+
+  /**
+   * The types a value is held as where they are certain (`typesAsHeld`), and none where they are not: a type narrowed
+   * past what a call between may have written is not what the kernel reads.
+   */
+  const heldTypes = (node: TS.Node): readonly TS.Type[] => typesAsHeld(env, node, spreadCache) ?? []
+  /** Whether a value is certainly `undefined`, however it is written: an option given it is not given. */
+  const isNothing = (node: TS.Node): boolean => {
+    const types = heldTypes(node)
+    return types.length > 0 && types.every((m) => Boolean(m.flags & ts.TypeFlags.Undefined))
   }
 
   const inlineHandlerFn = (written: TS.Node): TS.FunctionLikeDeclaration | undefined => {
@@ -826,7 +837,7 @@ const analyseState = (
     if (!value) {
       if (ts.isMethodDeclaration(written) && written.body) return written
     } else if (isInlineFn(ts, value)) return value
-    else if (isUndefined(env, value)) return undefined
+    else if (isNothing(value)) return undefined
     at.armsAround = true
     const symbol = !value
       ? undefined
@@ -955,20 +966,10 @@ const analyseState = (
 
   const propValue = (prop: TS.ObjectLiteralElementLike | undefined): TS.Node | undefined =>
     !prop || ts.isSpreadAssignment(prop) ? undefined : ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-  /**
-   * The types a value is held as where they are certain (`typesAsHeld`), and none where they are not: a type narrowed
-   * past what a call between may have written is not what the kernel reads.
-   */
-  const heldTypes = (node: TS.Node): readonly TS.Type[] => typesAsHeld(env, node, spreadCache) ?? []
   /** The number a value is, where it is certain. */
   const numberOf = (node: TS.Node): number | undefined => {
     const [only, ...more] = heldTypes(node)
     return only?.isNumberLiteral() && !more.length ? only.value : undefined
-  }
-  /** Whether a value is certainly `undefined`, however it is written: an option given it is not given. */
-  const isNothing = (node: TS.Node): boolean => {
-    const types = heldTypes(node)
-    return types.length > 0 && types.every((m) => Boolean(m.flags & ts.TypeFlags.Undefined))
   }
   const formatMs = (expr: TS.Node): string => {
     const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
@@ -1339,7 +1340,7 @@ const analyseState = (
       const name = item.name
       const made = ts.isPropertyAssignment(property) ? unwrapTransparentOrFreeze(env, property.initializer) : undefined
       // `undefined` written under a name is nothing written there.
-      if (made && isUndefined(env, made)) continue
+      if (made && isNothing(made)) continue
       if (name === 'on' || name === 'internal' || name === 'answers') {
         readHandlerTable(made, here, path, name, property)
         continue

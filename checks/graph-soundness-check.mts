@@ -1,4 +1,7 @@
 // Soundness of static graph analysis: mutable lets/params, property escape/locality, helpers, generics, destructuring, this, and kernel-vs-graph soundness.
+// Many sources here do not compile, on purpose: a value is given a type it does not fit (`at: undefined` for one that
+// goes somewhere), as `@ts-expect-error` or a cast would let it be, and each case says whether the graph names where the
+// kernel went or the inspector says so. `graph-declared-check.mts` has the forms a value comes in honestly typed.
 //
 //   npx vitest run checks/graph-soundness-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -244,7 +247,7 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
       const listed = (handler: string): StateGraph =>
         graphsIn(`
 declare const anyValue: any
-type Data = { data: { n: number }; at: undefined }
+type Data = { data: { n: number } }
 type Shape = { data: { n: number }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 function declaredHides(): Data { return going }
@@ -267,7 +270,7 @@ export const hides = state<Shape, { type: 'FIRST' } | { type: 'GO' } | { type: '
       }
       // An event a state takes from others and from itself is listed for each, with where each goes.
       const both = graphsIn(`
-type Data = { data: { n: number }; at: undefined }
+type Data = { data: { n: number } }
 type Shape = { data: { n: number }; internal: { type: 'GO' }; states: { live: {}; dead: {}; other: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 export const twice = state<Shape, { type: 'GO' }>()({
@@ -323,7 +326,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
         'declared.d.ts': `export declare const declaredConst: { data: { n: number }; at: undefined }\nexport declare const declaredGoing: { data: { n: number }; at: 'dead' }\n`,
         // What the declarations stand for as the program runs: one goes where its type does not say.
         'declared.js': `export const declaredConst = { data: { n: 1 }, at: 'dead' }\nexport const declaredGoing = { data: { n: 1 }, at: 'dead' }\n`,
-        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number }; at: undefined } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
+        'own.ts': `export function answered<V, X>(answer: V, next: X): { answer: V; next: { data: { n: number } } } { void next; return { answer, next: { data: { n: 2 } } } }\n`,
       }
       const read = (top: string): StateGraph => graphsIn(source(top), BESIDE)[0]!
       // A handler of `GO`, or of the ask `GET`, run too under the inspector given what was read, with `flag` each way:
@@ -4740,8 +4743,8 @@ export const s = state<Shape, { type: 'GO' }>()({
  */
 async function readHelperGraph(handlers: string): Promise<StateGraph> {
   const beside = {
-    'helper.ts': `type Data = { data: { n: number }; at: undefined }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
-    'default-helper.ts': `type Data = { data: { n: number }; at: undefined }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
+    'helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport function importedHelper(): Data { return going }\nexport function overloaded(x: number): Data\nexport function overloaded(x: string): Data\nexport function overloaded(x: number | string): Data { void x; return going }\n`,
+    'default-helper.ts': `type Data = { data: { n: number } }\nconst going = { data: { n: 1 }, at: 'b' as const }\nexport default (): Data => going\n`,
   }
   const source = `
 import { importedHelper, overloaded } from './helper.ts'

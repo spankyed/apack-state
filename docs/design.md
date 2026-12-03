@@ -347,20 +347,21 @@ object literal nothing writes, a helper's code) as written, which never says mor
 
 So `complete: true` means: every move, initial, arm and start the graph names covers what the kernel can do,
 **as far as TypeScript's static types are right at run time**. A value whose static type is wrong at run time is
-outside it, whatever made it so: a lie (a cast that lies, `any`, `eval`, a Proxy that lies, a write through a wider
-name or one that contradicts the type, a getter that writes, a `__proto__` trick), or one of TypeScript's own holes,
-which no lie is needed for. The known holes are these:
+outside it, whatever made it so: a lie (a cast that lies, `any`, `eval`, a Proxy that lies, a write that contradicts
+the type, through a wider name or not, a getter that writes, a `__proto__` trick), or one of TypeScript's own holes,
+which no lie is needed for. A write through a wider name that contradicts no type, such as of an `at` a type leaves
+out, is inside it: what it may have written is not read as written. The known holes are these:
 
 - a narrowing kept past a call that undoes it: `if (cur === 'b') { bump(); return { at: cur } }` keeps `cur` as `'b'`
   after `bump()` sets it to `'c'`, and so does everything made from it (`let w = cur`, `id(cur)`, `` `${cur}` ``,
-  `[cur][0]`, a destructured binding);
-- `in` on a union, which keeps only the members that declare the name, though a value of another may hold it;
+  `[cur][0]`, a destructured binding). Where a handler, a table or an option is itself such a name, it is read as it
+  is held rather than as narrowed, so this hole reaches it only through what is made from the name;
+- `in` on a union, which keeps only the members that declare the name, though a value of another may hold it, and so
+  everything made from it (`const hook = 'hook' in u ? u.hook : undefined`);
 - a spread, and a merge of type parameters, typed as if what is spread held nothing its type leaves out
   (`{ at: 'b', ...plain }` and `merge(toB, plain): A & B` keep `'b'` where `plain` carries another `at`);
 - an `answered(...)` merged with other fields (`Object.assign(answered(1, next), { count: 1 })`) and handed on under
-  a type that requires those fields, which is read as the answer it is typed as;
-- a function given a function type it is not written against and called through that type (`strict` only: what such
-  a call passes it is not followed).
+  a type that requires those fields, which is read as the answer it is typed as.
 
 Each is caught where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard`
 fails a test on a move, a placement or an armed timer the graph does not name, whenever a test runs that path. A
@@ -377,11 +378,14 @@ replace an `at` its type does not declare. A result says where it stays with an 
 (`at: undefined`), or by being written out. A definition held in a name rather than written where `state()` is called
 is not read where it is written: each handler its type names, and each event, ask and timer it may hear, is unknown.
 
-`strict: true` also refuses to rely on a type no value was checked against: a value computed, through anything, from
-one declared without a value TypeScript checked (`declare`, a declaration file outside the default library and this
-package). What a value is computed from is read off the program's code (`src/graph/declared.ts`): what each name,
-parameter and function's returns are given, and what is written under each property's name anywhere, since a value
-read off an object may have been written into any object and handed on, by the kernel among others.
+`strict: true` also refuses to rely on a type no value was checked against, where the value read is made from one
+declared without a value TypeScript checked (`declare`, a declaration file outside the default library and this
+package): what is read off it or called on it, each operand, what a call whose code is not read is handed, what a name
+is given where it is declared, and what a helper's code returns (`uncheckedIn`, `src/graph/declared.ts`). It is no
+more than that. A value that gets there another way is read by its type: one assigned to a name later, written under
+a property or a class's field, held by a state's data, or passed as an argument. Following those is an analysis of the
+whole program, in which a value kept under one name makes every property of that name unchecked. The inspector catches
+what it misses.
 
 ## What holds, always
 

@@ -330,9 +330,21 @@ const isStateObjectAt = (env: GraphEnv, cur: TS.Node, cache: SpreadCache, depth:
 const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: number): boolean => {
   const { ts } = env
   let cur = value
+  // Inside an `Object.freeze`: what a handler returns is frozen on only to what is frozen already, so what is held
+  // there stays writable by whoever is handed the data. A definition is frozen past it.
+  let frozen = false
   for (;;) {
     const p = cur.parent as TS.Node | undefined
     if (!p) return false
+    // Nothing is frozen under a symbol.
+    if (
+      ts.isPropertyAssignment(p) &&
+      ts.isComputedPropertyName(p.name) &&
+      !real(env, env.checker.getTypeAtLocation(p.name.expression)).every((m) =>
+        Boolean(m.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike)),
+      )
+    )
+      return false
     if (
       ts.isSpreadElement(p) &&
       (!ts.isArrayLiteralExpression(p.parent) ||
@@ -357,6 +369,7 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
           (p.operatorToken.kind === ts.SyntaxKind.CommaToken && p.right === cur))) ||
       (ts.isCallExpression(p) && isObjectFreeze(env, p) && p.arguments[0] === cur)
     ) {
+      frozen ||= ts.isCallExpression(p)
       cur = p
       continue
     }
@@ -376,15 +389,18 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
     // Where it ends up.
     if (ts.isVariableDeclaration(p) && p.initializer === cur)
       return Boolean(
-        ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const && depth < DEEPEST && isReadOnlyConst(env, p, cache, depth + 1),
+        !frozen &&
+        ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const &&
+        depth < DEEPEST &&
+        isReadOnlyConst(env, p, cache, depth + 1),
       )
     if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression))
       return isKernelCall(env, p, cache) || isTableEntry(env, p, cache, depth)
     if (ts.isReturnStatement(p)) {
       const fn = enclosingFunction(ts, p)
-      return Boolean(fn && returnsToKernel(env, fn, cache, depth))
+      return Boolean(fn && !frozen && returnsToKernel(env, fn, cache, depth))
     }
-    if (ts.isArrowFunction(p) && p.body === cur) return returnsToKernel(env, p, cache, depth)
+    if (ts.isArrowFunction(p) && p.body === cur) return !frozen && returnsToKernel(env, p, cache, depth)
     return false
   }
 }
@@ -774,6 +790,18 @@ const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number)
   return answer
 }
 
+/** Whether nothing in the file that declares `symbol`, by `name`, gives it another value. */
+export const neverWritten = (
+  env: GraphEnv,
+  symbol: TS.Symbol,
+  name: TS.Identifier | undefined,
+  cache: SpreadCache,
+): boolean =>
+  !name ||
+  (namesIn(env, name.getSourceFile(), cache).get(name.text) ?? []).every(
+    (ref) => ref === name || resolveAlias(env, symbolOfExpr(env, ref)) !== symbol || !isWritten(env.ts, ref),
+  )
+
 /**
  * Whether nothing gives a binding another value after it is declared, so that what TypeScript narrows it to where it
  * is read is what it holds: a `const`; or a `let`, `var` or parameter of a module, never the left of an assignment
@@ -788,12 +816,8 @@ const isUnassigned = (env: GraphEnv, symbol: TS.Symbol, cache: SpreadCache): boo
   if (decl && (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl))) {
     const file = decl.getSourceFile()
     if (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) answer = true
-    else if (!file.isDeclarationFile && ts.isExternalModule(file) && ts.isIdentifier(decl.name)) {
-      const refs = namesIn(env, file, cache).get(decl.name.text) ?? []
-      answer = refs.every(
-        (ref) => ref === decl.name || resolveAlias(env, symbolOfExpr(env, ref)) !== symbol || !isWritten(ts, ref),
-      )
-    }
+    else if (!file.isDeclarationFile && ts.isExternalModule(file) && ts.isIdentifier(decl.name))
+      answer = neverWritten(env, symbol, decl.name, cache)
   }
   cache.unassigned.set(symbol, answer)
   return answer
@@ -803,8 +827,7 @@ const isUnassigned = (env: GraphEnv, symbol: TS.Symbol, cache: SpreadCache): boo
  * The types a value is held as where TypeScript's type for it there is right: a literal's, written there; a name's,
  * as narrowed where nothing gives it another value after it is declared (`isUnassigned`), and as declared otherwise,
  * since a call between may have given it one; a property's, as each type it is read off declares it (or its index
- * signature, and `undefined` where one declares neither), never as narrowed, since anything holding the object may
- * write it. `undefined` for any other value, whose type there may be built from names narrowed past what they hold.
+ * signature), never as narrowed, since anything holding the object may write it. `undefined` for any other value, whose type there may be built from names narrowed past what they hold.
  */
 export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): readonly TS.Type[] | undefined => {
   const { ts, checker } = env
@@ -847,7 +870,9 @@ export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): r
         ? checker.getTypeOfSymbol(prop)
         : ((/^\d+$/.test(key!) ? checker.getIndexTypeOfType(apparent, ts.IndexKind.Number) : undefined) ??
           checker.getIndexTypeOfType(apparent, ts.IndexKind.String))
-      parts.push(...(type ? members(type) : [checker.getUndefinedType()]))
+      // One that declares it neither way may hold anything there.
+      if (!type) return undefined
+      parts.push(...members(type))
     }
     return parts.length ? parts : undefined
   }

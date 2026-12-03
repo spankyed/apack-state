@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import { system } from '../src/index.ts'
 import { createInspector } from '../src/inspect.ts'
@@ -43,6 +44,20 @@ export const written = <T,>(source: string, beside: Record<string, string>, read
     rmSync(work, { recursive: true, force: true })
   }
 }
+/**
+ * What TypeScript says is wrong with a source: an honest one compiles. The checks read sources whose types are wrong on
+ * purpose too (a lie, as `@ts-expect-error` would make it), so nothing asks this of a source but the case it matters to.
+ */
+export const typeErrorsIn = (source: string, beside: Record<string, string> = {}): string[] =>
+  written(source, beside, (file) => {
+    const { config } = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile) as { config: unknown }
+    const { options } = ts.parseJsonConfigFileContent(config, ts.sys, root)
+    const program = ts.createProgram([file], { ...options, noEmit: true, noUnusedLocals: false })
+    const read = program.getSourceFile(file)!
+    return [...program.getSyntacticDiagnostics(read), ...program.getSemanticDiagnostics(read)].map((each) =>
+      ts.flattenDiagnosticMessageText(each.messageText, ' '),
+    )
+  })
 /** The graph of each state a source declares, in the order they are written. */
 export const graphsIn = (source: string, beside: Record<string, string> = {}): readonly StateGraph[] =>
   written(source, beside, (file) => analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? [])

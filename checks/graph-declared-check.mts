@@ -11,7 +11,7 @@ import ts from 'typescript'
 import type { StateGraph } from '../src/graph.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
-import { messages, ranUnder, root, type RanUnder } from './graph-helpers.mts'
+import { messages, ranUnder, root, typeErrorsIn, type RanUnder } from './graph-helpers.mts'
 
 const SHAPE = `type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }\ntype Changes = { data: { n: number } }\n`
 /** A state `s` that starts at `a` and goes where `handler` says on `GO`, with `before` written above it. */
@@ -362,7 +362,6 @@ function merge<A extends object, B extends object>(a: A, b: B): A & B { return {
         [`() => { let r = next(); return r }`, ''],
         [`() => held`, `let held = moved`],
         [`() => pass()`, `const pass = (x = moved) => x`],
-        [`() => holder.r`, `class Holder { r = next() }\nconst holder = new Holder()`],
         [`() => { for (const r of all) return r; return { data: { n: 1 } } }`, ''],
         [`() => moved satisfies { at: 'b'; data: { n: number } }`, ''],
         [`() => checked()`, `function checked(): { at: 'b'; data: { n: number } } { return next() }`],
@@ -390,6 +389,241 @@ function merge<A extends object, B extends object>(a: A, b: B): A & B { return {
       const before = `function make(): { at: 'b'; data: { n: number } } { return { at: 'b', data: { n: 1 } } }\nlet held = make()`
       readAs((await ranUnder(onGo(`() => held`, before), { strict: true })).graph, 'GO', ['b'])
       readAs((await ranUnder(onGo(`() => { let r = make(); return r }`, before), { strict: true })).graph, 'GO', ['b'])
+    },
+  ],
+  [
+    'under strict, a value is made from what is written where it is, and what the rest of the program keeps is not it',
+    async () => {
+      const clean = `type S = { data: { k: 'b' }; states: { a: {}; b: {} } }
+export const s = state<S, { type: 'GO' }>()({ data: { k: 'b' }, initial: 'a', states: { a: { on: { GO: (_, { data }) => ({ at: data.k }) } }, b: {} } })`
+      for (const elsewhere of [
+        `export class Kept { #secret = process.env['TOKEN']; get(): string | undefined { return this.#secret } }`,
+        `const cache: Record<string, string | undefined> = {}\nexport const load = (k: string): void => { cache[k] = process.env[k] }`,
+        `export const named = { k: process.env['TOKEN'] }`,
+      ]) {
+        const ran = await strictly(`import './elsewhere.ts'\n${clean}`, { 'elsewhere.ts': elsewhere })
+        strictEqual(ran.went, 'b', elsewhere)
+        readAs(ran.graph, 'GO', ['b'])
+      }
+      // What is not followed (a class's field, what a property is written as elsewhere) is read by its type, and the
+      // inspector says where the kernel went.
+      for (const [handler, before] of [
+        [`() => holder.r`, `class Holder { r = next() }\nconst holder = new Holder()`],
+        [
+          `() => late.r`,
+          `const late: { r: { at: 'b'; data: { n: number } } } = { r: { at: 'b', data: { n: 1 } } }\nlate.r = moved`,
+        ],
+      ] as const) {
+        const ran = await strictly(`${IMPORTED}${onGo(handler, before)}`, DECLARED)
+        strictEqual(ran.went, 'c', handler)
+        deepStrictEqual(ran.undeclared, ['a GO c'], handler)
+      }
+      // A getter's code is read beside its type, and either is refused where it is unchecked.
+      const got = await strictly(`${IMPORTED}${onGo(`() => ({ get at(): 'b' { return first } })`)}`, DECLARED)
+      notWrong(got, 'GO')
+    },
+  ],
+  [
+    'a const is what it is given only where nothing writes it after, however what it is given is made',
+    async () => {
+      const write = `const wide: { data: { n: number }; at?: string } = next; wide.at = 'c'`
+      for (const given of [
+        `{ data: { n: 1 } }`,
+        `{ data: { n: 1 } } satisfies Changes`,
+        `{ data: { n: 1 } } as Changes`,
+        `Math.random() > 2 ? { data: { n: 1 } } : { data: { n: 2 } }`,
+        `(Math.random() > 2 && { data: { n: 1 } }) || { data: { n: 2 } }`,
+        `make()`,
+      ]) {
+        const before = `const make = (): Changes => ({ data: { n: 1 } })\nconst next: Changes = ${given}\nfunction moved(): Changes { ${write}; return next }`
+        const source = onGo(`() => moved()`, before)
+        deepStrictEqual(typeErrorsIn(source), [], given)
+        await goesNotWrong(source, 'c')
+        // Nothing writes it: it is read as it is given.
+        const unwritten = onGo(`() => next`, before.slice(0, before.indexOf('function moved')))
+        readAs((await ranUnder(unwritten)).graph, 'GO', [])
+      }
+    },
+  ],
+  [
+    'a const put where the kernel does not freeze it is not read as written: in what is frozen already, under a symbol',
+    async () => {
+      const held = (box: string, put: string, read: string): string => `const K: unique symbol = Symbol()
+type Nx = { data: { sub: null } }
+const next = { data: { sub: null } }
+type Box = ${box}
+type S = { data: { sub: Box | null }; states: { a: {}; b: {}; c: {} } }
+export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>()({
+  data: { sub: null }, initial: 'a',
+  states: {
+    a: { on: {
+      PUT: () => ({ data: { sub: ${put} } }),
+      WRITE: (_, { data }) => { if (data.sub) { const w: { readonly data: unknown; at?: string } = ${read}; w.at = 'c' } },
+      GO: () => next,
+    } },
+    b: {}, c: {},
+  },
+})`
+      const send = ['PUT', 'WRITE', 'GO']
+      for (const source of [
+        held(`{ inner: Nx }`, `Object.freeze({ inner: next })`, `data.sub.inner`),
+        held(`{ [K]: Nx }`, `{ [K]: next }`, `data.sub[K]`),
+        held(`{ inner: Nx }`, `kept`, `data.sub.inner`).replace(
+          'type Box',
+          'const kept = Object.freeze({ inner: next })\ntype Box',
+        ),
+        held(`{ inner: Nx }`, `Object.freeze({ inner: next })`, `data.sub.inner`)
+          .replace('PUT: () => ({', 'PUT: () => { return {')
+          .replace('}) } }),', '}) } } },'),
+      ]) {
+        deepStrictEqual(typeErrorsIn(source), [])
+        const ran = await ranUnder(source, { send })
+        strictEqual(ran.went, 'c')
+        notWrong(ran, 'GO')
+      }
+      // The kernel freezes what it is handed otherwise, so the write throws, and the const is read as written.
+      const plain = await ranUnder(held(`{ inner: Nx }`, `{ inner: next }`, `data.sub.inner`), { send })
+      strictEqual(plain.went, 'a')
+      readAs(plain.graph, 'GO', [])
+    },
+  ],
+  [
+    'helpers that call one another are each read whole, whichever was read first',
+    async () => {
+      const before = `const toB = { data: { n: 1 }, at: 'b' as const }
+const toC = { data: { n: 1 }, at: 'c' as const }
+function f(n: number): Changes { if (n > 100) return { data: { n: 2 } }; return g(n) }
+function g(n: number): Changes { if (n > 5) return toB; return h(n + 10) }
+function h(n: number): Changes { if (n > 100) return toC; return f(n + 10) }`
+      // What the first reads is replaced, so what the second reads is all there is to say where this goes.
+      const source = onGo(`() => { if (Math.random() > 2) return { ...f(1), at: 'a' as const }; return h(1) }`, before)
+      deepStrictEqual(typeErrorsIn(source), [])
+      readAs((await goesNotWrong(source, 'b')).graph, 'GO', ['a', 'b', 'c'])
+      for (const name of ['f', 'g', 'h'])
+        readAs((await ranUnder(onGo(`() => ${name}(1)`, before))).graph, 'GO', ['b', 'c'])
+      // A ring of them is read in work that grows with it, from wherever it is entered.
+      const N = 60
+      const ring = Array.from(
+        { length: N },
+        (_, i) =>
+          `function r${i}(n: number): Changes { if (n > 5) return toB; if (n > 4) return r${(i + 1) % N}(n + 1); return r${(i + 7) % N}(n + 1) }`,
+      ).join('\n')
+      const entered = Array.from({ length: N }, (_, i) => `if (Math.random() > 2) return r${i}(1)`).join('; ')
+      const read = (await ranUnder(onGo(`() => { ${entered}; return r0(1) }`, `${before}\n${ring}`))).graph
+      ok(
+        read.unknown.some((each) => each.on === 'GO') || read.moves.some((m) => m.on === 'GO' && m.to.includes('b')),
+        messages(read).join('; '),
+      )
+    },
+  ],
+  [
+    'a handler, a table or an option is not there only where what it is held as says so, not where it is narrowed to it',
+    async () => {
+      const hook = `let hook: (() => { at: 'b' }) | undefined = undefined
+function setHook(): void { hook = () => ({ at: 'b' }) }
+setHook()`
+      const handled = onGo(`hook`, hook)
+      deepStrictEqual(typeErrorsIn(handled), [])
+      await goesNotWrong(handled, 'b')
+      const table = `${SHAPE}let extra: { GO: () => { at: 'b' } } | undefined = undefined
+function setExtra(): void { extra = { GO: () => ({ at: 'b' }) } }
+setExtra()
+export const s = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', on: extra, states: { a: {}, b: {}, c: {} } })`
+      const tabled = await ranUnder(table)
+      strictEqual(tabled.went, 'b')
+      strictEqual(tabled.graph.complete, false)
+      // Read off a union one of whose types says nothing of it, it may be anything.
+      const box = `type A = { tag: 'a' }
+type B = { tag: 'b'; hook: undefined }
+const raw = { tag: 'a' as const, hook: () => ({ at: 'b' as const }) }
+const box: { u: A | B } = { u: raw }
+if (!('hook' in box.u)) throw new Error('not there')`
+      const boxed = onGo(`box.u.hook`, box)
+      deepStrictEqual(typeErrorsIn(boxed), [])
+      await goesNotWrong(boxed, 'b')
+      // One nothing writes is what it is.
+      const none = `const none: (() => { at: 'b' }) | undefined = undefined`
+      readAs((await ranUnder(onGo(`none`, none))).graph, 'GO', [])
+    },
+  ],
+  [
+    'what an object inherits is read, however `__proto__` is written',
+    async () => {
+      const before = `const toB = { data: { n: 1 }, at: 'b' as const }`
+      for (const key of [`__proto__`, `'__proto__'`]) {
+        const ran = await ranUnder(onGo(`() => ({ data: { n: 2 }, ${key}: toB })`, before))
+        strictEqual(ran.went, 'b', key)
+        notWrong(ran, 'GO')
+      }
+    },
+  ],
+  [
+    'a value honestly typed without an at may carry one: wherever it comes from, the graph is not wrong about it',
+    async () => {
+      const before = `const going = { data: { n: 1 }, at: 'b' as const }
+const plain: Changes = { data: { n: 2 } }
+void plain
+function declared(): Changes { return going }
+const arrow = (): Changes => going
+const again = arrow
+const expression = function (): Changes { return going }
+async function later(): Promise<Changes> { return going }
+const methods = { go(): Changes { return going }, prop: (): Changes => going, through(): Changes { return this.go() } }
+class Holder { next: Changes = going; go(): Changes { return going }; get got(): Changes { return going }; static made(): Changes { return going } }
+const holder = new Holder()
+function generic<T extends Changes>(given: T): Changes { return given }
+const over: { (n: number): Changes } = () => going
+const box: { next: Changes } = { next: going }
+const boxes: Record<string, Changes> = { one: going }
+const list: readonly Changes[] = [going]
+const pair: readonly [Changes] = [going]
+const key: string = 'one'
+const held: Changes = going
+let flipped: Changes = { data: { n: 2 } }
+const flip = (): void => { flipped = going }
+const byDefault = (next: Changes = going): Changes => next
+const byPattern = ({ next }: { next: Changes } = { next: going }): Changes => next
+const union: Changes | undefined = Math.random() > 2 ? undefined : going`
+      deepStrictEqual(typeErrorsIn(onGo(`() => {}`, before)), [])
+      ok(typeErrorsIn(onGo(`() => {}`, `const wrong: string = 1`)).length > 0, 'a wrong type is said')
+      for (const value of [
+        ...['declared()', 'arrow()', 'again()', 'expression()', 'methods.go()', 'methods.prop()', 'methods.through()'],
+        ...['holder.next', 'holder.go()', 'holder.got', 'Holder.made()', 'generic(going)', 'over(1)', 'box.next'],
+        ...[`boxes['one']!`, 'boxes[key]!', 'list[0]!', 'pair[0]', 'held', '(flip(), flipped)', 'byDefault()'],
+        ...['byPattern()', 'union!', 'union ?? plain', '(Math.random() > 2 ? plain : held)', 'going as Changes'],
+        ...[
+          '{ ...held }',
+          'Object.assign({}, held)',
+          'Object.freeze(box.next)',
+          '[...list][0]!',
+          'JSON.parse(JSON.stringify(held)) as Changes',
+        ],
+      ]) {
+        const handled = onGo(
+          `() => { const { next } = { next: ${value} }; return Math.random() > 2 ? next : ${value} }`,
+          before,
+        )
+        // A spread of what is typed without an at is typed without one: what is made of it is one of TypeScript's holes.
+        await goesNotWrong(onGo(`() => (${value})`, before), 'b')
+        await goesNotWrong(onGo(`(): Changes => { return ${value} }`, before), 'b')
+        await goesNotWrong(handled, 'b')
+        await answersNotWrong(onGet('number', `() => answered(1, ${value})`, before), 'b')
+      }
+      for (const handler of [
+        'declared',
+        'arrow',
+        'again',
+        'expression',
+        'methods.go',
+        'methods.prop',
+        'Holder.made',
+        'over',
+      ])
+        await goesNotWrong(onGo(handler === 'over' ? `() => over(1)` : handler, before), 'b')
+      const working = `${SHAPE}${before}\nexport const s = state<S>()({ data: { n: 0 }, initial: 'a', states: { a: { run: declared }, b: {}, c: {} } })`
+      const worked = await ranUnder(working, { send: [] })
+      strictEqual(worked.went, 'b')
+      notWrong(worked, '(its work ends)')
     },
   ],
   [

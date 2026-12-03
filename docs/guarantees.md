@@ -211,12 +211,11 @@ dynamic service locator:
 - **A complete graph is complete as far as TypeScript's static types are right at run time.** `StateGraph.complete`
   says every move, initial, arm and start the graph names covers what the kernel can do, provided each value is what
   its static type says. A value whose static type is wrong at run time is outside it, whether a lie made it so (a cast
-  that lies, `any`, `eval`, a Proxy, a write through a wider name, `defineProperty` / `Object.assign` / `Reflect.set`
-  writing what the type does not allow, a getter that writes, `__proto__`) or one of TypeScript's own holes: a
+  that lies, `any`, `eval`, a Proxy, a write that contradicts the type, through a wider name, `defineProperty`,
+  `Object.assign` or `Reflect.set`, a getter that writes, `__proto__`) or one of TypeScript's own holes: a
   narrowing kept past a call that undoes it, and everything made from the narrowed name; `in` on a union keeping only
   the members that declare the name; a spread or a merge of type parameters typed as if what is spread held nothing
-  its type leaves out; an `answered(...)` merged with other fields and handed on under a type that requires them; and,
-  under `strict`, a function given a function type it is not written against and called through it.
+  its type leaves out; and an `answered(...)` merged with other fields and handed on under a type that requires them.
 - **What is wrong at run time is caught where it runs.** `createInspector({ graphs })` records a step that makes a
   move, places a state at a start, or arms a timer the graph does not name (a timer the graph says nothing can arm is
   not among its `arms`), and `defectGuard` fails on it, for each path a test runs. A path no test runs is not checked.
