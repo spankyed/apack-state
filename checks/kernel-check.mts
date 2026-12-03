@@ -2825,20 +2825,21 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
-    'sync run move to static compound target with stray field or bad draft target rolls back transact and sayings',
+    'sync run refused move is refused at its turn without rolling back run writes/sayings, while sync throw rolls them back',
     () => {
-      for (const kind of ['stray-static-compound', 'bad-draft-target'] as const) {
+      for (const kind of ['stray-static-compound', 'bad-draft-target', 'sync-throw'] as const) {
         let committed = false
-        let rolledBack = false
+        let wrote = false
         const defects: Defect[] = []
         const sys = system({
           side: 'backend',
           onDefect: (d) => defects.push(d),
           transact: (fn) => {
+            const before = wrote
             try {
               return fn()
             } catch (error) {
-              rolledBack = true
+              wrote = before
               throw error
             }
           },
@@ -2864,7 +2865,9 @@ const moves: Array<[string, () => void]> = [
             outer: { initial: 'inner', states: { inner: {} } },
             bad: {
               run: ({ raise }) => {
+                wrote = true
                 raise({ type: 'MARK' })
+                if (kind === 'sync-throw') throw new Error('sync boom')
                 if (kind === 'stray-static-compound') return { at: 'outer', data: { nope: 1 } } as never
                 return {
                   at: 'missing' as never,
@@ -2878,16 +2881,22 @@ const moves: Array<[string, () => void]> = [
         })
         const h = sys.start(`sync-refuse-${kind}`, m)
         sys.send(h, { type: 'GO' })
-        strictEqual(rolledBack, true, kind)
-        strictEqual(committed, false, kind)
-        deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 0 } }, kind)
+        if (kind === 'sync-throw') {
+          strictEqual(wrote, false, kind)
+          strictEqual(committed, false, kind)
+          deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 0 } }, kind)
+        } else {
+          strictEqual(wrote, true, kind)
+          strictEqual(committed, true, kind)
+          deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 1 } }, kind)
+          ok(
+            defects[0]!.message.includes(
+              kind === 'stray-static-compound' ? 'will have no field nope at outer' : 'has no state missing to go to',
+            ),
+            defects[0]!.message,
+          )
+        }
         strictEqual(defects.length, 1, kind)
-        ok(
-          defects[0]!.message.includes(
-            kind === 'stray-static-compound' ? 'will have no field nope at outer' : 'has no state missing to go to',
-          ),
-          defects[0]!.message,
-        )
         sys.stop()
       }
     },
