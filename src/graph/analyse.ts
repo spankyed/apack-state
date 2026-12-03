@@ -16,7 +16,7 @@ import {
   type FlattenedEntry,
   type SpreadCache,
 } from './literal.ts'
-import { graphText, type PlacedEntry } from './text.ts'
+import { graphText, WORK_ENDS, WORK_FAILS, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
   getTypeArguments,
@@ -50,8 +50,6 @@ import { waitsOf, type UnownedFinding } from './waits.ts'
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
-/** What a state's work is listed under, where it goes by what it returns. */
-const WORK = '(its work ends)'
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
@@ -477,7 +475,7 @@ const analyseState = (
       const timer = byTimerKey.get(at.timer)
       return timer ? where(timer.within, `${timer.name} (expired)`) : at.state || 'this state'
     }
-    if (at.ofWork) return where(at.state, '(its work fails)')
+    if (at.ofWork) return where(at.state, WORK_FAILS)
     if (at.anyOf) return where(at.state, 'arms')
     return at.state || 'this state'
   }
@@ -786,15 +784,15 @@ const analyseState = (
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {
-        heardByType.push({ path, on: WORK, table: '' })
+        heardByType.push({ path, on: WORK_ENDS, table: '' })
         working.add(path)
         const returned = returnedBy(type, here) ?? []
-        if (returned.length) read(returned, path, WORK, here, '', property.valueDeclaration)
+        if (returned.length) read(returned, path, WORK_ENDS, here, '', property.valueDeclaration)
       } else if (property.name === 'failed') {
-        heardByType.push({ path, on: '(its work fails)', table: '' })
+        heardByType.push({ path, on: WORK_FAILS, table: '' })
         const failed = failedIn(path)
         const returned = returnedBy(type, failed)
-        if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
+        if (returned) read(returned, path, WORK_FAILS, failed, '', property.valueDeclaration)
       } else if (property.name === 'listen') {
         working.add(path)
       } else if (property.name === 'initial') {
@@ -887,7 +885,7 @@ const analyseState = (
       })
       // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
       // it goes on to do then is its own to do.
-      if (on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
+      if (on === WORK_ENDS) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
     }
   }
 
@@ -1355,8 +1353,8 @@ const analyseState = (
       if (name === 'listen' || name === 'run' || name === 'failed') {
         // What a `listen` returns is how it stops hearing, not where the state goes.
         if (name === 'listen') unreadBy(property, here, false, where(path, 'listen'))
-        else if (name === 'run') handler(property, here, path, WORK)
-        else handler(property, failedIn(path), path, '(its work fails)')
+        else if (name === 'run') handler(property, here, path, WORK_ENDS)
+        else handler(property, failedIn(path), path, WORK_FAILS)
         scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
         continue
       }

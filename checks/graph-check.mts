@@ -2515,10 +2515,14 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
         ].join('\n'),
       )
 
-      // Internal handlers, answers, starts, follows, calls, unarmed-timer expiry, mixed known + ?, '' state, and stray states.
-      const [, rich, strayGraph] = graphsIn(`
+      // Internal handlers, entries written out of KINDS order, on/internal events shaped like `<name> (<heard>)`,
+      // colliding names across kinds, starts (root + nested Each), loads progress, unarmed-timer expiry, mixed known + ?,
+      // '' state, leaf with initial, stray states (multiple handlers + placed-only), and CRLF normalization.
+      const [, rich, strayGraph, leafWithInit] = graphsIn(`
+import type { Each } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
 declare const flag: boolean
 declare const anyNext: () => any
+declare const read: (v: number) => Promise<number>
 type Child = { data: { v: number } }
 const child = state<Child>()({ data: { v: 0 } })
 type Net = {
@@ -2527,55 +2531,99 @@ type Net = {
 const net = forNet<Net>()
 type Rich = {
   data: { v: number }
-  internal: { type: 'STEP' }
-  starts: { child: typeof child }
+  internal: { type: 'STEP' } | { type: 'got (done)' }
+  starts: { ping: typeof child }
   calls: { ping: 'single' }
   arms: { drop: 'single'; pulse: 'each' }
-  states: { '': {}; ready: {}; done: {} }
+  states: { '': {}; ready: { starts: { kid: Each<typeof child> } }; done: {} }
 }
-export const r = net<Rich, { type: 'GO' }, { GET: { args: {}; answer: number } }>()({
+export const r = net<Rich, { type: 'GO' } | { type: 'got (done)' }, { GET: { args: {}; answer: number } }>()({
   data: { v: 0 },
   initial: '',
-  internal: { STEP: () => ({ at: 'done' }) },
+  arms: ({ single, each }) => ({
+    drop: single({ after: 50, expired: () => ({ at: 'done' }) }),
+    pulse: each({ after: 100, whenArmed: 'ignore', expired: () => ({ at: 'ready' }) }),
+  }),
+  calls: ({ single }) => ({ ping: single('svc', 'PING', { done: () => ({ at: 'done' }), progress: () => {} }) }),
+  loads: (load) => ({
+    got: load({ from: ['v'], args: ({ v }) => v, work: read, done: () => ({ at: 'done' }), progress: () => {} }),
+  }),
+  follows: (follow) => ({ watch: follow('svc', 'v', { updated: () => ({ at: 'done' }) }) }),
+  starts: () => ({ ping: child }),
+  answers: { GET: () => ({ answer: 1, next: { at: 'done' } }) },
+  internal: { STEP: () => ({ at: 'done' }), 'got (done)': () => ({ at: 'ready' }) },
   on: {
     GO: (_, { arm }) => {
       arm('pulse', 'k')
       if (flag) return { at: 'ready' }
       return anyNext()
     },
+    'got (done)': () => ({ at: 'done' }),
   },
-  answers: { GET: () => ({ answer: 1, next: { at: 'done' } }) },
-  starts: () => ({ child }),
-  follows: (follow) => ({ watch: follow('svc', 'v', { updated: () => ({ at: 'done' }) }) }),
-  calls: ({ single }) => ({ ping: single('svc', 'PING', { done: () => ({ at: 'done' }), progress: () => {} }) }),
-  arms: ({ single, each }) => ({
-    drop: single({ after: 50, expired: () => ({ at: 'done' }) }),
-    pulse: each({ after: 100, whenArmed: 'ignore', expired: () => ({ at: 'ready' }) }),
-  }),
-  states: { '': {}, ready: {}, done: {} },
+  states: { '': {}, ready: { starts: (start) => ({ kid: start.each(child) }) }, done: {} },
 })
 type Stray = { states: { a: {} } }
-export const st = state<Stray, { type: 'GO' }>()({
+export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
   initial: 'a',
-  states: { a: {}, ghost: { on: { GO: () => ({ at: 'a' }) } } },
-})`)
-      const richLines = rich!.text.split('\n')
-      ok(richLines.includes("  initial → ''"), rich!.text)
-      ok(richLines.includes('  internal STEP → done'), rich!.text)
-      ok(richLines.includes('  on GO → ready | ?'), rich!.text)
-      ok(richLines.includes('  drop (expired) → done'), rich!.text)
-      ok(richLines.includes('  answers GET'), rich!.text)
-      ok(richLines.includes('    answering → done'), rich!.text)
-      ok(richLines.includes('  starts child'), rich!.text)
-      ok(richLines.includes('  follows watch: svc v, from nothing: once'), rich!.text)
-      ok(richLines.includes('    updated → done'), rich!.text)
-      ok(richLines.includes('  calls ping: svc PING, one at a time'), rich!.text)
-      ok(richLines.includes('    done → done'), rich!.text)
-      ok(richLines.includes('    progress: data only'), rich!.text)
-      ok(richLines.includes('  arms pulse: 100ms, for each key it is told, ignored while armed'), rich!.text)
-      ok(richLines.includes('    expired → ready'), rich!.text)
-      ok(richLines.includes("  ''"), rich!.text)
-      ok(strayGraph!.text.includes('  ghost\n    on GO → a'), strayGraph!.text)
+  states: {
+    a: {},
+    ghost: { on: { GO: () => ({ at: 'a' as const }), BACK: () => {} } },
+    ghost2: { follows: (follow) => ({ w: follow('svc', 'v', {}) }) },
+  },
+})
+export const leaf = state<{ states: {} }>()({ initial: 'a', states: {} })`)
+      deepStrictEqual(rich!.starts, ['ping', 'kid (one for each key) in ready'])
+      strictEqual(
+        rich!.text,
+        [
+          'Rich',
+          "  initial → ''",
+          '  internal STEP → done',
+          '  internal got (done) → ready',
+          '  on GO → ready | ?',
+          '  on got (done) → done',
+          '  drop (expired) → done',
+          '  answers GET',
+          '    answering → done',
+          '  starts ping',
+          '  follows watch: svc v, from nothing: once',
+          '    updated → done',
+          '  loads got: its own work, from v',
+          '    done → done',
+          '    progress: data only',
+          '  calls ping: svc PING, one at a time',
+          '    done → done',
+          '    progress: data only',
+          '  arms pulse: 100ms, for each key it is told, ignored while armed',
+          '    expired → ready',
+          "  ''",
+          '  ready',
+          '    starts kid (one for each key)',
+          '  done',
+          "  reaches: arm 'pulse'",
+          '  findings: nothing arms drop; could not statically read moves of GO: anyNext() is any; give it a type that names the state names it moves to',
+        ].join('\n'),
+      )
+      strictEqual(
+        strayGraph!.text,
+        [
+          'Stray',
+          '  initial → a',
+          '  a',
+          '  ghost',
+          '    on GO → a',
+          '    on BACK: data only',
+          '  ghost2',
+          '    follows w: svc v, from nothing: once',
+          '  findings: none',
+        ].join('\n'),
+      )
+      ok(!leafWithInit!.text.includes('initial →'), leafWithInit!.text)
+      const [crlf] = graphsIn(
+        ['void state<{', '  states: { a: {} }', '}>()({ initial: "a", states: { a: {} } })'].join('\r\n'),
+      )
+      ok(crlf!.text.startsWith('{\n  states: { a: {} }\n}\n'), crlf!.text)
+      ok(!crlf!.text.includes('\r'), crlf!.text)
     },
   ],
 ])

@@ -46,7 +46,6 @@ const HEARS: Readonly<Record<PlacedEntry['kind'], readonly string[]>> = {
   calls: ['done', 'progress'],
   arms: ['expired'],
 }
-const HEARD = /^(.*) \(([a-z]+)\)$/
 /** The order entries are written in under a state, whatever order they are written in the source. */
 const KINDS = Object.keys(HEARS) as ReadonlyArray<PlacedEntry['kind']>
 
@@ -75,24 +74,23 @@ export function graphText(input: GraphTextInput): string {
     const entries = KINDS.flatMap((kind) => placed.filter((each) => each.path === path && each.kind === kind))
     const mine = handled.filter((each) => each.path === path)
     const owner = (each: HandledEntry): { entry: PlacedEntry; heard: string } | undefined => {
-      const match = HEARD.exec(each.on)
-      if (!match) return undefined
-      const [, name, heard] = match
-      const entry = entries.find((one) => one.name === name && HEARS[one.kind].includes(heard!))
-      return entry ? { entry, heard: heard! } : undefined
+      if (each.table === 'on' || each.table === 'internal') return undefined
+      const split = each.on.lastIndexOf(' (')
+      const name = each.on.slice(0, split)
+      const heard = each.on.slice(split + 2, -1)
+      const entry = entries.find((one) => one.name === name && HEARS[one.kind].includes(heard))
+      return entry ? { entry, heard } : undefined
     }
 
     const initial = initialOf.get(path)
     if (initial !== undefined && children?.size) {
-      const targets =
-        initial === 'any' || !initial.length ? ['?'] : initial.map((child) => joinPath(path, child) || "''")
+      const targets = initial === 'any' ? ['?'] : initial.map((child) => joinPath(path, child) || "''")
       lines.push(`${pad}initial → ${targets.join(' | ')}`)
     }
     for (const each of mine) {
       if (each.on === WORK_ENDS || each.on === WORK_FAILS || owner(each)) continue
-      lines.push(
-        `${pad}${outcome(HEARD.test(each.on) ? each.on : `${each.table === 'internal' ? 'internal' : 'on'} ${each.on}`, each)}`,
-      )
+      const label = each.table === 'on' || each.table === 'internal' ? `${each.table} ${each.on}` : each.on
+      lines.push(`${pad}${outcome(label, each)}`)
     }
     for (const each of mine) if (each.on === WORK_ENDS) lines.push(`${pad}${outcome('run ends', each)}`)
     for (const each of mine) if (each.on === WORK_FAILS) lines.push(`${pad}${outcome('run fails', each)}`)
