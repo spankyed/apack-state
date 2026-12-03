@@ -196,11 +196,6 @@ class Queue<T> {
     this.head = 0
     return out
   }
-  /** Whether anything still waiting is what `test` looks for. */
-  some(test: (item: T) => boolean): boolean {
-    for (let at = this.head; at < this.items.length; at++) if (test(this.items[at]!)) return true
-    return false
-  }
   mark(): number {
     return this.items.length
   }
@@ -1568,7 +1563,6 @@ export function system<N extends Net = Net>(host: {
   const isPlainObject = (value: unknown): value is Plain =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
-  /** `rest` is the state names still to be entered after this one in the entering it is part of. */
   const enter = (top: Running, def: LooseDef, name: string, around: Active | undefined, entering: Plain): Active => {
     const path = around?.path ? `${around.path}.${name}` : name
     const active: Active = {
@@ -2291,7 +2285,7 @@ export function system<N extends Net = Net>(host: {
    * that a move that is refused has done nothing. It follows `go`: the states on the way that are the case are kept,
    * the rest of the path is entered, and then whatever each of those starts at.
    */
-  const cannotGo = (top: Running, at: string, entering: Plain, baseData: Plain = top.data): EntryCheck => {
+  const cannotGo = (top: Running, at: string, entering: Plain, baseData: Plain): EntryCheck => {
     const names = at.split('.')
     let def = top.root.def
     const active: string[] = []
