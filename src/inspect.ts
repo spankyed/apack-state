@@ -124,7 +124,7 @@ export interface StateCoverage {
     readonly hit: boolean
   }>
   readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
-  /** Observed runtime moves (and initial placements, with `from: ''` and `on: '(start)'`) not covered by `graph.moves`, `graph.unknown`, or `graph.initials` (indicates a static-analysis soundness hole). */
+  /** Observed runtime moves, initial placements (`from: ''`, `on: '(start)'`), and armed timers (`on: '(arm)'`) not covered by `graph.moves`, `graph.unknown`, `graph.initials`, `graph.arms`, or `graph.unreadArms` (indicates a static-analysis soundness hole). */
   readonly undeclaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
   /** Observed runtime moves taken through a handler listed in `graph.unknown` (reported separately from holes). */
   readonly unknownMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
@@ -282,13 +282,14 @@ interface Shouts {
   readonly heard: Map<string, { upTo: number; unsure: number }>
 }
 
-/** What one state in one system was seen to be in, and the moves it was seen to make. */
+/** What one state in one system was seen to be in, and the moves and arms it was seen to make. */
 interface Seen {
   readonly system: string
   readonly ref: string
   readonly states: Set<string>
   readonly initials: string[]
   readonly moves: Array<{ readonly from: string; readonly on: string; readonly to: string }>
+  readonly arms: Array<{ readonly from: string | undefined; readonly to: string }>
 }
 
 /** An ask or a follow one system has under way, or has finished and may still hear of. */
@@ -365,22 +366,17 @@ const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
   (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
 
 /**
- * Whether a graph says a state at `at` may arm the timer it calls `name`: the timer is `<name>` where the state
- * everything is in declares it and `<name> in <state>` where `<state>` does, and the kernel arms the one declared by
- * the state the arm was made in or the nearest around it, which are all `at` or around it. A graph lists one it may arm
- * in `arms`, followed by `: ` and what its entry says, or in `unreadArms`. Where the state is not known to be anywhere,
- * `at` is `undefined` and every state the graph names may be the one.
- *
- * A timer whose name holds ` in ` or `: ` may read as another's, and is then held to either: what is not known is
- * never said.
+ * Whether a graph says a state at `at` may arm the timer it calls `name`: the kernel arms the timer declared by the
+ * state it was made in or an enclosing state (`in: ''` for the root state, or any prefix of `at`; ancestor/descendant
+ * timer shadowing is refused by the type system and kernel, so at most one scope on the path declares `name`). Where
+ * the state is not known to be anywhere, `at` is `undefined` and every state the graph names may be the one.
  */
 const armsTimer = (graph: StateGraph, name: string, at: string | undefined): boolean => {
   const around = at === undefined ? graph.states : at.split('.').map((_, i, parts) => parts.slice(0, i + 1).join('.'))
-  const timers = [name, ...around.map((state) => `${name} in ${state}`)]
-  return (
-    graph.arms.some((entry) => timers.some((timer) => entry.startsWith(`${timer}: `))) ||
-    graph.unreadArms.some((entry) => timers.includes(entry))
-  )
+  const scopes = new Set(['', ...around])
+  const matches = (entry: { readonly name: string; readonly in: string }): boolean =>
+    entry.name === name && scopes.has(entry.in)
+  return graph.arms.some(matches) || graph.unreadArms.some(matches)
 }
 
 /** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
@@ -435,6 +431,16 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
 
+const isArmEntry = (value: unknown): boolean =>
+  isObject(value) &&
+  typeof value.name === 'string' &&
+  typeof value.in === 'string' &&
+  (value.kind === 'single' || value.kind === 'each') &&
+  typeof value.after === 'string' &&
+  (value.whenArmed === 'restart' || value.whenArmed === 'ignore')
+const isUnreadArmEntry = (value: unknown): boolean =>
+  isObject(value) && typeof value.name === 'string' && typeof value.in === 'string'
+
 const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
   Object.hasOwn(value, 'version') && Array.isArray(value.files)
 
@@ -456,8 +462,10 @@ const notAGraph = (value: unknown): string | undefined => {
     )
   )
     return 'its moves are not each { from, on, to: [names] }'
-  if (!isNames(value.arms)) return 'its arms are not a list of timers'
-  if (!isNames(value.unreadArms)) return 'its unreadArms are not a list of timers'
+  if (!Array.isArray(value.arms) || !value.arms.every(isArmEntry))
+    return 'its arms are not each { name, in, kind, after, whenArmed }'
+  if (!Array.isArray(value.unreadArms) || !value.unreadArms.every(isUnreadArmEntry))
+    return 'its unreadArms are not each { name, in }'
   if (
     !Array.isArray(value.unknown) ||
     !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
@@ -915,7 +923,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         touch(
           seen,
           `${systemName}\0${ref}`,
-          () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [] }),
+          () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [], arms: [] }),
           limit,
         )
       // In a state, it is in each state that one is inside.
@@ -1017,6 +1025,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (h.kind === 'arm') {
           const graph = resolveGraph(h.ref)
           const at = lastAt.get(`${systemName}\0${h.ref}`)
+          const { arms } = seenOf(h.ref)
+          if (!arms.some((a) => a.from === at && a.to === h.name!)) pushBounded(arms, { from: at, to: h.name! })
           if (graph && !armsTimer(graph, h.name!, at)) {
             recordUndeclared(
               h.ref,
@@ -1263,6 +1273,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (was) {
           for (const initAt of was.initials) {
             if (!matchesInitial(initAt, graph.initials)) undeclaredMoves.push({ from: '', on: '(start)', to: initAt })
+          }
+          for (const arm of was.arms) {
+            if (!armsTimer(graph, arm.to, arm.from)) {
+              undeclaredMoves.push({ from: arm.from ?? '', on: '(arm)', to: arm.to })
+            }
           }
         }
         for (const obs of moves) {

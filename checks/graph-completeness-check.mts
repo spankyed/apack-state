@@ -1715,7 +1715,7 @@ export const s = forNet<Net>()<Shape, { type: 'SAVE' }>()({
       deepStrictEqual(g!.loads, ['page in loading: its own work, from filter'])
       deepStrictEqual(g!.calls, ['save: svc SAVE, one at a time'])
       deepStrictEqual(g!.follows, ['docs in ready: docs list, from filter'])
-      deepStrictEqual(g!.arms, ['retry: 250ms, one at a time, ignored while armed'])
+      deepStrictEqual(g!.arms, [{ name: 'retry', in: '', kind: 'single', after: '250ms', whenArmed: 'ignore' }])
       deepStrictEqual(g!.moves, [
         { from: 'anywhere', on: 'save (done)', to: ['saved'] },
         { from: 'anywhere', on: 'retry (expired)', to: ['retried'] },

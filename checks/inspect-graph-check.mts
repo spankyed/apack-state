@@ -294,7 +294,7 @@ await run([
       )
       // Where `t`'s entry is not read, its `expired` may be anything a state holds, which arms nothing in `b`.
       for (const { read } of [block, named]) {
-        deepStrictEqual([read!.graph.arms, read!.graph.unreadArms], [[], ['t']])
+        deepStrictEqual([read!.graph.arms, read!.graph.unreadArms], [[], [{ name: 't', in: '' }]])
         deepStrictEqual(read!.said, ['b (arm) u'])
       }
       const held = await ranIn(
@@ -327,7 +327,16 @@ export const held = state<Shape, Sent>()(def as never)
 `,
         { held: send },
       )
-      deepStrictEqual([held.held!.graph.arms, held.held!.graph.unreadArms], [[], ['t', 'u in b']])
+      deepStrictEqual(
+        [held.held!.graph.arms, held.held!.graph.unreadArms],
+        [
+          [],
+          [
+            { name: 't', in: '' },
+            { name: 'u', in: 'b' },
+          ],
+        ],
+      )
       deepStrictEqual(
         held.held!.said.filter((one) => one.includes(' (arm) ')),
         [],
@@ -360,7 +369,10 @@ export const parent = state<{ states: { p: { arms: { t: 'single' }; states: { c:
 `,
         { parent: ['T'] },
       )
-      deepStrictEqual([ran.parent!.graph.arms, ran.parent!.graph.unreadArms], [['t in p: 5ms, one at a time'], []])
+      deepStrictEqual(
+        [ran.parent!.graph.arms, ran.parent!.graph.unreadArms],
+        [[{ name: 't', in: 'p', kind: 'single', after: '5ms', whenArmed: 'restart' }], []],
+      )
       deepStrictEqual(ran.parent!.said, [])
     },
   ],

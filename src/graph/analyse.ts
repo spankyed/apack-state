@@ -345,7 +345,7 @@ const analyseState = (
   const follows: string[] = []
   const loads: string[] = []
   const calls: string[] = []
-  const arms: string[] = []
+  const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
   const reachesSet = new Set<string>()
@@ -1147,9 +1147,13 @@ const analyseState = (
       }
     }
     armKeys.push(timerKey(path, entryName))
-    arms.push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
-    )
+    arms.push({
+      name: entryName,
+      in: path,
+      kind: helper === 'each' ? 'each' : 'single',
+      after: msLabel,
+      whenArmed: ignoredWhileArmed ? 'ignore' : 'restart',
+    })
   }
 
   const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
@@ -1563,11 +1567,15 @@ const analyseState = (
   for (const called of calls) lines.push(`  calls   ${called}`)
   // A timer nothing can arm is said by its finding, and is not among what the state arms.
   const armed = arms.filter((_, i) => liveTimers.has(armKeys[i]!))
-  for (const entry of armed) lines.push(`  arms    ${entry}`)
+  for (const entry of armed) {
+    lines.push(
+      `  arms    ${entry.name}${entry.in ? ` in ${entry.in}` : ''}: ${entry.after}, ${entry.kind === 'each' ? 'for each key it is told' : 'one at a time'}${entry.whenArmed === 'ignore' ? ', ignored while armed' : ''}`,
+    )
+  }
   // A timer that can be armed and whose entry was not read is named without what its entry says.
   const unreadArmed = declaredTimers
     .filter((timer) => liveTimers.has(timer.key) && !armKeys.includes(timer.key))
-    .map((timer) => `${timer.name}${timer.within ? ` in ${timer.within}` : ''}`)
+    .map((timer) => ({ name: timer.name, in: timer.within }))
   if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
   lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
 

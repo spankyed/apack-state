@@ -299,10 +299,10 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         const g = graphs[0]!
         // `unused`, which nothing arms, is not among what the state arms: its finding says so.
         deepStrictEqual(g.arms, [
-          'pulse: 300ms, one at a time',
-          'timeout: 5000ms, one at a time',
-          'backoff: ms at arm, one at a time, ignored while armed',
-          'flash: 200ms, for each key it is told',
+          { name: 'pulse', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+          { name: 'timeout', in: '', kind: 'single', after: '5000ms', whenArmed: 'restart' },
+          { name: 'backoff', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'ignore' },
+          { name: 'flash', in: '', kind: 'each', after: '200ms', whenArmed: 'restart' },
         ])
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'timeout (expired)', to: ['timedOut'] }])
         ok(g.stays.includes('backoff (expired)'), g.stays.join(', '))
@@ -318,6 +318,8 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
         deepStrictEqual(messages(g), ['nothing arms unused'])
         ok(g.text.includes('  arms    pulse: 300ms, one at a time'), g.text)
+        ok(g.text.includes('  arms    backoff: ms at arm, one at a time, ignored while armed'), g.text)
+        ok(g.text.includes('  arms    flash: 200ms, for each key it is told'), g.text)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -347,11 +349,13 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
         // A timer nothing arms is not among what the state arms: its finding says so.
-        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time'])
+        deepStrictEqual(graphs[0]!.arms, [
+          { name: 'bare', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
+        ])
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
         deepStrictEqual(graphs[1]!.arms, [
-          'inParens: 100ms, one at a time',
-          'twice: ms at arm, for each key it is told, ignored while armed',
+          { name: 'inParens', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'twice', in: '', kind: 'each', after: 'ms at arm', whenArmed: 'ignore' },
         ])
         deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
       } finally {
@@ -429,12 +433,12 @@ export const short = state<{ arms: { quiet: 'single'; loud: 'single'; maybeQuiet
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         deepStrictEqual(graphs[0]!.arms, [
-          'quiet: 100ms, one at a time, ignored while armed',
-          'loud: 100ms, one at a time',
-          'maybeQuiet: 100ms, one at a time',
-          'later: ms at arm, one at a time',
-          'laterShort: ms at arm, for each key it is told',
-          'laterVoid: ms at arm, one at a time',
+          { name: 'quiet', in: '', kind: 'single', after: '100ms', whenArmed: 'ignore' },
+          { name: 'loud', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'maybeQuiet', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'later', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
+          { name: 'laterShort', in: '', kind: 'each', after: 'ms at arm', whenArmed: 'restart' },
+          { name: 'laterVoid', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
         ])
         // Written short with a duration in it, `after` is that duration, said by its name.
         const held = join(work, 'held.ts')
@@ -451,7 +455,7 @@ export const heldShort = state<{ arms: { held: 'single' } }, { type: 'GO' }>()({
         )
         deepStrictEqual(
           (analyseGraphs([held], { tsconfig: join(root, 'tsconfig.json') }).get(held) ?? []).map((g) => [...g.arms]),
-          [['held: after, one at a time']],
+          [[{ name: 'held', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }]],
         )
       } finally {
         rmSync(work, { recursive: true, force: true })
@@ -703,7 +707,10 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
         deepStrictEqual(messages(graphs[3]!), ['nothing arms t in b'])
         deepStrictEqual(graphs[4]!.findings, [])
         deepStrictEqual(messages(graphs[5]!), ['nothing arms dead-first, so nothing arms dead-next'])
-        deepStrictEqual(graphs[6]!.arms, ['pulse in active: 100ms, one at a time'])
+        deepStrictEqual(graphs[6]!.arms, [
+          { name: 'pulse', in: 'active', kind: 'single', after: '100ms', whenArmed: 'restart' },
+        ])
+        ok(graphs[6]!.text.includes('  arms    pulse in active: 100ms, one at a time'), graphs[6]!.text)
         deepStrictEqual(graphs[6]!.findings, [])
         deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
         // An unrelated event/data field named `arm` does not suppress unused-timer findings,
@@ -1662,10 +1669,10 @@ export const s = net<Shape, never>()({
     }),
   }),
 })`)
-      deepStrictEqual(g!.arms, ['pulse: after, one at a time'])
+      deepStrictEqual(g!.arms, [{ name: 'pulse', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }])
       deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
       deepStrictEqual(g!.follows, ['items: docs item, one for each key of each'])
-      for (const line of [...g!.arms, ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
+      for (const line of [...g!.arms.map((a) => a.after), ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
     },
   ],
   [

@@ -365,7 +365,10 @@ out, is inside it: what it may have written is not read as written. The known ho
 
 Each is caught where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard`
 fails a test on a move, a placement or an armed timer the graph does not name, whenever a test runs that path. A
-graph's `arms` are the timers it says can be armed: one nothing can arm is said by its finding, and is not among them.
+graph's `arms` (`{ name, in, kind, after, whenArmed }`) and `unreadArms` (`{ name, in }`) are structured records of
+the timers it says can be armed (matching `moves` and `unknown`), so the inspector checks armed timers by exact scope
+and name without parsing display strings, and `coverage()` surfaces undeclared arms in `undeclaredMoves` alongside
+moves and placements: one nothing can arm is said by its finding, and is not among them.
 
 Where the code is honest but its type says too little, the graph is `complete: false`, with a finding that names the
 value, its type and one fix: an unannotated `let` read as `string`, a key worked out at run time, a spread of what is

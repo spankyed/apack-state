@@ -535,7 +535,7 @@ export const g = state<Shape, { type: 'GO' }>()({
 })
 `
       const result = await seen(source, { steps: ['GO', 'GO'] })
-      deepStrictEqual(result.graph.arms, ['u: 5ms, one at a time'])
+      deepStrictEqual(result.graph.arms, [{ name: 'u', in: '', kind: 'single', after: '5ms', whenArmed: 'restart' }])
       // Armed again, it is waited for again.
       deepStrictEqual(result.waits, [5, 5])
     },
@@ -633,7 +633,9 @@ export const g = state<Shape, { type: 'GO' }>()({
 })
 `
       const result = await seen(source, { steps: ['GO', 'GO'] })
-      deepStrictEqual(result.graph.arms, ['u: after ?, one at a time'])
+      deepStrictEqual(result.graph.arms, [
+        { name: 'u', in: '', kind: 'single', after: 'after ?', whenArmed: 'restart' },
+      ])
       deepStrictEqual(result.waits, [9000, 9000])
     },
   ],
@@ -652,7 +654,9 @@ let laterArm: { after: number } = { after: 9000 }`
         { steps: ['GO'] },
       )
       deepStrictEqual(result.graph.loads, ['p: svc PING, from ?'])
-      deepStrictEqual(result.graph.arms, ['u: after ?, one at a time'])
+      deepStrictEqual(result.graph.arms, [
+        { name: 'u', in: '', kind: 'single', after: 'after ?', whenArmed: 'restart' },
+      ])
       // The poll after the first answer, and the timer.
       deepStrictEqual(result.waits, [9000, 9000])
     },
@@ -766,8 +770,8 @@ export const g = make()
 `
       const result = await seen(source, { beside: { 'importer.ts': importer }, main: 'importer.ts', steps: ['GO'] })
       deepStrictEqual(
-        result.graph.arms.filter((label) => label.startsWith('keep')),
-        ['keep: after ?, one at a time'],
+        result.graph.arms.filter((entry) => entry.name === 'keep'),
+        [{ name: 'keep', in: '', kind: 'single', after: 'after ?', whenArmed: 'restart' }],
       )
       deepStrictEqual(result.waits, [9000])
     },
@@ -815,7 +819,9 @@ export const g = state<Shape, { type: 'GO' }>()({
   states: { a: {} },
 })
 `
-      deepStrictEqual(readWithin(source).arms, ['u: 5ms, one at a time'])
+      deepStrictEqual(readWithin(source).arms, [
+        { name: 'u', in: '', kind: 'single', after: '5ms', whenArmed: 'restart' },
+      ])
     },
   ],
   [

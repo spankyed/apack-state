@@ -29,7 +29,7 @@ const ARMS = `type S = { data: { n: number }; arms: { keep: 'single'; drop: 'sin
 const arming = (target: string, name = 's'): string =>
   `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: ({ single }) => ({ keep: single({ after: 1000 }), drop: single({ after: 1000 }) }), on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
 /** The timers a graph says can be armed. */
-const armed = (graph: StateGraph): string[] => graph.arms.map((each) => each.slice(0, each.indexOf(':')))
+const armed = (graph: StateGraph): string[] => graph.arms.map((each) => each.name)
 
 /**
  * Where the kernel went on `on`, the graph names it or says it cannot read where `on` goes: it is not wrong. `GO` and

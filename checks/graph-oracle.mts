@@ -1120,8 +1120,8 @@ export const deniedIn = (
   }
   return { states, timers }
 }
-/** The timers a graph says are armed, by name: each is written `name: how long, how`. */
-const armedIn = (graph: StateGraph): string[] => graph.arms.map((entry) => entry.split(':')[0]!.trim())
+/** The timers a graph says are armed, by name. */
+const armedIn = (graph: StateGraph): string[] => graph.arms.map((entry) => entry.name)
 
 /**
  * Where the graph does not name what the kernel did: what is wrong, said, and the end of what the inspector reports of
