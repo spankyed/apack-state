@@ -1,6 +1,6 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { analyseFile } from './graph/analyse.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -104,6 +104,20 @@ export function formatGraphs(graphs: readonly StateGraph[]): string {
   return joined ? `${joined}\n` : ''
 }
 
+const checkReadableFile = (file: string, kind: 'file' | 'tsconfig' = 'file'): string | undefined => {
+  try {
+    const stat = statSync(file)
+    if (stat.isDirectory()) return `${file} is a directory`
+    if (!stat.isFile()) return `${file} is not a file`
+    accessSync(file, constants.R_OK)
+    return undefined
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return `No such ${kind}: ${file}`
+    return `${file} cannot be read: ${code}`
+  }
+}
+
 /**
  * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by resolved file path).
  * Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`, `forNet<Net>()`,
@@ -118,14 +132,8 @@ export function analyseGraphs(
   // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
   // pass for one.
   const unread = resolved.flatMap((file) => {
-    if (!existsSync(file)) return [`No such file: ${file}`]
-    if (statSync(file).isDirectory()) return [`${file} is a directory`]
-    try {
-      accessSync(file, constants.R_OK)
-      return []
-    } catch (error) {
-      return [`${file} cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`]
-    }
+    const why = checkReadableFile(file)
+    return why ? [why] : []
   })
   if (unread.length) throw new Error(unread.join('\n'))
 
@@ -141,9 +149,12 @@ export function analyseGraphs(
     : resolved[0]
       ? ts.findConfigFile(dirname(resolved[0]), ts.sys.fileExists, 'tsconfig.json')
       : undefined
-  if (options?.tsconfig && !existsSync(configPath!)) throw new Error(`No such tsconfig: ${configPath}`)
+  if (options?.tsconfig) {
+    const why = checkReadableFile(configPath!, 'tsconfig')
+    if (why) throw new Error(why)
+  }
 
-  const configOptions = configPath ? readConfigOptions(ts, configPath) : undefined
+  const configOptions = configPath ? readConfigOptions(ts, configPath, Boolean(options?.tsconfig)) : undefined
   const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const env = createGraphEnv(ts, program)
 

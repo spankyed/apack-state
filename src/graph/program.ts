@@ -110,7 +110,16 @@ export const loadTs = (fromDir: string): TsModule => {
 }
 
 /** Parses compiler options from `configPath`, caching across calls until any read or probed config file changes. */
-export const readConfigOptions = (ts: TsModule, configPath: string): TS.CompilerOptions | undefined => {
+export const readConfigOptions = (
+  ts: TsModule,
+  configPath: string,
+  explicit = false,
+): TS.CompilerOptions | undefined => {
+  if (explicit) {
+    const raw = ts.readConfigFile(configPath, ts.sys.readFile)
+    if (raw.error)
+      throw new Error(`Invalid tsconfig ${configPath}: ${ts.flattenDiagnosticMessageText(raw.error.messageText, '\n')}`)
+  }
   const cache = cacheFor(ts)
   const hit = cache.configs.get(configPath)
   if (

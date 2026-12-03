@@ -2550,7 +2550,7 @@ export const r = net<Rich, { type: 'GO' } | { type: 'got (done)' }, { GET: { arg
   }),
   follows: (follow) => ({ watch: follow('svc', 'v', { updated: () => ({ at: 'done' }) }) }),
   starts: () => ({ ping: child }),
-  answers: { GET: () => ({ answer: 1, next: { at: 'done' } }) },
+  answers: { GET: () => answered(1, { at: 'done' }) },
   internal: { STEP: () => ({ at: 'done' }), 'got (done)': () => ({ at: 'ready' }) },
   on: {
     GO: (_, { arm, disarm }) => {
@@ -2623,7 +2623,7 @@ export const leaf = state<{}>()({ initial: 'a' })`)
       const [crlf] = graphsIn(
         ['void state<{', '  states: { a: {} }', '}>()({ initial: "a", states: { a: {} } })'].join('\r\n'),
       )
-      ok(crlf!.text.startsWith('{\n  states: { a: {} }\n}\n'), crlf!.text)
+      ok(crlf!.text.startsWith('{ states: { a: {} } }\n'), crlf!.text)
       ok(!crlf!.text.includes('\r'), crlf!.text)
     },
   ],

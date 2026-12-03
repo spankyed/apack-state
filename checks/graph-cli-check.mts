@@ -2,6 +2,8 @@
 //
 //   npx vitest run checks/graph-cli-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GraphFinding } from '../src/graph.ts'
 import { analyseGraphs } from './analyser.mts'
@@ -52,6 +54,52 @@ await run([
       ok(unknownFlag.status !== 0 && unknownFlag.err.includes('Unknown option'), unknownFlag.err)
       const missingTsconfig = runCli('--tsconfig', 'no-such-tsconfig.json', 'checks/graphs/entered.mts')
       ok(missingTsconfig.status !== 0 && missingTsconfig.err.includes('No such tsconfig'), missingTsconfig.err)
+
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-bad-'))
+      try {
+        const dirPath = join(work, 'sub')
+        mkdirSync(dirPath)
+        const dirTsconfig = runCli('--tsconfig', dirPath, 'checks/graphs/entered.mts')
+        ok(dirTsconfig.status !== 0 && dirTsconfig.err.includes('is a directory'), dirTsconfig.err)
+
+        const badJson = join(work, 'bad.json')
+        writeFileSync(badJson, '{ broken')
+        const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
+        ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
+
+        // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly.
+        const autoDir = join(work, 'auto')
+        mkdirSync(autoDir)
+        writeFileSync(join(autoDir, 'tsconfig.json'), '{ broken')
+        const autoFile = join(autoDir, 'empty.ts')
+        writeFileSync(autoFile, 'export const x = 1\n')
+        const autoRes = runCli(autoFile)
+        strictEqual(autoRes.status, 0, autoRes.err)
+
+        if (process.platform !== 'win32') {
+          const nonFile = runCli('/dev/null')
+          ok(nonFile.status !== 0 && nonFile.err.includes('is not a file'), nonFile.err)
+          const nonFileTsconfig = runCli('--tsconfig', '/dev/null', 'checks/graphs/entered.mts')
+          ok(nonFileTsconfig.status !== 0 && nonFileTsconfig.err.includes('is not a file'), nonFileTsconfig.err)
+
+          if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+            const locked = join(work, 'locked.json')
+            writeFileSync(locked, '{}')
+            chmodSync(locked, 0o000)
+            try {
+              const unreadableTsconfig = runCli('--tsconfig', locked, 'checks/graphs/entered.mts')
+              ok(
+                unreadableTsconfig.status !== 0 && unreadableTsconfig.err.includes('cannot be read'),
+                unreadableTsconfig.err,
+              )
+            } finally {
+              chmodSync(locked, 0o600)
+            }
+          }
+        }
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
     },
   ],
   [

@@ -15,7 +15,7 @@ import { dead, findingsIn, graphsIn, messages, root, strictGraphsIn } from './gr
  * and `inB` in the second.
  */
 const twoBranches = (inA: string, moves = `NEXT: () => ({ at: 'b' })`, inB = ''): string => `
-const anyName = (): any => 't'
+declare function anyName(): any
 const quiet = (): void => {}
 function hand(_: unknown): void {}
 type Shape = { arms: { top: 'single' }; states: { a: { arms: { mine: 'single' } }; b: { arms: { side: 'single' } } } }
@@ -83,7 +83,7 @@ const PLACED = `
 import { imported } from './handlers.ts'
 declare const flag: boolean
 declare function ambient(): void
-const anyName = (): any => 't'
+declare function anyName(): any
 const anyTable: any = {}
 const quiet = (): void => {}
 const again = quiet
@@ -351,7 +351,10 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
     'an arm of a name that is not known, and an arm handed elsewhere, hide as a handler that cannot be read does',
     () => {
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, { arm }) => { arm(anyName()) } }`)), [
-        ['nothing arms side in b', 'dynamic target in arm anyName()'],
+        [
+          'nothing arms side in b',
+          'could not statically read arm in a: anyName() is any; give it a type that names the timer names',
+        ],
       ])
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, { arm }) => { hand(arm) } }`)), [
         ['nothing arms side in b', 'could not statically read which timers a arms'],
@@ -632,7 +635,7 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'NEXT' }>()({
         [
           'nothing arms mine in a',
           'nothing arms side in b',
-          'dynamic move target in NEXT (at is any): annotate what it returns with the state names',
+          'could not statically read moves of NEXT: anyName() is any; give it a type that names the state names',
         ],
       ])
       deepStrictEqual(findingsIn(twoBranches('', `NEXT: () => {}`, armedInB)), [
@@ -1972,6 +1975,81 @@ export const gDone = state<{ data: { x: number }; arms: { t: 'single' }; states:
       deepStrictEqual(gScope!.reaches, ["arm 't'", "tell 'svc'"])
       deepStrictEqual(gRunAndExpired!.reaches, ["arm 'u'", "arm 't'"])
       deepStrictEqual(gDone!.reaches, ["arm 't'"])
+    },
+  ],
+  [
+    'plain answers objects with answer/next fields do not emit false dynamic move targets while real answered() does',
+    () => {
+      const [plain, fakeInterface, realAnswered] = graphsIn(`
+declare const someStr: string
+interface Answered { answer: number; next: { at: string } }
+export const plainAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: { answer: number; next: { at: string } } } }
+>()({
+  initial: 'a',
+  answers: { Q: () => ({ answer: 1, next: { at: someStr } }) },
+  states: { a: {}, b: {} },
+})
+export const fakeAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: Answered } }
+>()({
+  initial: 'a',
+  answers: { Q: () => ({ answer: 1, next: { at: someStr } }) as Answered },
+  states: { a: {}, b: {} },
+})
+export const realAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: number } }
+>()({
+  initial: 'a',
+  answers: { Q: () => answered(1, { at: someStr as any }) },
+  states: { a: {}, b: {} },
+})`)
+      deepStrictEqual(
+        messages(plain!).filter((m) => m.includes('dynamic') || m.includes('could not statically read')),
+        [],
+      )
+      deepStrictEqual(
+        messages(fakeInterface!).filter((m) => m.includes('dynamic') || m.includes('could not statically read')),
+        [],
+      )
+      ok(messages(realAnswered!).some((m) => m.includes('could not statically read moves of Q (answering)')))
+    },
+  ],
+  [
+    'arm(helper()) follows helper return values without being gated by hasStaticTarget',
+    () => {
+      const [g] = graphsIn(`
+const pickTimer = (): string => 'top'
+export const s = state<{ arms: { top: 'single' }; states: { a: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ top: single({ after: 100 }) }),
+  on: { GO: (_, { arm }) => { arm(pickTimer() as 'top') } },
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.arms, [{ name: 'top', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' }])
+    },
+  ],
+  [
+    'readerNoted is keyed by handler table so an unread on handler does not suppress an internal handler of the same name',
+    () => {
+      const [g] = graphsIn(`
+declare const anyOn: any
+declare const dynInternal: () => { at: string }
+export const s = state<{ internal: { type: 'TICK' }; states: { a: {}; b: {} } }, { type: 'TICK' }>()({
+  initial: 'a',
+  on: { TICK: () => anyOn },
+  internal: { TICK: dynInternal },
+  states: { a: {}, b: {} },
+})`)
+      ok(messages(g!).some((m) => m.includes('could not statically read moves of TICK: anyOn is any')))
+      ok(messages(g!).some((m) => m.includes('dynamic move target in TICK (at is string)')))
     },
   ],
 ])

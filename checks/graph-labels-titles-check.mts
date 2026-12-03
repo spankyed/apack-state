@@ -426,14 +426,51 @@ export const b = ${S}`),
     },
   ],
   [
-    'a shape taken from an object literal by typeof is inline, read through a builder bound by let',
+    'a shape taken from an object literal by typeof is inline through both const and let builders',
     () => {
       deepStrictEqual(
         titlesOf(`const o = { states: { a: {} } }
 let b = state<typeof o>()
-export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['viaLet'],
+export const viaLet = b({ initial: 'a', states: { a: {} } })
+const c = state<typeof o>()
+export const viaConst = c({ initial: 'a', states: { a: {} } })`),
+        ['viaLet', 'viaConst'],
       )
+    },
+  ],
+  [
+    'multiline unbound inline-shape titles are normalized onto a single line',
+    () => {
+      deepStrictEqual(
+        titlesOf(`declare function keep<T>(made: T): T
+keep(state<{
+  states: {
+    a: {}
+  }
+}>()({ initial: 'a', states: { a: {} } }))`),
+        ['{ states: { a: {} } }'],
+      )
+    },
+  ],
+  [
+    'each: undefined is treated as absent, and an unread spread before from marks unknown options with ?',
+    () => {
+      const [g] = graphsIn(`
+type Shape = { data: { id: number; items: Record<string, number> }; states: { a: {} } }
+let later: { every?: number } = { every: 9000 }
+export const s = state<Shape>()({
+  data: { id: 0, items: {} },
+  initial: 'a',
+  loads: (load) => ({
+    absentEach: load({ each: undefined, work: async () => 1, done: () => {} }),
+    spreadBeforeFrom: load({ ...later, from: ['id'], work: async () => 1, done: () => {} }),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.loads, [
+        'absentEach: its own work, from nothing: once',
+        'spreadBeforeFrom: its own work, from id, ?',
+      ])
     },
   ],
   [
