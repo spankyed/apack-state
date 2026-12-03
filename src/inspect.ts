@@ -442,16 +442,17 @@ const isUnreadArmEntry = (value: unknown): boolean =>
   isObject(value) && typeof value.name === 'string' && typeof value.in === 'string'
 
 const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
-  Object.hasOwn(value, 'version') && Array.isArray(value.files)
+  Object.hasOwn(value, 'version') && Object.hasOwn(value, 'files') && Array.isArray(value.files)
 
 /**
  * What keeps a value from being a graph the inspector can hold a state to, or `undefined` when nothing does: the parts
- * a step is checked against and coverage is drawn from. Its title is only ever said, and is not asked for.
+ * a step is checked against and coverage is drawn from.
  */
 const notAGraph = (value: unknown): string | undefined => {
   if (!isObject(value)) return 'it is not an object'
   if (isJsonEnvelope(value))
     return "it is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }"
+  if (typeof value.title !== 'string') return 'its title is not a string'
   if (!isNames(value.states)) return 'its states are not a list of names'
   if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
     return "its initials are not each a list of names or 'any'"
@@ -487,28 +488,29 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
       entries: [],
     }
   }
-  if (!isObject(graphs)) {
+  if (!isObject(graphs) || graphs instanceof Map || graphs instanceof Set) {
     throw new TypeError(
-      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array or primitive',
+      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array, Map, Set, or primitive',
     )
   }
   // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
   // Each is read once, so the value checked is the value kept, whatever reading it again would give.
   const given: Readonly<Record<string, unknown>> = graphs
-  if (isJsonEnvelope(given)) {
+  const read = Object.entries(given)
+  const byRef = new Map<string, unknown>(read)
+  if (byRef.has('version') && Array.isArray(byRef.get('files'))) {
     throw new TypeError(
       "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
     )
   }
-  const read = Object.entries(given)
-  for (const [key, value] of read) {
+  for (const [key, value] of byRef) {
     const why = notAGraph(value)
     if (why) throw new TypeError(`graphs.${key} is not a StateGraph: ${why}`)
   }
-  const byRef = new Map(read as Array<[string, StateGraph]>)
+  const checked = byRef as Map<string, StateGraph>
   return {
-    resolve: (ref) => byRef.get(ref),
-    entries: [...byRef],
+    resolve: (ref) => checked.get(ref),
+    entries: [...checked],
   }
 }
 
@@ -997,7 +999,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (change.started || movedIn.has(ref)) continue
+        if (change.started?.length || movedIn.has(ref)) continue
         // Where an arm in this step was made, where nothing seen before says it.
         lastAt.set(`${systemName}\0${ref}`, change.at)
         if (!wasRunning) checkInitial(ref, change.at)
