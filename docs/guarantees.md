@@ -154,22 +154,14 @@ network) that already ran.
   data does: one under a symbol, one that is not enumerated, and an array's key that is not an item. A class instance
   (`Map`, `Date`, a class of its own) is the very one the data holds, which is not frozen, so what `initial` does to one
   is not undone when the start or move is refused.
-- **What a synchronous `run`'s move is made against.** Its move is made when its turn comes, against the data then, as
-  an async `run`'s is. It joins the end of the step's queue of what is to be handled as the `run` returns, so its turn
-  comes after the entering it is part of and after everything already waiting there. Of that, what waits for its own
-  state can change the data before its turn: an event or ask sent to it (what the `run` or its state's `listen`
-  raised, what anything told or asked it earlier in the step), and what came of or was begun by its own work (the move
-  or failure of a `run` of a state it is in, a call it made, a timer it armed). What waits for another state cannot,
-  since a handler changes only its own state's data (one can end it, as its starter moves away, and then the move is
-  not made at all, as an async `run`'s is not), and what leaves only at the commit (a broadcast, what is told to a
-  peer) does not wait there. So where nothing waits for its own state as it returns and no state is entered after its
-  state, its data does not change before its turn: the change is worked out as the `run` returns, its edit and each
-  function `initial` running once, and one refused is taken back whole with everything the `run` wrote and said, what
-  it told other states included. Otherwise (something waits for its own state, or it starts at a state inside its own,
-  or the move it is part of goes on past it) only what no data decides (a state that is not there, a field it would
-  need given, data that is not an object) is checked as the `run` returns, and taken back whole if refused; its edit
-  and its function `initial`s run once, at its turn, and one refused then keeps what the `run` wrote and said, as an
-  async `run`'s does, as does one whose state was left before its turn, which is not made.
+- **Unified `run()` turn path.** Whatever `run()` returns — synchronous or asynchronous — is applied through `apply()`
+  against the state's data then, with any draft edit and function `initial(data)` running once on frozen data: a
+  synchronous data-only return (`at` omitted) applies on entry after `run()` returns, while a move (`at` present) joins
+  the end of the step's queue so states entered after it and anything queued for the same state run first (matching
+  async `run()`). If the state is left before a queued move's turn, the move is dropped. If a return value is refused,
+  it reports a `Defect` and leaves `data` and caller objects untouched and unfrozen, while keeping what `run()` already
+  wrote and said before returning (matching async `run()`). Only a synchronous `throw` inside `run()` rolls back its
+  `transact` writes and sayings (`unsay`), and routes the error to `failed` (or a `Defect` if `failed` is absent).
 
 ## Handle semantics
 

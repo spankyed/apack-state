@@ -29,7 +29,7 @@ written. Its keys are read as its own, and nothing it inherits is a declaration.
 | `internal` | The events it raises, which nothing else may send it |
 | `answers` | The asks it answers. A handler returns the answer, or `answered(answer, next)` to change something as it answers |
 | `listen` | External push subscriptions held while it is the case, without blocking `idle()`. Returning a cleanup registers it with `onExit` |
-| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. A move it returns is made at its turn, against the data then, synchronous or not; a synchronous one is also worked out as it returns where its data cannot change before its turn, so that one refused takes back what the `run` wrote and said |
+| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. Only a synchronous throw inside `run` rolls back its `transact` writes and sayings (`unsay`); whatever `run` returns (sync or async) is applied via `apply()` (moves at their turn against the data then, with any draft edit and `initial(data)` running once; refused returns report a `Defect` and leave data/caller objects untouched while keeping what `run` already wrote and said) |
 | `starts` | Other states it runs |
 | `follows` | Views of the database it keeps up to date |
 | `loads` | Reads it is loading |

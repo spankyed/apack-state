@@ -643,8 +643,41 @@ await run([
     },
   ],
   [
-    'a synchronous run() returning a refused change rolls back its database writes and everything it said, while valid returns commit cleanly',
+    'a synchronous run() throwing rolls back its database writes and sayings, while a refused return keeps them and reports a defect',
     async () => {
+      // A synchronous throw inside run() rolls back its DB writes and everything it said.
+      {
+        const rows = memory()
+        const failures: unknown[] = []
+        const sys = system({ side: 'backend', transact: rows.transact })
+        const earH = sys.start('ear', ear())
+        const actor = state<{ data: { n: number }; states: { idle: {}; bad: {} } }, { type: 'GO' }>()({
+          data: { n: 0 },
+          initial: 'idle',
+          on: { GO: () => ({ at: 'bad' }) },
+          states: {
+            idle: {},
+            bad: {
+              run({ tell }) {
+                rows.put('thread', 'throw', { topic: 'must-roll-back' })
+                tell('ear', { type: 'NOTE', text: 'from throw' })
+                throw new Error('sync boom')
+              },
+              failed(error) {
+                failures.push(error)
+              },
+            },
+          },
+        })
+        const h = sys.start('actor', actor)
+        sys.send(h, { type: 'GO' })
+        strictEqual(rows.get('thread', 'throw'), undefined, 'sync throw must roll back DB writes')
+        deepStrictEqual(sys.read(earH).data.heard, [], 'sync throw must unsay tell')
+        strictEqual(sys.read(h).at, 'bad')
+        strictEqual(failures.length, 1)
+      }
+      // Returning a refused change from synchronous run() keeps what run() already wrote and said (matching async run()),
+      // leaves state and data unchanged, and reports one defect.
       for (const kind of ['stray', 'bad move', 'draft throws', 'non-object'] as const) {
         const rows = memory()
         const defects: string[] = []
@@ -664,7 +697,7 @@ await run([
             idle: {},
             bad: {
               run({ tell }) {
-                rows.put('thread', kind, { topic: 'must-roll-back' })
+                rows.put('thread', kind, { topic: 'kept' })
                 tell('ear', { type: 'NOTE', text: `from ${kind}` })
                 if (kind === 'stray') return { data: { nope: 1 } } as never
                 if (kind === 'bad move') return { at: 'missing' } as never
@@ -682,8 +715,8 @@ await run([
         })
         const h = sys.start('actor', actor)
         sys.send(h, { type: 'GO' })
-        strictEqual(rows.get('thread', kind), undefined, `${kind} must roll back DB writes`)
-        deepStrictEqual(sys.read(earH).data.heard, [], `${kind} must unsay tell`)
+        deepStrictEqual(rows.get('thread', kind), { topic: 'kept' }, `${kind} keeps DB writes after run() returns`)
+        deepStrictEqual(sys.read(earH).data.heard, [`from ${kind}`], `${kind} keeps tell after run() returns`)
         strictEqual(sys.read(h).at, 'bad', `${kind} keeps entered state without applying refused return`)
         strictEqual(defects.length, 1, `${kind} reports one defect`)
         if (kind === 'non-object') ok(defects[0]!.includes('non-object'), defects[0])

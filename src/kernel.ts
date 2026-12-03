@@ -364,10 +364,8 @@ interface Running {
   starter?: { readonly ref: string; readonly from: string }
 }
 
-/** A change worked out before it is made. It is made as it was worked out only while the state holds `before`. */
-type PreDraft = {
-  /** The data it was worked out against. */
-  readonly before: Plain
+/** A change worked out before it is made: validated, with its data frozen only when committed to `top.data`. */
+type Prepared = {
   /** The data it leaves before any move. */
   readonly value: Plain
   readonly touched: readonly (readonly string[])[]
@@ -404,8 +402,6 @@ type Item = Led &
         kind: 'result'
         of: Active
         value: unknown
-        /** A synchronous `run`'s change, worked out as it returned: made as it is while the data has not moved since. */
-        draft?: PreDraft
       }
     | { kind: 'failure'; of: Active; error: unknown }
     | {
@@ -568,7 +564,8 @@ export interface StepLog {
         /**
          * Each time this ref was started (or started again) in this step, in order: the state path it was placed in,
          * and how many of the step's `handled` entries came before it. A state is only ever started between two
-         * handled entries, so that count is where the start falls among them.
+         * handled entries, so that count is where the start falls among them; relative ordering across distinct refs
+         * that share the same `after` value is unspecified.
          */
         readonly started?: readonly { readonly at: string; readonly after: number }[]
       }
@@ -1572,14 +1569,7 @@ export function system<N extends Net = Net>(host: {
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
   /** `rest` is the state names still to be entered after this one in the entering it is part of. */
-  const enter = (
-    top: Running,
-    def: LooseDef,
-    name: string,
-    around: Active | undefined,
-    entering: Plain,
-    rest: readonly string[],
-  ): Active => {
+  const enter = (top: Running, def: LooseDef, name: string, around: Active | undefined, entering: Plain): Active => {
     const path = around?.path ? `${around.path}.${name}` : name
     const active: Active = {
       top,
@@ -1636,50 +1626,10 @@ export function system<N extends Net = Net>(host: {
       const began = activeStep
       const workSignal = AbortSignal.any([active.controller.signal, own.signal])
       let made: unknown
-      let deferred: unknown
-      let deferredDraft: PreDraft | undefined
-      // What `run` throws at once is a failure like any later one, taken up when the entering it is part of is done.
-      // And what it wrote and said before it threw — or returned a refused change — is taken back whole.
+      // What `run` throws synchronously rolls back its writes and everything it said, and queues a failure taken up
+      // when the entering it is part of is done. Whatever it returns — sync or async — is applied at its turn.
       const runNow = (): void => {
         made = work(workScopeOf(active, active.controller.signal, own.signal, workSignal))
-        if (made === undefined || made === null || made instanceof Promise) return
-        const { at, data } = made as { at?: string; data?: unknown }
-        if (at === undefined) {
-          if (!apply(active, made)) throw UNDONE
-          return
-        }
-        // A move is made when its turn comes, after the entering it is part of and what the run raised: against the
-        // data then, as an async run's is. Its turn is when the step reaches it in the queue it joins as the run
-        // returns, so everything already waiting there is handled first, and what waits there for this state can
-        // change its data. What waits for another cannot: a handler changes its own state's data alone.
-        if (
-          rest.length === 0 &&
-          !inside.some((item) => ('of' in item ? item.of.top.ref : (item as { ref?: string }).ref) === top.ref)
-        ) {
-          // Nothing is entered after this state and nothing waits to be handled for it before the move, so its data
-          // does not change between now and its turn: what the move is worked out against now is what its turn sees.
-          // Refused, it is the run's own, and takes everything the run wrote and said with it. Made, it is made as it
-          // is.
-          const change = workOut(top, made, false)
-          if (!change) throw UNDONE
-          deferred = made
-          deferredDraft = change
-          return
-        }
-        // States are entered after this one, or something waits to be handled for this state before the move, and
-        // either can change the data the move is made against. What no data decides is checked now; the edit and
-        // every function `initial` wait for its turn.
-        const entering = typeof data === 'function' || data === undefined ? {} : data
-        if (!isPlainObject(entering)) {
-          defect(`${top.ref} cannot change data with a non-object value`, top.ref)
-          throw UNDONE
-        }
-        const check = cannotGo(top, at, entering, top.data, false, rest)
-        if (check.problem !== undefined) {
-          defect(`${top.ref} ${check.problem}`, top.ref)
-          throw UNDONE
-        }
-        deferred = made
       }
       const before = sayings()
       try {
@@ -1688,7 +1638,7 @@ export function system<N extends Net = Net>(host: {
       } catch (error) {
         unsay(before)
         abortAfterUnsay(own)
-        if (error !== UNDONE && !(error instanceof Cancelled)) inside.push({ kind: 'failure', of: active, error })
+        if (!(error instanceof Cancelled)) inside.push({ kind: 'failure', of: active, error })
         return active
       }
       if (made instanceof Promise) {
@@ -1710,7 +1660,10 @@ export function system<N extends Net = Net>(host: {
         )
       } else {
         own.abort()
-        if (deferred !== undefined) inside.push({ kind: 'result', of: active, value: deferred, draft: deferredDraft })
+        if (made !== undefined && made !== null) {
+          if ((made as { at?: string }).at === undefined) apply(active, made)
+          else inside.push({ kind: 'result', of: active, value: made })
+        }
       }
     }
     return active
@@ -1763,10 +1716,10 @@ export function system<N extends Net = Net>(host: {
 
   const descend = (under: Active, names: readonly string[], entering: Plain): void => {
     let active = under
-    for (const [index, name] of names.entries()) {
+    for (const name of names) {
       if (active.controller.signal.aborted) return
       const def = own(part(active.def, 'states'), name) ?? {}
-      active = enter(active.top, def, name, active, entering, names.slice(index + 1))
+      active = enter(active.top, def, name, active, entering)
     }
   }
 
@@ -2338,19 +2291,11 @@ export function system<N extends Net = Net>(host: {
    * that a move that is refused has done nothing. It follows `go`: the states on the way that are the case are kept,
    * the rest of the path is entered, and then whatever each of those starts at.
    */
-  const cannotGo = (
-    top: Running,
-    at: string,
-    entering: Plain,
-    baseData: Plain = top.data,
-    resolveInitials = true,
-    pending?: readonly string[],
-  ): EntryCheck => {
+  const cannotGo = (top: Running, at: string, entering: Plain, baseData: Plain = top.data): EntryCheck => {
     const names = at.split('.')
     let def = top.root.def
     const active: string[] = []
     for (let node = top.root.inside; node; node = node.inside) active.push(node.name)
-    if (pending) active.push(...pending)
     let shared = 0
     while (shared < names.length - 1 && active[shared] === names[shared]) shared++
     const after = new Set<string>()
@@ -2383,12 +2328,7 @@ export function system<N extends Net = Net>(host: {
       def = inner
     }
     const initials: string[] = []
-    let deferredDynamic = false
     for (let path = at, initial = part(def, 'initial'); initial !== undefined; initial = part(def, 'initial')) {
-      if (!resolveInitials && typeof initial === 'function') {
-        deferredDynamic = true
-        break
-      }
       const picked = pickInitial(initial, path, simData)
       if ('problem' in picked) return picked
       path = `${path}.${picked.name}`
@@ -2399,10 +2339,8 @@ export function system<N extends Net = Net>(host: {
       initials.push(picked.name)
       def = inner
     }
-    if (!deferredDynamic) {
-      const stray = Object.keys(entering).find((field) => !after.has(field))
-      if (stray !== undefined) return { problem: `will have no field ${stray} at ${at}` }
-    }
+    const stray = Object.keys(entering).find((field) => !after.has(field))
+    if (stray !== undefined) return { problem: `will have no field ${stray} at ${at}` }
     return { initials }
   }
 
@@ -2564,7 +2502,7 @@ export function system<N extends Net = Net>(host: {
       reported: new Set(),
     }
     running.set(ref, top)
-    descend(enter(top, def, '', undefined, entering, initials), initials, {})
+    descend(enter(top, def, '', undefined, entering), initials, {})
     const initAt = innermost(top).path
     if (initAt && logging) {
       const start = { at: initAt, after: logging.handled.length }
@@ -2589,14 +2527,14 @@ export function system<N extends Net = Net>(host: {
     trace(`LARGE: ${top.ref} holds ${held.length} items in ${field}. A collection this size belongs in a view`)
   }
 
-  /** Produces a frozen draft edit without committing it to `top.data`. */
-  const draftEdit = (top: Running, data: (draft: Plain) => void, mayRefuse?: boolean): PreDraft | undefined => {
+  /** Produces a draft edit without committing or freezing it yet. */
+  const draftEdit = (top: Running, data: (draft: Plain) => void, mayRefuse?: boolean): Prepared | undefined => {
     const before = top.data
     // Which fields there are is the states' to say, so the edit may change them and neither add nor remove one.
     // The write that tries throws there and then, and an edit that throws has changed nothing.
     try {
       const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' })
-      return { before, value, touched, seal }
+      return { value, touched, seal }
     } catch (error) {
       // A change that came with an answer may refuse, with one of the refusals its ask declares.
       if (mayRefuse && error instanceof Refusal) throw error
@@ -2610,10 +2548,10 @@ export function system<N extends Net = Net>(host: {
    * One that cannot be made is reported and comes back undefined, and a move that cannot be made takes its edit with
    * it.
    */
-  const workOut = (top: Running, next: unknown, mayRefuse: boolean): PreDraft | undefined => {
+  const workOut = (top: Running, next: unknown, mayRefuse: boolean): Prepared | undefined => {
     const { at, data = {} } = next as { at?: string; data?: Plain | ((draft: Plain) => void) }
     const before = top.data
-    let edited: PreDraft | undefined
+    let edited: Prepared | undefined
     if (typeof data === 'function') {
       // Edits to a draft. A field can be edited, never added or removed: which fields exist is the states' to say.
       edited = draftEdit(top, data, mayRefuse)
@@ -2633,7 +2571,7 @@ export function system<N extends Net = Net>(host: {
     const entering = edited ? {} : (data as Plain)
     // An edit that touches nothing leaves `before` itself.
     const value = edited ? edited.value : before
-    let move: PreDraft['move']
+    let move: Prepared['move']
     if (at !== undefined) {
       // Checked against the data the change leaves, before any of it is frozen.
       const check = cannotGo(top, at, entering, value)
@@ -2653,21 +2591,14 @@ export function system<N extends Net = Net>(host: {
     }
     // Frozen as it is made, so that a change refused before then leaves what it was given as it was.
     const made = nextData ?? before
-    return { before, value: made, touched, move, seal: () => void freeze(made) }
+    return { value: made, touched, move, seal: () => void freeze(made) }
   }
 
-  /**
-   * Makes a change, leaving what the state holds frozen all the way down. One worked out earlier is made as it was
-   * while the state still holds the data it was worked out against, and is worked out again against the data now if
-   * not. The one change worked out earlier, a synchronous run's as it returns, is worked out only where its data
-   * cannot change before its turn (`enter`), so today the state always still holds that data; the second test fires
-   * only if that rule is loosened, and then makes it against the data its turn sees rather than data it no longer
-   * holds.
-   */
-  const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => {
+  /** Makes a change against the data the state holds now, leaving what it holds frozen all the way down. */
+  const apply = (active: Active, next: unknown, mayRefuse = false): boolean => {
     if (next === undefined || next === null || active.controller.signal.aborted) return MADE
     const top = active.top
-    const change = preDraft?.before === top.data ? preDraft : workOut(top, next, mayRefuse)
+    const change = workOut(top, next, mayRefuse)
     if (!change) return NOT_MADE
     // Data first, then the move: the work of a state that is entered reads the data as the handler left it.
     for (const path of change.touched) touch(top.ref, path[0]!)
@@ -2714,7 +2645,7 @@ export function system<N extends Net = Net>(host: {
   const withChange = (of: Active, next: unknown, outcome: AnyOutcome): AnyOutcome => {
     let made: boolean
     try {
-      made = apply(of, next, undefined, true)
+      made = apply(of, next, true)
     } catch (error) {
       if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
       throw error
@@ -2967,7 +2898,7 @@ export function system<N extends Net = Net>(host: {
         return MADE
       case 'result':
         note(item)
-        return apply(item.of, item.value, item.draft)
+        return apply(item.of, item.value)
       case 'failure':
         note(item)
         return fail(item.of, item.error)
