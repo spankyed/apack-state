@@ -70,6 +70,42 @@ export { ExploreOptions }
 // Warning: (ae-forgotten-export) The symbol "AnyEvent" needs to be exported by the entry point testing.d.ts
 // Warning: (ae-forgotten-export) The symbol "Asks" needs to be exported by the entry point testing.d.ts
 //
+// @public
+export function exploreState<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(options: ExploreStateOptions<S, E, A, G>): Promise<ExploreStateResult>;
+
+// @public
+export type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> = {
+    readonly state: State<S, E, A, G>;
+    readonly ref?: string;
+    readonly side?: 'backend' | 'window';
+    readonly events?: {
+        readonly [K in E['type']]?: (random: Random, value: Value<S>) => Extract<E, {
+            type: K;
+        }>;
+    };
+    readonly graphs?: StateGraph | InspectorOptions['graphs'];
+    readonly setup?: (sys: System, clock: ManualClock) => void;
+    readonly invariant?: (value: Value<S>, trace: readonly string[]) => void;
+    readonly tickMs?: number | readonly number[];
+    readonly steps?: number;
+    readonly runs?: number;
+    readonly seed?: number;
+    readonly allowDefects?: ReadonlyArray<string | RegExp | ((defect: Defect) => boolean)>;
+} & ([G] extends [never] ? {
+    readonly given?: never;
+} : {
+    readonly given: RootGiven<State<S, E, A, G>>;
+});
+
+// @public
+export interface ExploreStateResult {
+    // Warning: (ae-forgotten-export) The symbol "StateCoverage" needs to be exported by the entry point testing.d.ts
+    readonly coverage: readonly StateCoverage[];
+    readonly runs: number;
+    readonly seed: number;
+    readonly steps: number;
+}
+
 // @public (undocumented)
 export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> = {
     readonly state: State<S, E, A, G>;
@@ -163,10 +199,12 @@ export interface WaitForOptions {
 
 // Warnings were encountered during analysis:
 //
-// .temp/api-types/testing.d.ts:30:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:49:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:54:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:62:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:97:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:106:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:117:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:117:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:138:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:31:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
 
 // (No @packageDocumentation comment for this package)
 

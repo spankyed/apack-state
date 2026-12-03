@@ -85,6 +85,17 @@ export interface GraphFinding {
 }
 
 // @public
+export interface GraphJson {
+    // (undocumented)
+    readonly files: ReadonlyArray<{
+        readonly file: string;
+        readonly graphs: readonly StateGraph[];
+    }>;
+    // (undocumented)
+    readonly version: 1;
+}
+
+// @public
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
@@ -177,7 +188,7 @@ export interface Inspector {
         snapshot(): Record<string, unknown>;
     }): () => void;
     clear(): void;
-    coverage(graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
+    coverage(graphs?: Readonly<Record<string, StateGraph>> | GraphJson | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
     readonly defects: readonly InspectedDefect[];
     readonly edges: readonly CausalEdge[];
     explain(ref: string, options?: {
@@ -205,7 +216,7 @@ export interface InspectorHooks {
 // @public
 export interface InspectorOptions {
     readonly captureSnapshots?: boolean;
-    readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined);
+    readonly graphs?: Readonly<Record<string, StateGraph>> | GraphJson | ((ref: string, system: string) => StateGraph | undefined);
     readonly limit?: number;
     readonly onUndeclared?: (move: {
         readonly system: string;

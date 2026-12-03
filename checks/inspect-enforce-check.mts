@@ -321,8 +321,8 @@ const stepOf = (
   sent: [],
 })
 
-/** What `apack-state-graph --json` prints, parsed: graphs by file, not by the ref a state runs under. */
-const envelope = { version: 1, files: [{ file: '/states.mts', graphs: [moverGraph] }] }
+/** What `apack-state-graph --json` prints, parsed: graphs by file, accepted directly by createInspector & coverage. */
+const envelope = { version: 1 as const, files: [{ file: '/states.mts', graphs: [moverGraph] }] }
 
 await run([
   [
@@ -430,28 +430,179 @@ await run([
     },
   ],
   [
-    "the graph tool's --json output given as graphs is refused, saying to key its graphs by ref, and keyed so it is checked",
+    "the graph tool's --json output is accepted directly, matching exact, case-insensitive, and child-ref titles",
     () => {
-      throws(() => createInspector({ graphs: envelope as never }), {
-        name: 'TypeError',
-        message: /--json.*\bref\b/s,
+      const kidGraph = graphOf({
+        title: 'Kid',
+        states: ['a', 'b', 'c'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'anywhere', on: 'GO', to: ['b'] }],
       })
+      const multiEnvelope = {
+        version: 1 as const,
+        files: [
+          { file: '/mover.mts', graphs: [moverGraph] },
+          { file: '/kid.mts', graphs: [kidGraph, graphOf({ ...moverGraph, title: ':k1' })] },
+        ],
+      }
       const said: string[] = []
-      const keyed = Object.fromEntries(envelope.files.flatMap((each) => each.graphs.map((graph) => ['mover', graph])))
       const inspector = createInspector({
-        graphs: keyed,
-        onUndeclared: (move) => said.push(`${move.from} -> ${move.to} on ${move.on}`),
+        graphs: multiEnvelope,
+        onUndeclared: (move) => said.push(`${move.ref}: ${move.from} -> ${move.to} on ${move.on}`),
       })
       const sys = system({ side: 'backend', ...inspector.hooks('one') })
-      const handle = sys.start('mover', mover)
-      sys.send(handle, { type: 'GO' })
-      sys.send(handle, { type: 'GO' })
+      // Case-insensitive match ('mover' -> 'Mover') catches undeclared move.
+      const hMover = sys.start('mover', mover)
+      sys.send(hMover, { type: 'GO' })
+      sys.send(hMover, { type: 'GO' })
+      // Exact title match ('Mover' -> 'Mover') works alongside case-insensitive matching.
+      const hExact = sys.start('Mover', mover)
+      sys.send(hExact, { type: 'GO' })
+      // Unmatched ref and root ref containing ':' without '/' are left unchecked (zero false positives).
+      const hOther = sys.start('unrelated', mover)
+      sys.send(hOther, { type: 'GO' })
+      sys.send(hOther, { type: 'GO' })
+      const hRootColon = sys.start('mover:k1', mover)
+      sys.send(hRootColon, { type: 'GO' })
+      sys.send(hRootColon, { type: 'GO' })
+      // Leading slash ('/mover') matches 'Mover' via child-ref segment, while 'parent/:k1' leaves empty segment unmatched.
+      const hLeadSlash = sys.start('/mover', mover)
+      sys.send(hLeadSlash, { type: 'GO' })
+      sys.send(hLeadSlash, { type: 'GO' })
+      const hEmptyKey = sys.start('parent/:k1', mover)
+      sys.send(hEmptyKey, { type: 'GO' })
+      sys.send(hEmptyKey, { type: 'GO' })
+      // Child ref segments ('parent/kid' and 'parent/kid:k1') match 'Kid' after stripping path and :key.
+      const hKidPath = sys.start('parent/kid', kid)
+      sys.send(hKidPath, { type: 'GO2' })
+      const hKidKeyed = sys.start('parent/kid:k1', kid)
+      sys.send(hKidKeyed, { type: 'GO2' })
       sys.stop()
-      deepStrictEqual(said, ['busy -> busy on GO'])
-      // The step it was made in is kept, with what it was.
+
+      deepStrictEqual(said, [
+        'mover: busy -> busy on GO',
+        '/mover: busy -> busy on GO',
+        'parent/kid: a -> c on GO2',
+        'parent/kid:k1: a -> c on GO2',
+      ])
       deepStrictEqual(
         inspector.steps.flatMap((step) => step.defects.map((defect) => [step.log.number, defect.message])),
-        [[3, 'Undeclared move on mover (Mover): busy -> busy on GO']],
+        [
+          [3, 'Undeclared move on mover (Mover): busy -> busy on GO'],
+          [14, 'Undeclared move on /mover (Mover): busy -> busy on GO'],
+          [19, 'Undeclared move on parent/kid (Kid): a -> c on GO2'],
+          [21, 'Undeclared move on parent/kid:k1 (Kid): a -> c on GO2'],
+        ],
+      )
+      const cov = inspector.coverage()
+      deepStrictEqual(
+        cov.map((c) => c.ref),
+        ['mover', 'Mover', '/mover', 'parent/kid', 'parent/kid:k1'],
+      )
+      // coverage(envelope) also accepts --json envelopes directly without configured graphs.
+      const plain = createInspector()
+      const sys2 = system({ side: 'backend', ...plain.hooks('one') })
+      sys2.send(sys2.start('mover', mover), { type: 'GO' })
+      sys2.stop()
+      deepStrictEqual(
+        plain.coverage(envelope).map((c) => [c.ref, c.visitedStates]),
+        [['mover', ['idle', 'busy']]],
+      )
+    },
+  ],
+  [
+    'malformed --json envelopes and ambiguous title matches are refused with clear TypeErrors',
+    () => {
+      throws(() => createInspector({ graphs: { version: 2, files: [] } as never }), {
+        name: 'TypeError',
+        message: /unsupported --json version 2: expected 1/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [null] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\] is not an object/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [{ file: 123, graphs: [] }] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\]\.file is not a string/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [{ file: '/a.ts', graphs: {} }] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\]\.graphs is not a list/,
+      })
+      throws(
+        () =>
+          createInspector({ graphs: { version: 1, files: [{ file: '/a.ts', graphs: [{ title: 'Bad' }] }] } as never }),
+        {
+          name: 'TypeError',
+          message: /graphs\.files\[0\]\.graphs\[0\] is not a StateGraph: its states are not a list of names/,
+        },
+      )
+
+      // Exact-title ambiguity refuses when that ref runs, while leaving unrelated refs alone.
+      const dupExact = {
+        version: 1 as const,
+        files: [
+          { file: '/a.ts', graphs: [moverGraph] },
+          { file: '/b.ts', graphs: [moverGraph] },
+        ],
+      }
+      const inspUnrelated = createInspector({ graphs: dupExact })
+      const sysUnrelated = system({ side: 'backend', ...inspUnrelated.hooks('one') })
+      sysUnrelated.start('other', mover)
+      sysUnrelated.stop()
+      deepStrictEqual(inspUnrelated.defects, [])
+      // Exact ambiguous match reports count and title.
+      throws(
+        () =>
+          createInspector({ graphs: dupExact })
+            .hooks('one')
+            .log({
+              number: 1,
+              status: 'committed',
+              handled: [],
+              changed: {
+                Mover: {
+                  fields: [],
+                  moved: false,
+                  at: 'idle',
+                  pending: false,
+                  armed: false,
+                  started: [{ at: 'idle', after: 0 }],
+                },
+              },
+              sent: [],
+            }),
+        { name: 'TypeError', message: /matches 2 graphs titled 'Mover' for ref 'Mover'/ },
+      )
+      // Case-insensitive ambiguity refuses clearly too.
+      const dupCase = {
+        version: 1 as const,
+        files: [
+          { file: '/a.ts', graphs: [graphOf({ ...moverGraph, title: 'Mover' })] },
+          { file: '/b.ts', graphs: [graphOf({ ...moverGraph, title: 'mover' })] },
+        ],
+      }
+      throws(
+        () =>
+          createInspector({ graphs: dupCase })
+            .hooks('one')
+            .log({
+              number: 1,
+              status: 'committed',
+              handled: [],
+              changed: {
+                MOVER: {
+                  fields: [],
+                  moved: false,
+                  at: 'idle',
+                  pending: false,
+                  armed: false,
+                  started: [{ at: 'idle', after: 0 }],
+                },
+              },
+              sent: [],
+            }),
+        { name: 'TypeError', message: /matches 2 graphs for ref 'MOVER' \(case-insensitive 'MOVER'\)/ },
       )
     },
   ],
