@@ -86,12 +86,10 @@ export interface GraphFinding {
 
 // @public
 export interface GraphJson {
-    // (undocumented)
     readonly files: ReadonlyArray<{
         readonly file: string;
         readonly graphs: readonly StateGraph[];
     }>;
-    // (undocumented)
     readonly version: 1;
 }
 

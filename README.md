@@ -114,9 +114,11 @@ const inspector = createInspector({ graphs: graphJson })
 using guard = defectGuard(inspector)
 using sys = system({ side: 'backend', ...inspector.hooks('backend') })
 
-// Or explore seeded runs with automatic defect/graph enforcement, clock ticks, coverage, and 1-minimal trace shrinking:
+// Or explore seeded runs with automatic defect/graph enforcement, clock ticks, coverage, and 1-minimal trace shrinking
+// (pass `ref` matching the graph title when `graphJson` contains multiple graphs; a single-graph envelope auto-matches):
 const result = await exploreState({
   state: counterState,
+  ref: 'counter',
   events: { INC: () => ({ type: 'INC' }) },
   graphs: graphJson,
   steps: 40,

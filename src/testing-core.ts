@@ -463,6 +463,14 @@ const isSingleGraph = (value: unknown): value is StateGraph =>
   typeof (value as Record<string, unknown>).title === 'string' &&
   Array.isArray((value as Record<string, unknown>).states)
 
+const soleGraphTitle = (graphs: InspectorOptions['graphs']): string | undefined => {
+  if (typeof graphs !== 'object' || !Array.isArray((graphs as { readonly files?: unknown }).files)) return undefined
+  const all = (graphs as { readonly files: ReadonlyArray<{ readonly graphs: readonly StateGraph[] }> }).files.flatMap(
+    (entry) => entry.graphs,
+  )
+  return all.length === 1 ? all[0]!.title : undefined
+}
+
 const checkWhole = (name: string, value: number, min: number): void => {
   if (!Number.isInteger(value) || value < min)
     throw new RangeError(`exploreState ${name} must be an integer >= ${min}, got ${String(value)}`)
@@ -542,7 +550,7 @@ const startExplored = <S extends Shape, E extends AnyEvent, A extends Asks, G ex
 const replayActions = async <S extends Shape, E extends AnyEvent, A extends Asks, G extends string>(
   plan: ExplorePlan<S, E, A, G>,
   actions: readonly ExploreAction<E>[],
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown; readonly inspector: Inspector }> => {
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown; readonly trace: string }> => {
   const { clock, inspector, guard, sys, start } = startExplored(plan)
   try {
     const handle = start()
@@ -560,8 +568,9 @@ const replayActions = async <S extends Shape, E extends AnyEvent, A extends Asks
     guard.assertNone()
     return { ok: true }
   } catch (error) {
+    const trace = inspector.format({ last: 20 })
     sys.stop()
-    return { ok: false, error, inspector }
+    return { ok: false, error, trace }
   }
 }
 
@@ -569,42 +578,45 @@ const shrinkFailure = async <S extends Shape, E extends AnyEvent, A extends Asks
   plan: ExplorePlan<S, E, A, G>,
   recorded: readonly ExploreAction<E>[],
   error: unknown,
-  inspector: Inspector,
+  trace: string,
 ): Promise<{
   readonly actions: readonly ExploreAction<E>[]
   readonly error: unknown
-  readonly inspector: Inspector
+  readonly trace: string
 }> => {
-  if (recorded.length <= 1) return { actions: recorded, error, inspector }
+  if (recorded.length <= 1) return { actions: recorded, error, trace }
   const base = await replayActions(plan, recorded)
-  if (base.ok) return { actions: recorded, error, inspector }
+  if (base.ok) return { actions: recorded, error, trace }
   let best = recorded
   let bestError = base.error
-  let bestInspector = base.inspector
-  for (let i = 0; i < best.length;) {
-    const candidate = [...best.slice(0, i), ...best.slice(i + 1)]
-    const attempt = await replayActions(plan, candidate)
-    if (!attempt.ok) {
-      best = candidate
-      bestError = attempt.error
-      bestInspector = attempt.inspector
-    } else {
-      i++
+  let bestTrace = base.trace
+  for (let shrunk = true; shrunk;) {
+    shrunk = false
+    for (let i = 0; i < best.length;) {
+      const candidate = [...best.slice(0, i), ...best.slice(i + 1)]
+      const attempt = await replayActions(plan, candidate)
+      if (!attempt.ok) {
+        best = candidate
+        bestError = attempt.error
+        bestTrace = attempt.trace
+        shrunk = true
+      } else {
+        i++
+      }
     }
   }
-  return { actions: best, error: bestError, inspector: bestInspector }
+  return { actions: best, error: bestError, trace: bestTrace }
 }
 
 /**
  * Seeded deterministic state explorer with zero peer dependencies: drives `manualClock`, `createInspector({ graphs })`,
  * and `defectGuard` across `runs` seeded runs, checking `invariant` and kernel/graph defects after startup and every
  * step. On the first failure, shrinks the failing prefix to a 1-minimal action trace and throws an `Error` naming the
- * reproducing seed, minimal trace, and causal trace (with the underlying failure as `cause`).
+ * reproducing seed, minimal trace, and causal trace captured before teardown (with the underlying failure as `cause`).
  */
 export async function exploreState<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
   options: ExploreStateOptions<S, E, A, G>,
 ): Promise<ExploreStateResult> {
-  const ref = options.ref ?? 'under test'
   const side = options.side ?? 'backend'
   const stepCount = options.steps ?? 50
   const runCount = options.runs ?? 20
@@ -619,7 +631,9 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
   if (stepCount > 0 && !eventKeys.length && !ticks.length)
     throw new Error('exploreState requires at least one event maker in events or tickMs')
 
-  const graphs = isSingleGraph(options.graphs) ? { [ref]: options.graphs } : options.graphs
+  const graphs = isSingleGraph(options.graphs) ? { [options.ref ?? 'under test']: options.graphs } : options.graphs
+  createInspector({ graphs })
+  const ref = options.ref ?? soleGraphTitle(graphs) ?? 'under test'
 
   const plan: ExplorePlan<S, E, A, G> = {
     state: options.state,
@@ -640,6 +654,7 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
     const { clock, inspector, guard, sys, start } = startExplored(plan)
     const recorded: ExploreAction<E>[] = []
     const labels: string[] = []
+    let runCoverage: readonly StateCoverage[]
     try {
       const handle = start()
       guard.assertNone()
@@ -666,18 +681,23 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
       }
       sys.stop()
       guard.assertNone()
-      mergeCoverage(coverageByRef, inspector.coverage())
+      runCoverage = inspector.coverage()
     } catch (error) {
+      const causalTrace = inspector.format({ last: 20 })
       sys.stop()
-      const minimal = await shrinkFailure(plan, recorded, error, inspector)
+      const minimal = await shrinkFailure(plan, recorded, error, causalTrace)
       const detail = minimal.error instanceof Error ? minimal.error.message : String(minimal.error)
       const shrunkNote = minimal.actions.length < recorded.length ? ` (shrunk from ${recorded.length})` : ''
       const traceText = minimal.actions.map((a) => a.label).join(' -> ') || '(startup)'
       throw new Error(
-        `exploreState failed on run ${run + 1} (seed ${runSeed}) after ${minimal.actions.length} step(s)${shrunkNote}:\n${detail}\nTrace: ${traceText}\n\nCausal trace:\n${minimal.inspector.format({ last: 20 })}`,
+        `exploreState failed on run ${run + 1} (seed ${runSeed}) after ${minimal.actions.length} step(s)${shrunkNote}:\n${detail}\nTrace: ${traceText}\n\nCausal trace:\n${minimal.trace}`,
         { cause: minimal.error },
       )
     }
+    if (graphs !== undefined && !runCoverage.some((c) => c.ref === ref)) {
+      throw new Error(`exploreState graphs matched no graph for ref '${ref}': pass ref matching a graph title or key`)
+    }
+    mergeCoverage(coverageByRef, runCoverage)
   }
 
   return { runs: runCount, steps: totalSteps, seed: baseSeed, coverage: [...coverageByRef.values()] }

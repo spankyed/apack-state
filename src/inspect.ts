@@ -144,7 +144,9 @@ export interface ExportedTrace {
 
 /** Versioned JSON envelope emitted by `apack-state-graph --json`. */
 export interface GraphJson {
+  /** Envelope schema version (always `1`). */
   readonly version: 1
+  /** Analysed source files and the static `StateGraph`s discovered in each. */
   readonly files: ReadonlyArray<{
     readonly file: string
     readonly graphs: readonly StateGraph[]

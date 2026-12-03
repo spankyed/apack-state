@@ -1258,6 +1258,58 @@ await run([
         ],
       )
 
+      // GraphJson with a single graph auto-binds ref to the graph's title when ref is omitted.
+      const autoJsonRes = await exploreState({
+        state: twoPath,
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: json,
+        steps: 1,
+        runs: 1,
+        seed: 1,
+      })
+      strictEqual(autoJsonRes.coverage.length, 1)
+      strictEqual(autoJsonRes.coverage[0]!.ref, 'TwoPath')
+      deepStrictEqual(autoJsonRes.coverage[0]!.visitedStates, ['a', 'b'])
+
+      // Multi-graph GraphJson or Record without a matching ref throws clearly instead of silently skipping enforcement.
+      const twoGraphsJson: GraphJson = {
+        version: 1,
+        files: [{ file: '/two.ts', graphs: [fullGraph, { ...fullGraph, title: 'Other' }] }],
+      }
+      await rejects(
+        exploreState({
+          state: twoPath,
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: twoGraphsJson,
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+      await rejects(
+        exploreState({
+          state: twoPath,
+          setup: (sys) => {
+            sys.start('other', twoPath)
+          },
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { other: fullGraph },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+      await rejects(
+        exploreState({
+          state: twoPath,
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { version: 1, files: [] },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+
       // Resolver function and Record with 'title'/'states' keys are accepted without being mistaken for a single StateGraph.
       const fnRes = await exploreState({
         state: twoPath,
@@ -1383,8 +1435,41 @@ await run([
       ok(caught.message.includes('Trace: PRIME -> TRIGGER'), caught.message)
       ok(caught.message.includes('after 2 step(s) (shrunk from '), caught.message)
       ok(caught.message.includes('Causal trace:'), caught.message)
+      // Causal trace is captured before sys.stop(), so it ends at the failing step rather than a teardown step.
+      ok(caught.message.includes('backend#3 [committed'), caught.message)
+      ok(!caught.message.includes('backend#4 ['), caught.message)
       ok(caught.cause instanceof Error)
       ok(exits > 0, 'failing run must stop system and run onExit')
+
+      // Fixpoint 1-minimal shrinking: dropping a later step unlocks removing an earlier step ([A, B, D] -> [D]).
+      const unlock = state<{ data: { s: number; failed: boolean } }, { type: 'A' } | { type: 'B' } | { type: 'D' }>()({
+        data: { s: 0, failed: false },
+        on: {
+          A: () => ({ data: { s: 1 } }),
+          B: (_, { data }) => ({ data: { s: data.s === 0 ? 99 : 0 } }),
+          D: (_, { data }) => ({ data: { failed: data.s === 0 || data.s === 1 } }),
+        },
+      })
+      let stepIdx = 0
+      const scripted = ['A', 'B', 'D'] as const
+      await rejects(
+        exploreState({
+          state: unlock,
+          events: {
+            A: () => ({ type: scripted[stepIdx++] as 'A' }),
+          },
+          invariant: (value) => {
+            if (value.data.failed) throw new Error('unlocked fail')
+          },
+          steps: 3,
+          runs: 1,
+          seed: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('after 1 step(s) (shrunk from 3)') &&
+          err.message.includes('Trace: D\n'),
+      )
 
       // Timer-triggered failure shrinks with clock tick actions replayed and formatted as `tick <ms>ms`.
       const badTimer = state<
@@ -1441,7 +1526,9 @@ await run([
         }),
         (err: unknown) =>
           err instanceof Error &&
-          err.message.startsWith('exploreState failed on run 1 (seed 10) after 1 step(s):\none-step fail\n'),
+          err.message.startsWith('exploreState failed on run 1 (seed 10) after 1 step(s):\none-step fail\n') &&
+          err.message.includes('backend#2 [committed') &&
+          !err.message.includes('backend#3 ['),
       )
       strictEqual(oneStepSetups, 1)
 
@@ -1526,25 +1613,27 @@ await run([
         /exit boom/,
       )
 
-      // Non-reproducible failure (external state flips once) keeps the original failing trace cleanly.
+      // Non-reproducible failure (external state flips once) keeps the original failing trace bounded to last 20 steps.
       let once = true
       await rejects(
         exploreState({
-          state: buggy,
-          events: { NOOP: () => ({ type: 'NOOP' }) },
+          state: counter,
+          events: { INC: () => ({ type: 'INC' }) },
           invariant: (_, trace) => {
-            if (trace.length === 2 && once) {
+            if (trace.length === 25 && once) {
               once = false
               throw new Error('transient')
             }
           },
-          steps: 5,
+          steps: 25,
           runs: 1,
         }),
         (err: unknown) =>
           err instanceof Error &&
           err.message.includes('transient') &&
-          err.message.includes('Trace: NOOP -> NOOP') &&
+          err.message.includes('after 25 step(s):\n') &&
+          err.message.includes('backend#25 [') &&
+          !err.message.includes('backend#1 [') &&
           !err.message.includes('shrunk'),
       )
     },
@@ -1573,6 +1662,10 @@ await run([
       await rejects(exploreState({ ...base, graphs: { version: 99, files: [] } as never }), {
         name: 'TypeError',
         message: /unsupported --json version 99/,
+      })
+      await rejects(exploreState({ ...base, graphs: { version: 1, files: [null] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\] is not an object/,
       })
       await rejects(exploreState({ ...base, graphs: { title: 'Half', states: [] } as never }), {
         name: 'TypeError',
