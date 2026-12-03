@@ -318,6 +318,8 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
         deepStrictEqual(messages(g), ['nothing arms unused'])
         ok(g.text.includes('  arms    pulse: 300ms, one at a time'), g.text)
+        ok(g.text.includes('  arms    backoff: ms at arm, one at a time, ignored while armed'), g.text)
+        ok(g.text.includes('  arms    flash: 200ms, for each key it is told'), g.text)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -708,6 +710,7 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
         deepStrictEqual(graphs[6]!.arms, [
           { name: 'pulse', in: 'active', kind: 'single', after: '100ms', whenArmed: 'restart' },
         ])
+        ok(graphs[6]!.text.includes('  arms    pulse in active: 100ms, one at a time'), graphs[6]!.text)
         deepStrictEqual(graphs[6]!.findings, [])
         deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
         // An unrelated event/data field named `arm` does not suppress unused-timer findings,
