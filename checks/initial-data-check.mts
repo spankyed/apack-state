@@ -792,14 +792,22 @@ const given_: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
       deepStrictEqual(seenSub, [true, 1, true, true])
       strictEqual(setterCalls, 0)
 
+      const hiddenInner = { k: 2 }
       const hiddenArr: unknown[] = []
-      Object.defineProperty(hiddenArr, '0', { value: { k: 2 }, writable: true, enumerable: false, configurable: true })
+      Object.defineProperty(hiddenArr, '0', {
+        value: hiddenInner,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      })
       const [seenHidden, heldHidden] = await seenAndHeld(hiddenArr, (o) => [
         Object.prototype.propertyIsEnumerable.call(o, '0'),
+        Object.isFrozen((o as unknown[])[0]),
         (o as unknown[])[0],
       ])
-      deepStrictEqual(seenHidden, [false, { k: 2 }])
+      deepStrictEqual(seenHidden, [false, true, { k: 2 }])
       deepStrictEqual(seenHidden, heldHidden)
+      strictEqual(Object.isFrozen(hiddenInner), true)
     },
   ],
   [

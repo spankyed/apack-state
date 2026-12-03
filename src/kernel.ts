@@ -2254,8 +2254,10 @@ export function system<N extends Net = Net>(host: {
       let at = 0
       for (; keys[at] !== 'length'; at++) {
         const key = keys[at]!
-        const desc = Reflect.getOwnPropertyDescriptor(from, key)!
-        Object.defineProperty(out, key, desc.enumerable ? { value: copy(from[key as never]), enumerable: true } : desc)
+        Object.defineProperty(out, key, {
+          value: copy(from[key as never]),
+          enumerable: Reflect.getOwnPropertyDescriptor(from, key)!.enumerable,
+        })
       }
       for (at++; at < keys.length; at++)
         Object.defineProperty(out, keys[at]!, Reflect.getOwnPropertyDescriptor(from, keys[at]!)!)
