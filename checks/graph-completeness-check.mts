@@ -15,7 +15,7 @@ import { dead, findingsIn, graphsIn, messages, root, strictGraphsIn } from './gr
  * and `inB` in the second.
  */
 const twoBranches = (inA: string, moves = `NEXT: () => ({ at: 'b' })`, inB = ''): string => `
-const anyName = (): any => 't'
+declare function anyName(): any
 const quiet = (): void => {}
 function hand(_: unknown): void {}
 type Shape = { arms: { top: 'single' }; states: { a: { arms: { mine: 'single' } }; b: { arms: { side: 'single' } } } }
@@ -83,7 +83,7 @@ const PLACED = `
 import { imported } from './handlers.ts'
 declare const flag: boolean
 declare function ambient(): void
-const anyName = (): any => 't'
+declare function anyName(): any
 const anyTable: any = {}
 const quiet = (): void => {}
 const again = quiet
@@ -351,7 +351,10 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
     'an arm of a name that is not known, and an arm handed elsewhere, hide as a handler that cannot be read does',
     () => {
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, { arm }) => { arm(anyName()) } }`)), [
-        ['nothing arms side in b', 'dynamic target in arm anyName()'],
+        [
+          'nothing arms side in b',
+          'could not statically read arm in a: anyName() is any; give it a type that names the timer names',
+        ],
       ])
       deepStrictEqual(findingsIn(twoBranches(`on: { GO: (_, { arm }) => { hand(arm) } }`)), [
         ['nothing arms side in b', 'could not statically read which timers a arms'],
@@ -632,7 +635,7 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'NEXT' }>()({
         [
           'nothing arms mine in a',
           'nothing arms side in b',
-          'dynamic move target in NEXT (at is any): annotate what it returns with the state names',
+          'could not statically read moves of NEXT: anyName() is any; give it a type that names the state names',
         ],
       ])
       deepStrictEqual(findingsIn(twoBranches('', `NEXT: () => {}`, armedInB)), [
@@ -1972,6 +1975,124 @@ export const gDone = state<{ data: { x: number }; arms: { t: 'single' }; states:
       deepStrictEqual(gScope!.reaches, ["arm 't'", "tell 'svc'"])
       deepStrictEqual(gRunAndExpired!.reaches, ["arm 'u'", "arm 't'"])
       deepStrictEqual(gDone!.reaches, ["arm 't'"])
+    },
+  ],
+  [
+    'plain answers objects with answer/next fields do not emit false dynamic move targets while real answered() does',
+    () => {
+      const [_other, plain, fakeInterface, numAns, stateAns, realAnswered] = graphsIn(`
+declare const someStr: string
+interface Answered { answer: number; next: { at: string } }
+const other = state<{ states: { x: {} } }>()({ initial: 'x', states: { x: {} } })
+declare const plainFn: () => { answer: number; next: { at: string } }
+declare const fakeFn: () => Answered
+declare const numFn: () => number
+declare const stateFn: () => typeof other
+declare const realFn: () => ReturnType<typeof answered<number, { at: 'b' }>>
+export const plainAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: { answer: number; next: { at: string } } } }
+>()({
+  initial: 'a',
+  answers: { Q: plainFn },
+  states: { a: {}, b: {} },
+})
+export const fakeAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: Answered } }
+>()({
+  initial: 'a',
+  answers: { Q: fakeFn },
+  states: { a: {}, b: {} },
+})
+export const numAnsState = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: number } }
+>()({
+  initial: 'a',
+  answers: { Q: numFn },
+  states: { a: {}, b: {} },
+})
+export const stateAnsState = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: typeof other } }
+>()({
+  initial: 'a',
+  answers: { Q: stateFn },
+  states: { a: {}, b: {} },
+})
+export const realAns = state<
+  { states: { a: {}; b: {} } },
+  never,
+  { Q: { args: {}; answer: number } }
+>()({
+  initial: 'a',
+  answers: { Q: realFn },
+  states: { a: {}, b: {} },
+})`)
+      for (const g of [plain!, fakeInterface!, numAns!, stateAns!]) {
+        deepStrictEqual(
+          messages(g).filter((m) => m.includes('dynamic') || m.includes('moves of')),
+          [],
+          g.title,
+        )
+        deepStrictEqual(g.moves, [], g.title)
+      }
+      deepStrictEqual(realAnswered!.moves, [{ from: 'anywhere', on: 'Q (answering)', to: ['b'] }])
+    },
+  ],
+  [
+    'arm(helper()) follows helper return values without being gated by hasStaticTarget',
+    () => {
+      const [g] = graphsIn(`
+const pickTimer = (): string => 'top'
+export const s = state<{ arms: { top: 'single' }; states: { a: {} } }, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ top: single({ after: 100 }) }),
+  on: { GO: (_, { arm }) => { arm(pickTimer() as 'top') } },
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.findings, [])
+      deepStrictEqual(g!.arms, [{ name: 'top', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' }])
+    },
+  ],
+  [
+    'readerNoted and typeNotes are keyed by handler table without dropping shared messages or duplicating any-notes',
+    () => {
+      const [sharedMsg, loadDone, answerAny] = graphsIn(`
+declare const anyOn: any
+declare const dynAny: () => any
+export const s = state<{ internal: { type: 'TICK' }; states: { a: {}; b: {} } }, { type: 'TICK' }>()({
+  initial: 'a',
+  on: { TICK: () => anyOn },
+  internal: { TICK: dynAny },
+  states: { a: {}, b: {} },
+})
+export const loadAny = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ p: load({ work: async () => 1, done: () => anyOn }) }),
+  states: { a: {} },
+})
+export const ansAny = state<{ states: { a: {} } }, never, { Q: { args: {}; answer: number } }>()({
+  initial: 'a',
+  answers: { Q: () => anyOn },
+  states: { a: {} },
+})`)
+      deepStrictEqual(messages(sharedMsg!), [
+        'could not statically read moves of TICK (returns any)',
+        'could not statically read moves of TICK: anyOn is any; give it a type that names the state names it moves to',
+        'could not statically read TICK',
+      ])
+      deepStrictEqual(messages(loadDone!), [
+        'could not statically read moves of p (done): anyOn is any; give it a type that names the state names it moves to',
+      ])
+      deepStrictEqual(messages(answerAny!), [
+        'could not statically read moves of Q (answering): anyOn is any; give it a type that names the state names it moves to',
+      ])
     },
   ],
 ])

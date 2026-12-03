@@ -426,23 +426,66 @@ export const b = ${S}`),
     },
   ],
   [
-    'a shape taken from an object literal by typeof is inline, read through a builder bound by let',
+    'a shape taken from an object literal by typeof is inline through both const and let builders',
     () => {
       deepStrictEqual(
         titlesOf(`const o = { states: { a: {} } }
 let b = state<typeof o>()
-export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['viaLet'],
+export const viaLet = b({ initial: 'a', states: { a: {} } })
+const c = state<typeof o>()
+export const viaConst = c({ initial: 'a', states: { a: {} } })`),
+        ['viaLet', 'viaConst'],
       )
     },
   ],
   [
-    'a mapped shape is titled by its type through a builder bound by let, as when written in place',
+    'multiline unbound inline-shape titles are normalized onto a single line',
     () => {
       deepStrictEqual(
-        titlesOf(`let b = state<{ [K in 'states']: { a: {} } }>()
+        titlesOf(`declare function keep<T>(made: T): T
+keep(state<{
+  states: {
+    a: {}
+  }
+}>()({ initial: 'a', states: { a: {} } }))`),
+        ['{ states: { a: {} } }'],
+      )
+    },
+  ],
+  [
+    'each: undefined is treated as absent, and unread spreads around from/every/each format ? accurately',
+    () => {
+      const [g] = graphsIn(`
+type Shape = { data: { id: number; items: Record<string, number> }; states: { a: {} } }
+let later: { every?: number; each?: 'items' } = { every: 9000 }
+export const s = state<Shape>()({
+  data: { id: 0, items: {} },
+  initial: 'a',
+  loads: (load) => ({
+    absentEach: load({ each: undefined, work: async () => 1, done: () => {} }),
+    spreadBeforeFrom: load({ ...later, from: ['id'], every: 500, work: async () => 1, done: () => {} }),
+    everyOverwritten: load({ every: 500, ...later, from: ['id'], work: async () => 1, done: () => {} }),
+    eachOverwritten: load({ each: 'items', ...later, work: async () => 1, done: () => {} }),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.loads, [
+        'absentEach: its own work, from nothing: once',
+        'spreadBeforeFrom: its own work, from id, every 500ms, ?',
+        'everyOverwritten: its own work, from id, every ?',
+        'eachOverwritten: its own work, each ?',
+      ])
+    },
+  ],
+  [
+    'a mapped or indexed shape is titled by its type rather than its binding name',
+    () => {
+      deepStrictEqual(
+        titlesOf(`type Holder = { inner: { states: { a: {} } } }
+export const indexed = state<Holder['inner']>()({ initial: 'a', states: { a: {} } })
+let b = state<{ [K in 'states']: { a: {} } }>()
 export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['{ states: { a: {}; }; }'],
+        ["Holder['inner']", '{ states: { a: {}; }; }'],
       )
     },
   ],

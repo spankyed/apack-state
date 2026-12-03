@@ -840,4 +840,86 @@ export const g = state<Shape>()({
       strictEqual(read.length, keys.length)
     },
   ],
+  [
+    'depth-capped nested spreads do not poison the outer object flatten cache for shallower reads',
+    () => {
+      const wrap = (inner: string, n: number): string => '{ ...'.repeat(n) + inner + ' }'.repeat(n)
+      const source = `${LOADING}
+const base = { every: 100 }
+const inner = ${wrap('base', 36)}
+export const g = net<{ data: { id: number } }, never>()({
+  data: { id: 0 },
+  loads: (load) => ({
+    deep: load('svc', 'PING', { ...${wrap('inner', 30)}, done: () => {} }),
+    shallow: load('svc', 'PING', { ...inner, done: () => {} }),
+  }),
+})
+`
+      const read = readWithin(source)
+      deepStrictEqual(read.loads, ['deep: svc PING, from ?', 'shallow: svc PING, every 100ms'])
+    },
+  ],
+  [
+    'a depth-capped from array chain does not poison cache.keys for shallower reads of inner arrays',
+    () => {
+      const chain = Array.from({ length: 65 }, (_, i) => `const k${i + 1} = [...k${i}]`)
+      const source = `${LOADING}
+const k0 = ['id'] as const
+${chain.join('\n')}
+export const g = net<{ data: { id: number } }, never>()({
+  data: { id: 0 },
+  loads: (load) => ({
+    deep: load('svc', 'PING', { from: k65 as never, args: () => ({}), done: () => {} }),
+    exact: load('svc', 'PING', { from: k64 as never, args: () => ({}), done: () => {} }),
+    shallow: load('svc', 'PING', { from: k10 as never, args: () => ({}), done: () => {} }),
+  }),
+})
+`
+      const read = readWithin(source)
+      deepStrictEqual(read.loads, [
+        'deep: svc PING, from what k65 as never names',
+        'exact: svc PING, from id',
+        'shallow: svc PING, from id',
+      ])
+    },
+  ],
+  [
+    'redeclared var is not treated as unassigned by isUnassigned',
+    () => {
+      const source = `${LOADING}
+declare const flag: boolean
+var field: 'id' | 'name' = 'id'
+const options = { from: [field] }
+if (flag) {
+  var field: 'id' | 'name' = 'name'
+}
+export const g = net<{ data: { id: number; name: number } }, never>()({
+  data: { id: 0, name: 0 },
+  loads: (load) => ({
+    p: load('svc', 'PING', { ...options, args: () => ({}), done: () => {} }),
+  }),
+})
+`
+      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id, name'])
+    },
+  ],
+  [
+    'chained union property access in typesAsHeld stays linear by deduplicating intermediate types',
+    () => {
+      const types = ['type L0 = { a: "id" }']
+      for (let i = 1; i <= 25; i++) types.push(`type L${i} = { a: L${i - 1} } | { a: L${i - 1}; extra?: ${i} }`)
+      const access = 'u' + '.a'.repeat(26)
+      const source = `${LOADING}
+${types.join('\n')}
+declare const u: L25
+export const g = net<{ data: { id: number } }, never>()({
+  data: { id: 0 },
+  loads: (load) => ({
+    p: load('svc', 'PING', { from: [${access}], args: () => ({}), done: () => {} }),
+  }),
+})
+`
+      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id'])
+    },
+  ],
 ])
