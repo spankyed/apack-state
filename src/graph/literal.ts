@@ -321,30 +321,88 @@ const isStateObjectAt = (env: GraphEnv, cur: TS.Node, cache: SpreadCache, depth:
   return false
 }
 
+/** How much of a value the kernel freezes where it is handed it: `undefined` for all, `'in a definition'`, or `'not all'`. */
+type Frozen = 'in a definition' | 'not all' | undefined
+
+/**
+ * Whether the kernel leaves an object written out, or what is in it, as it is: one with a prototype given it is not
+ * plain, and nothing is frozen under a symbol.
+ */
+const isLeftUnfrozen = (env: GraphEnv, obj: TS.ObjectLiteralExpression): boolean => {
+  const { ts, checker } = env
+  return obj.properties.some((prop) => {
+    if (isNonComputedProtoProp(env, prop))
+      return unwrapTransparent(ts, (prop as TS.PropertyAssignment).initializer)!.kind !== ts.SyntaxKind.NullKeyword
+    return (
+      prop.name &&
+      ts.isComputedPropertyName(prop.name) &&
+      !real(env, checker.getTypeAtLocation(prop.name.expression)).every((m) =>
+        Boolean(m.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike)),
+      )
+    )
+  })
+}
+
+/**
+ * How much the kernel freezes of what `value` makes, where it is handed it. It stops at what is frozen already, but for
+ * a definition, which it freezes past that. What a helper makes is read in the helper's code.
+ */
+const frozenOf = (env: GraphEnv, value: TS.Node): Frozen => {
+  const { ts, checker } = env
+  let found: Frozen
+  const seen = new Set<TS.Node>()
+  const visit = (node: TS.Node): void => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return
+    if (ts.isObjectLiteralExpression(node) && isLeftUnfrozen(env, node)) {
+      found = 'not all'
+      return
+    }
+    if (isObjectFreeze(env, node)) {
+      if (found !== 'not all' && !isDeeplyFrozen(env, node)) found = 'in a definition'
+    } else if (ts.isCallExpression(node)) {
+      const made = checker.getResolvedSignature(node)!.declaration
+      const body = (made as TS.FunctionLikeDeclaration | undefined)?.body
+      if (body && !seen.has(body)) {
+        seen.add(body)
+        visit(body)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(value)
+  return found
+}
+
+/** What is written under a name in an object written out, where nothing else in it may be what is there. */
+const writtenUnder = (env: GraphEnv, made: TS.Node, name: string): TS.Node | undefined => {
+  const { ts } = env
+  const obj = unwrapTransparentOrFreeze(env, made)
+  if (!obj || !ts.isObjectLiteralExpression(obj)) return undefined
+  const [only, ...more] = obj.properties.filter(
+    (prop) => !prop.name || ts.isComputedPropertyName(prop.name) || propName(env, prop.name) === name,
+  )
+  return only && !more.length && ts.isPropertyAssignment(only) && !ts.isComputedPropertyName(only.name)
+    ? only.initializer
+    : undefined
+}
+
 /**
  * Whether a value goes, as it is or inside another, only where nothing writes it: to the kernel, which freezes a
  * definition and writes nothing it is handed, as a definition, a table entry's options or what a handler returns
  * (`returnsToKernel`); or into a `const` nothing can write. Spread into a list, it is iterated, which runs no code of
- * its own only where it is an array.
+ * its own only where it is an array. `of` is how much of it the kernel freezes.
  */
-const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: number): boolean => {
+const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: number, of: Frozen): boolean => {
   const { ts } = env
+  if (of === 'not all') return false
   let cur = value
-  // Inside an `Object.freeze`: what a handler returns is frozen on only to what is frozen already, so what is held
-  // there stays writable by whoever is handed the data. A definition is frozen past it.
-  let frozen = false
+  // Inside an `Object.freeze`, or frozen in part itself: what a handler returns is frozen on only to what is frozen
+  // already, so what is held there stays writable by whoever is handed the data. A definition is frozen past it.
+  let frozen = of === 'in a definition'
   for (;;) {
     const p = cur.parent as TS.Node | undefined
     if (!p) return false
-    // Nothing is frozen under a symbol.
-    if (
-      ts.isPropertyAssignment(p) &&
-      ts.isComputedPropertyName(p.name) &&
-      !real(env, env.checker.getTypeAtLocation(p.name.expression)).every((m) =>
-        Boolean(m.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike)),
-      )
-    )
-      return false
+    if (ts.isObjectLiteralExpression(cur) && isLeftUnfrozen(env, cur)) return false
     if (
       ts.isSpreadElement(p) &&
       (!ts.isArrayLiteralExpression(p.parent) ||
@@ -409,11 +467,19 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
  * Whether a use of a name leaves what it names as written. The name, and any property read off it, may be read: a
  * value no object can be is anything, and an object reached that way may be tested, compared, or go where nothing
  * writes it (`heldByKernel`). Written to, deleted, counted up or down, or handed on otherwise (to a call, another name,
- * a method's `this`), it may be written.
+ * a method's `this`), it may be written. `made` is what it was given, and what a property read off it is held as is
+ * what is written there.
  */
-const leavesAsWritten = (env: GraphEnv, ref: TS.Expression, cache: SpreadCache, depth: number): boolean => {
+const leavesAsWritten = (
+  env: GraphEnv,
+  ref: TS.Expression,
+  cache: SpreadCache,
+  depth: number,
+  made: TS.Node,
+): boolean => {
   const { ts } = env
   let top: TS.Node = ref
+  let part = made
   for (;;) {
     const p = top.parent as TS.Node | undefined
     if (!p) return true
@@ -426,6 +492,7 @@ const leavesAsWritten = (env: GraphEnv, ref: TS.Expression, cache: SpreadCache, 
         ts.isNonNullExpression(p)) &&
         p.expression === top)
     ) {
+      if (ts.isPropertyAccessExpression(p)) part = writtenUnder(env, part, p.name.text) ?? part
       top = p
       continue
     }
@@ -442,7 +509,7 @@ const leavesAsWritten = (env: GraphEnv, ref: TS.Expression, cache: SpreadCache, 
     (ts.isBinaryExpression(p) && comparesWithoutRunning(env, p, top)) ||
     (ts.isConditionalExpression(p) && p.condition === top) ||
     ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && p.expression === top) ||
-    heldByKernel(env, top, cache, depth)
+    heldByKernel(env, top, cache, depth, frozenOf(env, part))
   )
 }
 
@@ -517,13 +584,19 @@ const ownCodeLeavesAsWritten = (
   if (!ts.isObjectLiteralExpression(cur)) return true
   return cur.properties.every((prop) => {
     if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop))
-      return thisLeavesAsWritten(env, prop, cache, depth)
+      return thisLeavesAsWritten(env, prop, cache, depth, cur)
     return !ts.isPropertyAssignment(prop) || ownCodeLeavesAsWritten(env, prop.initializer, cache, depth)
   })
 }
 
 /** Whether every `this` and `super` of a function written in an object (not one of a function inside it) leaves it as written. */
-const thisLeavesAsWritten = (env: GraphEnv, fn: TS.AccessorDeclaration, cache: SpreadCache, depth: number): boolean => {
+const thisLeavesAsWritten = (
+  env: GraphEnv,
+  fn: TS.AccessorDeclaration,
+  cache: SpreadCache,
+  depth: number,
+  made: TS.Node,
+): boolean => {
   const { ts } = env
   let ok = true
   const visit = (node: TS.Node): void => {
@@ -540,7 +613,7 @@ const thisLeavesAsWritten = (env: GraphEnv, fn: TS.AccessorDeclaration, cache: S
       return
     }
     if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) {
-      if (!leavesAsWritten(env, node as TS.Expression, cache, depth)) ok = false
+      if (!leavesAsWritten(env, node as TS.Expression, cache, depth, made)) ok = false
       return
     }
     ts.forEachChild(node, visit)
@@ -570,6 +643,7 @@ export const isReadOnlyConst = (
   if (decl.initializer && ts.isIdentifier(decl.name) && !decl.getSourceFile().isDeclarationFile) {
     if (isDeeplyFrozen(env, decl.initializer)) answer = true
     else if (!isExported(ts, decl)) {
+      const { initializer } = decl
       const symbol = checker.getSymbolAtLocation(decl.name)
       const refs = namesIn(env, decl.getSourceFile(), cache).get(decl.name.text) ?? []
       answer = refs.every((ref) => {
@@ -578,9 +652,9 @@ export const isReadOnlyConst = (
         if (isPureTypeNode(ts, ref.parent) || ts.isQualifiedName(ref.parent)) return true
         if (ts.isExportSpecifier(ref.parent) || ts.isExportAssignment(ref.parent)) return false
         if (resolveAlias(env, symbolOfExpr(env, ref)) !== symbol) return true
-        return leavesAsWritten(env, ref, cache, depth)
+        return leavesAsWritten(env, ref, cache, depth, initializer)
       })
-      answer &&= ownCodeLeavesAsWritten(env, decl.initializer, cache, depth)
+      answer &&= ownCodeLeavesAsWritten(env, initializer, cache, depth)
     }
   }
   cache.readOnly.set(decl, answer)

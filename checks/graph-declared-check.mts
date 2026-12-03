@@ -488,6 +488,160 @@ export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>(
     },
   ],
   [
+    'a const put where the kernel does not freeze it is not read as written: under a prototype, beside one, or in one given it',
+    async () => {
+      const send = ['PUT', 'WRITE', 'GO']
+      /** A state that keeps `put` in its data, writes what `read` reaches in it, and goes where `goes` says. */
+      const held = (
+        before: string,
+        put: string,
+        read: string,
+        goes = 'next',
+      ): string => `type Nx = { data: { sub: null } }
+const K: unique symbol = Symbol()
+void K
+type Box = { own: null; inner?: Nx; [K]?: Nx }
+${before}
+type S = { data: { sub: Box | null }; states: { a: {}; b: {}; c: {} } }
+export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>()({
+  data: { sub: null }, initial: 'a',
+  states: {
+    a: { on: {
+      PUT: () => ({ data: { sub: ${put} } }),
+      WRITE: (_, { data }) => { const i = ${read}; if (i) { const w: { readonly data: unknown; at?: string } = i; w.at = 'c' } },
+      GO: () => ${goes},
+    } },
+    b: {}, c: {},
+  },
+})`
+      const NEXT = `const next = { data: { sub: null } }`
+      const PROTO = `const proto = {}`
+      for (const source of [
+        held(NEXT, `{ own: null, __proto__: { inner: next } }`, `data.sub?.inner`),
+        held(NEXT, `{ own: null, '__proto__': { inner: next } }`, `data.sub?.inner`),
+        held(`${NEXT}\n${PROTO}`, `{ own: null, inner: next, __proto__: proto }`, `data.sub?.inner`),
+        held(
+          `${NEXT}\n${PROTO}`,
+          `{ own: null, inner: next, ...{ __proto__: null }, __proto__: proto }`,
+          `data.sub?.inner`,
+        ),
+        held(`${NEXT}\n${PROTO}\nconst box = { own: null, inner: next, __proto__: proto }`, `box`, `data.sub?.inner`),
+        // What the const is given itself is left unfrozen where it is held.
+        held(`const next = { data: { sub: null }, __proto__: {} }`, `{ own: null, inner: next }`, `data.sub?.inner`),
+        held(
+          `${PROTO}\nconst box = { own: null, inner: { data: { sub: null } }, __proto__: proto }`,
+          `box`,
+          `data.sub?.inner`,
+          `box.inner`,
+        ),
+        held(
+          `const box = Object.freeze({ own: null, inner: { data: { sub: null } } })`,
+          `box`,
+          `data.sub?.inner`,
+          `box.inner`,
+        ),
+        held(
+          `const make = () => Object.freeze({ own: null, inner: { data: { sub: null } } })\nconst box = make()`,
+          `box`,
+          `data.sub?.inner`,
+          `box.inner`,
+        ),
+        held(
+          `const make = () => ({ data: { sub: null }, __proto__: {} })\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `${NEXT}\nconst pick = (): 'inner' | typeof K => K\nconst key = pick()`,
+          `{ own: null, [key]: next }`,
+          `data.sub?.[K]`,
+        ),
+      ]) {
+        deepStrictEqual(typeErrorsIn(source), [], source)
+        const ran = await ranUnder(source, { send })
+        strictEqual(ran.went, 'c', source)
+        notWrong(ran, 'GO')
+      }
+      // Even in a state definition, a helper that builds a non-plain object before a shallow freeze stays `'not all'`.
+      {
+        const defSource = `type Target = { to: 'a' | 'b' | 'c' }
+type Box = { own: null; inner?: Target }
+const make = (): Target => {
+  const u = { to: 'a' as const, __proto__: {} }
+  const f = Object.freeze({ x: {} })
+  void f
+  return u
+}
+const next = make()
+type S = { data: { sub: Box }; states: { a: {}; b: {}; c: {} } }
+export const s = state<S, { type: 'WRITE' } | { type: 'GO' }>()({
+  data: { sub: { own: null, inner: next } }, initial: 'a',
+  states: {
+    a: { on: {
+      WRITE: (_, { data }) => { const i = data.sub.inner; if (i) { const w: Target = i; w.to = 'c' } },
+      GO: () => ({ at: next.to }),
+    } },
+    b: {}, c: {},
+  },
+})`
+        deepStrictEqual(typeErrorsIn(defSource), [], defSource)
+        const ran = await ranUnder(defSource, { send: ['WRITE', 'GO'] })
+        strictEqual(ran.went, 'c', defSource)
+        notWrong(ran, 'GO')
+      }
+      // One with no prototype is plain, and frozen; so is what is spread out of one that has another.
+      for (const source of [
+        held(NEXT, `{ own: null, inner: next, __proto__: null }`, `data.sub?.inner`),
+        held(`${NEXT}\n${PROTO}\nconst part = { inner: next }`, `{ own: null, ...part }`, `data.sub?.inner`),
+        held(
+          `const make = (n: number): Nx => (n > 0 ? make(n - 1) : { data: { sub: null } })\nconst next = make(1)`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `const make = () => Object.freeze({ data: Object.freeze({ sub: null }) })\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `const make = () => ({ data: { sub: null } })\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `const make = () => { const f = () => ({ __proto__: {} }); void f; return { data: { sub: null } } }\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `const make = () => { class C { x = { __proto__: {} } } void C; return { data: { sub: null } } }\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `const f: Function = () => 1\nconst make = () => { void f(); return { data: { sub: null } } }\nconst next = make()`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+        held(
+          `${PROTO}\nconst box = { bad: { data: { sub: null }, __proto__: proto }, inner: { data: { sub: null } } }`,
+          `{ own: null, inner: box.inner }`,
+          `data.sub?.inner`,
+          `box.inner`,
+        ),
+        held(
+          `const next = { data: { sub: null }, get ok() { return this.data === null } }`,
+          `{ own: null, inner: next }`,
+          `data.sub?.inner`,
+        ),
+      ]) {
+        const ran = await ranUnder(source, { send })
+        strictEqual(ran.went, 'a', source)
+        readAs(ran.graph, 'GO', [])
+      }
+    },
+  ],
+  [
     'helpers that call one another are each read whole, whichever was read first',
     async () => {
       const before = `const toB = { data: { n: 1 }, at: 'b' as const }

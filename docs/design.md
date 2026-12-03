@@ -348,9 +348,11 @@ object literal nothing writes, a helper's code) as written, which never says mor
 So `complete: true` means: every move, initial, arm and start the graph names covers what the kernel can do,
 **as far as TypeScript's static types are right at run time**. A value whose static type is wrong at run time is
 outside it, whatever made it so: a lie (a cast that lies, `any`, `eval`, a Proxy that lies, a write that contradicts
-the type, through a wider name or not, a getter that writes, a `__proto__` trick), or one of TypeScript's own holes,
+the type, through a wider name or not, a getter that writes, a `__proto__` whose value contradicts the type), or one of TypeScript's own holes,
 which no lie is needed for. A write through a wider name that contradicts no type, such as of an `at` a type leaves
-out, is inside it: what it may have written is not read as written. The known holes are these:
+out, is inside it: what it may have written is not read as written, and neither is a `const` handed on where the
+kernel leaves it unfrozen (under a prototype or a symbol, in an object given a prototype, or in what a handler returns
+frozen already). The known holes are these:
 
 - a narrowing kept past a call that undoes it: `if (cur === 'b') { bump(); return { at: cur } }` keeps `cur` as `'b'`
   after `bump()` sets it to `'c'`, and so does everything made from it (`let w = cur`, `id(cur)`, `` `${cur}` ``,
