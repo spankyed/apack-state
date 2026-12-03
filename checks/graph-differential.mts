@@ -53,7 +53,15 @@ try {
   const old = (await import(pathToFileURL(from).href)) as { analyseGraphs: Analyser }
   const programs = Array.from({ length: seeds }, (_, i) => generate(first + i, true))
   const now = await examine(programs, analyseGraphs)
-  const was = await examine(programs, old.analyseGraphs)
+  // A reference from before a graph said which arms it could not read says none: what the inspector asks of one.
+  const before: Analyser = (...args) =>
+    new Map(
+      [...old.analyseGraphs(...args)].map(([file, graphs]) => [
+        file,
+        graphs.map((graph) => ({ ...graph, unreadArms: (graph as Partial<StateGraph>).unreadArms ?? [] })),
+      ]),
+    )
+  const was = await examine(programs, before)
   const counts = new Map<string, number>()
   const count = (key: string): void => void counts.set(key, (counts.get(key) ?? 0) + 1)
   const lines: string[] = []
