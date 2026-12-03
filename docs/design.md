@@ -400,9 +400,10 @@ what it misses.
   exact inside a field, give each of many a state of its own, or read the part through a `computed`.
 - **A definition is a value, frozen when it is built.** `state()(def)` freezes what it returns, and every plain object
   and array reached from it, by the rule data is frozen with: functions and class instances are left as they are. A
-  write to it afterwards throws on the line that tried, whether it reaches it through `g.def`, through `this` in a
-  `listen` or `run`, or through an object it was spread from, and freezing walks on through what the author froze
-  shallowly. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
+  write to it afterwards throws on the line that tried, whether it reaches it through `g.def` or through an object it
+  was spread from, and freezing walks on through what the author froze shallowly. Every callback, handler, table
+  builder, and table-option hook is typed `this: void` and called unbound (`this === undefined`), never on `def` or an
+  entry object. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
   definition is, and frozen with what their entries hold; `starts` is built when a state declaring it is first
   started, and frozen then, since a state may start itself and its builder names a state that does not exist until it
   returns. That is the one window: what a `starts` builder closes over, between construction and the first start. The

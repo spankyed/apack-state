@@ -116,7 +116,7 @@ export interface WorkScope {
   readonly signal: AbortSignal
 }
 /** Work of a state's own, done where an ask would be made: given what `args` made, it gives a value or a promise of one. */
-export type OwnWork<A, T> = (args: A, scope: WorkScope) => T | PromiseLike<T>
+export type OwnWork<A, T> = (this: void, args: A, scope: WorkScope) => T | PromiseLike<T>
 /** What an ask says before it answers. */
 export type ProgressOf<A extends AskShape> = A extends { progress: infer P } ? P : never
 /** How an ask ends: its answer, or a failure of one of the kinds it may fail with. */
@@ -311,14 +311,14 @@ type Gained<S, H, T> = T extends `${infer TH}.${infer TT}`
  * A move that has nothing to give may edit a draft too: the draft is the data where the handler sits, edited before
  * the move. A move that enters a state needing data says it as fields, since those fields are what it gives.
  */
-type Change<D> = Partial<Givable<D>> | ((draft: D) => void)
+type Change<D> = Partial<Givable<D>> | ((this: void, draft: D) => void)
 
 /** What happens next, in the shape of the value: where to be, and what data changes. */
 type Next<R, H extends string> =
   | { at?: never; data: Change<DataAt<R, H>> }
   | {
       [T in Paths<R>]: {} extends Gained<R, H, T>
-        ? { at: T; data?: Partial<Givable<DataAt<R, T>>> | ((draft: DataAt<R, H>) => void) }
+        ? { at: T; data?: Partial<Givable<DataAt<R, T>>> | ((this: void, draft: DataAt<R, H>) => void) }
         : { at: T; data: Givable<Gained<R, H, T>> & Partial<Givable<DataAt<R, T>>> }
     }[Paths<R>]
 
@@ -349,9 +349,21 @@ type PeerEventOf<N extends Net, K extends PeersOf<N>> =
  * - `onCancel`: released only if the wait was cancelled (including after settling before work resumed) or was never awaited.
  */
 export type OutsideOptions<T> =
-  | { readonly defer: (value: T) => void | PromiseLike<void>; readonly onExit?: never; readonly onCancel?: never }
-  | { readonly onExit: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onCancel?: never }
-  | { readonly onCancel: (value: T) => void | PromiseLike<void>; readonly defer?: never; readonly onExit?: never }
+  | {
+      readonly defer: (this: void, value: T) => void | PromiseLike<void>
+      readonly onExit?: never
+      readonly onCancel?: never
+    }
+  | {
+      readonly onExit: (this: void, value: T) => void | PromiseLike<void>
+      readonly defer?: never
+      readonly onCancel?: never
+    }
+  | {
+      readonly onCancel: (this: void, value: T) => void | PromiseLike<void>
+      readonly defer?: never
+      readonly onExit?: never
+    }
 
 export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
   /** The data that exists here: this state's own and that of every state around it. */
@@ -404,13 +416,13 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     of: K,
     name: Q,
     args: Read<AskOf<N, K, Q>['args']>,
-    progress?: (updates: ReadonlyArray<ProgressOf<AskOf<N, K, Q>>>) => void,
+    progress?: (this: void, updates: ReadonlyArray<ProgressOf<AskOf<N, K, Q>>>) => void,
   ): Promise<OutcomeOf<AskOf<N, K, Q>>>
   ask<A2 extends Asks, Q extends keyof A2 & string>(
     of: Handle<unknown, never, A2>,
     name: Q,
     args: Read<A2[Q]['args']>,
-    progress?: (updates: ReadonlyArray<ProgressOf<A2[Q]>>) => void,
+    progress?: (this: void, updates: ReadonlyArray<ProgressOf<A2[Q]>>) => void,
   ): Promise<OutcomeOf<A2[Q]>>
 
   /** From the backend: tells that surface, in every window, an event. */
@@ -457,7 +469,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * work after the state has already been left, `release` runs at once; stray calls after `run` or an ask has already
    * finished are ignored.
    */
-  onExit(release: () => void | PromiseLike<void>): void
+  onExit(release: (this: void) => void | PromiseLike<void>): void
   /**
    * Released, last first alongside `onExit`, when this `run` or ask handler ends (returns or throws) or when its owner
    * leaves (the state is left or whoever asked goes), whichever comes first (invoked synchronously before the next
@@ -465,7 +477,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * function that takes `release` back without running it. If called after the work or its owner has already ended,
    * `release` runs at once.
    */
-  defer(release: () => void | PromiseLike<void>): () => void
+  defer(release: (this: void) => void | PromiseLike<void>): () => void
   /**
    * Waits `ms` milliseconds on the clock's monotonic timer. Rejects with `RangeError` if `ms` is non-finite (or
    * `Error` if no clock was given), and cancels with `Cancelled` when this state exits, when whoever asked has gone,
@@ -483,7 +495,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * for it by the time the work that called it ends, is traced and goes nowhere.
    */
   outside<T>(
-    work: (signal: AbortSignal) => PromiseLike<T> | T,
+    work: (this: void, signal: AbortSignal) => PromiseLike<T> | T,
     options?: OutsideOptions<Awaited<T>>,
   ): Promise<Awaited<T>>
 }
@@ -516,7 +528,11 @@ export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net
 
 /** Events: synchronous. What a handler returns is what happens next. */
 type On<R, H extends string, Taken extends AnyEvent, E extends AnyEvent, N extends Net> = {
-  [T in Taken['type']]?: (event: Extract<Taken, { type: T }>, scope: EventScope<R, H, E, N>) => Next<R, H> | void
+  [T in Taken['type']]?: (
+    this: void,
+    event: Extract<Taken, { type: T }>,
+    scope: EventScope<R, H, E, N>,
+  ) => Next<R, H> | void
 }
 /** What marks an answer that also changes something, for the kernel to tell it from an answer alone. */
 export const ANSWERED = Symbol.for('@apackdev/state/answered')
@@ -543,10 +559,10 @@ export function answered<V, X>(answer: V, next: X): Answered<V, X> {
  * so after it, and an edit may `throw refuse(...)`: the ask is then answered with that refusal and nothing changes.
  */
 type NextAfterAwait<R, H extends string> =
-  | { at?: never; data: (draft: DataAt<R, H>) => void }
+  | { at?: never; data: (this: void, draft: DataAt<R, H>) => void }
   | {
       [T in Paths<R>]: {} extends Gained<R, H, T>
-        ? { at: T; data?: (draft: DataAt<R, H>) => void }
+        ? { at: T; data?: (this: void, draft: DataAt<R, H>) => void }
         : { at: T; data: Givable<Gained<R, H, T>> }
     }[Paths<R>]
 
@@ -556,6 +572,7 @@ type NextAfterAwait<R, H extends string> =
  */
 type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
   [Q in keyof A]?: (
+    this: void,
     args: A[Q]['args'],
     scope: AskScope<R, H, E, N, A[Q]>,
   ) =>
@@ -570,6 +587,7 @@ type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extend
  * its work failing, so it is where to handle a failure without a `catch` that could take one.
  */
 type Failed<R, H extends string, E extends AnyEvent, N extends Net> = (
+  this: void,
   error: unknown,
   scope: EventScope<R, H, E, N>,
 ) => Next<R, H> | void
@@ -580,8 +598,8 @@ type Failed<R, H extends string, E extends AnyEvent, N extends Net> = (
  * may leave `failed` out: what it throws is reported, and the state stays as it was entered.
  */
 type Work<R, H extends string, E extends AnyEvent, N extends Net> =
-  | { run?: (scope: Scope<R, H, E, N>) => Next<R, H> | void; failed?: Failed<R, H, E, N> }
-  | { run: (scope: Scope<R, H, E, N>) => Promise<Next<R, H> | void>; failed: Failed<R, H, E, N> }
+  | { run?: (this: void, scope: Scope<R, H, E, N>) => Next<R, H> | void; failed?: Failed<R, H, E, N> }
+  | { run: (this: void, scope: Scope<R, H, E, N>) => Promise<Next<R, H> | void>; failed: Failed<R, H, E, N> }
 
 /** The definition of a state. The same keys at every depth, the outermost included. */
 export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
@@ -600,7 +618,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * until the state exits) without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit`
    * automatically.
    */
-  listen?: (scope: EventScope<R, H, E, N>) => (() => void | PromiseLike<void>) | void
+  listen?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void
 } & Work<R, H, E, N> &
   ([keyof DataOf<S>] extends [never]
     ? { data?: never }
@@ -616,7 +634,10 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
          * key, for as long as its key is among the keys the data gives. Nothing starts or stops one by hand: change the
          * data, and what runs follows in the same step.
          */
-        starts: (start: Start<DataAt<R, H>>) => {
+        starts: (
+          this: void,
+          start: Start<DataAt<R, H>>,
+        ) => {
           [K in keyof StartsOf<S>]: StartsOf<S>[K] extends Each<infer X>
             ? EachOf<DataAt<R, H>, X>
             : NeedsGiven<StartsOf<S>[K]> extends true
@@ -628,12 +649,12 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
      * The views it follows while it is the case. What each is asked for comes from the data, and what it delivers goes
      * to a handler, which returns what happens next as any handler does.
      */
-    follows?: (follow: Follow<R, H, E, N>) => Record<string, Followed<R, H, E, N>>
+    follows?: (this: void, follow: Follow<R, H, E, N>) => Record<string, Followed<R, H, E, N>>
     /**
      * The standing asks it loads while it is the case: fetched and refreshed when a named `from` field changes, one
      * for each key of an `each` field, or both. How each finishes goes to `done`.
      */
-    loads?: (load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>
+    loads?: (this: void, load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>
   } & ([keyof CallsOf<S>] extends [never]
     ? { calls?: never }
     : {
@@ -641,7 +662,10 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
          * The imperative asks fired when a handler calls `call(name)`. A read is loaded because the data says so, for as
          * long as it does. A write is not like that: it is fired once on demand, and its in-flight state lives on `pending`.
          */
-        calls: (calls: { single: CallSingle<R, H, E, N>; each: CallEach<R, H, E, N>; many: CallMany<R, H, E, N> }) => {
+        calls: (
+          this: void,
+          calls: { single: CallSingle<R, H, E, N>; each: CallEach<R, H, E, N>; many: CallMany<R, H, E, N> },
+        ) => {
           [K in keyof CallsOf<S>]: CallKind<CallsOf<S>[K]> extends 'each'
             ? CalledEach<R, H, E, N, CallInput<CallsOf<S>[K]>>
             : CallKind<CallsOf<S>[K]> extends 'many'
@@ -656,7 +680,10 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
          * The imperative timers armed when a handler calls `arm(name)`. Each is owned by this state (disarmed on exit),
          * does not block `idle()`, and exposes its armed status on `armed`.
          */
-        arms: (arms: { single: ArmSingle<R, H, E, N>; each: ArmEach<R, H, E, N> }) => {
+        arms: (
+          this: void,
+          arms: { single: ArmSingle<R, H, E, N>; each: ArmEach<R, H, E, N> },
+        ) => {
           [K in keyof ArmsOf<S>]: ArmKind<ArmsOf<S>[K]> extends 'each'
             ? ArmedEach<R, H, E, N, ArmNeedsMs<ArmsOf<S>[K]>>
             : ArmedSingle<R, H, E, N, ArmNeedsMs<ArmsOf<S>[K]>>
@@ -671,7 +698,9 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
          * deeply frozen; class instances are passed as-is and not cloned or frozen). It is entered with nothing given,
          * so no field of its data may be `given`, which `NoInitialGiven` holds the definition to, field by field.
          */
-        initial: { [K in Names<S>]: K }[Names<S>] | ((data: Read<DataAt<R, H>>) => { [K in Names<S>]: K }[Names<S>])
+        initial:
+          | { [K in Names<S>]: K }[Names<S>]
+          | ((this: void, data: Read<DataAt<R, H>>) => { [K in Names<S>]: K }[Names<S>])
         /** Every state inside it. */
         states: { [K in Names<S>]: Def<R, StatesOf<S>[K], Join<H, K>, E, A, N> }
       })
@@ -703,12 +732,12 @@ type NeedsGiven<X> = X extends State<any, any, any, infer G> ? ([G] extends [nev
 export interface EachOf<D, X> {
   readonly each: KeysField<D>
   readonly state: X
-  readonly given: (key: string, data: Read<D>) => RootGiven<X>
+  readonly given: (this: void, key: string, data: Read<D>) => RootGiven<X>
 }
 /** One state, given its data from the starter's data. */
 export interface OneOf<D, X> {
   readonly state: X
-  readonly given: (data: Read<D>) => RootGiven<X>
+  readonly given: (this: void, data: Read<D>) => RootGiven<X>
 }
 
 // ── one grammar for what a state starts, follows and loads ──────────────────────────────────────────────────────────
@@ -732,9 +761,9 @@ export interface OneOf<D, X> {
 export interface Start<D> {
   <X extends AnyState>(
     state: X,
-    options: { each: KeysField<D>; given: (key: string, data: Read<D>) => RootGiven<X> },
+    options: { each: KeysField<D>; given: (this: void, key: string, data: Read<D>) => RootGiven<X> },
   ): EachOf<D, X>
-  <X extends AnyState>(state: X, options: { given: (data: Read<D>) => RootGiven<X> }): OneOf<D, X>
+  <X extends AnyState>(state: X, options: { given: (this: void, data: Read<D>) => RootGiven<X> }): OneOf<D, X>
 }
 
 /** The fields a `from` names. */
@@ -780,8 +809,8 @@ type FromOpt<From> = undefined extends From
       from: From
     }
 type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
-  ? { args?: (...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }
-  : { args: (...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }) &
+  ? { args?: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }
+  : { args: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }) &
   FromOpt<From>
 
 /**
@@ -790,9 +819,17 @@ type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
  * an empty object where there is no `from`. What `follow` or `load` was given checked `args` against the state's types.
  */
 type StandingArgs =
-  | { readonly each: string; readonly from: readonly string[]; readonly args?: (key: string, from: object) => unknown }
-  | { readonly each: string; readonly from?: undefined; readonly args?: (key: string) => unknown }
-  | { readonly each?: undefined; readonly from?: readonly string[]; readonly args?: (from: object) => unknown }
+  | {
+      readonly each: string
+      readonly from: readonly string[]
+      readonly args?: (this: void, key: string, from: object) => unknown
+    }
+  | { readonly each: string; readonly from?: undefined; readonly args?: (this: void, key: string) => unknown }
+  | {
+      readonly each?: undefined
+      readonly from?: readonly string[]
+      readonly args?: (this: void, from: object) => unknown
+    }
 /**
  * A view a state follows, as `follow` makes it. Its functions are typed as the kernel calls them: `args` as
  * `StandingArgs` says, and `updated` with the update and the handler's scope.
@@ -800,7 +837,7 @@ type StandingArgs =
 export type Followed<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
   readonly feature: string
   readonly view: string
-  readonly updated: (update: ViewUpdate<unknown>, scope: object) => unknown
+  readonly updated: (this: void, update: ViewUpdate<unknown>, scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N }
 }
 /**
@@ -831,6 +868,7 @@ export type Follow<R, H extends string, E extends AnyEvent, N extends Net> = <
   options: StandingArgsOpt<R, H, From, Many, N['views'][F][V]['args']> &
     EachOpt<Many> & {
       updated: (
+        this: void,
         update: ViewUpdate<N['views'][F][V]['result']>,
         scope: EventScope<R, H, E, N> & Keyed<Many>,
       ) => Next<R, H> | void
@@ -839,20 +877,20 @@ export type Follow<R, H extends string, E extends AnyEvent, N extends Net> = <
 
 type UnkeyedArgsOpt<D, A, I> = [I] extends [never]
   ? {} extends Read<A>
-    ? { args?: (data: Read<D>) => Read<A> }
-    : { args: (data: Read<D>) => Read<A> }
+    ? { args?: (this: void, data: Read<D>) => Read<A> }
+    : { args: (this: void, data: Read<D>) => Read<A> }
   : [Read<I>] extends [readonly unknown[]]
-    ? { args: (input: Read<I>, data: Read<D>) => Read<A> }
+    ? { args: (this: void, input: Read<I>, data: Read<D>) => Read<A> }
     : [Read<I>] extends [object]
       ? [Read<I>] extends [Read<A>]
-        ? { args?: (input: Read<I>, data: Read<D>) => Read<A> }
-        : { args: (input: Read<I>, data: Read<D>) => Read<A> }
-      : { args: (input: Read<I>, data: Read<D>) => Read<A> }
+        ? { args?: (this: void, input: Read<I>, data: Read<D>) => Read<A> }
+        : { args: (this: void, input: Read<I>, data: Read<D>) => Read<A> }
+      : { args: (this: void, input: Read<I>, data: Read<D>) => Read<A> }
 type EachArgsOpt<D, A, I> = [I] extends [never]
   ? {} extends Read<A>
-    ? { args?: (key: string, data: Read<D>) => Read<A> }
-    : { args: (key: string, data: Read<D>) => Read<A> }
-  : { args: (key: string, input: Read<I>, data: Read<D>) => Read<A> }
+    ? { args?: (this: void, key: string, data: Read<D>) => Read<A> }
+    : { args: (this: void, key: string, data: Read<D>) => Read<A> }
+  : { args: (this: void, key: string, input: Read<I>, data: Read<D>) => Read<A> }
 
 /**
  * An imperative ask called one at a time, as `single` builds it. Its functions are typed as the kernel calls them, as
@@ -864,12 +902,13 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
-  readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
+    this: void,
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,
   ) => unknown
-  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
+  readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 /** An imperative ask called per key, as `each` builds it. */
@@ -878,12 +917,13 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
-  readonly args?: (key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly args?: (this: void, key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
+    this: void,
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,
   ) => unknown
-  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
+  readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 /** An imperative ask called concurrently without keys, as `many` builds it. */
@@ -892,12 +932,13 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
-  readonly args?: (...given: [input: unknown, data: object] | [data: object]) => unknown
+  readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
+    this: void,
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,
   ) => unknown
-  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
+  readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; i: (input: I) => I }
 }
 type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
@@ -909,10 +950,12 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   ask: Q,
   options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
     done: (
+      this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
     progress?: (
+      this: void,
       updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -921,10 +964,11 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, I = never>(options: {
     args: [NoInfer<I>] extends [never]
-      ? (data: Read<DataAt<R, H>>) => A
-      : (input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+      ? (this: void, data: Read<DataAt<R, H>>) => A
+      : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
     work: OwnWork<A, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -933,6 +977,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -954,10 +999,12 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   ask: Q,
   options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
     done: (
+      this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
       scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
     progress?: (
+      this: void,
       updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>,
       scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -966,10 +1013,11 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, I = never>(options: {
     args: [NoInfer<I>] extends [never]
-      ? (key: string, data: Read<DataAt<R, H>>) => A
-      : (key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+      ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
+      : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
     work: OwnWork<A, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -978,6 +1026,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & { readonly key: string } & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -999,10 +1048,12 @@ type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   ask: Q,
   options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
     done: (
+      this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
     progress?: (
+      this: void,
       updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -1011,10 +1062,11 @@ type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, I = never>(options: {
     args: [NoInfer<I>] extends [never]
-      ? (data: Read<DataAt<R, H>>) => A
-      : (input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
+      ? (this: void, data: Read<DataAt<R, H>>) => A
+      : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
     work: OwnWork<A, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -1023,6 +1075,7 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     done: (
+      this: void,
       outcome: Outcome<Awaited<T>, WorkFailure>,
       scope: EventScope<R, H, E, N> & InputScope<NoInfer<I>>,
     ) => Next<R, H> | void
@@ -1037,9 +1090,11 @@ export type CallMany<R, H extends string, E extends AnyEvent, N extends Net> = C
   CallManyAsk<R, H, E, N>
 
 type ArmExpired<R, H extends string, E extends AnyEvent, N extends Net> = (
+  this: void,
   scope: EventScope<R, H, E, N>,
 ) => Next<R, H> | void
 type ArmEachExpired<R, H extends string, E extends AnyEvent, N extends Net> = (
+  this: void,
   scope: EventScope<R, H, E, N> & { readonly key: string },
 ) => Next<R, H> | void
 /** What a timer is declared with: how long it runs, what its expiring does, and what arming it while armed does. */
@@ -1105,7 +1160,7 @@ export interface ArmedSingle<
   readonly kind: 'single'
   readonly after?: number
   readonly whenArmed?: 'restart' | 'ignore'
-  readonly expired?: (scope: object) => unknown
+  readonly expired?: (this: void, scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; m: (needsMs: NeedsMs) => NeedsMs }
 }
 /** An imperative timer armed per key, as `each` builds it. */
@@ -1113,7 +1168,7 @@ export interface ArmedEach<R, H extends string, E extends AnyEvent, N extends Ne
   readonly kind: 'each'
   readonly after?: number
   readonly whenArmed?: 'restart' | 'ignore'
-  readonly expired?: (scope: object) => unknown
+  readonly expired?: (this: void, scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N; m: (needsMs: NeedsMs) => NeedsMs }
 }
 /** Declares an imperative timer (`single`). Give `after` for `'single'`, or leave it out for `{ single: 'at arm' }`. */
@@ -1143,10 +1198,11 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
    */
   readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
   readonly done: (
+    this: void,
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
     scope: object,
   ) => unknown
-  readonly progress?: (updates: readonly unknown[], scope: object) => unknown
+  readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown
   readonly _?: { r: R; h: H; e: E; n: N }
 }
 type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
@@ -1167,8 +1223,13 @@ type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> &
     EachOpt<Many> & {
       readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
-      done: (outcome: OutcomeOf<AskOf<N, S, Q>>, scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
+      done: (
+        this: void,
+        outcome: OutcomeOf<AskOf<N, S, Q>>,
+        scope: EventScope<R, H, E, N> & Keyed<Many>,
+      ) => Next<R, H> | void
       progress?: (
+        this: void,
         updates: ReadonlyArray<ProgressOf<AskOf<N, S, Q>>>,
         scope: EventScope<R, H, E, N> & Keyed<Many>,
       ) => Next<R, H> | void
@@ -1189,9 +1250,10 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     options: FromOpt<From> &
       EachOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
-        args: (...given: Given_<R, H, From, Many>) => A | null | undefined | false
+        args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
         work: OwnWork<Exclude<A, null | undefined | false>, T>
         done: (
+          this: void,
           outcome: Outcome<Awaited<T>, WorkFailure>,
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
@@ -1213,6 +1275,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
         args?: undefined
         work: OwnWork<{}, T>
         done: (
+          this: void,
           outcome: Outcome<Awaited<T>, WorkFailure>,
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
@@ -1497,12 +1560,10 @@ const armEntry = (kind: 'single' | 'each', options?: unknown): object => {
   }
   return { kind, after, whenArmed, expired }
 }
-/** Calls a definition's table builder under `key`, on the definition, with what makes its entries, and freezes them. */
+/** Calls a definition's table builder under `key` with what makes its entries, and freezes them. */
 const called = (def: object, key: string, helpers: unknown): Readonly<Record<string, unknown>> => {
   const builder = declares(def, key)
-  return freezeDefinition(
-    typeof builder === 'function' ? ((builder.call(def, helpers) as Record<string, unknown>) ?? {}) : {},
-  )
+  return freezeDefinition(typeof builder === 'function' ? ((builder(helpers) as Record<string, unknown>) ?? {}) : {})
 }
 const calledOf =
   (kind: 'single' | 'each' | 'many') =>

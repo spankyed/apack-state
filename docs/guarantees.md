@@ -278,8 +278,10 @@ Every callback supplied to `system(...)` has a defined failure contract:
   from or built beside, which is then frozen for every holder. Functions and class instances are not frozen (the rule
   `data` is frozen with), and unlike data's freezing it walks on through an object that is already frozen, so a part
   the author froze shallowly has its plain children frozen too. A write after construction throws in strict code,
-  wherever it is made: through `g.def`, through `this` in `listen` or `run` (a failure of that state, as any throw
-  there is), or through a spread source's shared nested object.
+  wherever it is made: through `g.def`, or through a spread source's shared nested object. Every callback, handler,
+  table builder, and table-option hook (`listen`, `run`, `on`, `internal`, `answers`, `failed`, `initial`,
+  `starts`/`follows`/`loads`/`calls`/`arms`, `given`, `args`, `work`, `updated`, `done`, `progress`, `expired`) is typed
+  `this: void` and called unbound (`this === undefined`), never on `def`, an entry object, or an internal wrapper.
 - **Built tables, and when each is built.** The kernel never calls a table builder: it reads the tables the builder
   made, each built once and frozen through with every plain value its entries hold, what the builder closes over and
   hands back included (a `from` list, an `every`, option objects). `follows`, `loads`, `calls` and `arms`, at every
@@ -287,8 +289,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
   state declaring it is started, in the check that start makes before anything registers or runs (a builder that
   throws refuses that start), and frozen then; it cannot be built at construction, because
   a state may start itself (a subflow), and its builder names a state that does not exist until the builder that
-  makes it has returned. So every entry is frozen when anything calls it, and `this` in a table-option method
-  (`given`, `args`, `updated`, `done`, `progress`, `expired`) is a frozen entry, whose write throws there. The one
+  makes it has returned. So every entry is frozen when anything reads it, and its hooks are called unbound (`this === undefined`). The one
   window left: what a `starts` builder closes over and hands back, between the definition being built and its first
   start, can still be written to; from the first start it is frozen. A definition made without the builder has every
   table built and frozen the first time a system reads it.

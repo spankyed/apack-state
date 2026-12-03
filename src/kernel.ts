@@ -1610,7 +1610,7 @@ export function system<N extends Net = Net>(host: {
     const listen = part(def, 'listen')
     if (listen) {
       let release: unknown
-      const listenNow = (): unknown => listen.call(def, eventScopeOf(active))
+      const listenNow = (): unknown => listen(eventScopeOf(active))
       const before = sayings()
       try {
         release = host.transact ? host.transact(listenNow) : listenNow()
@@ -1641,7 +1641,7 @@ export function system<N extends Net = Net>(host: {
       // What `run` throws at once is a failure like any later one, taken up when the entering it is part of is done.
       // And what it wrote and said before it threw — or returned a refused change — is taken back whole.
       const runNow = (): void => {
-        made = work.call(def, workScopeOf(active, active.controller.signal, own.signal, workSignal))
+        made = work(workScopeOf(active, active.controller.signal, own.signal, workSignal))
         if (made === undefined || made === null || made instanceof Promise) return
         const { at, data } = made as { at?: string; data?: unknown }
         if (at === undefined) {
@@ -1943,14 +1943,19 @@ export function system<N extends Net = Net>(host: {
   }
   const picked = (top: Running, from: readonly string[]): Plain =>
     Object.fromEntries(from.map((field) => [field, top.data[field]]))
-  const loadArgs = (top: Running, declared: LooseLoad, key: string | undefined, from: readonly string[]): unknown =>
-    declared.args
-      ? declared.each !== undefined
-        ? declared.from
-          ? declared.args(key!, picked(top, from))
-          : declared.args(key!)
-        : declared.args(picked(top, from))
-      : {}
+  const loadArgs = (top: Running, declared: LooseLoad, key: string | undefined, from: readonly string[]): unknown => {
+    if (!declared.args) return {}
+    if (declared.each !== undefined) {
+      if (declared.from) {
+        const { args } = declared
+        return args(key!, picked(top, from))
+      }
+      const { args } = declared
+      return args(key!)
+    }
+    const { args } = declared
+    return args(picked(top, from))
+  }
   const beginLoad = (
     at: Active,
     name: string,
@@ -2043,8 +2048,9 @@ export function system<N extends Net = Net>(host: {
           continue
         }
         if (declared.each === undefined) {
+          const { given } = declared
           if (!at.started.has(under))
-            start(under, declared.state.def, name, () => declared.given(top.data), declared.state.resolve)
+            start(under, declared.state.def, name, () => given(top.data), declared.state.resolve)
           continue
         }
         if (!looks(declared.each)) continue
@@ -2061,9 +2067,10 @@ export function system<N extends Net = Net>(host: {
             end(ref)
           }
         }
+        const { given } = declared
         for (const [ref, key] of wanted)
           if (!at.started.has(ref))
-            start(ref, declared.state.def, key, () => declared.given(key, top.data), declared.state.resolve)
+            start(ref, declared.state.def, key, () => given(key, top.data), declared.state.resolve)
       }
 
       /**
@@ -2191,12 +2198,22 @@ export function system<N extends Net = Net>(host: {
           const read = from.map((field) => top.data[field])
           if (declared.each !== undefined) {
             for (const key of keysNow(at.following, name, declared.each, from, 'follow'))
-              followed(`${name}/${key}`, key, [key, ...read], () =>
-                declared.args ? (declared.from ? declared.args(key, picked(top, from)) : declared.args(key)) : {},
-              )
+              followed(`${name}/${key}`, key, [key, ...read], () => {
+                if (!declared.args) return {}
+                if (declared.from) {
+                  const { args } = declared
+                  return args(key, picked(top, from))
+                }
+                const { args } = declared
+                return args(key)
+              })
           } else {
             if (!from.some(looks) && at.following.has(name)) continue
-            followed(name, undefined, read, () => (declared.args ? declared.args(picked(top, from)) : {}))
+            followed(name, undefined, read, () => {
+              if (!declared.args) return {}
+              const { args } = declared
+              return args(picked(top, from))
+            })
           }
         }
       }
@@ -2887,7 +2904,8 @@ export function system<N extends Net = Net>(host: {
     }
     const nextChain = [...(item.chain ?? []), `${item.ref} ${name}`]
     try {
-      const made = found.handler(
+      const { handler } = found
+      const made = handler(
         args,
         Object.assign(workScopeOf(found.of, signal, own.signal, workSignal, nextChain), {
           refuse: (kind: string, message: string, data?: object) => new Refusal(kind, message, data),
@@ -2955,10 +2973,10 @@ export function system<N extends Net = Net>(host: {
         return fail(item.of, item.error)
       case 'view': {
         note(item)
-        const followed = declaredBy(item.of.def).follows[item.name]!
+        const { updated } = declaredBy(item.of.def).follows[item.name]!
         hearing = { id: `${item.of.top.ref}#${item.id}`, because: item.live.because }
         try {
-          return apply(item.of, followed.updated(item.update, eventScopeOf(item.of, item.key)))
+          return apply(item.of, updated(item.update, eventScopeOf(item.of, item.key)))
         } catch (error) {
           defect(
             `${item.of.top.ref} threw in ${item.id} updated, and nothing changed: ${said(error)}`,
@@ -2991,15 +3009,13 @@ export function system<N extends Net = Net>(host: {
         try {
           if (declared.args) {
             // An `each` called without a string key was refused above, so `key` is one here.
-            asked = (
-              declared.kind === 'each'
-                ? item.hasInput
-                  ? declared.args(key!, item.input, top.data)
-                  : declared.args(key!, top.data)
-                : item.hasInput
-                  ? declared.args(item.input, top.data)
-                  : declared.args(top.data)
-            ) as object
+            if (declared.kind === 'each') {
+              const { args } = declared
+              asked = (item.hasInput ? args(key!, item.input, top.data) : args(key!, top.data)) as object
+            } else {
+              const { args } = declared
+              asked = (item.hasInput ? args(item.input, top.data) : args(top.data)) as object
+            }
           } else {
             asked = (item.hasInput ? item.input : {}) as object
           }
@@ -3091,9 +3107,10 @@ export function system<N extends Net = Net>(host: {
         const top = item.of.top
         item.of.armed.delete(item.id)
         armedChanged(top)
-        if (!declared.expired) return MADE
+        const { expired } = declared
+        if (!expired) return MADE
         try {
-          return apply(item.of, declared.expired(eventScopeOf(item.of, item.key)))
+          return apply(item.of, expired(eventScopeOf(item.of, item.key)))
         } catch (error) {
           defect(`${top.ref} threw in ${item.id} expired, and nothing changed: ${said(error)}`, top.ref, error)
           return NOT_MADE
@@ -3119,7 +3136,8 @@ export function system<N extends Net = Net>(host: {
         hearing = item.made ? undefined : { id: `${top.ref}#${item.id}`, because: item.live.because }
         if (item.kind === 'progress') {
           try {
-            return apply(item.of, declared.progress!(item.updates, given))
+            const { progress } = declared
+            return apply(item.of, progress!(item.updates, given))
           } catch (error) {
             defect(`${top.ref} threw in ${item.id} progress, and nothing changed: ${said(error)}`, top.ref, error)
             return NOT_MADE
@@ -3140,7 +3158,8 @@ export function system<N extends Net = Net>(host: {
           if (poll) schedulePoll(item.of, item.name, item.id, item.key, item.live, poll.ms, activeStep)
         }
         try {
-          return apply(item.of, declared.done(item.outcome, given))
+          const { done } = declared
+          return apply(item.of, done(item.outcome, given))
         } catch (error) {
           defect(`${top.ref} threw in ${item.id} done, and nothing changed: ${said(error)}`, top.ref, error)
           return NOT_MADE
@@ -3186,7 +3205,8 @@ export function system<N extends Net = Net>(host: {
             }
             // A handler that throws changes nothing: the state is as it was before the event, which it could handle.
             try {
-              return apply(found.of, found.handler(item.event, eventScopeOf(found.of)))
+              const { handler } = found
+              return apply(found.of, handler(item.event, eventScopeOf(found.of)))
             } catch (error) {
               defect(
                 `${item.ref} threw handling ${item.event.type}, and nothing changed: ${said(error)}`,
