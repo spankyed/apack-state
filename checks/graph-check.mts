@@ -2620,11 +2620,18 @@ export const leaf = state<{}>()({ initial: 'a' })`)
         ].join('\n'),
       )
       ok(!leafWithInit!.text.includes('initial →'), leafWithInit!.text)
-      const [crlf] = graphsIn(
-        ['void state<{', '  states: { a: {} }', '}>()({ initial: "a", states: { a: {} } })'].join('\r\n'),
+      const [crlf, crlfState] = graphsIn(
+        [
+          'void state<{',
+          '  states: { a: {} }',
+          '}>()({ initial: "a", states: { a: {} } })',
+          "export const crlfState = state<{ states: { 'a\\r\\nb': {} } }>()({ initial: 'a\\r\\nb', states: { 'a\\r\\nb': {} } })",
+        ].join('\r\n'),
       )
       ok(crlf!.text.startsWith('{ states: { a: {} } }\n'), crlf!.text)
       ok(!crlf!.text.includes('\r'), crlf!.text)
+      ok(crlfState!.text.includes('  a\nb\n'), crlfState!.text)
+      ok(!crlfState!.text.includes('\r'), crlfState!.text)
     },
   ],
 ])
