@@ -260,7 +260,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
     on?: On<R, H, E, E, N>;
     internal?: On<R, H, InternalOf<R>, E, N>;
     answers?: Answering<R, H, E, A, N>;
-    listen?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void;
+    setup?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void;
 } & Work<R, H, E, N> & ([keyof DataOf<S>] extends [never] ? {
     data?: never;
 } : {

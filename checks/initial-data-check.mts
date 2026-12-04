@@ -121,10 +121,10 @@ type Readying = {
 /**
  * `GO` moves to `p`, whose `run` tells, writes a row and moves to `q`, whose function `initial` refuses unless `ready`
  * is set: it throws, or names a state `q` does not have. `READY` sets it, raised before the move's turn by the `run`
- * itself, by `p`'s `listen` as `p` is entered, or by the handler of `GO` that moves there.
+ * itself, by `p`'s `setup` as `p` is entered, or by the handler of `GO` that moves there.
  */
 const readying = (
-  by: 'run' | 'listen' | 'mover',
+  by: 'run' | 'setup' | 'mover',
   refuses: 'throwing' | 'naming no state',
   async: boolean,
   store: ReturnType<typeof memory>,
@@ -150,7 +150,7 @@ const readying = (
     states: {
       idle: {},
       p: {
-        ...(by === 'listen' ? { listen: ({ raise }: Scope) => void raise({ type: 'READY' }) } : {}),
+        ...(by === 'setup' ? { setup: ({ raise }: Scope) => void raise({ type: 'READY' }) } : {}),
         run: (async ? async (scope: Scope) => body(scope) : body) as never,
         failed: () => {},
       },
@@ -403,7 +403,7 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
   [
     "a synchronous run's move is made against the data what was raised before its turn leaves, as an async run's is",
     async () => {
-      for (const by of ['run', 'listen', 'mover'] as const) {
+      for (const by of ['run', 'setup', 'mover'] as const) {
         for (const refuses of ['throwing', 'naming no state'] as const) {
           for (const async of [false, true]) {
             const which = `${by} ${refuses} ${async ? 'async' : 'sync'}`

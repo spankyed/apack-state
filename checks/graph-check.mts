@@ -179,12 +179,12 @@ export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
     },
   ],
   [
-    'inspects listen at root and in substates, recording reaches with findings: none',
+    'inspects setup at root and in substates, recording reaches with findings: none',
     () => {
-      const work = mkdtempSync(join(tmpdir(), 'apack-graph-listen-'))
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-setup-'))
       try {
         const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
-        const file = join(work, 'listen.ts')
+        const file = join(work, 'setup.ts')
         writeFileSync(
           file,
           `
@@ -203,7 +203,7 @@ type WatcherShape = {
 export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' }>()({
   initial: 'active',
   calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: () => undefined }) }),
-  listen({ tell, broadcast }) {
+  setup({ tell, broadcast }) {
     tell('svc', { type: 'PING' })
     broadcast('panel', { type: 'UPDATED' })
     return () => {}
@@ -214,7 +214,7 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
   },
   states: {
     active: {
-      listen: (scope) => {
+      setup: (scope) => {
         scope.tell({ peer: 'audit' }, { type: 'LOG' })
         scope.call('save')
         return () => { scope.cancel('save') }
@@ -814,9 +814,9 @@ export const byFailed = state<Three, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
   states: { live: {}, dead: { run: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
 })
-export const byListen = state<Three, never>()({
+export const bySetup = state<Three, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { listen: ({ arm }) => { arm('t') } }, beyond: {} },
+  states: { live: {}, dead: { setup: ({ arm }) => { arm('t') } }, beyond: {} },
 })
 type Calling = { arms: { t: 'single' }; states: { live: {}; dead: { calls: { save: 'single' } }; beyond: {} } }
 export const byCall = net<Calling, never>()({
@@ -894,9 +894,9 @@ export const byFailed = state<Two, never>()({
 })
 export const byFailedListening = state<Two, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { listen: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+  states: { live: { setup: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
 })
-export const byListen = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100 }) }), listen: ({ arm }) => { arm('t') } })
+export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100 }) }), setup: ({ arm }) => { arm('t') } })
 type Calling = { arms: { t: 'single' }; states: { live: { calls: { save: 'single' } }; beyond: {} } }
 export const byCall = net<Calling, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),

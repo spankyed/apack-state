@@ -1021,7 +1021,7 @@ const checks: Array<[string, () => Promise<void>]> = [
   ],
 
   [
-    'exit cleanup disarms on state leave, stop(handle), same-step arm+leave, late listen callbacks, and unknown timer names',
+    'exit cleanup disarms on state leave, stop(handle), same-step arm+leave, late setup callbacks, and unknown timer names',
     async () => {
       const manual = manualClock()
       const lateArmParent: Array<() => void> = []
@@ -1060,7 +1060,7 @@ const checks: Array<[string, () => Promise<void>]> = [
             arms: ({ single }) => ({
               w: single({ after: 100, expired: ({ data }) => ({ data: { fired: data.fired + 1 } }) }),
             }),
-            listen: ({ arm, disarm }) => {
+            setup: ({ arm, disarm }) => {
               lateArmParent.push(() => {
                 arm('parentTimer')
               })
@@ -1096,7 +1096,7 @@ const checks: Array<[string, () => Promise<void>]> = [
       sys.send(h, { type: 'LEAVE' })
       deepStrictEqual(armedFlags, [false])
 
-      // Late listen callback from exited child ignores arm & disarm even for a still-live parent timer!
+      // Late setup callback from exited child ignores arm & disarm even for a still-live parent timer!
       lateArmParent[0]!()
       strictEqual(sys.read(h).armed.parentTimer, false)
       strictEqual(manual.afterCalls(), 0)

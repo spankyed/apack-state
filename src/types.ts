@@ -613,12 +613,12 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
   /** The asks it answers while it is the case. An ask goes to the innermost state that answers it. */
   answers?: Answering<R, H, E, A, N>
   /**
-   * External push subscriptions held for as long as this state is the case (e.g. event emitters, watchers, DOM
-   * listeners). Runs synchronously on entry with a state-lifetime scope (so `raise`/`tell`/`broadcast` stay live
-   * until the state exits) without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit`
-   * automatically.
+   * Synchronous, state-scoped setup hook held for as long as this state is the case (e.g. subscriptions, resource
+   * acquisition, cleanup registration, timer arming, and communication). Runs synchronously on entry before `run` with
+   * a state-lifetime `EventScope` (so `raise`/`tell`/`broadcast`/`arm`/`call`/`onExit` stay live until the state exits)
+   * without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit` automatically.
    */
-  listen?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void
+  setup?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void
 } & Work<R, H, E, N> &
   ([keyof DataOf<S>] extends [never]
     ? { data?: never }

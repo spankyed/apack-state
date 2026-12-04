@@ -35,7 +35,7 @@ nondeterminism** (bounded ring buffer from the last full snapshot checkpoint):
 1. **Checkpoint:** Initial `sys.start(ref, def, given)` calls + periodic frozen snapshots (so a bounded ring buffer of
    the last `N` steps can replay from the nearest checkpoint without recording from process start).
 2. **External inputs:** `sys.send(handle, event)`, `sys.ask(handle, name, args)`, inbound `port.tell` / `port.ask` /
-   `port.follow` view updates, and `listen` callbacks.
+   `port.follow` view updates, and `setup` callbacks.
 3. **Clock observations:** `clock.now()` values returned on steps and timer firing order (`clock.after` firing indices).
 4. **External async outcomes:** Settlement values/errors of `outside(promise)` and local `work` (PR `#99`).
 

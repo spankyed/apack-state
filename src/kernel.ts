@@ -253,7 +253,7 @@ type DefParts = {
   on?: Record<string, LooseHandler>
   internal?: Record<string, LooseHandler>
   answers?: Record<string, LooseHandler>
-  listen?: (scope: object) => unknown
+  setup?: (scope: object) => unknown
   run?: (scope: object) => unknown
   failed?: LooseHandler
   states?: Record<string, LooseDef>
@@ -1596,13 +1596,13 @@ export function system<N extends Net = Net>(host: {
       top.data = freeze(nextData)
     }
     if (path) trace(`${top.ref} entered ${path}`)
-    const listen = part(def, 'listen')
-    if (listen) {
+    const setup = part(def, 'setup')
+    if (setup) {
       let release: unknown
-      const listenNow = (): unknown => listen(eventScopeOf(active))
+      const setupNow = (): unknown => setup(eventScopeOf(active))
       const before = sayings()
       try {
-        release = host.transact ? host.transact(listenNow) : listenNow()
+        release = host.transact ? host.transact(setupNow) : setupNow()
       } catch (error) {
         unsay(before)
         const list = [...active.releases].reverse()
@@ -1616,7 +1616,7 @@ export function system<N extends Net = Net>(host: {
         if (active.controller.signal.aborted) safely(`a release of ${top.ref}`, cleanup, top.ref)
         else active.releases.add(() => cleanup())
       } else if (release !== undefined) {
-        defect(`${top.ref}${path ? ` in ${path}` : ''}'s listen returned a non-function value`, top.ref)
+        defect(`${top.ref}${path ? ` in ${path}` : ''}'s setup returned a non-function value`, top.ref)
       }
     }
     const work = part(def, 'run')

@@ -54,7 +54,7 @@ Each is a wait of the scope's, so the graph check reads `await race(...)` as it 
 
 ### What a push source is otherwise
 
-A source whose items each change what the state shows is `listen` with `raise` of a declared event: declared, in a
+A source whose items each change what the state shows is `setup` with `raise` of a declared event: declared, in a
 step each, and no `run` at all. `stream` is for work that consumes a source as part of a longer piece of work.
 
 ## Costs

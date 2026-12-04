@@ -212,7 +212,7 @@ const jumpy = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
   on: { GO: () => ({ at: 'b' }) },
   states: {
     a: {
-      listen: ({ raise }) => {
+      setup: ({ raise }) => {
         raise({ type: 'GO' })
       },
     },

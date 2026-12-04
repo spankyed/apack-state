@@ -225,9 +225,9 @@ export const hides = forNet<Net>()<Shape, { type: 'GO' }, Asked>()({
         `on: { GO: () => { void [1].map(function (x): { at: number } { return { at: x } }) } }`,
         `on: { GO: () => { void { made(): { at: string } { return { at: somewhere } } } } }`,
         `run: () => { void [1].map((x): { at: number } => ({ at: x })) }`,
-        `listen: () => { const stop = [1].map((x): { at: number } => ({ at: x })); return (): void => { void stop } }`,
-        `listen: (): (() => { at: string }) => () => ({ at: somewhere })`,
-        `listen: () => Object.assign(() => {}, { at: somewhere })`,
+        `setup: () => { const stop = [1].map((x): { at: number } => ({ at: x })); return (): void => { void stop } }`,
+        `setup: (): (() => { at: string }) => () => ({ at: somewhere })`,
+        `setup: () => Object.assign(() => {}, { at: somewhere })`,
         `loads: (load) => ({ got: load('svc', 'X', { from: [], args: (): { at: number } => ({ at: 1 }), done: () => {} }) })`,
         `follows: (follow) => ({ docs: follow('docs', 'all', { from: [], args: (): { at: number } => ({ at: 1 }), updated: () => {} }) })`,
       ])
@@ -2427,7 +2427,7 @@ const listenShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gListenThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...listenShared,
-  listen() {
+  setup() {
     ;(this as any).on.GO = () => ({ at: 'b' })
   },
   states: { a: {}, b: {} },
@@ -2513,7 +2513,7 @@ export const gMethodNoThis = state<Shape, { type: 'GO' }>()({
     void inner
     return undefined
   },
-  listen() {},
+  setup() {},
   states: { a: {}, b: {} },
 })
 
@@ -2522,7 +2522,7 @@ export const gArrowHandlers = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...sharedArrow,
   run: () => undefined,
-  listen: () => undefined,
+  setup: () => undefined,
   states: { a: {}, b: {} },
 })`)
       strictEqual(graphs.length, 2)
