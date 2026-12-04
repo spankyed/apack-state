@@ -26,6 +26,7 @@ export interface InspectedDefect {
   readonly ref?: string
   readonly step?: number
   readonly error?: string
+  readonly invariant?: string
 }
 
 /** A directed causal edge connecting an earlier step's emission or operation to a later step's handling. */
@@ -1176,6 +1177,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       ...(d.ref === undefined ? {} : { ref: d.ref }),
       ...(d.step === undefined ? {} : { step: d.step }),
       ...(d.error === undefined ? {} : { error: errorText(d.error) }),
+      ...(d.invariant === undefined ? {} : { invariant: d.invariant }),
     }
     pushBounded(defects, entry)
     pushBounded(ignored, {

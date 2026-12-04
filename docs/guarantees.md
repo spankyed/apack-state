@@ -28,6 +28,10 @@ network) that already ran.
 - **Commit-time ordering.** Nothing leaves until the step commits. Commit flush runs with reentrancy deferred (`flushing`):
   if a subscriber or named peer synchronously calls `send()` or `ask()`, that call queues behind the current flush and runs
   as a separate subsequent step.
+- **Per-state `invariants` are observational.** When `system({ invariants: true })` (or `onSchedule()` / `exploreState()`)
+  is enabled, each active state's `invariants` run on the frozen committed snapshot right after `transact` commits for
+  states touched in that step, never altering state-machine control flow; failures or throws emit a structured `Defect`
+  with `ref` and `step` matching `StepLog.number`. When `invariants` is disabled (default), predicates never run.
 - **Local `work` progress ordering.** Own-work `loads` and `calls` with a `progress` handler batch `scope.progress(update)`
   updates once per frame through the same `gather`/`handOver` queue used for system asks, flush any buffered updates
   before `done` is delivered (whether `work` returns, resolves, throws, or rejects), and silently ignore updates emitted

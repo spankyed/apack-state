@@ -8,15 +8,14 @@ end-to-end verified, observable, fault-isolated platform for desktop apps and th
 speculative framework bloat: each item directly closes a concrete gap visible in `apack-state`, `apack-link`, or
 `monorepo`, while preserving the kernel's core invariants (single mutation model, affordances, and pure `async/await`).
 
-*(Built on `master` in `#105`: `outside((signal) => …, options?)` and `defer(release)` — see [design.md](../design.md)
-and [guarantees.md](../guarantees.md).)*
+*(Built on `master`: `outside((signal) => …, options?)` and `defer(release)` in `#105`, frame-batched `progress` on local `work`, and per-state `invariants` — see [design.md](../design.md) and [guarantees.md](../guarantees.md).)*
 
 ## Index & Recommended Order
 
 | Priority | Plan | What it unlocks | Depends on |
 |---|---|---|---|
 | **P2** | [local-work-streaming-and-policies.md](local-work-streaming-and-policies.md) | `whenPending: 'ignore' \| 'restart'` on `calls` and `concurrency` caps on `each`/`many` *(P1 frame-batched `progress` on local `work` landed)* | `#99` (landed) |
-| **P1** | [state-invariants.md](state-invariants.md) | Per-state safety properties checked after every committed step in dev builds and across every DPOR interleaving in `explore()` | `#69` (landed) |
+| **Done** | [state-invariants.md](state-invariants.md) | Per-state safety properties checked after every committed step in dev builds and across every DPOR interleaving in `explore()` / `exploreState()` | `#69` (landed) |
 | **P1** | [wire-correlation-ids.md](wire-correlation-ids.md) | Exact cross-system causal edges across `@apackdev/link`, deleting ~150 lines of conservative blinding heuristics in `src/inspect.ts` | `#69` (landed), coordinated `apack-link` wire bump |
 | **P2** | [whole-app-graph-verification.md](whole-app-graph-verification.md) | Cross-system `composeGraphs()` static pass: cross-system ask-cycle detection, refusal exhaustiveness, substate-reachability mismatches, and unused backend endpoints | `#98`, `#101` (landed) |
 | **P3** | [pack-fault-containment-and-drain.md](pack-fault-containment-and-drain.md) | Per-root-handle step budgets and fault isolation so a runaway third-party pack cannot halt the backend, plus `drain(handle)` for clean pack hot-reload/uninstall | Current kernel |

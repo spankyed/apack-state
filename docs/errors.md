@@ -202,6 +202,17 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `PICK_AGAIN: (_, { raise }) => { raise({ type: 'TOCK' }) },` | TS2322: Type '"TOCK"' is not assignable to type '"PICK" \| "REFRESH" \| "PICK_AGAIN" \| "TELL_THE_STORE" \| "TICK"'. | it raises a tick, or what others may send it, and nothing else |
 | `PICK: () => ({ data: { picked: null } }),` | TS2353: Object literal may only specify known properties, and 'PICK' does not exist in type 'On&lt;List, "", { type: "TICK"; }, ListEvent, App>'. | what others may send it is taken under `on` |
 
+## Per-state invariants (`Def.invariants`): pure predicates over the frozen committed snapshot narrowed to the state.
+
+`type-tests/invariants.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `data.items.push(1)` | TS2339: Property 'push' does not exist on type 'readonly number[]'. | invariant receives deeply readonly data |
+| `bad: (_value, _scope: object) => true,` | TS2322: Type '(_value: any, _scope: object) => boolean' is not assignable to type '(this: void, value: { readonly data: { readonly n: number; }; }) => string \| boolean'. | invariants take only the snapshot, never a Scope |
+| `bad: ({ data }) => data.n,` | TS2322: Type 'number' is not assignable to type 'string \| boolean'. | invariant must return boolean or string |
+| `bad(this: { x: number }) {` | TS2322: Type '(this: { x: number; }) => boolean' is not assignable to type '(this: void, value: { readonly data: { readonly n: number; }; }) => string \| boolean'. | invariant callbacks are typed `this: void` |
+
 ## Asking is for a state's work and an ask's handler, where a `Cancelled` can be taken.
 
 `type-tests/leaving.ts`

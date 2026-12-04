@@ -1,6 +1,6 @@
 # Per-State Runtime Invariants
 
-Status: planned, 2026-11-28. Priority: P1.
+Status: landed. Priority: P1.
 
 ## Problem
 
@@ -57,7 +57,7 @@ Add `invariants?: boolean` to `system({ ... })`:
 
 ### 3. Violation behavior
 
-- **Inside `system()`:** Emits a structured `Defect` (`{ message: "invariant '<name>' failed on <ref> at <at>", ref, step }`)
+- **Inside `system()`:** Emits a structured `Defect` (`{ message: "invariant '<name>' failed on <ref> at <at>", ref, step, invariant: "<name>" }`)
   via `host.onDefect` and `host.trace`. Because `Defect.step` matches `StepLog.number`, `inspector.explain(ref)` walks
   directly backward from the breaking step to its root cause.
 - **Inside `explore()` / `onSchedule()`:** Fails the current interleaving immediately on the first invariant defect and
