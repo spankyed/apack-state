@@ -5,18 +5,19 @@
 // Within one system an edge is exact: an ask, its progress, its answer and what is done with it carry one id, as do a
 // view and its updates, and everything else a step began says which step that was: a timer's expiry the step that
 // armed it, what a state's work comes to the step it began in, and what work or a listener sent later the step that
-// began it. Between systems nothing a log holds says which message a step took, only where it went and
-// what it was called, so an edge between systems is given when one message alone could be the one, and not given
-// when two could: two windows that told a backend the same thing, a broadcast a window has not caught up with. A step
-// then has no edge from another system; it never has a wrong one. That rests on three things: every system that sends
-// is hooked, under a name of its own; a message is taken after the step that sent it was logged, which is so of a link,
-// which delivers on a later turn; and what was sent across a link arrives. An arrival that nothing sent explains turns
-// its name off, which holds the first two. A tell or a broadcast that a link dropped as it closed is not known of.
+// began it. Between systems every outbound `tell`, `broadcast`, `ask`, `progress`, and `answer` from an inspected
+// system carries a payload-free `WireOrigin` (`{ from, step, opId?, ref? }`) across `@apackdev/link` (which delivers
+// asynchronously after the sender step is logged), and the receiving `StepLog` records it on `Handled.origin` (or
+// `Handled.origins` for frame-batched progress from multiple sender steps). Every cross-system `tell`, `broadcast`,
+// `ask`, `progress`, and `answer` edge is therefore exact under arbitrary concurrency, drops, and `clear()`.
+// Messages from an uninspected system carry no known `systemId` and emit no edge, so no edge is ever guessed.
 import type { GraphJson, StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
+import type { WireOrigin } from './port.ts'
 
 export type { GraphFinding, GraphJson, StateGraph } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
+export type { WireOrigin } from './port.ts'
 
 /** A structured defect captured by the inspector (serializable, with error reduced to text). */
 export interface InspectedDefect {
@@ -147,8 +148,8 @@ export interface ExportedTrace {
 export interface InspectorOptions {
   /**
    * How many steps are kept, and what everything else kept is bounded by: as many defects and ignored entries, as many
-   * states' coverage, as many names under way between systems, and four times as many asks and follows. A whole number
-   * of at least 1 (defaults to 500): a fraction is rounded down, and what is less, or not a number, is 1.
+   * states' coverage, and four times as many asks and follows. A whole number of at least 1 (defaults to 500): a
+   * fraction is rounded down, and what is less, or not a number, is 1.
    */
   readonly limit?: number
   /** When true, capture `sys.snapshot()` after each committed step for any system wired via `bind()`. */
@@ -266,29 +267,11 @@ export interface Inspector {
   clear(): void
 }
 
-/** Something a step sent to another system: which step, and for an ask or its answer, which one. */
+/** A step that caused another: which system, which step, and for an ask or its answer, which operation id. */
 interface Pending {
   readonly system: string
   readonly step: number
   readonly opId: number | undefined
-  /** Its asker gave it up after it left, so it may never be taken. */
-  cancelled?: true
-}
-
-/** What windows have sent a backend under one name and it has not yet taken, oldest first. */
-interface Pool {
-  entries: Pending[]
-  /** How many of what is to be taken next cannot be told apart, and so are given no edge. */
-  blind: number
-}
-
-/** What a backend has broadcast under one name: the last steps that did, and how far each system has taken them. */
-interface Shouts {
-  /** How many there have been. */
-  sent: number
-  /** The step that made each of the last of them, by how many there had been before it. */
-  readonly last: Map<number, Pending>
-  readonly heard: Map<string, { upTo: number; unsure: number }>
 }
 
 /** What one state in one system was seen to be in, and the moves and arms it was seen to make. */
@@ -309,19 +292,6 @@ interface Op {
   readonly across?: true
   /** The step its answer was handled in. */
   answered?: number
-  /** For one taken here: the ask in another system that it is. */
-  readonly asker?: Pending
-  /** For one sent from here: what was sent, which another system may be still to take. */
-  readonly sent?: Pending
-  /** For one sent from here: the step in another system that answered it. */
-  reply?: Pending
-  /**
-   * For one sent from here: the step in another system that said something of it and has not been heard here yet,
-   * and whether more have said something since, which may or may not be heard with it.
-   */
-  said?: { readonly first: Pending; more: boolean }
-  /** For one sent from here: which step said what is heard next can no longer be told. */
-  deaf?: true
 }
 
 const errorText = (error: unknown): string => {
@@ -676,13 +646,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const pendingDefects = new Map<string, InspectedDefect[]>()
   /** Every ask and follow not yet over, and each ask that is over until what is done with it is heard, by `${system}\0${opId}`. */
   const ops = new Map<string, Op>()
-  /** What windows have told and asked a backend and it has not taken, by `${ref}\0${name}`. Once overflowed, no edges are guessed. */
-  type Channel = { readonly map: Map<string, Pool>; overflowed: boolean }
-  const tells: Channel = { map: new Map(), overflowed: false }
-  const asks: Channel = { map: new Map(), overflowed: false }
-  /** What a backend has broadcast, by `${ref}\0${name}`. Once overflowed, no broadcast edges are guessed. */
-  const shouts = new Map<string, Shouts>()
-  let shoutsOverflowed = false
+  /** Maps each hooked system's opaque `StepLog.systemId` to its attached inspector name; preserved across `clear()`. */
+  const byId = new Map<string, string>()
   /** Where each state with states of its own is, by `${system}\0${ref}`, to tell where a move was from; preserved across `clear()`. */
   const lastAt = new Map<string, string>()
   /** Which stateful refs are currently running, by `${system}\0${ref}`; preserved across `clear()`. */
@@ -731,90 +696,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     }
   }
 
-  /** A pool is kept only while it holds something: one that holds nothing is as one never made. Overflowing `limit` blinds the channel rather than evicting in-flight/poisoned names. */
-  const keep = (ch: Channel, key: string, pool: Pool): void => {
-    ch.map.delete(key)
-    if (!pool.entries.length && !pool.blind) return
-    ch.map.set(key, pool)
-    if (ch.map.size > limit) {
-      ch.overflowed = true
-      ch.map.clear()
-    }
-  }
-  /** Something was sent under a name. More of them than are kept cannot be told apart, and none of those is given an edge. */
-  const leave = (ch: Channel, key: string, pending: Pending): void => {
-    if (ch.overflowed) return
-    const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
-    if (pool.blind) pool.blind++
-    else if (pool.entries.push(pending) > limit) {
-      pool.blind = pool.entries.length
-      pool.entries = []
-    }
-    keep(ch, key, pool)
-  }
-  /**
-   * Something sent under a name was taken: which, if only one could be. It is the oldest, where all that is waiting
-   * is one system's, since a link keeps the order of what one system sends; two systems' are in no order, and one
-   * given up behind which others wait may never come. Then none of what is waiting is told apart. Taken with nothing
-   * waiting, it was sent by what is not inspected, or before its sender's step was logged, and the name is never
-   * trusted again.
-   */
-  const arrive = (ch: Channel, key: string): Pending | undefined => {
-    const pool = ch.map.get(key) ?? { entries: [], blind: 0 }
-    const [first] = pool.entries
-    let found: Pending | undefined
-    if (pool.blind) pool.blind--
-    else if (!first) pool.blind = Infinity
-    else if (
-      pool.entries.every((each) => each.system === first.system) &&
-      !(first.cancelled && pool.entries.length > 1)
-    )
-      found = pool.entries.shift()
-    else {
-      pool.blind = pool.entries.length - 1
-      pool.entries = []
-    }
-    keep(ch, key, pool)
-    return found
-  }
-  /**
-   * A broadcast was taken by a system: from which step, if only one could be. Every window joined to the backend is
-   * sent each broadcast, in order, but which windows were joined when is in no log: so only when a system has
-   * exactly one it has not taken is that the one. With more, none is told apart until it has taken as many as there
-   * were, which a window that missed one never does. Taken with none waiting, it is not from what is inspected, and
-   * what this system takes under the name is never trusted again.
-   */
-  const blindShouts = (): undefined => {
-    shoutsOverflowed = true
-    shouts.clear()
-    return undefined
-  }
-  const shoutsOf = (key: string): Shouts | undefined => {
-    if (shoutsOverflowed) return undefined
-    const existing = shouts.get(key)
-    if (existing) return existing
-    if (shouts.size >= limit) return blindShouts()
-    const created: Shouts = { sent: 0, last: new Map(), heard: new Map() }
-    shouts.set(key, created)
-    return created
-  }
-  const hear = (key: string, system: string): Pending | undefined => {
-    const all = shoutsOf(key)
-    if (!all) return undefined
-    const mine = all.heard.get(system) ?? { upTo: 0, unsure: 0 }
-    all.heard.set(system, mine)
-    if (all.heard.size > limit) return blindShouts()
-    const waiting = all.sent - mine.upTo
-    if (waiting === 1 && !mine.unsure) return all.last.get(mine.upTo++)
-    mine.unsure = waiting ? mine.unsure + 1 : Infinity
-    if (mine.unsure === waiting) {
-      mine.upTo = all.sent
-      mine.unsure = 0
-    }
-    return undefined
+  /** Resolves a wire origin to an attached system's causal parent, or `undefined` when unhooked or step-less. */
+  const originPending = (origin: WireOrigin | undefined): Pending | undefined => {
+    if (!origin || origin.step === undefined) return undefined
+    const from = byId.get(origin.from)
+    if (from === undefined) return undefined
+    return { system: from, step: origin.step, opId: origin.opId }
   }
 
   const recordStep = (systemName: string, log: StepLog, forwardLog?: (step: StepLog) => void): void => {
+    if (log.systemId !== undefined) byId.set(log.systemId, systemName)
     const stepSeq = ++seq
     const stepKey = `${systemName}#${log.number}`
     const stepDefects = pendingDefects.get(stepKey) ?? []
@@ -841,7 +732,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       opId: number,
       to: string,
       name: string,
-      more: Pick<Op, 'across' | 'asker' | 'sent'> = {},
+      more: Pick<Op, 'across'> = {},
     ): void => {
       const flight: InFlightOp = {
         kind,
@@ -858,7 +749,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
 
     // 1. What the step handled: an event nothing took, and what each thing it took came of.
     for (const h of log.handled) {
-      const key = `${h.ref}\0${h.name}`
       // What an earlier step of this system led to, where no id says so.
       if (h.since !== undefined)
         cause(h.kind as CausalEdge['kind'], { system: systemName, step: h.since, opId: undefined }, h)
@@ -877,91 +767,56 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
                 : `${h.ref} ignored ${h.name}`,
           })
         }
-        const sent =
-          h.across === 'window' ? arrive(tells, key) : h.across === 'backend' ? hear(key, systemName) : undefined
-        if (sent) cause(h.across === 'window' ? 'tell' : 'broadcast', sent, h)
+        const sent = originPending(h.origin)
+        if (sent) cause(h.across === 'backend' ? 'broadcast' : 'tell', sent, h)
         continue
       }
       const opKey = `${systemName}\0${h.id}`
       if (h.kind === 'ask') {
-        const asker = h.across ? arrive(asks, key) : undefined
-        begin('ask', h.id!, h.ref, h.name!, {
-          ...(h.across ? { across: true as const } : {}),
-          ...(asker ? { asker } : {}),
-        })
+        const asker = originPending(h.origin)
+        begin('ask', h.id!, h.ref, h.name!, h.across ? { across: true as const } : {})
         if (asker) cause('ask', asker, h)
         continue
       }
       const op = ops.get(opKey)
-      if (!op) continue
-      // What is done with an answer follows the step that answered; everything before follows the step it began in.
-      cause(
-        h.kind as CausalEdge['kind'],
-        { system: systemName, step: op.answered ?? op.flight.startedStep, opId: h.id },
-        h,
-      )
-      // What is heard is a list of what was said, oldest first: the oldest not yet heard is surely in it. Whether a
-      // later one is, nothing in a log says, so with more than one waiting none after the first is told apart again.
-      if (h.kind === 'progress' && op.said) {
-        cause('progress', op.said.first, h)
-        if (op.said.more) op.deaf = true
-        op.said = undefined
+      if (op) {
+        // What is done with an answer follows the step that answered; everything before follows the step it began in.
+        cause(
+          h.kind as CausalEdge['kind'],
+          { system: systemName, step: op.answered ?? op.flight.startedStep, opId: h.id },
+          h,
+        )
+        if (h.kind === 'answer') op.answered = log.number
+        if (h.kind === 'done') ops.delete(opKey)
       }
-      if (h.kind === 'answer') {
-        op.answered = log.number
-        if (op.reply) cause('answer', op.reply, h)
-        // Answered by no step that is known, as when its link ended: if it is still waiting to be taken, it may never be.
-        else if (op.sent) op.sent.cancelled = true
+      if (h.kind === 'progress') {
+        for (const origin of h.origins ?? [h.origin]) {
+          const from = originPending(origin)
+          if (from) cause('progress', from, h)
+        }
+      } else {
+        const from = originPending(h.origin)
+        if (from) cause(h.kind as CausalEdge['kind'], from, h)
       }
-      if (h.kind === 'done') ops.delete(opKey)
     }
 
-    // 2. What the step sent: what begins, what ends, and what another system may take.
-    // An ask given up in the step that made it never left.
-    const neverLeft = new Set(log.sent.filter((s) => s.kind === 'cancelled').map((s) => s.id))
+    // 2. What the step sent: what begins, what ends, and peer failures.
     for (const s of log.sent) {
-      const key = `${s.to}\0${s.name}`
       const opKey = `${systemName}\0${s.id}`
-      const sent: Pending = { system: systemName, step: log.number, opId: s.id }
       if (s.kind === 'ask') {
-        if (neverLeft.has(s.id)) continue
-        begin('ask', s.id!, s.to!, s.name!, { sent })
-        leave(asks, key, sent)
+        begin('ask', s.id!, s.to!, s.name!)
       } else if (s.kind === 'work') {
         begin('work', s.id!, s.to!, s.name!)
       } else if (s.kind === 'follow') {
         begin('follow', s.id!, s.to!, s.name!)
-      } else if (s.kind === 'unfollow') {
-        ops.delete(opKey)
-      } else if (s.kind === 'cancelled') {
-        // Given up after it left, it may still be taken, and may not.
-        const sent = ops.get(opKey)?.sent
-        if (sent) sent.cancelled = true
+      } else if (s.kind === 'unfollow' || s.kind === 'cancelled') {
         ops.delete(opKey)
       } else if (s.kind === 'answer' || s.kind === 'abandoned') {
         const op = ops.get(opKey)
         if (!op) continue
         op.open = false
-        const asking = op.asker && ops.get(`${op.asker.system}\0${op.asker.opId}`)
-        if (asking?.open) asking.reply = sent
         // Nothing more is heard here of an ask that came across a link. One made here is kept for what is done with it.
         if (op.across) ops.delete(opKey)
-      } else if (s.kind === 'progress') {
-        // What an ask taken from a link says is heard where it was asked.
-        const asker = ops.get(opKey)?.asker
-        const asking = asker && ops.get(`${asker.system}\0${asker.opId}`)
-        if (asking?.open && !asking.deaf) {
-          if (asking.said) asking.said.more = true
-          else asking.said = { first: sent, more: false }
-        }
-      } else if (s.kind === 'tell') {
-        leave(tells, key, sent)
-      } else if (s.kind === 'broadcast') {
-        const all = shoutsOf(key)
-        if (all) {
-          all.last.set(all.sent++, sent)
-          capMap(all.last, limit)
-        }
       } else if (s.outcome) {
         // What is left that says how it ended is a tell to a peer, and it says so only when it was dropped or failed.
         pushBounded(ignored, {
@@ -1214,14 +1069,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       while (namedFor.has(systemName)) systemName = `${name} (${++nth})`
       hooked.set(name, nth)
       namedFor.set(systemName, name)
-      // What was broadcast before a system was hooked was not sent to it.
-      for (const all of shouts.values()) {
-        all.heard.set(systemName, { upTo: all.sent, unsure: 0 })
-        if (all.heard.size > limit) {
-          blindShouts()
-          break
-        }
-      }
       systems.add(systemName)
       return {
         log: (step: StepLog) => {
@@ -1438,15 +1285,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       defects.length = 0
       edges.length = 0
       ignored.length = 0
-      // Keep per-name in-flight counts and broadcast cursors while dropping step references:
-      // messages already in flight get no stale edge, and everything sent afterward recovers cleanly.
-      for (const ch of [tells, asks]) {
-        for (const pool of ch.map.values()) {
-          pool.blind += pool.entries.length
-          pool.entries = []
-        }
-      }
-      for (const all of shouts.values()) all.last.clear()
       for (const kept of [pendingDefects, ops, seen]) kept.clear()
     },
   }

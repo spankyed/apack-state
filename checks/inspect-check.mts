@@ -1173,7 +1173,7 @@ await run([
     },
   ],
   [
-    'what is kept is bounded by the limit: steps, the states covered, what is under way, and the names under way between systems',
+    'what is kept is bounded by the limit: steps, the states covered, and what is under way, while retained steps keep exact wire-origin edges',
     async () => {
       const inspector = createInspector({ limit: 2 })
       const sys = system({ side: 'window', views: oneDoc, ...inspector.hooks('one') })
@@ -1227,7 +1227,7 @@ await run([
         [3, 4, 5, 6, 7, 8, 9, 10],
       )
 
-      // Three things told under three names before any is taken are more names than are kept: none is given an edge.
+      // Even when more tells arrive than `limit`, each retained step still carries its exact wire-origin causal edge.
       const edgesWith = async (limit: number): Promise<string[]> => {
         const between = createInspector({ limit })
         const { win, handle } = joined(between)
@@ -1237,7 +1237,7 @@ await run([
         return between.steps.flatMap((step) => step.causes.map((edge) => `${edge.kind} ${edge.name}`))
       }
       deepStrictEqual(await edgesWith(3), ['tell PING', 'tell POKE', 'tell PAT'])
-      deepStrictEqual(await edgesWith(2), [])
+      deepStrictEqual(await edgesWith(2), ['tell POKE', 'tell PAT'])
     },
   ],
   [
@@ -1897,12 +1897,24 @@ await run([
         { ...exported, steps: exported.steps.length },
         { version: 1, systems: ['backend', 'window'], steps: 10, defects: [], inFlight: [], ignored: [] },
       )
+      const backendId = exported.steps.find((s) => s.system === 'backend')!.log.systemId!
+      const windowId = exported.steps.find((s) => s.system === 'window')!.log.systemId!
       deepStrictEqual(exported.steps[3], {
         seq: 4,
         system: 'backend',
         log: {
           number: 2,
-          handled: [{ kind: 'ask', ref: 'desk', name: 'NOW', id: 1, across: 'window' }],
+          systemId: backendId,
+          handled: [
+            {
+              kind: 'ask',
+              ref: 'desk',
+              name: 'NOW',
+              id: 1,
+              across: 'window',
+              origin: { from: windowId, step: 2, opId: 1, ref: 'desk' },
+            },
+          ],
           changed: bare({}),
           sent: [{ kind: 'answer', to: 'desk', name: 'NOW', id: 1, outcome: 'ok' }],
           status: 'committed',
@@ -1913,7 +1925,7 @@ await run([
     },
   ],
   [
-    'a broadcast is given its edge only where one alone could be the one a window took: not in a burst, and never from before the window was hooked',
+    'a broadcast carries exact wire origin in bursts, late joins, and reconnects, and stays empty from uninspected peers',
     async () => {
       const inspector = createInspector()
       const { backend, made, win, handle } = joined(inspector)
@@ -1926,16 +1938,20 @@ await run([
         inspector.steps
           .filter((step) => step.system === window && step.log.handled.some((each) => each.name === 'NOTE'))
           .map((step) => step.causes.map((edge) => `${edge.kind} ${edge.fromSystem}#${edge.fromStep}`))
-      // Two before the window takes either: which it took first is not in any log, and neither is given an edge.
-      shout()
-      shout()
+      // Two before the window takes either: wire origin identifies each step exactly.
+      const first = shout()
+      const second = shout()
       await rest()
-      deepStrictEqual(noted('window'), [[], []])
-      // Caught up, the next is the only one it has not taken.
+      deepStrictEqual(noted('window'), [[`broadcast backend#${first}`], [`broadcast backend#${second}`]])
+      // Next broadcast also carries its exact origin.
       const third = shout()
       await rest()
-      deepStrictEqual(noted('window'), [[], [], [`broadcast backend#${third}`]])
-      // A window hooked after those was sent none of them: the next broadcast is the first it could take.
+      deepStrictEqual(noted('window'), [
+        [`broadcast backend#${first}`],
+        [`broadcast backend#${second}`],
+        [`broadcast backend#${third}`],
+      ])
+      // A window hooked after those receives exact edges for subsequent broadcasts.
       const late = system({ side: 'window', ...inspector.hooks('late') })
       connect(late, backend)
       late.start('pane', pane)
@@ -1944,7 +1960,7 @@ await run([
       await rest()
       deepStrictEqual(noted('late'), [[`broadcast backend#${fourth}`]])
       deepStrictEqual(noted('window').at(-1), [`broadcast backend#${fourth}`])
-      // A window hooked before a broadcast and joined after it was not sent it, and cannot say so: it is never caught up, and never given an edge.
+      // A window hooked before a broadcast and joined after it still gets exact edges for everything it receives.
       const absent = system({ side: 'window', ...inspector.hooks('absent') })
       absent.start('pane', pane)
       shout()
@@ -1952,9 +1968,9 @@ await run([
       connect(absent, backend)
       const sixth = shout()
       await rest()
-      shout()
+      const seventh = shout()
       await rest()
-      deepStrictEqual(noted('absent'), [[], []])
+      deepStrictEqual(noted('absent'), [[`broadcast backend#${sixth}`], [`broadcast backend#${seventh}`]])
       strictEqual(absent.read({ ref: 'pane' } as typeof handle).data.notes, 2)
       deepStrictEqual(noted('window').at(-2), [`broadcast backend#${sixth}`])
       // The same event sent in the window is not a broadcast.
@@ -1978,7 +1994,7 @@ await run([
     },
   ],
   [
-    'what two windows tell a backend alike is told apart only when one is waiting: both waiting, neither is given an edge, and the next alone is',
+    'two windows telling a backend alike each get their exact edge, even concurrently or beyond limit',
     async () => {
       const inspector = createInspector()
       const { backend, made, win, handle } = joined(inspector, undefined, 'one')
@@ -1994,18 +2010,17 @@ await run([
         window.send(to, { type: 'SAY', what: 'PING' })
         return inspector.steps.at(-1)!.log.number
       }
-      // Both tell before the backend takes either.
-      say(win, handle)
-      say(two, other)
+      // Both tell before the backend takes either: wire origin identifies each sender step exactly.
+      const first = say(win, handle)
+      const second = say(two, other)
       await rest()
-      deepStrictEqual(pinged(), [[], []])
-      // Both were taken, so nothing is waiting: the next is the only one, whichever window tells it.
+      deepStrictEqual(pinged(), [[`tell one#${first}`], [`tell two#${second}`]])
       const third = say(two, other)
       await rest()
       const fourth = say(win, handle)
       await rest()
       deepStrictEqual(pinged().slice(2), [[`tell two#${third}`], [`tell one#${fourth}`]])
-      // Two from one window are in the order it told them: a link keeps that.
+      // Two from one window are in the order it told them.
       const fifth = say(win, handle)
       const sixth = say(win, handle)
       await rest()
@@ -2015,15 +2030,15 @@ await run([
       deepStrictEqual(pinged().at(-1), [])
       strictEqual(backend.read(made).data.pings, 7)
 
-      // More waiting under one name than are kept are not told apart: none is given an edge, and the next alone is.
+      // More waiting under one name than `limit`: retained steps still carry exact causes, and `edges` holds only those whose sender step is still retained.
       const small = createInspector({ limit: 2 })
       const few = joined(small)
       await rest()
       for (let count = 0; count < 3; count++) few.win.send(few.handle, { type: 'SAY', what: 'PING' })
       await rest()
       deepStrictEqual(
-        small.edges.map((edge) => edge.kind),
-        [],
+        small.steps.map((step) => step.causes.map((edge) => edge.kind)),
+        [['tell'], ['tell']],
       )
       few.win.send(few.handle, { type: 'SAY', what: 'PING' })
       await rest()
@@ -2034,7 +2049,7 @@ await run([
     },
   ],
   [
-    'an ask given up after it left may or may not be taken: alone it is the one taken, and with another behind it neither is told apart',
+    'an ask given up after it left and another behind it each get their exact edge',
     async () => {
       const inspector = createInspector()
       const held = gated()
@@ -2044,19 +2059,19 @@ await run([
         inspector.steps
           .filter((step) => step.system === 'backend' && step.log.handled.some((each) => each.kind === 'ask'))
           .map((step) => step.causes.map((edge) => `${edge.kind} ${edge.fromSystem}#${edge.fromStep} #${edge.opId}`))
-      // Asked and given up before the backend takes it: nothing else is waiting, so what is taken is it.
       win.send(handle, { type: 'START' })
       const first = inspector.steps.at(-1)!.log.number
       win.send(handle, { type: 'STOP' })
       await turns()
       deepStrictEqual(taken(), [[`ask window#${first} #1`]])
-      // Asked, given up and asked again before the backend takes either: the first may never come, so neither is told apart.
+      // Asked, given up and asked again before the backend takes either: wire origin identifies both asks exactly.
       win.send(handle, { type: 'START' })
+      const second = inspector.steps.at(-1)!.log.number
       win.send(handle, { type: 'STOP' })
       win.send(handle, { type: 'START' })
+      const third = inspector.steps.at(-1)!.log.number
       await turns()
-      deepStrictEqual(taken().slice(1), [[], []])
-      // Both came. Given up and asked once more, the next is alone again.
+      deepStrictEqual(taken().slice(1), [[`ask window#${second} #2`], [`ask window#${third} #3`]])
       win.send(handle, { type: 'STOP' })
       await turns()
       win.send(handle, { type: 'START' })
@@ -2107,17 +2122,27 @@ await run([
         queueMicrotask(run)
       }
       const port: Port = {
-        tell: (to, event) => later(() => far.port.tell(to, event)),
-        ask: (to, name, args, progress, done) => {
+        tell: (to, event, how) => later(() => far.port.tell(to, event, how)),
+        ask: (to, name, args, progress, done, how) => {
           if (!dropped) {
             dropped = true
             later(() => done({ ok: false, failure: { kind: 'disconnected', message: 'the link ended' } }))
             return () => {}
           }
-          later(() => far.port.ask(to, name, args, progress, (outcome) => later(() => done(outcome))))
+          later(() =>
+            far.port.ask(
+              to,
+              name,
+              args,
+              (u, h) => later(() => progress(u, h)),
+              (outcome, h) => later(() => done(outcome, h)),
+              how,
+            ),
+          )
           return () => {}
         },
-        follow: (feature, view, args, updated, failed) => far.port.follow(feature, view, args, updated, failed),
+        follow: (feature, view, args, updated, failed, how) =>
+          far.port.follow(feature, view, args, updated, failed, how),
       }
       near.attach(port)
       const mine = near.start('pane', pane)
@@ -2130,15 +2155,16 @@ await run([
         ended.causes.map((edge) => `${edge.kind} ${edge.fromSystem}`),
         ['answer window'],
       )
-      // Asked again, what the backend takes is the second: with the first still not known to be gone, it is not said to be either.
+      // Asked again, the second ask carries its own wire origin and gets its exact edge even though the first dropped.
       near.send(mine, { type: 'NOW' })
+      const secondAskStep = lossy.steps.at(-1)!.log.number
       await rest()
       const took = lossy.steps.filter(
         (step) => step.system === 'backend' && step.log.handled.some((each) => each.kind === 'ask'),
       )
       deepStrictEqual(
-        took.map((step) => step.causes),
-        [[]],
+        took.map((step) => step.causes.map((edge) => `${edge.kind} ${edge.fromSystem}#${edge.fromStep}`)),
+        [[`ask window#${secondAskStep}`]],
       )
       strictEqual(near.read(mine).data.got, 'now')
       deepStrictEqual(lossy.inFlight(), [])
@@ -2826,7 +2852,7 @@ await run([
     },
   ],
   [
-    'what an ask says before it ends is given the step that said it, where only one could be; of two steps said before any was heard, the first is and no later one',
+    'what an ask says before it ends carries exact wire origin for single and coalesced multi-step progress batches without going deaf',
     async () => {
       type StreamAsks = { STREAM: { args: {}; progress: string; answer: null } }
       const streaming = forNet<{ systems: { feed: { events: never; asks: StreamAsks } }; surfaces: {}; views: {} }>()
@@ -2884,32 +2910,32 @@ await run([
           (step) => step.system === 'backend' && step.log.sent.some((sent) => sent.kind === 'progress'),
         )!.log.number
       }
-      /** For each step in which the window heard something: the step of another system it is said to come of, where one is, and nothing else from outside. */
-      const heardFrom = (): Array<number | undefined> =>
+      /** For each step in which the window heard something: all backend steps that contributed to the frame batch. */
+      const heardFrom = (): number[][] =>
         inspector.steps
           .filter((step) => step.system === 'window' && step.log.handled.some((each) => each.kind === 'progress'))
           .map((step) => {
             const outside = step.causes.filter((edge) => edge.fromSystem !== 'window')
             ok(
-              outside.length <= 1 && outside.every((edge) => edge.kind === 'progress' && edge.fromSystem === 'backend'),
+              outside.every((edge) => edge.kind === 'progress' && edge.fromSystem === 'backend'),
               JSON.stringify(step.causes),
             )
-            return outside[0]?.fromStep
+            return outside.map((edge) => edge.fromStep)
           })
 
       // One piece, heard alone: it is from the step that said it.
       const first = said('a')
       await frame()
-      deepStrictEqual(heardFrom(), [first])
-      // Two pieces said in two steps before the window's frame: they are heard as one list. The first is surely in it;
-      // whether the second was is not known, so it is given no edge here, and nothing after it is given one.
+      deepStrictEqual(heardFrom(), [[first]])
+      // Two pieces said in two steps before the window's frame: coalesced into one list, carrying exact origins for both steps.
       const second = said('b')
-      said('c')
+      const third = said('c')
       await frame()
-      deepStrictEqual(heardFrom(), [first, second])
-      said('d')
+      deepStrictEqual(heardFrom(), [[first], [second, third]])
+      // Subsequent progress continues to carry exact edges without going deaf.
+      const fourth = said('d')
       await frame()
-      deepStrictEqual(heardFrom(), [first, second, undefined])
+      deepStrictEqual(heardFrom(), [[first], [second, third], [fourth]])
       end(null)
       await rest()
       // How it ended comes of the step that answered, and of nothing that was said before.

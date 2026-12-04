@@ -328,4 +328,9 @@ Every callback supplied to `system(...)` has a defined failure contract:
   `deepStrictEqual` compare against a null-prototype object (`Object.assign(Object.create(null), { ... })`) or spread
   (`{ ...map }`) rather than a `{}` literal. Fixed schema records (`data`, outer `pending`, outer `armed`) keep
   `Object.prototype` on both kernel snapshots and Vue mirrors, and a definition's keys and its author-provided tables
-  (`on`, `internal`, `answers`, `states`, `calls`, `arms`) resolve own enumerable properties only.
+  (`on`, `internal`, `answers`, `states`, `calls`, `arms`, `invariants`) resolve own enumerable properties only.
+- **Payload-free cross-system correlation.** Outbound `Port` calls carry `PortSending.origin` (`WireOrigin: { from, step?, opId?, ref? }`)
+  only when `host.log` is attached on the sender (omitted when uninspected for zero wire overhead) and never include user
+  event payloads, ask arguments, or answers. `@apackdev/state/inspect` resolves cross-system edges exclusively from
+  known hooked `systemId`s, so uninspected peers never poison or produce guessed edges; custom `Port`/`PeerPort` adapters
+  should deliver asynchronously (after the sender's step completes and logs) so the sender's `StepLog` is indexed first.

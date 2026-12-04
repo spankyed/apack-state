@@ -119,13 +119,11 @@ const tells =
       strictEqual(steps.length, pinged.length)
       steps.forEach((step, index) => {
         const who = pinged[index]!
-        // What was sent here, or raised, was told by no window; what a window told is from that window's step, or from nothing.
+        // What was sent here, or raised, was told by no window; what a window told always has its exact edge.
         const expected = who === 'here' || who === 'itself' ? [] : [`${who}#${sent(inspector, who, 'tell').log.number}`]
         const edges = across(step, 'tell').map(from)
-        if (edges.length) {
-          deepStrictEqual(edges, expected)
-          stitched.tells++
-        }
+        deepStrictEqual(edges, expected)
+        if (edges.length) stitched.tells++
       })
     }
   }
@@ -150,20 +148,16 @@ const asks =
         const who = asked[index]!
         const expected = who === 'here' ? [] : [`${who}#${sent(inspector, who, 'ask').log.number}`]
         const edges = across(step, 'ask').map(from)
-        if (edges.length) {
-          deepStrictEqual(edges, expected)
-          stitched.asks++
-        }
+        deepStrictEqual(edges, expected)
+        if (edges.length) stitched.asks++
       })
-      // Each window's answer is from the step that answered that window, which is the one that took its ask.
+      // Each window's answer is always from the exact step that answered that window.
       for (const { name, window, handle } of windows) {
         strictEqual(window.read(handle).data.got, name)
         const [answered] = took(inspector, name, 'answer', 'WORK')
         const edges = across(answered!, 'answer').map(from)
-        if (edges.length) {
-          deepStrictEqual(edges, [`backend#${steps[asked.indexOf(name)]!.log.number}`])
-          stitched.answers++
-        }
+        deepStrictEqual(edges, [`backend#${steps[asked.indexOf(name)]!.log.number}`])
+        stitched.answers++
       }
       deepStrictEqual(inspector.inFlight(), [])
     }
@@ -190,10 +184,8 @@ const notes = (schedule: Schedule): (() => void) => {
       const n = noted[index]!
       const expected = n === 99 ? [] : [`backend#${shouts[n]!.log.number}`]
       const edges = across(step, 'broadcast').map(from)
-      if (edges.length) {
-        deepStrictEqual(edges, expected)
-        stitched.notes++
-      }
+      deepStrictEqual(edges, expected)
+      if (edges.length) stitched.notes++
     })
   }
 }
@@ -213,12 +205,12 @@ await run([], async (tally) => {
   )
   // Two windows and a backend have more orderings than can each be run: a seed's worth of them.
   await tally.every(
-    'two windows that tell a backend the same thing are each given their own edge or none',
+    'two windows that tell a backend the same thing are each given their own exact edge',
     () => sample(tells(WINDOWS), { seed: 1, runs: 2_000 }),
     'sampled',
   )
   await tally.every(
-    'two windows that ask a backend the same thing are each given their own edge and answer or none',
+    'two windows that ask a backend the same thing are each given their own exact edge and answer',
     () => sample(asks(WINDOWS), { seed: 1, runs: 2_000 }),
     'sampled',
   )

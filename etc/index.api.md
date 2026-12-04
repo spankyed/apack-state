@@ -420,6 +420,8 @@ export interface Handled {
     // (undocumented)
     readonly kind: 'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
     readonly name?: string;
+    readonly origin?: WireOrigin;
+    readonly origins?: readonly WireOrigin[];
     readonly own?: true;
     // (undocumented)
     readonly ref: string;
@@ -670,9 +672,9 @@ export type PeerPort = Pick<Port, 'tell'>;
 
 // @public
 export interface Port {
-    ask(to: string, name: string, args: unknown, progress: (update: unknown) => void, done: (outcome: PortOutcome) => void): () => void;
-    follow(feature: string, view: string, args: unknown, updated: (update: unknown) => void, failed: (failure: Failure) => void): Following;
-    tell(to: string, event: unknown): void;
+    ask(to: string, name: string, args: unknown, progress: (update: unknown, how?: PortSending) => void, done: (outcome: PortOutcome, how?: PortSending) => void, how?: PortSending): () => void;
+    follow(feature: string, view: string, args: unknown, updated: (update: unknown, how?: PortSending) => void, failed: (failure: Failure, how?: PortSending) => void, how?: PortSending): Following;
+    tell(to: string, event: unknown, how?: PortSending): void;
 }
 
 // @public
@@ -683,6 +685,13 @@ export type PortOutcome = {
     readonly ok: false;
     readonly failure: Failure;
 };
+
+// @public
+export interface PortSending {
+    readonly cause?: string;
+    readonly origin?: WireOrigin;
+    readonly private?: boolean;
+}
 
 // @public
 export type ProgressOf<A extends AskShape> = A extends {
@@ -839,6 +848,7 @@ export interface StepLog {
     readonly number: number;
     readonly sent: readonly Sent[];
     readonly status: 'committed' | 'lost' | 'halted';
+    readonly systemId?: string;
 }
 
 // @public (undocumented)
@@ -892,7 +902,7 @@ export type Transact = <T>(run: () => T) => T;
 
 // @public
 export type TypedPeer<E = unknown> = ((this: void, event: [AnyEvent] extends [E] ? unknown : Read<E>) => void) | {
-    tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>): void;
+    tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>, how?: PortSending): void;
 };
 
 // Warning: (ae-forgotten-export) The symbol "Leaves" needs to be exported by the entry point index.d.ts
@@ -934,6 +944,14 @@ export interface WindowFrames {
     hidden(): boolean;
     later(run: () => void): void;
     onHidden(listener: () => void): void;
+}
+
+// @public
+export interface WireOrigin {
+    readonly from: string;
+    readonly opId?: number;
+    readonly ref?: string;
+    readonly step?: number;
 }
 
 // Warning: (ae-forgotten-export) The symbol "Through" needs to be exported by the entry point index.d.ts

@@ -115,7 +115,7 @@
     "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event)) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event, how)) | \"\"",
     "original": "'what is sent to a window'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"
   },
@@ -285,11 +285,6 @@
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId }) | true",
-    "original": "mine()",
-    "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId }) | true",
     "original": "mine()",
     "why": "What finishes or reports progress on a load or call is checked twice: when it arrives (mine()) and when its turn comes, in pump. Both are made outside a step, one straight after the other, so each check sees the same state, and either alone turns away the same deliveries"
@@ -435,7 +430,7 @@
     "why": "The lane the events are sent from is named in a list of what was run, which fromEvents does not report: a failure says its seed and the events it sent"
   },
   {
-    "key": "src/kernel.ts | LogicalOperator | if (log && told) safely('the step log', () => log({ number, ...told })) | log || told",
+    "key": "src/kernel.ts | LogicalOperator | if (log && told) safely('the step log', () => log({ number, systemId, ...told })) | log || told",
     "original": "log && told",
     "why": "What a step logs is made at its start when there is a log and only then, so there is a log exactly when there is something to tell it"
   },
@@ -488,6 +483,11 @@
     "key": "src/testing.ts | StringLiteral | )('under test', options.state, options.given) | \"\"",
     "original": "'under test'",
     "why": "The ref is internal to fromEvents: nothing outside reads it, so any name runs the state the same"
+  },
+  {
+    "key": "src/inspect.ts | ConditionalExpression | if (log.systemId !== undefined) byId.set(log.systemId, systemName) | true",
+    "original": "log.systemId !== undefined",
+    "why": "A TypeScript narrowing guard for synthetic StepLogs without systemId: storing under undefined cannot be observed because originPending only looks up string origin.from keys"
   },
   {
     "key": "src/inspect.ts | EqualityOperator | (minSeq === undefined || d.seq >= minSeq), | d.seq > minSeq",

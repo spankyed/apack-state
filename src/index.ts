@@ -77,7 +77,7 @@ export {
   type Transact,
   type TypedPeer,
 } from './kernel.ts'
-export type { Clock, Failure, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
+export type { Clock, Failure, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
 
 // What a frame is in a window.
 export { windowFrame, type WindowFrames } from './window-frame.ts'

@@ -346,7 +346,8 @@ await run([
         JSON.stringify(left(logs.window)),
       )
       const answered = logs.backend.find((step) => step.handled[0]?.kind === 'ask')!
-      deepStrictEqual(answered.handled[0], { kind: 'ask', ref: 'notes', name: 'WRITE', id: 1, across: 'window' })
+      const { origin: _askOrigin, ...askHandled } = answered.handled[0]!
+      deepStrictEqual(askHandled, { kind: 'ask', ref: 'notes', name: 'WRITE', id: 1, across: 'window' })
       // Taken once, and logged once.
       strictEqual(answered.handled.filter((one) => one.kind === 'ask').length, 1)
       deepStrictEqual(answered.sent.map((sent) => sent.kind).sort(), ['answer', 'broadcast', 'progress'])
@@ -906,7 +907,9 @@ await run([
       await rest()
       // The window's tell and its ask came across; the send and the ask made here did not.
       deepStrictEqual(
-        handledIn(logs.backend).filter((each) => each.kind === 'event'),
+        handledIn(logs.backend)
+          .filter((each) => each.kind === 'event')
+          .map(({ origin: _o, ...rest }) => rest),
         [
           { kind: 'event', ref: 'worker', name: 'PING', across: 'window' },
           { kind: 'event', ref: 'worker', name: 'PING' },
@@ -924,7 +927,9 @@ await run([
       both.window.send(both.handle, { type: 'SEND' })
       await rest()
       deepStrictEqual(
-        handledIn(both.logs.window).filter((each) => each.kind === 'event'),
+        handledIn(both.logs.window)
+          .filter((each) => each.kind === 'event')
+          .map(({ origin: _o, ...rest }) => rest),
         [
           { kind: 'event', ref: 'panel', name: 'TYPE' },
           { kind: 'event', ref: 'panel', name: 'SEND', from: 'idle', at: 'sending' },
