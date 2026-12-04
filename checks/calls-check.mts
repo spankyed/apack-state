@@ -824,7 +824,12 @@ const atCrew = (host: { limit?: number } = {}) => {
       ),
     steps: (): string[] =>
       logs.map((step) =>
-        step.handled.map((one) => `${one.kind} ${one.name}${one.key === undefined ? '' : `/${one.key}`}`).join(', '),
+        step.handled
+          .map((one) => {
+            const label = one.kind === 'start' ? one.at : one.name
+            return `${one.kind} ${label}${one.key === undefined ? '' : `/${one.key}`}`
+          })
+          .join(', '),
       ),
     numbers: (): number[] => logs.map((step) => step.number),
     changed: (): boolean[] => logs.map((step) => step.changed.crew?.pending ?? false),
@@ -889,7 +894,7 @@ const called = async (it: ReturnType<typeof atCrew>): Promise<void> => {
 }
 /** Every step `called` takes: one for each event, each answer from the backend, and each delivery of a call pending. */
 const CALLED_STEPS = [
-  '',
+  'start on',
   'event ADD, call run/a',
   'progress run/a',
   'answer RUN',
