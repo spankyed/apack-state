@@ -243,12 +243,12 @@ the guarded value in TypeScript automatically.
 | What it is | Use |
 |---|---|
 | A value fetched for some arguments | `loads`, with `from` (and `every` to poll after each read settles) |
-| A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
+| A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask (with optional frame-batched `progress`) |
 | A value fetched for each of many things | `loads`, with `each` |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
 | A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`); `cancel(name, key)` cancels one key, `cancel(name)` cancels every active key |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
-| A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask |
+| A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask (with optional frame-batched `progress`) |
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
 | Something the surface is *in*, where what it accepts changes | A state with `run`, like `searching` |
 | One long piece of work outside the kernel, waited for step by step | `run`, waiting with `outside((signal) => ...)` so that each wait ends with the state |

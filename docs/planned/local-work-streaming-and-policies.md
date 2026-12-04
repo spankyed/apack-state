@@ -1,6 +1,6 @@
 # Streaming `progress`, `whenPending`, and Concurrency Policies on Local Work
 
-Status: planned, 2026-11-28. Priority: **P1** (`progress` on local `work`); **P2** (`whenPending`, `concurrency`). Depends on: PR `#99` (`feat/local-work`).
+Status: P1 (`progress` on local `work`) landed; P2 (`whenPending`, `concurrency`) planned. Depends on: PR `#99` (`feat/local-work`).
 
 ## Problem
 
@@ -35,22 +35,22 @@ Extend `WorkScope<P = never>`:
 export interface WorkScope<P = never> {
   readonly signal: AbortSignal
   /** Emits a progress update, frame-batched into `progress(updates, scope)` just like system asks. */
-  readonly progress: [P] extends [never] ? never : (update: P) => void
+  readonly progress: [P] extends [never] ? undefined : (this: void, update: P) => void
 }
 ```
 
-When a local `load` or `call` declares a `progress` handler:
+When a local `load` or `call` declares a `progress` handler (write `progress` before `work`, or annotate `scope: WorkScope<P>`, so TypeScript infers `P` left-to-right):
 
 ```ts
 calls: ({ single }) => ({
   install: single({
+    progress: (chunks: readonly number[], { data }) => ({
+      data: { bytes: data.bytes + chunks.reduce((a, b) => a + b, 0) },
+    }),
     work: async ({ url }, { signal, progress }) => {
       for await (const chunk of download(url, signal)) progress(chunk.bytes)
       return 'installed'
     },
-    progress: (chunks: readonly number[], { data }) => ({
-      data: { bytes: data.bytes + chunks.reduce((a, b) => a + b, 0) },
-    }),
     done: (outcome) => (outcome.ok ? { at: 'ready' } : { at: 'failed' }),
   }),
 })

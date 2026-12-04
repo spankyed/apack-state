@@ -15,7 +15,7 @@ and [guarantees.md](../guarantees.md).)*
 
 | Priority | Plan | What it unlocks | Depends on |
 |---|---|---|---|
-| **P1** | [local-work-streaming-and-policies.md](local-work-streaming-and-policies.md) | Frame-batched `progress` on local `work` (**P1**, making linear multi-step I/O pipelines first-class with UI phases), plus `whenPending: 'ignore' \| 'restart'` on `calls` and `concurrency` caps on `each`/`many` (**P2**) | `#99` (landed) |
+| **P2** | [local-work-streaming-and-policies.md](local-work-streaming-and-policies.md) | `whenPending: 'ignore' \| 'restart'` on `calls` and `concurrency` caps on `each`/`many` *(P1 frame-batched `progress` on local `work` landed)* | `#99` (landed) |
 | **P1** | [state-invariants.md](state-invariants.md) | Per-state safety properties checked after every committed step in dev builds and across every DPOR interleaving in `explore()` | `#69` (landed) |
 | **P1** | [wire-correlation-ids.md](wire-correlation-ids.md) | Exact cross-system causal edges across `@apackdev/link`, deleting ~150 lines of conservative blinding heuristics in `src/inspect.ts` | `#69` (landed), coordinated `apack-link` wire bump |
 | **P2** | [whole-app-graph-verification.md](whole-app-graph-verification.md) | Cross-system `composeGraphs()` static pass: cross-system ask-cycle detection, refusal exhaustiveness, substate-reachability mismatches, and unused backend endpoints | `#98`, `#101` (landed) |

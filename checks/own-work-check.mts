@@ -6,7 +6,8 @@
 //
 //   npx vitest run own-work
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { forNet, type StepLog } from '../src/index.ts'
+import { forNet, type StepLog, type WorkScope } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { explore, onSchedule } from '../src/testing.ts'
 import { rest, run, system } from './checks.mts'
 
@@ -603,8 +604,429 @@ await run(
         deepStrictEqual(sys.read(handle).data.opened, ['k1=v1'])
       },
     ],
+
+    [
+      'local work progress batches per frame, flushes before done (resolve or sync throw), and carries key/input',
+      async () => {
+        let emitCall: ((n: number) => void) | undefined
+        let resolveCall: ((v: string) => void) | undefined
+        let noProgressHasKey = true
+        const seen: string[] = []
+        const streamed = state<
+          {
+            data: { log: string[] }
+            calls: {
+              stream: { each: { tag: string } }
+              throwSync: 'single'
+              plain: 'single'
+            }
+          },
+          { type: 'START'; key: string; tag: string } | { type: 'THROW' } | { type: 'PLAIN' }
+        >()({
+          data: { log: [] },
+          calls: ({ single, each }) => ({
+            stream: each({
+              args: (key, input) => `${key}:${input.tag}`,
+              work: (_arg, { progress }: WorkScope<number>) =>
+                new Promise<string>((resolve) => {
+                  emitCall = progress
+                  resolveCall = resolve
+                }),
+              progress: (updates, { key, input }) => {
+                seen.push(`p:${key}:${input.tag}:${updates.join(',')}`)
+                return {
+                  data: (d) => {
+                    d.log.push(`p:${key}:${updates.join(',')}`)
+                  },
+                }
+              },
+              done: (outcome, { key }) => {
+                seen.push(`d:${key}:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+                return {
+                  data: (d) => {
+                    d.log.push(`d:${key}:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+                  },
+                }
+              },
+            }),
+            throwSync: single({
+              work: (_args, { progress }: WorkScope<string>) => {
+                progress('before-throw')
+                throw new Error('boom')
+              },
+              progress: (updates) => {
+                seen.push(`throw-p:${updates.join(',')}`)
+              },
+              done: (outcome) => {
+                seen.push(`throw-d:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+              },
+            }),
+            plain: single({
+              work: (_args, scope) => {
+                noProgressHasKey = 'progress' in scope
+                return 'ok'
+              },
+              done: () => {},
+            }),
+          }),
+          on: {
+            START: ({ key, tag }, { call }) => {
+              call('stream', key, { tag })
+            },
+            THROW: (_, { call }) => {
+              call('throwSync')
+            },
+            PLAIN: (_, { call }) => {
+              call('plain')
+            },
+          },
+        })
+
+        const sys = system({ side: 'window' })
+        const h = sys.start('s', streamed)
+        sys.send(h, { type: 'PLAIN' })
+        await rest()
+        strictEqual(noProgressHasKey, false)
+
+        sys.send(h, { type: 'START', key: 'k1', tag: 'dl' })
+        strictEqual(sys.idle(), false)
+        emitCall!(1)
+        emitCall!(2)
+        // Flush on done even before the frame fires.
+        emitCall!(3)
+        resolveCall!('done')
+        await rest()
+        strictEqual(sys.idle(), true)
+        deepStrictEqual(seen, ['p:k1:dl:1,2,3', 'd:k1:done'])
+
+        seen.length = 0
+        sys.send(h, { type: 'THROW' })
+        await rest()
+        deepStrictEqual(seen, ['throw-p:before-throw', 'throw-d:failed'])
+      },
+    ],
+
+    [
+      'local load work progress batches per frame, ignores updates after settle or exit, and links causally in inspect',
+      async () => {
+        let emit: ((phase: string) => void) | undefined
+        let finish: ((v: string) => void) | undefined
+        const phases: string[] = []
+        const inspector = createInspector()
+        const loader = state<
+          { data: { phase: string; value: string | null }; states: { active: {}; closed: {} } },
+          { type: 'CLOSE' }
+        >()({
+          data: { phase: 'init', value: null },
+          initial: 'active',
+          states: {
+            active: {
+              on: { CLOSE: () => ({ at: 'closed' }) },
+              loads: (load) => ({
+                item: load({
+                  from: [],
+                  work: (_args, { progress }: WorkScope<string>) =>
+                    new Promise<string>((resolve) => {
+                      emit = progress
+                      finish = resolve
+                    }),
+                  progress: (updates) => {
+                    phases.push(updates.join('+'))
+                    return { data: { phase: updates[updates.length - 1]! } }
+                  },
+                  done: (outcome) => (outcome.ok ? { data: { value: outcome.value } } : { data: { phase: 'failed' } }),
+                }),
+              }),
+            },
+            closed: {},
+          },
+        })
+
+        const frames: Array<() => void> = []
+        const flushFrames = (): void => {
+          while (frames.length) frames.shift()!()
+        }
+        const sys = system({
+          side: 'window',
+          frame: (run) => frames.push(run),
+          ...inspector.hooks('window'),
+        })
+        const h = sys.start('loader', loader)
+        emit!('p1')
+        emit!('p2')
+        strictEqual(frames.length, 1)
+        flushFrames()
+        deepStrictEqual(phases, ['p1+p2'])
+        strictEqual(sys.read(h).data.phase, 'p2')
+
+        emit!('p3')
+        finish!('ready')
+        await rest()
+        deepStrictEqual(phases, ['p1+p2', 'p3'])
+        strictEqual(sys.read(h).data.value, 'ready')
+
+        // Stray progress emitted after settlement must be a silent no-op and schedule no frame.
+        frames.length = 0
+        emit!('after-settle')
+        strictEqual(frames.length, 0)
+        strictEqual(sys.idle(), true)
+        deepStrictEqual(phases, ['p1+p2', 'p3'])
+        strictEqual(sys.read(h).data.phase, 'p3')
+
+        // Causal edges link both progress steps and done back to the step that started the local work.
+        const progressEdges = inspector.edges.filter((e) => e.kind === 'progress' && e.ref === 'loader')
+        const doneEdges = inspector.edges.filter((e) => e.kind === 'done' && e.ref === 'loader')
+        strictEqual(progressEdges.length, 2)
+        strictEqual(doneEdges.length, 1)
+        strictEqual(progressEdges[0]!.fromStep, 1)
+        strictEqual(progressEdges[1]!.fromStep, 1)
+        strictEqual(doneEdges[0]!.fromStep, 1)
+
+        // Closing flushes progress emitted before CLOSE in causal order; post-abort progress & late settle schedule no frame and keep idle() true.
+        const frames2: Array<() => void> = []
+        const sys2 = system({ side: 'window', frame: (run) => frames2.push(run) })
+        phases.length = 0
+        const h2 = sys2.start('loader2', loader)
+        emit!('before-close')
+        strictEqual(frames2.length, 1)
+        sys2.send(h2, { type: 'CLOSE' })
+        // Drain the already-queued (now-empty) frame from before-close and settle abort microtask, then emit after abort.
+        while (frames2.length) frames2.shift()!()
+        await rest()
+        strictEqual(sys2.idle(), true)
+        emit!('after-close')
+        strictEqual(frames2.length, 0)
+        strictEqual(sys2.idle(), true)
+        deepStrictEqual(phases, ['before-close'])
+
+        // Late resolution of an aborted load must NOT flush another live work's buffered frame batch.
+        const abortedFinish = finish!
+        let emitLive: ((n: number) => void) | undefined
+        const livePhases: number[][] = []
+        const peer = state<{ data: { n: number }; calls: { bg: 'single' } }, { type: 'GO' }>()({
+          data: { n: 0 },
+          calls: ({ single }) => ({
+            bg: single({
+              progress: (updates: readonly number[]) => {
+                livePhases.push([...updates])
+              },
+              work: (_args, { progress }) =>
+                new Promise<string>(() => {
+                  emitLive = progress
+                }),
+              done: () => {},
+            }),
+          }),
+          on: {
+            GO: (_, { call }) => {
+              call('bg')
+            },
+          },
+        })
+        const hPeer = sys2.start('peer', peer)
+        sys2.send(hPeer, { type: 'GO' })
+        emitLive!(1)
+        abortedFinish('too-late')
+        await Promise.resolve()
+        await Promise.resolve()
+        // Buffered progress on `peer` must still wait for its own frame, not be flushed by aborted `loader2`.
+        deepStrictEqual(livePhases, [])
+        while (frames2.length) frames2.shift()!()
+        deepStrictEqual(livePhases, [[1]])
+        sys2.stop()
+      },
+    ],
+    [
+      'local work progress handles exit during finish flush, async rejection flush, explicit cancel, and throwing progress',
+      async () => {
+        // 1. progress exiting state during finish()'s handOver() suppresses done.
+        let emitExit: ((s: string) => void) | undefined
+        let resolveExit: ((v: string) => void) | undefined
+        const log1: string[] = []
+        const exitOnProgress = state<{ states: { on: {}; off: {} } }>()({
+          initial: 'on',
+          states: {
+            on: {
+              loads: (load) => ({
+                item: load({
+                  from: [],
+                  progress: (updates: readonly string[]) => {
+                    log1.push(`p:${updates.join(',')}`)
+                    return { at: 'off' }
+                  },
+                  work: (_args, { progress }) =>
+                    new Promise<string>((resolve) => {
+                      emitExit = progress
+                      resolveExit = resolve
+                    }),
+                  done: () => {
+                    log1.push('done')
+                  },
+                }),
+              }),
+            },
+            off: {},
+          },
+        })
+        const frames1: Array<() => void> = []
+        const sys1 = system({ side: 'window', frame: (run) => frames1.push(run) })
+        const h1 = sys1.start('exit', exitOnProgress)
+        emitExit!('leave')
+        resolveExit!('val')
+        await rest()
+        strictEqual(sys1.read(h1).at, 'off')
+        deepStrictEqual(log1, ['p:leave'])
+
+        // 2. async rejection flushes buffered progress before done, explicit cancel drops later progress, and throwing progress does not drop done.
+        let emitCall: ((s: string) => void) | undefined
+        let rejectCall: ((err: Error) => void) | undefined
+        const log2: string[] = []
+        const defects: string[] = []
+        const frames2: Array<() => void> = []
+        const caller = state<
+          { calls: { failAsync: 'single'; cancellable: 'single'; badProgress: 'single' } },
+          { type: 'FAIL' } | { type: 'START_CANCEL' } | { type: 'CANCEL' } | { type: 'BAD_P' }
+        >()({
+          calls: ({ single }) => ({
+            failAsync: single({
+              progress: (updates: readonly string[]) => {
+                log2.push(`fail-p:${updates.join(',')}`)
+              },
+              work: (_args, { progress }) =>
+                new Promise<string>((_resolve, reject) => {
+                  emitCall = progress
+                  rejectCall = reject
+                }),
+              done: (outcome) => {
+                log2.push(`fail-d:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+              },
+            }),
+            cancellable: single({
+              progress: (updates: readonly string[]) => {
+                log2.push(`cancel-p:${updates.join(',')}`)
+              },
+              work: (_args, { progress }) =>
+                new Promise<string>(() => {
+                  emitCall = progress
+                }),
+              done: () => {
+                log2.push('cancel-d')
+              },
+            }),
+            badProgress: single({
+              progress: (_updates: readonly string[]) => {
+                throw new Error('progress boom')
+              },
+              work: (_args, { progress }) => {
+                progress('boom')
+                return 'still-ok'
+              },
+              done: (outcome) => {
+                log2.push(`bad-d:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+              },
+            }),
+          }),
+          on: {
+            FAIL: (_, { call }) => {
+              call('failAsync')
+            },
+            START_CANCEL: (_, { call }) => {
+              call('cancellable')
+            },
+            CANCEL: (_, { cancel }) => {
+              cancel('cancellable')
+            },
+            BAD_P: (_, { call }) => {
+              call('badProgress')
+            },
+          },
+        })
+        const sys2 = system({
+          side: 'window',
+          frame: (run) => frames2.push(run),
+          onDefect: (d) => defects.push(d.message),
+        })
+        const h2 = sys2.start('caller', caller)
+
+        sys2.send(h2, { type: 'FAIL' })
+        emitCall!('before-reject')
+        rejectCall!(new Error('async boom'))
+        await rest()
+        deepStrictEqual(log2, ['fail-p:before-reject', 'fail-d:failed'])
+
+        log2.length = 0
+        frames2.length = 0
+        sys2.send(h2, { type: 'START_CANCEL' })
+        sys2.send(h2, { type: 'CANCEL' })
+        await rest()
+        strictEqual(sys2.idle(), true)
+        emitCall!('after-cancel')
+        strictEqual(frames2.length, 0)
+        strictEqual(sys2.idle(), true)
+        deepStrictEqual(log2, [])
+
+        sys2.send(h2, { type: 'BAD_P' })
+        await rest()
+        strictEqual(defects.length, 1)
+        deepStrictEqual(log2, ['bad-d:still-ok'])
+      },
+    ],
   ],
   async (tally) => {
+    await tally.every('local work progress racing a leaving never arrives after exit or done under any ordering', () =>
+      explore((schedule) => {
+        const events: string[] = []
+        const raced = state<{ data: { count: number }; states: { open: {}; shut: {} } }, { type: 'SHUT' }>()({
+          data: { count: 0 },
+          initial: 'open',
+          states: {
+            open: {
+              on: { SHUT: () => ({ at: 'shut' }) },
+              loads: (load) => ({
+                stream: load({
+                  from: [],
+                  work: async (_args, { progress }: WorkScope<number>) => {
+                    await schedule.work('chunk', '1')
+                    progress(1)
+                    return await schedule.work('finish', 'done')
+                  },
+                  progress: (updates) => {
+                    events.push(`p:${updates.join(',')}`)
+                    return {
+                      data: (d) => {
+                        d.count += updates.length
+                      },
+                    }
+                  },
+                  done: (outcome) => {
+                    events.push(`d:${outcome.ok ? outcome.value : 'failed'}`)
+                  },
+                }),
+              }),
+            },
+            shut: {},
+          },
+        })
+        const sys = system({ side: 'window', ...onSchedule(schedule, 'the window') })
+        const h = sys.start('r', raced)
+        let atShut = -1
+        schedule.does('the user', [
+          'SHUT',
+          () => {
+            sys.send(h, { type: 'SHUT' })
+            atShut = events.length
+          },
+        ])
+        return () => {
+          strictEqual(sys.idle(), true)
+          strictEqual(sys.read(h).at, 'shut')
+          strictEqual(events.length, atShut)
+          const doneIdx = events.findIndex((e) => e.startsWith('d:'))
+          const lastProgressIdx = events.findLastIndex((e) => e.startsWith('p:'))
+          if (doneIdx !== -1) ok(lastProgressIdx < doneIdx)
+        }
+      }),
+    )
     await tally.every(
       "work of the state's own racing a leaving, under every ordering, reaches done only while the state holds it",
       () =>
