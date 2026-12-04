@@ -28,6 +28,8 @@ state<Jobs, JobsEvent>()({
         STOP_SAVING: (_, { cancel }) => { cancel('save', 'a') },
         // @ts-expect-error it declares no such call
         DROP: (_, { call }) => { call('print') },
+        // Omitting `key` on an `each` call cancels every active key (matching `disarm`).
+        SAVE: (_, { cancel }) => { cancel('run') },
       },
     },
     off: {},

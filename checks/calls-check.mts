@@ -509,6 +509,81 @@ const checks: Array<[string, () => Promise<void>]> = [
   ],
 
   [
+    'cancel() on an each call without a key aborts all active keys, is silent when none are pending, and leaves other calls untouched',
+    async () => {
+      const { sys, svcState, gated, aborted, stop } = makeTypedCallsFixture()
+      const keyed = svcState<
+        {
+          data: { log: string[] }
+          calls: {
+            diff: { each: { file: string } }
+            keep: { single: { file: string } }
+          }
+        },
+        | { type: 'LOAD_DIFF'; key: string; file: string }
+        | { type: 'LOAD_KEEP'; file: string }
+        | { type: 'CANCEL_ALL_DIFFS' }
+      >()({
+        data: { log: [] },
+        calls: ({ single, each }) => ({
+          diff: each('svc', 'UPLOAD', {
+            args: (_key, input) => ({ file: input.file }),
+            done: (outcome, { key }) => ({
+              data: (d) => {
+                d.log.push(`diff:${key}:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+              },
+            }),
+          }),
+          keep: single('svc', 'UPLOAD', {
+            args: (input) => ({ file: input.file }),
+            done: (outcome) => ({
+              data: (d) => {
+                d.log.push(`keep:${outcome.ok ? outcome.value : outcome.failure.kind}`)
+              },
+            }),
+          }),
+        }),
+        on: {
+          LOAD_DIFF: ({ key, file }, { call }) => {
+            call('diff', key, { file })
+          },
+          LOAD_KEEP: ({ file }, { call }) => {
+            call('keep', { file })
+          },
+          CANCEL_ALL_DIFFS: (_, { cancel }) => {
+            cancel('diff')
+          },
+        },
+      })
+      const h = sys.start('keyed', keyed)
+      let notified = 0
+      const stopSub = sys.subscribe(() => {
+        notified++
+      })
+      sys.send(h, { type: 'CANCEL_ALL_DIFFS' })
+      strictEqual(notified, 0)
+      deepStrictEqual(sys.read(h).pending.diff, dict())
+      stopSub()
+
+      sys.send(h, { type: 'LOAD_DIFF', key: 'a', file: 'a.ts' })
+      sys.send(h, { type: 'LOAD_DIFF', key: 'b', file: 'b.ts' })
+      sys.send(h, { type: 'LOAD_KEEP', file: 'keep.ts' })
+      deepStrictEqual(sys.read(h).pending.diff, dict({ a: true, b: true }))
+      strictEqual(sys.read(h).pending.keep, true)
+
+      sys.send(h, { type: 'CANCEL_ALL_DIFFS' })
+      deepStrictEqual(sys.read(h).pending.diff, dict())
+      strictEqual(sys.read(h).pending.keep, true)
+
+      gated.get('upload:keep.ts')!()
+      await rest()
+      deepStrictEqual(aborted.sort(), ['upload:a.ts', 'upload:b.ts'])
+      deepStrictEqual(sys.read(h).data.log, ['keep:uploaded:keep.ts'])
+      stop()
+    },
+  ],
+
+  [
     'leaving a state cancels in-flight many calls and resets their pending count to zero',
     async () => {
       const { sys, h, aborted, stop } = makeTypedCallsFixture()

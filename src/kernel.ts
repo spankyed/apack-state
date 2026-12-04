@@ -2752,13 +2752,13 @@ export function system<N extends Net = Net>(host: {
     name: string,
     key: string | undefined,
   ): boolean => {
-    if (kind === 'many') {
+    if (kind === 'many' || (kind === 'each' && key === undefined)) {
       const prefix = `${name}/`
       let any = false
       for (const [entryId, live] of [...at.pending]) {
         if (!entryId.startsWith(prefix)) continue
-        live.stop()
         at.pending.delete(entryId)
+        live.stop()
         any = true
       }
       if (any) pendingChanged(top)
@@ -2767,8 +2767,8 @@ export function system<N extends Net = Net>(host: {
     const id = key === undefined ? name : `${name}/${key}`
     const now = at.pending.get(id)
     if (!now) return MADE
-    now.stop()
     at.pending.delete(id)
+    now.stop()
     pendingChanged(top)
     return MADE
   }

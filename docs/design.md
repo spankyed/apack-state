@@ -242,7 +242,7 @@ follows: (follow) => ({
 | A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
 | A value fetched for each of many things | `loads`, with `each` |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
-| A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`) |
+| A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`); `cancel(name, key)` cancels one key, `cancel(name)` cancels every active key |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
 | A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask |
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
@@ -265,6 +265,13 @@ A call may declare a typed input in `Shape.calls` (`{ single: In }`, `{ each: In
 passed to `args`, `progress` (`scope.input`), and `done` (`scope.input`), and is never written to `StepLog`. When the
 ask takes `{}` — or, for `{ single: In }` / `{ many: In }`, when `Read<In>` is a plain object already assignable to the
 ask's args — `args` may be omitted.
+
+**Cancelling a group of calls: scope `calls` to a substate.** When a set of imperative calls belongs to a selection or
+sub-flow (for example, a selected PR's `details`, `comments`, `threads`, and `fileDiff`, while the parent still owns
+`list` and `access`), declare those `calls` on a child substate (e.g. `selected`). Moving out of or re-entering that
+substate cancels every call it owns automatically without disturbing sibling or ancestor calls and without manual cancel
+lists. When staying in the same state to cancel every active key of an `each` call (or every instance of a `many` call),
+call `cancel(name)` without a key — matching `disarm(name)`.
 
 ## Talking to other states
 
