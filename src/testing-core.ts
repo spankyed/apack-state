@@ -401,8 +401,9 @@ export type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends A
   /** System side to run on (defaults to `'backend'`). */
   readonly side?: 'backend' | 'window'
   /**
-   * Makers for the events to send, keyed by event type. Each step picks randomly from the provided makers, or advances
-   * `manualClock` by a `tickMs` increment when timers are pending.
+   * Makers for the events to send, keyed by event type. Each step picks randomly from the provided makers, advances
+   * `manualClock` by a `tickMs` increment when timers are pending, or flushes a turn (`settle`) when async work is in
+   * flight (`!sys.idle()`).
    */
   readonly events?: {
     readonly [K in E['type']]?: (random: Random, value: Value<S>) => Extract<E, { type: K }>
@@ -423,7 +424,7 @@ export type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends A
    * when no event makers are provided).
    */
   readonly tickMs?: number | readonly number[]
-  /** Actions (event sends or clock ticks) per run (integer >= 0, defaults to `50`). */
+  /** Actions (event sends, clock ticks, or async `settle` turns) per run (integer >= 0, defaults to `50`). */
   readonly steps?: number
   /** Number of seeded runs (integer >= 1, defaults to `20`). */
   readonly runs?: number
@@ -448,6 +449,7 @@ export interface ExploreStateResult {
 type ExploreAction<E extends AnyEvent> =
   | { readonly event: E; readonly label: string }
   | { readonly ms: number; readonly label: string }
+  | { readonly settle: true; readonly label: 'settle' }
 
 interface ExplorePlan<S extends Shape, E extends AnyEvent, A extends Asks, G extends string> {
   readonly state: State<S, E, A, G>
@@ -577,7 +579,8 @@ const replayActions = async <S extends Shape, E extends AnyEvent, A extends Asks
     for (const action of actions) {
       labels.push(action.label)
       if ('event' in action) sys.send(handle, action.event as never)
-      else await clock.run(action.ms)
+      else if ('ms' in action) await clock.run(action.ms)
+      else await flush()
       guard.assertNone()
       plan.invariant?.(sys.read(handle) as Value<S>, labels)
     }
@@ -683,20 +686,26 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
       guard.assertNone()
       plan.invariant?.(sys.read(handle) as Value<S>, labels)
       for (let step = 0; step < stepCount; step++) {
-        const useEvent =
-          eventKeys.length > 0 && (!ticks.length || clock.pending === 0 || random.int(eventKeys.length + 1) > 0)
-        if (useEvent) {
+        const canTick = ticks.length > 0 && (clock.pending > 0 || !eventKeys.length)
+        const canSettle = !sys.idle()
+        const choices = eventKeys.length + (canTick ? 1 : 0) + (canSettle ? 1 : 0)
+        const choice = choices === eventKeys.length ? 0 : random.int(choices)
+        if (choice < eventKeys.length) {
           const type = random.pick(eventKeys)
           const event = makers[type]!(random, sys.read(handle) as Value<S>)
           recorded.push({ event, label: event.type })
           labels.push(event.type)
           sys.send(handle, event as never)
-        } else {
+        } else if (canTick && choice === eventKeys.length) {
           const ms = random.pick(ticks)
           const label = `tick ${ms}ms`
           recorded.push({ ms, label })
           labels.push(label)
           await clock.run(ms)
+        } else {
+          recorded.push({ settle: true, label: 'settle' })
+          labels.push('settle')
+          await flush()
         }
         totalSteps++
         guard.assertNone()

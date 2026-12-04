@@ -1848,4 +1848,85 @@ await run([
       strictEqual(peerSetups, 1)
     },
   ],
+  [
+    'exploreState settles in-flight async loads when events are given and no timer is armed, and shrinks settle traces',
+    async () => {
+      type AsyncShape = {
+        data: { n: number }
+        states: {
+          loading: {}
+          ready: {}
+        }
+      }
+      type AsyncEvent = { type: 'PING' } | { type: 'FAIL' }
+      const loader = state<AsyncShape, AsyncEvent>()({
+        data: { n: 0 },
+        initial: 'loading',
+        states: {
+          loading: {
+            loads: (load) => ({
+              page: load({
+                work: async () => 1,
+                done: () => ({ at: 'ready', data: { n: 1 } }),
+              }),
+            }),
+            on: {
+              PING: () => ({
+                data: (d) => {
+                  d.n++
+                },
+              }),
+            },
+          },
+          ready: {
+            on: {
+              FAIL: () => ({
+                data: (d) => {
+                  d.n = -1
+                },
+              }),
+            },
+          },
+        },
+      })
+
+      let sawLoadingPing = false
+      let sawReady = false
+      await exploreState({
+        state: loader,
+        events: { PING: () => ({ type: 'PING' }) },
+        runs: 10,
+        steps: 10,
+        seed: 7,
+        invariant: (v) => {
+          if (v.at === 'loading' && v.data.n > 0) sawLoadingPing = true
+          if (v.at === 'ready') sawReady = true
+        },
+      })
+      ok(sawLoadingPing, 'expected at least one mid-load PING before settle')
+      ok(sawReady, 'expected async load to settle into ready without tickMs')
+
+      // Failure reachable only after async load settles (`settle -> FAIL`) shrinks deterministically.
+      await rejects(
+        exploreState({
+          state: loader,
+          events: {
+            PING: () => ({ type: 'PING' }),
+            FAIL: () => ({ type: 'FAIL' }),
+          },
+          runs: 10,
+          steps: 12,
+          seed: 7,
+          invariant: (v) => {
+            if (v.data.n < 0) throw new Error('negative n in ready')
+          },
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('negative n in ready') &&
+          err.message.includes('after 2 step(s)') &&
+          err.message.includes('Trace: settle -> FAIL'),
+      )
+    },
+  ],
 ])

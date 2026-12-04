@@ -105,11 +105,11 @@ export interface WaitForOptions {
 // Warnings were encountered during analysis:
 //
 // .temp/api-types/testing-core.d.ts:97:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing-core.d.ts
-// .temp/api-types/testing-core.d.ts:109:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing-core.d.ts
-// .temp/api-types/testing-core.d.ts:120:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing-core.d.ts
-// .temp/api-types/testing-core.d.ts:120:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing-core.d.ts
-// .temp/api-types/testing-core.d.ts:122:5 - (ae-forgotten-export) The symbol "System" needs to be exported by the entry point testing-core.d.ts
-// .temp/api-types/testing-core.d.ts:141:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing-core.d.ts
+// .temp/api-types/testing-core.d.ts:110:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing-core.d.ts
+// .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing-core.d.ts
+// .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing-core.d.ts
+// .temp/api-types/testing-core.d.ts:123:5 - (ae-forgotten-export) The symbol "System" needs to be exported by the entry point testing-core.d.ts
+// .temp/api-types/testing-core.d.ts:142:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing-core.d.ts
 
 // (No @packageDocumentation comment for this package)
 
