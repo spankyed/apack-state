@@ -469,6 +469,7 @@ export type Transact = <T>(run: () => T) => T
 /** One thing a step handled, as its log says it: what kind, for which running state, and its name. Never what it carried. */
 export interface Handled {
   readonly kind:
+    | 'start'
     | 'event'
     | 'ask'
     | 'result'
@@ -499,7 +500,7 @@ export interface Handled {
   readonly ignored?: 'unhandled' | 'internal'
   /** Where its state was right before this moved it, if this moved it. */
   readonly from?: string
-  /** Where its state was once this was handled, if this moved it. A step that handles several things says which moved what. */
+  /** Where its state was once this was handled (if this moved it), or the initial state path it was placed in (for `kind: 'start'`). */
   readonly at?: string
   /**
    * The earlier step of this system that led to this, where one did and no `id` says so: the step a timer was armed
@@ -544,9 +545,9 @@ export interface StepLog {
   readonly now?: number
   /** `committed`; `lost`, when its rows could not be kept and the system stopped; `halted`, when it ran away. */
   readonly status: 'committed' | 'lost' | 'halted'
-  /** Everything it handled, in order: the first is what began it. */
+  /** Everything it handled and every state placement (`kind: 'start'`), in exact chronological order. */
   readonly handled: readonly Handled[]
-  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, whether its pending calls or armed timers changed, and the initial state paths it entered when started in this step. */
+  /** Each running state that changed: the fields of its data that did, whether it moved and where it is, and whether its pending calls or armed timers changed. */
   readonly changed: Readonly<
     Record<
       string,
@@ -556,13 +557,6 @@ export interface StepLog {
         readonly at: string
         readonly pending: boolean
         readonly armed: boolean
-        /**
-         * Each time this ref was started (or started again) in this step, in order: the state path it was placed in,
-         * and how many of the step's `handled` entries came before it. A state is only ever started between two
-         * handled entries, so that count is where the start falls among them; relative ordering across distinct refs
-         * that share the same `after` value is unspecified.
-         */
-        readonly started?: readonly { readonly at: string; readonly after: number }[]
       }
     >
   >
@@ -795,8 +789,6 @@ export function system<N extends Net = Net>(host: {
   const changed = new Set<string>()
   /** Running states that were committed before this step and started afresh within it, so commit diffs them against their prior snapshot. */
   const restarted = new Set<string>()
-  /** Where each `begin(ref)` in this step placed it, and how many handled entries came before, in start order. */
-  const started = new Map<string, Array<{ at: string; after: number }>>()
   /** For each running state that changed in this step, the fields of its data that did. */
   const fields = new Map<string, Set<string>>()
   /**
@@ -2516,12 +2508,7 @@ export function system<N extends Net = Net>(host: {
     running.set(ref, top)
     descend(enter(top, def, '', undefined, entering), initials, {})
     const initAt = innermost(top).path
-    if (initAt && logging) {
-      const start = { at: initAt, after: logging.handled.length }
-      const list = started.get(ref)
-      if (list) list.push(start)
-      else started.set(ref, [start])
-    }
+    if (initAt && logging) logging.handled.push({ kind: 'start', ref, at: initAt })
   }
 
   const end = (ref: string): void => {
@@ -3185,7 +3172,6 @@ export function system<N extends Net = Net>(host: {
     places.clear()
     stale.clear()
     restarted.clear()
-    started.clear()
   }
   /**
    * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The
@@ -3260,22 +3246,20 @@ export function system<N extends Net = Net>(host: {
       places.clear()
       if (told)
         told.changed = dict(
-          refs.map((ref) => {
-            const init = started.get(ref)
-            return [
-              ref,
-              {
-                fields: which[ref] ?? [],
-                moved: where[ref]?.moved ?? false,
-                pending: where[ref]?.pending ?? false,
-                armed: where[ref]?.armed ?? false,
-                at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
-                ...(init ? { started: init } : {}),
-              },
-            ] as const
-          }),
+          refs.map(
+            (ref) =>
+              [
+                ref,
+                {
+                  fields: which[ref] ?? [],
+                  moved: where[ref]?.moved ?? false,
+                  pending: where[ref]?.pending ?? false,
+                  armed: where[ref]?.armed ?? false,
+                  at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
+                },
+              ] as const,
+          ),
         )
-      started.clear()
       leaving.push(() => {
         for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where))
       })

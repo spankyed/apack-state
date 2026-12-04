@@ -591,13 +591,13 @@ const classifyMove = (obs: ObservedMove, graph: StateGraph): 'unknown' | 'undecl
 }
 
 const formatHandled = (h: Handled): string => {
-  const parts = [h.kind, h.ref, h.name]
+  const parts = h.kind === 'start' ? ['start', h.ref, h.at] : [h.kind, h.ref, h.name]
   if (h.key !== undefined) parts.push(`[${h.key}]`)
   if (h.id !== undefined) parts.push(`#${h.id}`)
   if (h.own) parts.push('(own)')
   if (h.across) parts.push(`(from ${h.across === 'window' ? 'a window' : 'the backend'})`)
   if (h.ignored) parts.push('(ignored)')
-  return parts.join(' ')
+  return parts.filter((p) => p !== undefined).join(' ')
 }
 
 const formatSent = (s: Sent): string => {
@@ -1049,38 +1049,31 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      // What moved a state is what it handled that says so.
+      // What moved a state is what it handled that says so (excluding `kind: 'start'` initial placements).
       const moving = (h: Handled): h is Handled & { readonly at: string } =>
-        h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
+        h.kind !== 'start' && h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
       const movedIn = new Set(log.handled.filter(moving).map((h) => h.ref))
+      const startedIn = new Set(log.handled.filter((h) => h.kind === 'start' && h.at).map((h) => h.ref))
       // Violations are said in the order what they are of happened. A state first seen here, neither started nor
       // moved in the step, was where it is before the step began.
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (change.started?.length || movedIn.has(ref)) continue
+        if (startedIn.has(ref) || movedIn.has(ref)) continue
         // Where an arm in this step was made, where nothing seen before says it.
         lastAt.set(`${systemName}\0${ref}`, change.at)
         if (!wasRunning) checkInitial(ref, change.at)
       }
-      // Each start in the step, where it falls among what the step handled: the log says how many came before it.
-      const starts = Object.entries(log.changed)
-        .flatMap(([ref, change]) => (change.started ?? []).map((start) => ({ ref, ...start })))
-        .sort((one, other) => one.after - other.after)
-      let placed = 0
-      /** Says where each state started before the handled entry at `index` was placed. */
-      const placeBefore = (index: number): void => {
-        for (; placed < starts.length && starts[placed]!.after <= index; placed++) {
-          const { ref, at } = starts[placed]!
-          lastAt.set(`${systemName}\0${ref}`, at)
-          visit(ref, at)
-          checkInitial(ref, at)
+      // Starts, arms, and moves appear in `log.handled` in the exact order they happened.
+      for (const h of log.handled) {
+        if (h.kind === 'start') {
+          if (h.at) {
+            lastAt.set(`${systemName}\0${h.ref}`, h.at)
+            visit(h.ref, h.at)
+            checkInitial(h.ref, h.at)
+          }
+          continue
         }
-      }
-      // A step may handle several things, and each that moved its state says where from and where to:
-      // a move to the state it was in is a move: it left, and entered again.
-      for (const [index, h] of log.handled.entries()) {
-        placeBefore(index)
         // The kernel names every arm it logs. Where a state is, if it is known, is where its last placement or move
         // left it; the log says only where it is once the step is over, which a later move in the step changes.
         if (h.kind === 'arm') {
@@ -1118,7 +1111,6 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      placeBefore(Infinity)
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
         seenOf(ref)

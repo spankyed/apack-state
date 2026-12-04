@@ -304,22 +304,44 @@ const stepOf = (
   moves: ReadonlyArray<readonly [string, string]>,
   started?: ReadonlyArray<readonly [string, number]>,
   at?: string,
-): StepLog => ({
-  number,
-  status: 'committed',
-  handled: moves.map(([from, to], index) => ({ kind: 'event', ref: 'r', name: `E${index}`, from, at: to })),
-  changed: {
-    r: {
-      fields: [],
-      moved: moves.length > 0,
-      at: at ?? moves.at(-1)?.[1] ?? started!.at(-1)![0],
-      pending: false,
-      armed: false,
-      ...(started ? { started: started.map(([placed, after]) => ({ at: placed, after })) } : {}),
+): StepLog => {
+  const events: Array<StepLog['handled'][number]> = moves.map(([from, to], index) => ({
+    kind: 'event',
+    ref: 'r',
+    name: `E${index}`,
+    from,
+    at: to,
+  }))
+  const handled: Array<StepLog['handled'][number]> = []
+  const starts = [...(started ?? [])]
+  let si = 0
+  for (let i = 0; i < events.length; i++) {
+    while (si < starts.length && starts[si]![1] <= i) {
+      handled.push({ kind: 'start', ref: 'r', at: starts[si]![0] })
+      si++
+    }
+    handled.push(events[i]!)
+  }
+  while (si < starts.length) {
+    handled.push({ kind: 'start', ref: 'r', at: starts[si]![0] })
+    si++
+  }
+  return {
+    number,
+    status: 'committed',
+    handled,
+    changed: {
+      r: {
+        fields: [],
+        moved: moves.length > 0,
+        at: at ?? moves.at(-1)?.[1] ?? started!.at(-1)![0],
+        pending: false,
+        armed: false,
+      },
     },
-  },
-  sent: [],
-})
+    sent: [],
+  }
+}
 
 /** What `apack-state-graph --json` prints, parsed: graphs by file, accepted directly by createInspector & coverage. */
 const envelope = { version: 1 as const, files: [{ file: '/states.mts', graphs: [moverGraph] }] }
@@ -581,7 +603,7 @@ await run([
             .log({
               number: 1,
               status: 'committed',
-              handled: [],
+              handled: [{ kind: 'start', ref: 'Mover', at: 'idle' }],
               changed: {
                 Mover: {
                   fields: [],
@@ -589,7 +611,6 @@ await run([
                   at: 'idle',
                   pending: false,
                   armed: false,
-                  started: [{ at: 'idle', after: 0 }],
                 },
               },
               sent: [],
@@ -611,7 +632,7 @@ await run([
             .log({
               number: 1,
               status: 'committed',
-              handled: [],
+              handled: [{ kind: 'start', ref: 'MOVER', at: 'idle' }],
               changed: {
                 MOVER: {
                   fields: [],
@@ -619,7 +640,6 @@ await run([
                   at: 'idle',
                   pending: false,
                   armed: false,
-                  started: [{ at: 'idle', after: 0 }],
                 },
               },
               sent: [],
@@ -857,11 +877,13 @@ await run([
         status: 'committed',
         handled: [
           { kind: 'event', ref: 'x', name: 'E0', from: 'a', at: 'b' },
+          { kind: 'start', ref: 'y', at: 'a' },
           { kind: 'event', ref: 'y', name: 'E1', from: 'a', at: 'b' },
+          { kind: 'start', ref: 'x', at: 'a' },
         ],
         changed: {
-          x: { ...still, moved: true, at: 'a', started: [{ at: 'a', after: 2 }] },
-          y: { ...still, moved: true, at: 'b', started: [{ at: 'a', after: 1 }] },
+          x: { ...still, moved: true, at: 'a' },
+          y: { ...still, moved: true, at: 'b' },
         },
         sent: [],
       })
@@ -876,9 +898,12 @@ await run([
       hooks.log({
         number: 2,
         status: 'committed',
-        handled: [{ kind: 'event', ref: 'r', name: 'E0', at: 'c' }],
+        handled: [
+          { kind: 'start', ref: 'r', at: 'b' },
+          { kind: 'event', ref: 'r', name: 'E0', at: 'c' },
+        ],
         changed: {
-          r: { fields: [], moved: true, at: 'c', pending: false, armed: false, started: [{ at: 'b', after: 0 }] },
+          r: { fields: [], moved: true, at: 'c', pending: false, armed: false },
         },
         sent: [],
       })
@@ -1007,8 +1032,11 @@ await run([
       inspector.hooks('one').log({
         number: 1,
         status: 'committed',
-        handled: ['wide', 'deep', 'other'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
-        changed: { r: { fields: [], moved: false, at, pending: false, armed: true, started: [{ at, after: 0 }] } },
+        handled: [
+          { kind: 'start', ref: 'r', at },
+          ...['wide', 'deep', 'other'].map((name) => ({ kind: 'arm' as const, ref: 'r', name })),
+        ],
+        changed: { r: { fields: [], moved: false, at, pending: false, armed: true } },
         sent: [],
       })
       deepStrictEqual(said, ['(arm) other'])
@@ -1120,9 +1148,12 @@ await run([
       hooks.log({
         number: 1,
         status: 'committed',
-        handled: [{ kind: 'arm', ref: 'r', name: 'v' }],
+        handled: [
+          { kind: 'start', ref: 'r', at: 'a' },
+          { kind: 'arm', ref: 'r', name: 'v' },
+        ],
         changed: {
-          r: { fields: [], moved: true, at: 'a', pending: false, armed: true, started: [{ at: 'a', after: 0 }] },
+          r: { fields: [], moved: true, at: 'a', pending: false, armed: true },
         },
         sent: [],
       })
@@ -1217,7 +1248,7 @@ await run([
     },
   ],
   [
-    'a synthetic StepLog with empty started: [] still checks the first-seen state against graph.initials',
+    'a synthetic StepLog with no start entry still checks the first-seen state against graph.initials',
     () => {
       const said: string[] = []
       const inspector = createInspector({
@@ -1228,7 +1259,7 @@ await run([
         number: 1,
         status: 'committed',
         handled: [{ kind: 'event', ref: 'q', name: 'E0', from: 'x' }],
-        changed: { q: { fields: ['n'], moved: false, pending: false, armed: false, at: 'x', started: [] } },
+        changed: { q: { fields: ['n'], moved: false, pending: false, armed: false, at: 'x' } },
         sent: [],
       })
       deepStrictEqual(said, ['q (nowhere) -> x'])
@@ -1267,9 +1298,9 @@ await run([
       hooks.log({
         number: 1,
         status: 'committed',
-        handled: [],
+        handled: [{ kind: 'start', ref: 'q', at: 'a' }],
         changed: {
-          q: { fields: [], moved: false, pending: false, armed: false, at: 'a', started: [{ after: 0, at: 'a' }] },
+          q: { fields: [], moved: false, pending: false, armed: false, at: 'a' },
         },
         sent: [],
       })
