@@ -1290,9 +1290,11 @@ const either: Array<[string, () => Promise<void>]> = [
       const first = sys.start('board', board)
       sys.send(first, { type: 'RETITLE', title: 'First' })
 
+      let capturedState!: ReturnType<typeof binding.useState<'board'>>['state']
       const View = defineComponent({
         setup() {
           const { state } = binding.useState('board')
+          capturedState = state
           return () => h('p', state.value.data.title)
         },
       })
@@ -1307,6 +1309,8 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(host), 'First')
 
       const second = sys.start('board', board)
+      // Synchronous flush updates the snapshot immediately before Vue's next tick.
+      strictEqual(capturedState.value.data.title, 'Board')
       await nextTick()
       strictEqual(shown(host), 'Board')
 
@@ -1329,11 +1333,13 @@ const either: Array<[string, () => Promise<void>]> = [
 
       const picked = ref('a')
       let readChild!: () => { readonly data: { readonly label: string; readonly bumps: number } } | undefined
+      let bumpChild!: () => void
       const View = defineComponent({
         setup() {
           const { child } = binding.useState('board')
-          const { state } = binding.useState(() => child('card', picked.value))
+          const { state, send } = binding.useState(() => child('card', picked.value))
           readChild = () => state.value
+          bumpChild = () => send({ type: 'BUMP' })
           return () => h('p', state.value ? `${state.value.data.label} ${state.value.data.bumps}` : 'nothing')
         },
       })
@@ -1344,17 +1350,23 @@ const either: Array<[string, () => Promise<void>]> = [
       app.mount(host)
       strictEqual(shown(host), 'Alpha 0')
 
+      // Sending through the Started child binding routes to the current ref.
+      bumpChild()
+      await nextTick()
+      strictEqual(shown(host), 'Alpha 1')
+
       // Removing card 'a' while mounted transitions the Started child to undefined.
       sys.send(handle, { type: 'REMOVE', id: 'a' })
       strictEqual(readChild(), undefined)
       await nextTick()
       strictEqual(shown(host), 'nothing')
 
-      // Switching the getter to a live child updates cleanly.
+      // Switching the getter to a live child updates cleanly and send follows the new ref.
       picked.value = 'b'
       strictEqual(readChild()?.data.label, 'Beta')
+      bumpChild()
       await nextTick()
-      strictEqual(shown(host), 'Beta 0')
+      strictEqual(shown(host), 'Beta 1')
 
       // Stopping the parent top-level state also transitions its Started child to undefined.
       sys.stop(handle)
@@ -1374,8 +1386,8 @@ const either: Array<[string, () => Promise<void>]> = [
       sys.send(handle, { type: 'RETITLE', title: 'Stale' })
       sys.send(handle, { type: 'ADD', id: 'a', label: 'Alpha' })
 
-      // 1. mirror(sys, handle) and Started child useState(() => child(...)) leave box.last undefined, and
-      //    mirror(sys, handle) + sys.stop() followed by mounting a new useState('board') does NOT see stale snapshot.
+      // 1. mirror(sys, handle) + Started child + sys.stop() followed by mounting a new useState('board')
+      //    does NOT see a stale snapshot.
       const heldBoard = mirror(sys, handle)
       const cardHandle = sys.child(handle, 'card', 'a')
       const childHost = node('child')
@@ -1392,14 +1404,12 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(childHost), 'Alpha')
       const sharedCard = mirrors(sys).acquire(cardHandle.ref)
       strictEqual(sharedCard.box.now?.data.label, 'Alpha')
-      strictEqual(sharedCard.box.last, undefined)
 
       sys.stop(handle)
       await nextTick()
       strictEqual(heldBoard.value as unknown, undefined)
       strictEqual(shown(childHost), 'gone')
       strictEqual(sharedCard.box.now, undefined)
-      strictEqual(sharedCard.box.last, undefined)
 
       let mountedState: unknown = 'unset'
       const Probe = defineComponent({
@@ -1421,21 +1431,26 @@ const either: Array<[string, () => Promise<void>]> = [
       heldBoard.stop()
       strictEqual(mirrors(sys).size, 0)
 
-      // 2. mirror mounted first, then useState('board') mounts while live, then sys.stop():
-      //    useState retains last snapshot until unmount; once it unmounts (while mirror stays alive),
-      //    a subsequent new useState('board') while still stopped does NOT get the stale snapshot.
+      // 2. mirror + useState('board') with onUnmounted reading state.value.data.title -> sys.stop() -> app.unmount():
+      //    no crash during teardown even while mirror keeps the shared mirror alive, and a later useState sees undefined.
       const handle2 = sys.start('board', board)
       sys.send(handle2, { type: 'RETITLE', title: 'Live2' })
       const held2 = mirror(sys, handle2)
+      const errors2: unknown[] = []
+      const unmountedReads2: string[] = []
       const liveHost = node('live')
       const liveApp = createApp(
         defineComponent({
           setup() {
             const { state } = binding.useState('board')
+            onUnmounted(() => {
+              unmountedReads2.push(state.value.data.title)
+            })
             return () => h('p', state.value.data.title)
           },
         }),
       )
+      liveApp.config.errorHandler = (error) => errors2.push(error)
       binding.provide(liveApp, sys)
       liveApp.mount(liveHost)
       strictEqual(shown(liveHost), 'Live2')
@@ -1446,6 +1461,8 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(liveHost), 'Live2')
 
       liveApp.unmount()
+      deepStrictEqual(unmountedReads2, ['Live2'])
+      deepStrictEqual(errors2, [])
       strictEqual(mirrors(sys).size, 1)
 
       mountedState = 'unset'
@@ -1460,17 +1477,17 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(mirrors(sys).size, 0)
 
       // 3. mirror + useState while live: unmounting useState while still live preserves state.value in onUnmounted,
-      //    and a subsequent sys.stop() clears box.last so a later useState does not see the stale snapshot.
+      //    and a subsequent sys.stop() leaves no stale snapshot for a later useState.
       const handle3 = sys.start('board', board)
       sys.send(handle3, { type: 'RETITLE', title: 'Live3' })
       const held3 = mirror(sys, handle3)
-      const unmountedReads: string[] = []
+      const unmountedReads3: string[] = []
       const liveUnmountApp = createApp(
         defineComponent({
           setup() {
             const { state } = binding.useState('board')
             onUnmounted(() => {
-              unmountedReads.push(state.value.data.title)
+              unmountedReads3.push(state.value.data.title)
             })
             return () => h('p', state.value.data.title)
           },
@@ -1479,7 +1496,7 @@ const either: Array<[string, () => Promise<void>]> = [
       binding.provide(liveUnmountApp, sys)
       liveUnmountApp.mount(node('live3'))
       liveUnmountApp.unmount()
-      deepStrictEqual(unmountedReads, ['Live3'])
+      deepStrictEqual(unmountedReads3, ['Live3'])
 
       sys.stop(handle3)
       mountedState = 'unset'
@@ -1491,6 +1508,218 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(afterHost3), 'none')
       afterApp3.unmount()
       held3.stop()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'parent passing useState state to child survives stop and unmount with sync watcher and onBeforeUnmount while mirror is alive',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'ParentLive' })
+      const held = mirror(sys, handle)
+
+      const errors: unknown[] = []
+      const childReads: string[] = []
+      let childWatchCalls = 0
+      const Child = defineComponent({
+        props: {
+          boardState: {
+            type: Object as () => ReturnType<typeof binding.useState<'board'>>['state'],
+            required: true,
+          },
+        },
+        setup(props) {
+          runtime.watch(
+            () => props.boardState.value.data.title,
+            () => {
+              childWatchCalls++
+            },
+            { flush: 'sync' },
+          )
+          onBeforeUnmount(() => {
+            childReads.push(`before:${props.boardState.value.data.title}`)
+          })
+          onUnmounted(() => {
+            childReads.push(`after:${props.boardState.value.data.title}`)
+          })
+          return () => h('span', props.boardState.value.data.title)
+        },
+      })
+      const Parent = defineComponent({
+        setup() {
+          const { state } = binding.useState('board')
+          return () => h(Child, { boardState: state })
+        },
+      })
+
+      const host = node('root')
+      const app = createApp(Parent)
+      app.config.errorHandler = (error) => errors.push(error)
+      binding.provide(app, sys)
+      app.mount(host)
+      strictEqual(shown(host), 'ParentLive')
+
+      sys.stop(handle)
+      strictEqual(held.value as unknown, undefined)
+      strictEqual(childWatchCalls, 0)
+
+      app.unmount()
+      deepStrictEqual(childReads, ['before:ParentLive', 'after:ParentLive'])
+      strictEqual(childWatchCalls, 0)
+      deepStrictEqual(errors, [])
+
+      held.stop()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'child onUnmounted calling sys.stop(handle) while mirror is alive leaves parent onUnmounted reading state cleanly',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'LiveStopInChild' })
+      const held = mirror(sys, handle)
+
+      const errors: unknown[] = []
+      const order: string[] = []
+      const Child = defineComponent({
+        setup() {
+          onUnmounted(() => {
+            order.push('child:stop')
+            sys.stop(handle)
+          })
+          return () => h('span', 'child')
+        },
+      })
+      const Parent = defineComponent({
+        setup() {
+          const { state } = binding.useState('board')
+          onUnmounted(() => {
+            order.push(`parent:${state.value.data.title}`)
+          })
+          return () => h('div', [h('p', state.value.data.title), h(Child)])
+        },
+      })
+
+      const host = node('root')
+      const app = createApp(Parent)
+      app.config.errorHandler = (error) => errors.push(error)
+      binding.provide(app, sys)
+      app.mount(host)
+      strictEqual(shown(host), 'LiveStopInChildchild')
+
+      app.unmount()
+      strictEqual(held.value as unknown, undefined)
+      deepStrictEqual(order, ['child:stop', 'parent:LiveStopInChild'])
+      deepStrictEqual(errors, [])
+
+      held.stop()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'newly mounted useState while another component retains a pre-stop snapshot sees undefined with zero stale leak',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'SnapshotA' })
+
+      const readsA: string[] = []
+      const hostA = node('a')
+      const appA = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            onUnmounted(() => {
+              readsA.push(state.value.data.title)
+            })
+            return () => h('p', state.value.data.title)
+          },
+        }),
+      )
+      binding.provide(appA, sys)
+      appA.mount(hostA)
+      strictEqual(shown(hostA), 'SnapshotA')
+
+      sys.stop(handle)
+      await nextTick()
+      strictEqual(shown(hostA), 'SnapshotA')
+
+      // Mount Component B while Component A is still mounted and retaining its own snapshot.
+      let mountedStateB: unknown = 'unset'
+      const hostB = node('b')
+      const appB = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            mountedStateB = state.value
+            return () => h('p', state.value ? state.value.data.title : 'none')
+          },
+        }),
+      )
+      binding.provide(appB, sys)
+      appB.mount(hostB)
+      strictEqual(mountedStateB, undefined)
+      strictEqual(shown(hostB), 'none')
+      strictEqual(shown(hostA), 'SnapshotA')
+
+      appB.unmount()
+      appA.unmount()
+      deepStrictEqual(readsA, ['SnapshotA'])
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'compiled template component retains top-level snapshot across whole-system sys.stop() and unmounts cleanly',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'TemplateLive' })
+
+      const errors: unknown[] = []
+      const unmountedReads: string[] = []
+      const tick = ref(0)
+      let renders = 0
+      const TemplateView = templated(
+        `<p>{{ board.at }}:{{ board.data.title }}:{{ tick }}</p>`,
+        {
+          setup() {
+            const { state } = binding.useState('board')
+            onUnmounted(() => {
+              unmountedReads.push(`${state.value.at}:${state.value.data.title}`)
+            })
+            return { board: state, tick }
+          },
+        },
+        () => {
+          renders++
+        },
+      )
+
+      const host = node('root')
+      const app = createApp(TemplateView)
+      app.config.errorHandler = (error) => errors.push(error)
+      binding.provide(app, sys)
+      app.mount(host)
+      strictEqual(shown(host), 'open:TemplateLive:0')
+      strictEqual(renders, 1)
+
+      // Whole-system stop: 0 re-renders, template keeps showing its retained snapshot.
+      sys.stop()
+      await nextTick()
+      strictEqual(renders, 1)
+      strictEqual(shown(host), 'open:TemplateLive:0')
+
+      // Forced reactive re-render while stopped still reads the retained snapshot without throwing.
+      tick.value++
+      await nextTick()
+      strictEqual(renders, 2)
+      strictEqual(shown(host), 'open:TemplateLive:1')
+
+      app.unmount()
+      deepStrictEqual(unmountedReads, ['open:TemplateLive'])
+      deepStrictEqual(errors, [])
       strictEqual(mirrors(sys).size, 0)
     },
   ],

@@ -30,7 +30,7 @@
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
   {
-    "key": "src/vue.ts | ConditionalExpression | if (held) all.release(held, top) | true",
+    "key": "src/vue.ts | ConditionalExpression | if (held) all.release(held) | true",
     "original": "held",
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
@@ -78,6 +78,11 @@
     "key": "src/mirror.ts | ArrayDeclaration | for (const field of fields[ref] ?? []) { | [\"Stryker was here\"]",
     "original": "[]",
     "why": "With no fields replaced, the loop is over a field that is not in the data, so it deletes a key the mirror does not have, which writes nothing"
+  },
+  {
+    "key": "src/mirror.ts | ObjectLiteral | shared = { ref, box: shallowReactive<{ now: Shown | undefined }>({ now: undefined }), readers: 0 } | {}",
+    "original": "{ now: undefined }",
+    "why": "A shallowReactive object tracks a key read before it exists, and triggers when it is first written, so the box starting without now is read the same"
   },
   {
     "key": "src/mirror.ts | ConditionalExpression | if (--shared.readers > 0 || byRef.get(shared.ref) !== shared) return | false",

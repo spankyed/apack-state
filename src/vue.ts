@@ -75,8 +75,8 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     return target
   }
   /**
-   * Reads a state the window runs, by name. Retains its last committed snapshot across a synchronous stop until the
-   * component's effect scope disposes (or the state starts again under the same ref).
+   * Reads a state the window runs, by name. Retains its last committed snapshot per `useState` call across a
+   * synchronous stop (including through Vue teardown hooks) until the state starts again under the same ref.
    */
   function useState<K extends keyof Top & string>(name: K): BoundTo<Top[K]>
   /**
@@ -93,8 +93,45 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     if (!system)
       throw new Error('No system was provided to this app. Call `provide(app, system)` where the app is made')
     const all = mirrors(system)
-    const top = typeof source === 'string'
-    const ref = computed(() => (top ? resolveName(source) : toValue(source).ref))
+    const bound = (
+      state: ComputedRef<unknown>,
+      refOf: () => string,
+    ): Bound<unknown, AnyEvent, Record<string, never>> => ({
+      state,
+      send: (event) => system.send({ ref: refOf() } as never, event as never),
+      child: ((name: string, key?: string) =>
+        (system.child as (of: { ref: string }, name: string, key?: string) => unknown)(
+          { ref: refOf() },
+          name,
+          key,
+        )) as never,
+    })
+
+    if (typeof source === 'string') {
+      const target = resolveName(source)
+      const held = all.acquire(target)
+      // Each top-level `useState` keeps its own snapshot of the last live `Shown` object so that a synchronous stop
+      // leaves this caller's reads intact through Vue teardown (including `onUnmounted` and child unmounts, which run
+      // after `instance.scope.stop()`) without leaking pre-stop snapshots into newly mounted callers.
+      const snapshot = shallowRef(held.box.now)
+      watch(
+        () => held.box.now,
+        (now) => {
+          if (now !== undefined) snapshot.value = now
+        },
+        { flush: 'sync' },
+      )
+      if (getCurrentScope())
+        onScopeDispose(() => {
+          all.release(held)
+        })
+      return bound(
+        computed(() => snapshot.value),
+        () => target,
+      )
+    }
+
+    const ref = computed(() => toValue(source).ref)
 
     // One mirror is held at a time, taken before the one before is let go, so that a state both name is not dropped
     // and made again. It is swapped as the handle changes, before anything reads through it.
@@ -103,8 +140,8 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     watch(
       ref,
       (now) => {
-        const next = all.acquire(now, top)
-        if (held) all.release(held, top)
+        const next = all.acquire(now)
+        if (held) all.release(held)
         held = next
         current.value = next
       },
@@ -112,20 +149,14 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     )
     if (getCurrentScope())
       onScopeDispose(() => {
-        if (held) all.release(held, top)
+        if (held) all.release(held)
         held = undefined
       })
 
-    return {
-      state: computed(() => (top ? current.value!.box.last : current.value!.box.now)),
-      send: (event) => system.send({ ref: ref.value } as never, event as never),
-      child: ((name: string, key?: string) =>
-        (system.child as (of: { ref: string }, name: string, key?: string) => unknown)(
-          { ref: ref.value },
-          name,
-          key,
-        )) as never,
-    }
+    return bound(
+      computed(() => current.value!.box.now),
+      () => ref.value,
+    )
   }
 
   return {

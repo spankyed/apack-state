@@ -457,8 +457,9 @@ what it misses.
 - **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state
   and everything it started without touching sibling top-level states; `stop()` ends them all. In `@apackdev/state/vue`,
-  a top-level `useState(name)` retains its last committed snapshot across a synchronous stop until its Vue scope
-  disposes (or a new state starts under the same ref), while a `Started` child handle still transitions to `undefined`. `setup` keeps a
+  each top-level `useState(name)` retains its own last committed snapshot in `src/vue.ts` across a synchronous stop
+  (including through Vue teardown hooks) until a new state starts under the same ref, while a `Started` child handle
+  still transitions to `undefined`. `setup` keeps a
   state-lifetime scope until the state exits without blocking `idle()`, cleans up automatically on exit, and ignores
   late callbacks after exit. When `run` or an ask's handler finishes (returns or throws),
   the kernel cancels any `ask`, `sleep` or `outside` it started and ignores any later calls on its scope (`raise`, `tell`,

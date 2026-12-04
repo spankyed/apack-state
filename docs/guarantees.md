@@ -207,9 +207,9 @@ incarnation token:
   Passing a handle that is not currently running is a safe no-op; passing a child handle started via `starts` is refused
   at compile time, and at runtime throws synchronously (or reports a `Defect` if deferred behind a queued start) without
   disturbing the starter or later queued work. `System` lifecycle methods (`start`, `stop`) are host-level imperatives
-  outside handler transaction rollback (not `Scope` operations). In `@apackdev/state/vue`, top-level `useState(name)`
-  bindings retain their last committed snapshot across a synchronous stop until the component's Vue scope disposes (or
-  the ref starts again), while `Started` child bindings still transition cleanly to `undefined`.
+  outside handler transaction rollback (not `Scope` operations). In `@apackdev/state/vue`, each top-level
+  `useState(name)` binding retains its own last committed snapshot across a synchronous stop (including through Vue
+  teardown hooks) until the ref starts again, while `Started` child bindings still transition cleanly to `undefined`.
 - **A stop is never turned away.** A system that has taken every step `limit` allows refuses work — events, asks,
   starts, deliveries — and still takes `stop()` and `stop(handle)`, whether called then or queued behind a step it
   refuses. A queued stop is a kind of its own that nothing which turns work away accepts. A system that could not keep
