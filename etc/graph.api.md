@@ -40,7 +40,7 @@ export interface GraphEdge {
 export interface GraphFinding {
     readonly column: number;
     readonly file: string;
-    readonly kind: 'defect' | 'uncertain';
+    readonly kind: 'defect' | 'uncertain' | 'advisory';
     readonly line: number;
     readonly message: string;
 }

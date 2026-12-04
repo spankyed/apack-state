@@ -443,11 +443,13 @@ points at.
     `--strict`), a value made, where it is written, from one declared without a value TypeScript checked (`declare`,
     a declaration file outside the default library and this package) is not relied on, and is read as unknown with a
     finding naming that declaration (`uncheckedIn`, `src/graph/declared.ts`).
-    **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain'`,
+    **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain' | 'advisory'`,
     separating proven defects (dead state or timer, unhandled event or ask, unowned `await` or swallowed `Cancelled` in
-    `run`) from static-analysis uncertainty; `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and
+    `run`), static-analysis uncertainty, and non-blocking architectural nudges (clusters of 3+ pure pass-through `on` /
+    `answers` handlers on one state forwarding to the same `child(...)` slot, and single handlers cancelling 3+ distinct
+    statically named calls; `src/graph/nudges.ts`); `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and
     declared `initials` per compound state (`''` for the root, or `'any'` when dynamic). `findings: none` means neither
-    a defect nor an uncertainty finding was reported — not that every path is dynamically reachable. The analysis
+    a defect, an uncertainty finding, nor an advisory nudge was reported — not that every path is dynamically reachable. The analysis
     over-approximates by assuming any declared event can arrive while a state is active, every `load`, `call`, and
     `run` can succeed or fail (`failed` runs in states with `run` or `setup`), any **armed** timer can expire, and data
     guards can branch either way. `complete: true` on a `StateGraph` says every move, initial, arm and start the graph
@@ -460,8 +462,8 @@ points at.
     the honest grammar to the kernel statically and the whole grammar to the inspector at run time, and lists no class
     known to fail. On the
     CLI, default mode prints graphs and exits 0; `--check` exits 1 on any `'defect'` finding (while files with only
-    `'uncertain'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
-    and exits 1 on any finding (`'defect'` or `'uncertain'`), any incomplete graph, any skipped definition (`@ts-ignore`
+    `'uncertain'` or `'advisory'` findings, skipped definitions, or no state definitions still exit 0); `--strict` enables `strict: true`
+    and exits 1 on any blocking finding (`'defect'` or `'uncertain'`; `'advisory'` findings are non-blocking), any incomplete graph, any skipped definition (`@ts-ignore`
     / `@ts-expect-error`), or any file yielding no state definitions (default mode and `--check` warn on `stderr` and
     exit 0 for empty or skipped-only files); `--json` emits `{ version: 1, files: [{ file, graphs }] }` JSON on
     `stdout` for a run that read its files (keeping warnings and, on a failing `--check` or `--strict` exit, a

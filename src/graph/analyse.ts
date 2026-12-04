@@ -45,6 +45,7 @@ import {
   where,
   type GraphEnv,
 } from './types.ts'
+import { createNudgeCollector } from './nudges.ts'
 import { waitsOf, type UnownedFinding } from './waits.ts'
 
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm', 'reload'])
@@ -403,6 +404,7 @@ const analyseState = (
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
   const unowned: UnownedFinding[] = []
+  const nudges = createNudgeCollector(env)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
 
@@ -1224,12 +1226,19 @@ const analyseState = (
    * where it goes as well: it is `UNREAD`. So does a method with no body yet. `undefined` written where a handler
    * goes is no handler, and leaves nothing.
    */
-  const unreadBy = (
+  function unreadBy(written: TS.Node, at: Site, moves: false, armLabel?: string): TS.FunctionLikeDeclaration | undefined
+  function unreadBy(
+    written: TS.Node,
+    at: Site,
+    moves?: boolean,
+    armLabel?: string,
+  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined
+  function unreadBy(
     written: TS.Node,
     at: Site,
     moves = true,
     armLabel?: string,
-  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined => {
+  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined {
     const value = ts.isMethodDeclaration(written)
       ? undefined
       : ts.isShorthandPropertyAssignment(written)
@@ -1288,6 +1297,8 @@ const analyseState = (
       // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
       // it goes on to do then is its own to do.
       if (table === '' && on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
+      const nudgeLabel = on === WORK ? 'run' : on === '(its work fails)' ? 'failed' : on
+      nudges.inspectHandler(fn.body!, written, path, nudgeLabel, table)
     }
   }
 
@@ -1786,8 +1797,10 @@ const analyseState = (
       }
       if (name === 'setup' || name === 'run' || name === 'failed') {
         // What a `setup` returns is how it cleans up, not where the state goes.
-        if (name === 'setup') unreadBy(property, here, false, where(path, 'setup'))
-        else if (name === 'run') handler(property, here, path, WORK)
+        if (name === 'setup') {
+          const setupFn = unreadBy(property, here, false, where(path, 'setup'))
+          if (setupFn) nudges.inspectHandler(setupFn.body!, property, path, 'setup')
+        } else if (name === 'run') handler(property, here, path, WORK)
         else handler(property, failedIn(path), path, '(its work fails)')
         scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
         continue
@@ -1965,7 +1978,7 @@ const analyseState = (
   const initials: Record<string, readonly string[] | 'any'> = Object.fromEntries(initialOf)
   const reaches = [...reachesSet]
   const findings: GraphFinding[] = []
-  const addFinding = (kind: 'defect' | 'uncertain', message: string, node?: TS.Node): void => {
+  const addFinding = (kind: GraphFinding['kind'], message: string, node?: TS.Node): void => {
     findings.push({ kind, ...atNode(node), message })
   }
   if (!unreadEvents) {
@@ -1977,6 +1990,9 @@ const analyseState = (
   for (const entry of caused) addFinding('defect', entry.message, entry.node)
   for (const entry of unowned) addFinding('defect', entry.message, entry.node)
   for (const [note, node] of uncertain) addFinding('uncertain', note, node)
+  for (const entry of nudges.finish()) {
+    if (liveStates.has(entry.path)) addFinding('advisory', entry.message, entry.node)
+  }
 
   const hasUnreadSite = [...sites.values()].some(
     (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
@@ -2035,7 +2051,7 @@ const analyseState = (
       placed,
       arms: armed,
       reaches,
-      findings: findings.map((entry) => entry.message),
+      findings: findings.map((entry) => (entry.kind === 'advisory' ? `[advisory] ${entry.message}` : entry.message)),
     }),
   }
 }

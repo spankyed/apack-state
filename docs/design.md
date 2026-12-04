@@ -435,6 +435,12 @@ a property or a class's field, held by a state's data, or passed as an argument.
 whole program, in which a value kept under one name makes every property of that name unchecked. The inspector catches
 what it misses.
 
+The analyser also emits non-blocking `advisory` findings (`src/graph/nudges.ts`) that surface in `findings`, `--json`,
+and `text` without affecting `complete` or failing `--check` / `--strict`: clusters of 3 or more pure pass-through
+`on` / `answers` handlers on one state forwarding to the same `child(...)` slot, and single handlers cancelling 3 or
+more distinct statically named calls (suggesting a child substate so leaving or re-entering cancels the group
+automatically).
+
 ## What holds, always
 
 - **Only a handler changes data.** The kernel never does. What is in flight is its own record, beside the data.
