@@ -2663,27 +2663,32 @@ export const s = state<S, { type: 'TICK' }>()({
       const [g] = graphsIn(`
 import { answered, type Answered } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
 type S = { states: { a: {}; b: {}; c: {}; d: {} } }
+const ANSWERED = Symbol('fake')
+interface FakeSym { readonly [ANSWERED]: true; readonly answer: number; readonly next: { at: 'b' } }
+type LibNoBrand = Pick<Answered<number, { at: 'b' }>, 'answer' | 'next'>
 type Asks = {
   RO: { args: {}; answer: number }
   INTER: { args: {}; answer: number }
   SUB: { args: {}; answer: number }
   PLAIN: { args: {}; answer: { answer: number; next: { at: 'b' } } }
   FAKE: { args: {}; answer: FakeAnswered<number, { at: 'b' }> }
+  FAKE_SYM: { args: {}; answer: FakeSym }
+  LIB_NO_BRAND: { args: {}; answer: LibNoBrand }
 }
 interface SubAnswered extends Answered<number, { at: 'd' }> {}
 interface FakeAnswered<V, X> { answer: V; next: X }
-declare function mkRo(): Readonly<Answered<number, { at: 'b' }>>
-declare function mkInter(): Answered<number, { at: 'c' }> & { tag: true }
-declare function mkSub(): SubAnswered
+declare const ans: {
+  RO: () => Readonly<Answered<number, { at: 'b' }>>
+  INTER: () => Answered<number, { at: 'c' }> & { tag: true }
+  SUB: () => SubAnswered
+  PLAIN: () => { answer: number; next: { at: 'b' } }
+  FAKE: () => FakeAnswered<number, { at: 'b' }>
+  FAKE_SYM: () => FakeSym
+  LIB_NO_BRAND: () => LibNoBrand
+}
 export const s = state<S, never, Asks>()({
   initial: 'a',
-  answers: {
-    RO: () => mkRo(),
-    INTER: () => mkInter(),
-    SUB: () => mkSub(),
-    PLAIN: () => ({ answer: 1, next: { at: 'b' } as const }),
-    FAKE: () => ({ answer: 1, next: { at: 'b' } as const }),
-  },
+  answers: ans,
   states: { a: {}, b: {}, c: {}, d: {} },
 })
 void answered`)
@@ -2697,38 +2702,57 @@ void answered`)
   [
     'arms table uses right-wins deduplication and drops overwritten entries into unreadArms on unreadable overwrite or spread',
     () => {
-      const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline] = graphsIn(`
-type S = { arms: { t: 'single' }; states: { a: {} } }
+      const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline, nestedUnknowns] = graphsIn(`
+type S = { arms: { t: 'single'; u: 'single' }; states: { a: { arms: { sub: 'single' } }; b: { arms: { sib: 'single' } } } }
 declare const bad: () => unknown
 declare const more: Record<string, unknown>
 declare const k: string
 declare const cond: boolean
+declare const optsA: { after: number }
+declare const optsB: { after: number }
+declare const hiddenState: { loads: () => { hiddenLoad: unknown } }
 export const dedup = state<S, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({
     t: single({ after: 100 }),
     ['t']: single({ after: 200, whenArmed: 'ignore' }),
+    u: single({ after: 300 }),
   }),
-  on: { GO: (_e, { arm }) => { arm('t') } },
-  states: { a: {} },
+  loads: (load) => ({
+    ...(more as Record<string, ReturnType<typeof load>>),
+    badLoad: bad() as ReturnType<typeof load>,
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: { arms: ({ single }) => ({ sib: single({ after: 60 }) }), on: { GO: (_e, { arm }) => { arm('sib') } } },
+  },
 })
 export const unreadOverwrite = state<S, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({
     t: single({ after: 100 }),
+    u: single({ after: 300 }),
     ['t']: bad() as ReturnType<typeof single>,
   }),
-  on: { GO: (_e, { arm }) => { arm('t') } },
-  states: { a: {} },
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: {},
+  },
 })
 export const unreadSpread = state<S, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({
     t: single({ after: 100 }),
+    u: single({ after: 300 }),
     ...(more as Record<string, ReturnType<typeof single>>),
   }),
-  on: { GO: (_e, { arm }) => { arm('t') } },
-  states: { a: {} },
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: {},
+  },
 })
 export const unreadComputed = state<S, { type: 'GO' }>()({
   initial: 'a',
@@ -2737,7 +2761,7 @@ export const unreadComputed = state<S, { type: 'GO' }>()({
     [k]: single({ after: 200 }),
   }),
   on: { GO: (_e, { arm }) => { arm('t') } },
-  states: { a: {} },
+  states: { a: {}, b: {} },
 })
 export const multiline = state<S, { type: 'GO' }>()({
   initial: 'a',
@@ -2747,22 +2771,105 @@ export const multiline = state<S, { type: 'GO' }>()({
         ? 100
         : 200,
     }),
+    u: single(
+      cond
+        ? optsA
+        : optsB,
+    ),
   }),
-  on: { GO: (_e, { arm }) => { arm('t') } },
-  states: { a: {} },
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: { a: {}, b: {} },
+})
+export const nestedUnknowns = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({
+      after: 10,
+      get expired() {
+        return () => ({ at: 'b' as const })
+      },
+    }),
+    u: single({
+      after: 20,
+      expired: () => ({ at: 'b' as const }),
+      ...(more as Record<string, unknown>),
+    }),
+  }),
+  loads: (load) => ({
+    getDone: load({
+      work: async () => 1,
+      get done() {
+        return () => ({ at: 'b' as const })
+      },
+    }),
+    overDone: load({
+      work: async () => 1,
+      done: () => ({ at: 'b' as const }),
+      ...(more as Record<string, unknown>),
+    }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: hiddenState as typeof hiddenState,
+    b: {
+      arms: ({ single }) => ({ sib: single({ after: 60, expired: () => ({ at: 'a' }) }) }),
+      on: { GO: (_e, { arm }) => { arm('sib') } },
+    },
+  },
 })`)
-      deepStrictEqual(dedup!.arms, [{ name: 't', in: '', kind: 'single', after: '200ms', whenArmed: 'ignore' }])
+      deepStrictEqual(dedup!.arms, [
+        { name: 't', in: '', kind: 'single', after: '200ms', whenArmed: 'ignore' },
+        { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+        { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+        { name: 'sib', in: 'b', kind: 'single', after: '60ms', whenArmed: 'restart' },
+      ])
       deepStrictEqual(dedup!.unreadArms, [])
-      deepStrictEqual(unreadOverwrite!.arms, [])
+      deepStrictEqual(unreadOverwrite!.arms, [
+        { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+        { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+      ])
       deepStrictEqual(unreadOverwrite!.unreadArms, [{ name: 't', in: '' }])
-      deepStrictEqual(unreadSpread!.arms, [])
-      deepStrictEqual(unreadSpread!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadSpread!.arms, [
+        { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(unreadSpread!.unreadArms, [
+        { name: 't', in: '' },
+        { name: 'u', in: '' },
+      ])
       deepStrictEqual(unreadComputed!.arms, [])
-      deepStrictEqual(unreadComputed!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadComputed!.unreadArms, [
+        { name: 't', in: '' },
+        { name: 'u', in: '' },
+      ])
       deepStrictEqual(multiline!.arms, [
         { name: 't', in: '', kind: 'single', after: 'cond ? 100 : 200', whenArmed: 'restart' },
+        { name: 'u', in: '', kind: 'single', after: 'cond ? optsA : optsB.after', whenArmed: 'restart' },
       ])
-      ok(!multiline!.arms[0]!.after.includes('\n'))
+      for (const arm of multiline!.arms) ok(!arm.after.includes('\n'), arm.after)
+      ok(!multiline!.unknown.some((u) => u.on === 'u (expired)'), JSON.stringify(multiline!.unknown))
+      // Verify table-tagged unknown outcomes nest under their arms/loads entries, hidden state marks only its own timers/loads.
+      ok(nestedUnknowns!.text.includes('  arms t: 10ms, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('  arms u: after ?, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(
+        nestedUnknowns!.text.includes('  loads getDone: its own work, from nothing: once\n    done → b | ?'),
+        nestedUnknowns!.text,
+      )
+      ok(
+        nestedUnknowns!.text.includes('  loads overDone: its own work, from ?\n    done → b | ?'),
+        nestedUnknowns!.text,
+      )
+      ok(
+        nestedUnknowns!.unknown.some((u) => u.from === 'a' && u.on === 'hiddenLoad (done)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
+      ok(
+        nestedUnknowns!.unknown.some((u) => u.from === 'a' && u.on === 'sub (expired)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
+      ok(
+        !nestedUnknowns!.unknown.some((u) => u.from === 'b' && u.on === 'sib (expired)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
     },
   ],
   [
@@ -2776,10 +2883,17 @@ type Net = {
 }
 const net = forNet<Net>()
 type S = { calls: { ping: { args: {} } }; states: { a: {}; b: {}; c: {} } }
+declare const sideEffect: () => void
 export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)' }>()({
   initial: 'a',
   on: {
-    '(its work ends)': () => ({ at: 'b' }),
+    '(its work ends)': (() => {
+      void (async () => {
+        await Promise.resolve()
+        sideEffect()
+      })
+      return { at: 'b' }
+    }),
     '(its work fails)': () => ({ at: 'c' }),
   },
   loads: (load) => ({
@@ -2807,7 +2921,23 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
           '  findings: none',
         ].join('\n'),
       )
-      // Direct graphText guard checks: malformed table handler label without "(heard)" and parent+child strays.
+      // An async on handler literally named '(its work ends)' is not scanned by waitsOf as run().
+      const [asyncWorkEvent] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+declare const ext: () => Promise<void>
+declare const effect: () => void
+export const s = state<S, { type: '(its work ends)' }>()({
+  initial: 'a',
+  on: {
+    '(its work ends)': async () => {
+      await ext()
+      effect()
+    },
+  },
+  states: { a: {}, b: {} },
+})`)
+      ok(!asyncWorkEvent!.findings.some((f) => f.message.includes('awaits')), JSON.stringify(asyncWorkEvent!.findings))
+      // Direct graphText guard checks: malformed labels, empty-name entry, starts entry (no HEARS), and parent+child strays.
       const direct = graphText({
         title: 'Direct',
         childrenOf: new Map([
@@ -2816,12 +2946,19 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
         ]),
         initialOf: new Map([['', ['a']]]),
         handled: [
-          { path: '', on: 'bare', table: 'loads', to: new Set(['a']), unknown: false },
-          { path: '', on: 'bare (open', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'xdone!', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'bare (doneX', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: ' (done)', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'bare (done)', table: 'starts', to: new Set(['a']), unknown: false },
           { path: 'orphan', on: 'GO', table: 'on', to: new Set(['a']), unknown: false },
           { path: 'orphan.child', on: 'BACK', table: 'on', to: new Set(['a']), unknown: false },
         ],
-        placed: [{ path: '', kind: 'loads', name: 'bare', detail: 'its own work, from nothing: once' }],
+        placed: [
+          { path: '', kind: 'starts', name: 'bare', detail: '' },
+          { path: '', kind: 'loads', name: 'xdone', detail: 'its own work, from nothing: once' },
+          { path: '', kind: 'loads', name: 'bare', detail: 'its own work, from nothing: once' },
+          { path: '', kind: 'loads', name: '', detail: 'its own work, from nothing: once' },
+        ],
         arms: [],
         reaches: [],
         findings: [],
@@ -2831,9 +2968,14 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
         [
           'Direct',
           '  initial → a',
-          '  bare → a',
-          '  bare (open → a',
+          '  xdone! → a',
+          '  bare (doneX → a',
+          '  bare (done) → a',
+          '  starts bare',
+          '  loads xdone: its own work, from nothing: once',
           '  loads bare: its own work, from nothing: once',
+          '  loads : its own work, from nothing: once',
+          '    done → a',
           '  a',
           '  orphan',
           '    on GO → a',
@@ -2847,7 +2989,7 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
   [
     'property-access spread at the flattening depth cap does not poison the leaf literal cache for later shallow reads',
     () => {
-      const chain = Array.from({ length: 19 }, (_, i) => `const c${i} = { ...${i === 0 ? 'leaf' : `c${i - 1}`} }`).join(
+      const chain = Array.from({ length: 62 }, (_, i) => `const c${i} = { ...${i === 0 ? 'leaf' : `c${i - 1}`} }`).join(
         '\n',
       )
       const [g] = graphsIn(`
@@ -2858,10 +3000,17 @@ ${chain}
 export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
   states: {
-    a: { on: { ...c18 } },
+    a: { on: { ...c61 } },
     b: { on: { ...leaf } },
   },
 })`)
+      strictEqual(g!.complete, false)
+      deepStrictEqual(g!.unknown, [{ from: 'a', on: 'GO' }])
+      ok(
+        g!.findings.some((f) => f.message.includes('on in a')),
+        JSON.stringify(g!.findings),
+      )
+      ok(!g!.findings.some((f) => f.message.includes('on in b')), JSON.stringify(g!.findings))
       ok(
         g!.moves.some((m) => m.from === 'b' && m.on === 'GO' && m.to.includes('b')),
         JSON.stringify(g!.moves),

@@ -484,8 +484,13 @@ const checkWhole = (name: string, value: number, min: number): void => {
 const normalizeTicks = (tickMs: number | readonly number[] | undefined): readonly number[] => {
   if (tickMs === undefined) return []
   const list = Array.isArray(tickMs) ? tickMs : [tickMs]
-  if (!list.length || !list.every((ms) => Number.isFinite(ms) && ms > 0))
+  if (!list.length)
     throw new RangeError('exploreState tickMs must be a positive finite number or non-empty list of them')
+  for (let i = 0; i < list.length; i++) {
+    const ms = list[i]
+    if (!Number.isFinite(ms) || ms <= 0)
+      throw new RangeError('exploreState tickMs must be a positive finite number or non-empty list of them')
+  }
   return list
 }
 

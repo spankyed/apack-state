@@ -3105,15 +3105,16 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
-    'frozenCopy array loop handles getters that delete their own or later indices without throwing',
+    'frozenCopy handles getters that delete later properties on plain objects and arrays without throwing',
     () => {
-      const deleting: unknown[] = Array.from({ length: 2 })
+      const deleting: unknown[] & { extra?: number } = Object.assign(Array.from({ length: 2 }), { extra: 9 })
       Object.defineProperty(deleting, '0', {
         configurable: true,
         enumerable: true,
         get() {
           delete deleting[0]
           delete deleting[1]
+          delete deleting.extra
           return { x: 1 }
         },
       })
@@ -3122,21 +3123,31 @@ const moves: Array<[string, () => void]> = [
         enumerable: true,
         value: { x: 2 },
       })
+      const deletingObj: Record<string, unknown> = {
+        get a() {
+          delete deletingObj.b
+          return 1
+        },
+        b: 2,
+      }
       const withGiven = forNet()<{
-        data: { items: unknown[] }
+        data: { items: unknown[]; obj: Record<string, unknown> }
         states: { a: {}; b: {} }
       }>()({
-        data: { items: given },
+        data: { items: given, obj: given },
         initial: (data) => {
           deepStrictEqual(data.items[0], { x: 1 })
           strictEqual(1 in data.items, false)
+          strictEqual('extra' in data.items, false)
+          strictEqual(data.obj.a, 1)
+          strictEqual('b' in data.obj, false)
           return 'a'
         },
         states: { a: {}, b: {} },
       })
       const defects: Defect[] = []
       const sys2 = system({ side: 'backend', onDefect: (d) => defects.push(d) })
-      const h2 = sys2.start('g', withGiven, { items: deleting })
+      const h2 = sys2.start('g', withGiven, { items: deleting, obj: deletingObj })
       strictEqual(sys2.read(h2).at, 'a')
       strictEqual(defects.length, 0)
       sys2.stop()

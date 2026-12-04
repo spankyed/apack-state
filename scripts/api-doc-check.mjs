@@ -343,6 +343,20 @@ function collectPickOmitSource(typeNode, typeDecls, out, visited, tested) {
     }
     return true
   }
+  if (ts.isIntersectionTypeNode(node)) {
+    for (const part of node.types) {
+      if (!collectPickOmitSource(part, typeDecls, out, visited, tested)) return false
+    }
+    return true
+  }
+  if (ts.isConditionalTypeNode(node)) {
+    tested(node.checkType)
+    tested(node.extendsType)
+    return (
+      collectPickOmitSource(node.trueType, typeDecls, out, visited, tested) &&
+      collectPickOmitSource(node.falseType, typeDecls, out, visited, tested)
+    )
+  }
   if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
     const name = node.typeName.text
     if (SAME_KEYS.has(name) && node.typeArguments?.[0]) {
@@ -786,14 +800,20 @@ function refuses(statement) {
 }
 function refusesWith(statements) {
   let list = [...statements]
-  while (
-    list.length > 1 &&
-    ts.isBreakStatement(list.at(-1)) &&
-    (ts.isBlock(list.at(-2)) || ts.isReturnStatement(list.at(-2)))
-  ) {
-    list.pop()
+  for (;;) {
+    while (
+      list.length > 1 &&
+      ts.isBreakStatement(list.at(-1)) &&
+      (ts.isBlock(list.at(-2)) || ts.isReturnStatement(list.at(-2)))
+    ) {
+      list.pop()
+    }
+    if (list.length === 1 && ts.isBlock(list[0])) {
+      list = [...list[0].statements]
+      continue
+    }
+    break
   }
-  while (list.length === 1 && ts.isBlock(list[0])) list = [...list[0].statements]
   const last = list.at(-1)
   if (!last || !ts.isReturnStatement(last) || !last.expression) return false
   const code = unwrapExpression(last.expression)
@@ -959,10 +979,10 @@ function readRunGraphCli(sf, importedFiles) {
   const flags = new Set()
   const unreadConditions = new Set()
   let refusesUnknown = false
+  const covers = (a, b) => (a.kind === 'prefix' ? b.text.startsWith(a.text) : b.kind === 'exact' && b.text === a.text)
+  const overlaps = (a, b) => covers(a, b) || covers(b, a)
   const takeTest = (test, refused, before) => {
-    const coveredBy = before.find((b) =>
-      b.kind === 'prefix' ? test.text.startsWith(b.text) : test.kind === 'exact' && test.text === b.text,
-    )
+    const coveredBy = before.find((b) => covers(b, test) && !b.except?.some((e) => overlaps(e, test)))
     before.push(test)
     if (coveredBy) {
       problems.push(`${at(test.node)} is never reached: ${at(coveredBy.node)} takes it first`)
@@ -1013,19 +1033,26 @@ function readRunGraphCli(sf, importedFiles) {
   }
   const walkIfChain = (node, inherited) => {
     const before = [...inherited]
+    const nonExiting = []
+    const exited = []
     let link = node
-    let allExit = true
     let hasElse = false
     while (link) {
       const prior = [...before]
       const tests = testsOf(link.expression)
+      const branchExits = exits(link.thenStatement)
       if (tests === null) {
         unreadConditions.add(link.expression)
         problems.push(`${at(link.expression)} is a condition on the argument this check cannot read`)
       } else {
         for (const test of tests) takeTest(test, refuses(link.thenStatement), before)
+        if (branchExits) {
+          const except = nonExiting.length ? [...nonExiting] : undefined
+          for (const test of tests) exited.push(except ? { ...test, except } : test)
+        } else {
+          nonExiting.push(...tests)
+        }
       }
-      if (!exits(link.thenStatement)) allExit = false
       walkChains(link.thenStatement, prior)
       if (link.elseStatement && ts.isIfStatement(link.elseStatement)) {
         link = link.elseStatement
@@ -1037,7 +1064,7 @@ function readRunGraphCli(sf, importedFiles) {
         break
       }
     }
-    return !hasElse && allExit ? before : inherited
+    return !hasElse && exited.length ? [...inherited, ...exited] : inherited
   }
   const walkSwitch = (node, inherited) => {
     const before = [...inherited]
@@ -1249,17 +1276,21 @@ function readRunGraphCli(sf, importedFiles) {
   }
   checkUses(fn.body)
   if (pushedTargets.size) {
-    const checkPushedTargets = (node) => {
-      if (
-        ts.isIdentifier(node) &&
-        !isPropertyName(node) &&
-        pushedTargets.has(node.text) &&
-        !allowedPushedTargetUse(node)
-      )
-        problems.push(`${at(useOf(node))} reads pushed arguments \`${node.text}\` in a way this check cannot`)
-      ts.forEachChild(node, checkPushedTargets)
+    const declaredTargets = new Set()
+    const checkPushedTargets = (node, inNested = false) => {
+      const nextNested = inNested || (ts.isFunctionLike(node) && node !== fn)
+      if (ts.isIdentifier(node) && !isPropertyName(node) && pushedTargets.has(node.text)) {
+        if (nextNested || !allowedPushedTargetUse(node))
+          problems.push(`${at(useOf(node))} reads pushed arguments \`${node.text}\` in a way this check cannot`)
+        else if (ts.isVariableDeclaration(node.parent) && node.parent.name === node) declaredTargets.add(node.text)
+      }
+      ts.forEachChild(node, (child) => checkPushedTargets(child, nextNested))
     }
     checkPushedTargets(fn.body)
+    for (const target of pushedTargets) {
+      if (!declaredTargets.has(target))
+        problems.push(`pushed arguments target \`${target}\` is not declared as a local \`const ${target} = []\``)
+    }
   }
 
   // Every literal that could name a flag is one of the tests read above, or only measured (`'--x='.length`).
@@ -1316,15 +1347,17 @@ function outerOf(node) {
   return cur
 }
 
+const CLASS_ESCAPES = { b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 }
+
 /** Read one character-class atom starting at `i` inside `[...]`, reporting whether it is a literal char or matches `-`. */
 function readClassChar(source, i) {
   const ch = source[i]
   if (ch !== '\\') return { code: ch.charCodeAt(0), next: i + 1, matchesDash: ch === '-', literal: true }
   const esc = source[i + 1]
   if (esc === undefined) return { code: -1, next: i + 1, matchesDash: false, literal: false }
-  if (esc === '-' || /[WDSPpxu0-7]/.test(esc)) return { code: -1, next: i + 2, matchesDash: true, literal: false }
+  if (esc === '-' || /[WDSPpxuc0-7]/.test(esc)) return { code: -1, next: i + 2, matchesDash: true, literal: false }
   if (/[wds]/.test(esc)) return { code: -1, next: i + 2, matchesDash: false, literal: false }
-  return { code: esc.charCodeAt(0), next: i + 2, matchesDash: false, literal: true }
+  return { code: CLASS_ESCAPES[esc] ?? esc.charCodeAt(0), next: i + 2, matchesDash: false, literal: true }
 }
 
 /**
@@ -1606,7 +1639,7 @@ function parseDocTypeNode(text, fileName = 'doc-type.ts') {
   const normalized = normalizeDocTypeText(text.trim())
   if (!normalized) return null
   const sf = parseTs(fileName, `type __T = ${normalized}`)
-  if (sf.parseDiagnostics?.length) return null
+  if (sf.parseDiagnostics?.length || sf.statements.length !== 1) return null
   const stmt = sf.statements[0]
   return stmt && ts.isTypeAliasDeclaration(stmt) ? stmt.type : null
 }

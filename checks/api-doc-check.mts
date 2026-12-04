@@ -304,7 +304,7 @@ await run([
       })
       strictEqual(safeRanges.status, 0, safeRanges.err)
 
-      for (const badRe of ['/[-a]/', '/[a-]/', '/[,-.]/', '/[+-/]/']) {
+      for (const badRe of ['/[-a]/', '/[a-]/', '/[,-.]/', '/[+-/]/', '/[\\t-0]/', '/[\\n-0]/', '/[\\cA-0]/']) {
         const res = withFixture((dir) => {
           editFile(
             join(dir, 'src', 'graph.ts'),
@@ -399,6 +399,52 @@ await run([
       })
       strictEqual(unionPickMiss.status, 1)
       ok(unionPickMiss.err.includes('part(s) whose members cannot be read on the page'), unionPickMiss.err)
+
+      const unionInIntersectionPick = withFixture((dir) => {
+        editFile(
+          join(dir, 'docs', 'api.md'),
+          WAIT_FOR_DOC,
+          "```ts\ntype WaitForOptions = Pick<({ timeout?: number; clock?: unknown } | { clock?: unknown }) & { signal?: AbortSignal }, 'timeout' | 'clock' | 'signal'>\n```",
+        )
+      })
+      strictEqual(unionInIntersectionPick.status, 1)
+      ok(
+        unionInIntersectionPick.err.includes('part(s) whose members cannot be read on the page'),
+        unionInIntersectionPick.err,
+      )
+
+      const moduleSinkPush = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          'export function runGraphCli(',
+          'const sink: string[] = []\nexport function runGraphCli(',
+        )
+        editFile(join(dir, 'src', 'graph.ts'), '      files.push(arg)', '      sink.push(arg)\n      files.push(arg)')
+      })
+      strictEqual(moduleSinkPush.status, 1)
+      ok(
+        moduleSinkPush.err.includes('pushed arguments target `sink` is not declared as a local `const sink = []`'),
+        moduleSinkPush.err,
+      )
+
+      const mixedExitingIf = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      if (arg === '--json') {\n        json = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      }\n      if (arg === '--late') {\n        check = true\n      }\n      files.push(arg)\n    }",
+        )
+      })
+      strictEqual(mixedExitingIf.status, 1)
+      ok(mixedExitingIf.err.includes('is never reached'), mixedExitingIf.err)
+
+      const switchBreakInsideBlock = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n          break\n        }\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
+        )
+      })
+      strictEqual(switchBreakInsideBlock.status, 0, switchBreakInsideBlock.err)
     },
   ],
 ])

@@ -2245,9 +2245,12 @@ export function system<N extends Net = Net>(host: {
         const out = Object.create(proto) as Plain
         seen.set(from, out)
         for (const key of keys) {
-          if (typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(from, key))
+          if (typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(from, key)) {
             put(out, key, copy(from[key]))
-          else Object.defineProperty(out, key, Reflect.getOwnPropertyDescriptor(from, key)!)
+          } else {
+            const desc = Reflect.getOwnPropertyDescriptor(from, key)
+            if (desc) Object.defineProperty(out, key, desc)
+          }
         }
         return Object.freeze(out)
       }
@@ -2266,8 +2269,10 @@ export function system<N extends Net = Net>(host: {
           enumerable: desc.enumerable,
         })
       }
-      for (at++; at < keys.length; at++)
-        Object.defineProperty(out, keys[at]!, Reflect.getOwnPropertyDescriptor(from, keys[at]!)!)
+      for (const key of keys.slice(at + 1)) {
+        const desc = Reflect.getOwnPropertyDescriptor(from, key)
+        if (desc) Object.defineProperty(out, key, desc)
+      }
       return Object.freeze(out)
     }
     return copy(value)

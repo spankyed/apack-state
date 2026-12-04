@@ -1248,4 +1248,39 @@ await run([
       deepStrictEqual(said, ['start a'])
     },
   ],
+  [
+    'an arm made before a state stops in the same step is still checked against the state it was in',
+    () => {
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: {
+          q: graphOf({
+            title: 'Q',
+            states: ['a', 'b'],
+            initials: { '': ['a'] },
+            arms: [{ name: 't', in: 'b', kind: 'single', after: '10ms', whenArmed: 'restart' }],
+          }),
+        },
+        onUndeclared: (move) => said.push(`${move.from} ${move.on} ${move.to}`),
+      })
+      const hooks = inspector.hooks('one')
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: {
+          q: { fields: [], moved: false, pending: false, armed: false, at: 'a', started: [{ after: 0, at: 'a' }] },
+        },
+        sent: [],
+      })
+      hooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [{ kind: 'arm', ref: 'q', name: 't' }],
+        changed: { q: { fields: [], moved: false, pending: false, armed: false, at: '' } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['a (arm) t'])
+    },
+  ],
 ])

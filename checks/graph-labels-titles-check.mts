@@ -488,10 +488,11 @@ export const s = state<Shape>()({
   initial: 'a',
   loads: (load) => ({
     q: load({ ...extra, from: ['ready?'], work: async () => 1, done: () => {} }),
+    fromOverwritten: load({ from: ['ready?'], ...extra, work: async () => 1, done: () => {} }),
   }),
   states: { a: {} },
 })`)
-      deepStrictEqual(g!.loads, ['q: its own work, from ready?, ?'])
+      deepStrictEqual(g!.loads, ['q: its own work, from ready?, ?', 'fromOverwritten: its own work, from ?'])
     },
   ],
   [

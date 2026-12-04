@@ -593,38 +593,32 @@ export const isReadOnlyConst = (
  */
 /** The literals being flattened, each in the reading of the one before: one reached through itself is not read. */
 const flattening = new Set<TS.ObjectLiteralExpression>()
+/** Whether a property-access lookup inside `literalOf` hit an uncached (cycle or depth-capped) flatten. */
+let lookupIncomplete = false
 
 export const literalOf = (
   env: GraphEnv,
   node: TS.Node | undefined,
   cache: SpreadCache,
   depth = 0,
-  incomplete?: { hit: boolean },
 ): TS.ObjectLiteralExpression | TS.ArrayLiteralExpression | undefined => {
   const { ts } = env
   const cur = unwrapTransparentOrFreeze(env, node)
-  if (!cur) return undefined
-  if (depth > DEEPEST || flattening.size > DEEPEST) {
-    if (incomplete) incomplete.hit = true
-    return undefined
-  }
+  if (!cur || depth > DEEPEST || flattening.size > DEEPEST) return undefined
   if (ts.isObjectLiteralExpression(cur) || ts.isArrayLiteralExpression(cur)) return cur
   const decl = constOf(env, cur)
-  if (decl)
-    return isReadOnlyConst(env, decl, cache)
-      ? literalOf(env, decl.initializer, cache, depth + 1, incomplete)
-      : undefined
+  if (decl) return isReadOnlyConst(env, decl, cache) ? literalOf(env, decl.initializer, cache, depth + 1) : undefined
   if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
     const key = ts.isPropertyAccessExpression(cur) ? cur.name.text : writtenKey(env, cur.argumentExpression)
-    const under = key === undefined ? undefined : literalOf(env, cur.expression, cache, depth + 1, incomplete)
+    const under = key === undefined ? undefined : literalOf(env, cur.expression, cache, depth + 1)
     if (!under || !ts.isObjectLiteralExpression(under)) return undefined
     const flattened = flattenObjectLiteral(env, under, cache)
-    if (!cache.flattened.has(under) && incomplete) incomplete.hit = true
+    if (!cache.flattened.has(under)) lookupIncomplete = true
     const found = findFlattenedOption(flattened, key!)
     if (!found || found.overwrittenByUnread || found.entry.kind !== 'prop') return undefined
     const { node: entry } = found.entry
-    if (ts.isPropertyAssignment(entry)) return literalOf(env, entry.initializer, cache, depth + 1, incomplete)
-    if (ts.isShorthandPropertyAssignment(entry)) return literalOf(env, entry.name, cache, depth + 1, incomplete)
+    if (ts.isPropertyAssignment(entry)) return literalOf(env, entry.initializer, cache, depth + 1)
+    if (ts.isShorthandPropertyAssignment(entry)) return literalOf(env, entry.name, cache, depth + 1)
   }
   return undefined
 }
@@ -700,9 +694,11 @@ export const flattenObjectLiteral = (
         if (entry) raw.push(entry)
         continue
       }
-      const incomplete = { hit: false }
-      const source = literalOf(env, prop.expression, cache, 0, incomplete)
-      if (incomplete.hit) whole = false
+      const prevIncomplete = lookupIncomplete
+      lookupIncomplete = false
+      const source = literalOf(env, prop.expression, cache)
+      if (lookupIncomplete) whole = false
+      lookupIncomplete = prevIncomplete
       if (!source || !ts.isObjectLiteralExpression(source) || flattening.has(source)) {
         whole &&= !(source && ts.isObjectLiteralExpression(source) && flattening.has(source))
         raw.push(unread(prop))

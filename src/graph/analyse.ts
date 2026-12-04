@@ -373,13 +373,6 @@ const analyseState = (
    */
   const readerNoted = new Set<string>()
   const typeNotes = new Map<string, Map<string, TS.Node | undefined>>()
-  const hasDynamicNote = (path: string, on: string, table: string): boolean => {
-    const owned = typeNotes.get(`${path}\0${table}\0${on}`)
-    if (!owned) return false
-    const prefix = `dynamic move target in ${where(path, on)} `
-    for (const msg of owned.keys()) if (msg.startsWith(prefix)) return true
-    return false
-  }
   const noteTypeUncertain = (
     path: string,
     on: string,
@@ -389,7 +382,7 @@ const analyseState = (
   ): void => {
     const key = `${path}\0${table}\0${on}`
     const owned = typeNotes.get(key) ?? new Map<string, TS.Node | undefined>()
-    if (!owned.has(message)) owned.set(message, node)
+    owned.set(message, node)
     typeNotes.set(key, owned)
     noteUncertain(message, node)
   }
@@ -724,7 +717,7 @@ const analyseState = (
       }
     }
     if (dynamicAt !== undefined) {
-      if (!saidByReader && !hasDynamicNote(path, on, table))
+      if (!saidByReader)
         noteTypeUncertain(
           path,
           on,
@@ -827,9 +820,7 @@ const analyseState = (
               value
                 .getProperties()
                 .some(
-                  (prop) =>
-                    prop.name.startsWith('__@ANSWERED@') &&
-                    prop.declarations?.some((decl) => decl.getSourceFile() === library),
+                  (prop) => prop.name.startsWith('__@ANSWERED@') && prop.declarations![0]!.getSourceFile() === library,
                 ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
@@ -1192,7 +1183,7 @@ const analyseState = (
         unreadHandler(expired)
         noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
         const optionsType = checker.getTypeAtLocation(armOpts)
-        if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
+        if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts).replace(/\s+/g, ' ')}.after`
         const expiredProp = optionsType.getProperty('expired')
         const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
         if (returned) read(returned, path, `${entryName} (expired)`, expired, 'arms', armOpts)
@@ -1330,36 +1321,33 @@ const analyseState = (
         unreadHandler(here)
       }
     }
-    const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
-    const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
-    const eachKey = each && !isNothing(each) ? each : undefined
-    const helper = helperOf(entry.initializer.expression)
-    const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
-    const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
-    // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
-    const named =
-      name === 'calls' ? undefined : readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
-    const interval = name === 'loads' ? readEveryLabel(everyOption, hasAccessor) : undefined
-    const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
-    const parts = [
-      eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
-      named && eachKey ? `each ${named}` : named,
-      interval,
-    ].filter((part): part is string => part !== undefined)
-    const depends =
-      name === 'calls'
-        ? helper === 'each'
-          ? 'for each key it is told'
-          : helper === 'many'
-            ? 'many at once'
-            : 'one at a time'
-        : parts.length
-          ? anyUnread(entries) && !hasUnknownOption
-            ? `${parts.join(', ')}, ?`
-            : parts.join(', ')
-          : anyUnread(entries)
-            ? 'from ?'
-            : 'from nothing: once'
+    let depends: string
+    if (name === 'calls') {
+      const helper = helperOf(entry.initializer.expression)
+      depends = helper === 'each' ? 'for each key it is told' : helper === 'many' ? 'many at once' : 'one at a time'
+    } else {
+      const eachOption = optionOf(entries, 'each')
+      const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
+      const eachKey = each && !isNothing(each) ? each : undefined
+      const fromOption = optionOf(entries, 'from')
+      const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
+      // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
+      const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
+      const interval = readEveryLabel(everyOption, hasAccessor)
+      const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
+      const parts = [
+        eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
+        named && eachKey ? `each ${named}` : named,
+        interval,
+      ].filter((part): part is string => part !== undefined)
+      depends = parts.length
+        ? anyUnread(entries) && !hasUnknownOption
+          ? `${parts.join(', ')}, ?`
+          : parts.join(', ')
+        : anyUnread(entries)
+          ? 'from ?'
+          : 'from nothing: once'
+    }
     const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
       `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,

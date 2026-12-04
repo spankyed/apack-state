@@ -1767,7 +1767,9 @@ await run([
       for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
         await rejects(exploreState({ ...base, seed: bad }), { name: 'RangeError', message: /exploreState seed/ })
       }
-      for (const bad of [0, -5, Number.POSITIVE_INFINITY, [], [10, 0]] as const) {
+      // eslint-disable-next-line no-sparse-arrays
+      const sparseTicks = [10, , 20] as unknown as readonly number[]
+      for (const bad of [0, -5, Number.POSITIVE_INFINITY, [], [10, 0], sparseTicks] as const) {
         await rejects(exploreState({ ...base, tickMs: bad }), { name: 'RangeError', message: /exploreState tickMs/ })
       }
       await rejects(exploreState({ state: counter, steps: 1 }), /at least one event maker/)

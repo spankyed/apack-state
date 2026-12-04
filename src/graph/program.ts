@@ -151,10 +151,10 @@ export const readConfigOptions = (
       unrecoverable ??= diag.code
     },
   }
-  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host)
+  const parsed = ts.getParsedCommandLineOfConfigFile(configPath.replaceAll('\\', '/'), {}, host)
   const error = unrecoverable ?? parsed?.errors.find((diag) => !IGNORED_CONFIG_ERRORS.has(diag.code))?.code
   const options = parsed?.options
-  if (files.length) cache.configs.set(configPath, { files, exists, options, error })
+  cache.configs.set(configPath, { files, exists, options, error })
   if (explicit && error !== undefined) throw new Error(`Invalid tsconfig: ${configPath} (TS${error})`)
   return options
 }

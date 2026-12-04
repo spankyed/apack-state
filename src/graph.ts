@@ -125,7 +125,7 @@ const checkReadableFile = (file: string, kind: 'file' | 'tsconfig' = 'file'): st
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return `No such ${kind}: ${file}`
-    return `${file} cannot be read: ${code ?? String(error)}`
+    return `${file} cannot be read: ${code}`
   }
 }
 

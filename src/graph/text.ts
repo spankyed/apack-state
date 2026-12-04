@@ -74,7 +74,6 @@ export function graphText(input: GraphTextInput): string {
     const mine = handled.filter((each) => each.path === path)
     const isWork = (each: HandledEntry, label: string): boolean => each.table === '' && each.on === label
     const owner = (each: HandledEntry): { entry: PlacedEntry; heard: string } | undefined => {
-      if (each.table === '' || each.table === 'on' || each.table === 'internal') return undefined
       const split = each.on.lastIndexOf(' (')
       if (split < 0 || !each.on.endsWith(')')) return undefined
       const name = each.on.slice(0, split)
@@ -114,7 +113,7 @@ export function graphText(input: GraphTextInput): string {
   visit('', 1)
   // What is written in a state the outline does not hold, such as one in a table that could not be read, is still
   // written, under the path it was read at.
-  const stray = [...new Set([...handled, ...placed].map((each) => each.path))].filter((path) => !visited.has(path))
+  const stray = [...new Set([...handled, ...placed].map((each) => each.path))]
   for (const path of stray) {
     if (visited.has(path)) continue
     lines.push(`  ${path}`)

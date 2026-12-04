@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GraphFinding } from '../src/graph.ts'
+import { loadTs, readConfigOptions } from '../src/graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
 import { findingsIn, graph, graphOf, graphsIn, root, runCli, written } from './graph-helpers.mts'
@@ -66,6 +67,9 @@ await run([
         writeFileSync(badJson, '{ broken')
         const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
         ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
+
+        // Direct readConfigOptions on a missing explicit tsconfig hits unrecoverable diagnostic handling.
+        throws(() => readConfigOptions(loadTs(root), join(work, 'no-such.json'), true), /Invalid tsconfig.*TS5083/)
 
         const arrayRoot = join(work, 'array.json')
         writeFileSync(arrayRoot, '[]')
