@@ -1,6 +1,6 @@
 # Whole-App Cross-System Static Graph Verification
 
-Status: landed. Priority: P2. Depends on: PR `#98` (unsafe wait analysis) and PR `#101` (`GraphFinding`
+Status: archived (landed 2026-12-04 in `#163`). Priority: P2. Depends on: PR `#98` (unsafe wait analysis) and PR `#101` (`GraphFinding`
 locations).
 
 ## Problem

@@ -1,6 +1,6 @@
 # Streaming `progress`, `whenPending`, and Concurrency Policies on Local Work
 
-Status: landed (P1 `progress` on local `work`, P2 `whenPending` and `concurrency`). Depends on: PR `#99` (`feat/local-work`).
+Status: archived (landed 2026-12-04: P1 `progress` on local `work` in `#153`, P2 `whenPending` and `concurrency` in `#162`). Depends on: PR `#99` (`feat/local-work`).
 
 ## Problem
 
