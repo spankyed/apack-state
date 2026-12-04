@@ -77,11 +77,13 @@ const tracked = <V>(proto: object | null, shallow: boolean): Tracked<V> => {
 export interface Shared {
   readonly ref: string
   /**
-   * `now` tracks live presence (`undefined` when not running, for `Started` child handles).
-   * `last` retains the last committed snapshot across a synchronous stop until all readers release or the ref starts again.
+   * `now` tracks live presence (`undefined` when not running, for `Started` child handles and `mirror`).
+   * `last` retains the last committed snapshot across a synchronous stop while at least one retaining reader
+   * (top-level `useState`) is attached, until all retaining readers release or the ref starts again.
    */
   readonly box: { now?: Shown; last?: Shown }
   readers: number
+  retain: number
 }
 
 /**
@@ -93,9 +95,9 @@ export interface Shared {
  */
 export interface Mirrors {
   /** The mirror of the state running under this name, made if this is its first reader. */
-  acquire(ref: string): Shared
+  acquire(ref: string, retain?: boolean): Shared
   /** One reader fewer. The last one gone, the mirror is dropped. */
-  release(shared: Shared): void
+  release(shared: Shared, retain?: boolean): void
   /** How many states are mirrored. */
   readonly size: number
 }
@@ -140,6 +142,7 @@ export function mirrors(sys: System): Mirrors {
     if (!now) {
       written.delete(shared)
       shared.box.now = undefined
+      if (shared.retain === 0) shared.box.last = undefined
       return
     }
     // Shallow on purpose: a field's value is the state's own object, which is never written to, so there is nothing
@@ -157,7 +160,7 @@ export function mirrors(sys: System): Mirrors {
     written.set(shared, { whole, data, pending, armed })
     const shown = shallowReadonly(whole) as Shown
     shared.box.now = shown
-    shared.box.last = shown
+    if (shared.retain > 0) shared.box.last = shown
   }
 
   const onStep = (
@@ -187,18 +190,24 @@ export function mirrors(sys: System): Mirrors {
   }
 
   const all: Mirrors = {
-    acquire(ref) {
+    acquire(ref, retain = false) {
       let shared = byRef.get(ref)
       if (!shared) {
-        shared = { ref, box: shallowReactive<{ now?: Shown; last?: Shown }>({}), readers: 0 }
+        shared = { ref, box: shallowReactive<{ now?: Shown; last?: Shown }>({}), readers: 0, retain: 0 }
         show(shared, read(ref))
         byRef.set(ref, shared)
         unsubscribe ??= sys.subscribe(onStep)
       }
       shared.readers++
+      if (retain) {
+        shared.retain++
+        if (shared.box.now !== undefined) shared.box.last = shared.box.now
+      }
       return shared
     },
-    release(shared) {
+    release(shared, retain = false) {
+      if (retain) shared.retain--
+      if (shared.readers > 1 && shared.retain === 0 && shared.box.now === undefined) shared.box.last = undefined
       if (--shared.readers > 0 || byRef.get(shared.ref) !== shared) return
       byRef.delete(shared.ref)
       written.delete(shared)

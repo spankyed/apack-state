@@ -310,7 +310,7 @@ await run(
     ],
 
     [
-      'sys.stop(handle) updates Vue mirror and useState reactively and survives hot reload',
+      'sys.stop(handle) clears mirror to undefined while top-level useState retains its last snapshot and updates reactively on hot reload',
       async () => {
         const packA = state<{ data: { version: number } }, { type: 'BUMP' }>()({
           data: { version: 1 },

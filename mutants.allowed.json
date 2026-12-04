@@ -30,7 +30,7 @@
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },
   {
-    "key": "src/vue.ts | ConditionalExpression | if (held) all.release(held) | true",
+    "key": "src/vue.ts | ConditionalExpression | if (held) all.release(held, top) | true",
     "original": "held",
     "why": "Two mutants. useState is called in a component's setup, where there is always a scope; with none, Vue's onScopeDispose only warns in development, which is all calling it anyway would change. And Vue runs a scope's dispose callbacks once, while held is still set, so the guard inside is never false"
   },

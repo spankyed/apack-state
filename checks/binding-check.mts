@@ -659,36 +659,67 @@ const checks: Array<[string, () => void]> = [
     },
   ],
   [
-    'stopping a running state clears box.now while preserving box.last until restarted or released',
+    'box.last is populated and preserved across stop only while retaining readers are attached',
     () => {
       const sys = system({ side: 'window' })
       const h = sys.start('threads', threads)
       sys.send(h, { type: 'COUNT' })
       sys.send(h, { type: 'OPEN', id: 'a' })
       const all = mirrors(sys)
-      const shared = all.acquire('threads')
+
+      // Non-retaining readers (default acquire / mirror) never retain box.last while live, stopped, or restarted.
+      const nonRetaining = all.acquire('threads')
+      const boxOf = (s: typeof nonRetaining) => s.box
       const held = mirror<Value<Shape>>(sys, h)
       const readHeld = () => held.value as Value<Shape> | undefined
-
-      strictEqual(shared.box.now?.at, 'thread')
-      strictEqual(shared.box.last?.at, 'thread')
-      strictEqual(shared.box.last?.data.count, 1)
+      strictEqual(boxOf(nonRetaining).now?.at, 'thread')
+      strictEqual(boxOf(nonRetaining).last, undefined)
 
       sys.stop(h)
       strictEqual(readHeld(), undefined)
-      strictEqual(shared.box.now, undefined)
-      strictEqual(shared.box.last?.at, 'thread')
-      strictEqual(shared.box.last?.data.count, 1)
+      strictEqual(boxOf(nonRetaining).now, undefined)
+      strictEqual(boxOf(nonRetaining).last, undefined)
 
-      const next = sys.start('threads', threads)
-      strictEqual(readHeld()?.at, 'list')
-      strictEqual(shared.box.last?.at, 'list')
-      strictEqual(shared.box.last?.data.count, 0)
+      const h2 = sys.start('threads', threads)
+      sys.send(h2, { type: 'COUNT' })
+      sys.send(h2, { type: 'OPEN', id: 'a' })
+      strictEqual(boxOf(nonRetaining).now?.at, 'thread')
+      strictEqual(boxOf(nonRetaining).last, undefined)
 
+      // A retaining reader attaching to an existing live Shared populates box.last from box.now.
+      const retaining = all.acquire('threads', true)
+      strictEqual(retaining, nonRetaining)
+      strictEqual(boxOf(retaining).last?.at, 'thread')
+      strictEqual(boxOf(retaining).last?.data.count, 1)
+
+      // Releasing a non-retaining reader leaves the retaining count intact across stop.
       held.stop()
-      all.release(shared)
+      sys.stop(h2)
+      strictEqual(boxOf(retaining).now, undefined)
+      strictEqual(boxOf(retaining).last?.at, 'thread')
+      strictEqual(boxOf(retaining).last?.data.count, 1)
+
+      // A second retaining reader acquiring while stopped must not overwrite box.last with undefined;
+      // releasing one retaining reader while another remains also preserves box.last.
+      const secondRetaining = all.acquire('threads', true)
+      strictEqual(boxOf(retaining).last?.at, 'thread')
+      all.release(secondRetaining, true)
+      strictEqual(boxOf(retaining).last?.at, 'thread')
+
+      // Restarting while retaining updates both box.now and box.last.
+      const h3 = sys.start('threads', threads)
+      strictEqual(boxOf(retaining).now?.at, 'list')
+      strictEqual(boxOf(retaining).last?.at, 'list')
+      strictEqual(boxOf(retaining).last?.data.count, 0)
+
+      // Releasing the last retaining reader while live leaves box.last until stop clears it (when retain === 0).
+      all.release(retaining, true)
+      sys.stop(h3)
+      strictEqual(boxOf(nonRetaining).now, undefined)
+      strictEqual(boxOf(nonRetaining).last, undefined)
+
+      all.release(nonRetaining)
       strictEqual(all.size, 0)
-      sys.stop(next)
     },
   ],
   [

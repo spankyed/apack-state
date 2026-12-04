@@ -103,8 +103,8 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     watch(
       ref,
       (now) => {
-        const next = all.acquire(now)
-        if (held) all.release(held)
+        const next = all.acquire(now, top)
+        if (held) all.release(held, top)
         held = next
         current.value = next
       },
@@ -112,7 +112,7 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     )
     if (getCurrentScope())
       onScopeDispose(() => {
-        if (held) all.release(held)
+        if (held) all.release(held, top)
         held = undefined
       })
 

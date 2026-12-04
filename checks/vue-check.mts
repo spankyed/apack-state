@@ -22,7 +22,7 @@ import {
   type Component,
   type ComputedRef,
 } from '@vue/runtime-core'
-import { mirrors } from '../src/mirror.ts'
+import { mirror, mirrors } from '../src/mirror.ts'
 import { run, system } from './checks.mts'
 import { given, forNet, type Each } from '../src/index.ts'
 import { vueBinding } from '../src/vue.ts'
@@ -1363,6 +1363,176 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(shown(host), 'nothing')
 
       app.unmount()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'a long-lived mirror or Started child never leaks stale pre-stop snapshots into a newly mounted top-level useState',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'Stale' })
+      sys.send(handle, { type: 'ADD', id: 'a', label: 'Alpha' })
+
+      // 1. mirror(sys, handle) and Started child useState(() => child(...)) leave box.last undefined, and
+      //    mirror(sys, handle) + sys.stop() followed by mounting a new useState('board') does NOT see stale snapshot.
+      const heldBoard = mirror(sys, handle)
+      const cardHandle = sys.child(handle, 'card', 'a')
+      const childHost = node('child')
+      const childApp = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState(() => cardHandle)
+            return () => h('p', state.value ? state.value.data.label : 'gone')
+          },
+        }),
+      )
+      binding.provide(childApp, sys)
+      childApp.mount(childHost)
+      strictEqual(shown(childHost), 'Alpha')
+      const sharedCard = mirrors(sys).acquire(cardHandle.ref)
+      strictEqual(sharedCard.box.now?.data.label, 'Alpha')
+      strictEqual(sharedCard.box.last, undefined)
+
+      sys.stop(handle)
+      await nextTick()
+      strictEqual(heldBoard.value as unknown, undefined)
+      strictEqual(shown(childHost), 'gone')
+      strictEqual(sharedCard.box.now, undefined)
+      strictEqual(sharedCard.box.last, undefined)
+
+      let mountedState: unknown = 'unset'
+      const Probe = defineComponent({
+        setup() {
+          const { state } = binding.useState('board')
+          mountedState = state.value
+          return () => h('p', state.value ? state.value.data.title : 'none')
+        },
+      })
+      const probeHost = node('probe')
+      const probeApp = createApp(Probe)
+      binding.provide(probeApp, sys)
+      probeApp.mount(probeHost)
+      strictEqual(mountedState, undefined)
+      strictEqual(shown(probeHost), 'none')
+      probeApp.unmount()
+      childApp.unmount()
+      mirrors(sys).release(sharedCard)
+      heldBoard.stop()
+      strictEqual(mirrors(sys).size, 0)
+
+      // 2. mirror mounted first, then useState('board') mounts while live, then sys.stop():
+      //    useState retains last snapshot until unmount; once it unmounts (while mirror stays alive),
+      //    a subsequent new useState('board') while still stopped does NOT get the stale snapshot.
+      const handle2 = sys.start('board', board)
+      sys.send(handle2, { type: 'RETITLE', title: 'Live2' })
+      const held2 = mirror(sys, handle2)
+      const liveHost = node('live')
+      const liveApp = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            return () => h('p', state.value.data.title)
+          },
+        }),
+      )
+      binding.provide(liveApp, sys)
+      liveApp.mount(liveHost)
+      strictEqual(shown(liveHost), 'Live2')
+
+      sys.stop(handle2)
+      await nextTick()
+      strictEqual(held2.value as unknown, undefined)
+      strictEqual(shown(liveHost), 'Live2')
+
+      liveApp.unmount()
+      strictEqual(mirrors(sys).size, 1)
+
+      mountedState = 'unset'
+      const afterHost = node('after')
+      const afterApp = createApp(Probe)
+      binding.provide(afterApp, sys)
+      afterApp.mount(afterHost)
+      strictEqual(mountedState, undefined)
+      strictEqual(shown(afterHost), 'none')
+      afterApp.unmount()
+      held2.stop()
+      strictEqual(mirrors(sys).size, 0)
+
+      // 3. mirror + useState while live: unmounting useState while still live preserves state.value in onUnmounted,
+      //    and a subsequent sys.stop() clears box.last so a later useState does not see the stale snapshot.
+      const handle3 = sys.start('board', board)
+      sys.send(handle3, { type: 'RETITLE', title: 'Live3' })
+      const held3 = mirror(sys, handle3)
+      const unmountedReads: string[] = []
+      const liveUnmountApp = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            onUnmounted(() => {
+              unmountedReads.push(state.value.data.title)
+            })
+            return () => h('p', state.value.data.title)
+          },
+        }),
+      )
+      binding.provide(liveUnmountApp, sys)
+      liveUnmountApp.mount(node('live3'))
+      liveUnmountApp.unmount()
+      deepStrictEqual(unmountedReads, ['Live3'])
+
+      sys.stop(handle3)
+      mountedState = 'unset'
+      const afterHost3 = node('after3')
+      const afterApp3 = createApp(Probe)
+      binding.provide(afterApp3, sys)
+      afterApp3.mount(afterHost3)
+      strictEqual(mountedState, undefined)
+      strictEqual(shown(afterHost3), 'none')
+      afterApp3.unmount()
+      held3.stop()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
+    'unmounting one of two top-level useState readers after stop keeps the snapshot for the other and preserves onUnmounted reads',
+    async () => {
+      const sys = system({ side: 'window' })
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'Shared' })
+
+      const reads: string[] = []
+      const Reader = (label: string) =>
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            onUnmounted(() => {
+              reads.push(`${label}:${state.value.data.title}`)
+            })
+            return () => h('p', `${label}:${state.value.data.title}`)
+          },
+        })
+
+      const hostA = node('a')
+      const hostB = node('b')
+      const appA = createApp(Reader('A'))
+      const appB = createApp(Reader('B'))
+      binding.provide(appA, sys)
+      binding.provide(appB, sys)
+      appA.mount(hostA)
+      appB.mount(hostB)
+
+      sys.stop(handle)
+      await nextTick()
+      strictEqual(shown(hostA), 'A:Shared')
+      strictEqual(shown(hostB), 'B:Shared')
+
+      appA.unmount()
+      deepStrictEqual(reads, ['A:Shared'])
+      strictEqual(shown(hostB), 'B:Shared')
+
+      appB.unmount()
+      deepStrictEqual(reads, ['A:Shared', 'B:Shared'])
       strictEqual(mirrors(sys).size, 0)
     },
   ],
