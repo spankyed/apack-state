@@ -734,8 +734,11 @@ type ChildReportsOf<S> =
         }[keyof Starts]
     : never
 
-type ContractEvents<C, K extends 'events' | 'allow'> =
-  K extends keyof C ? (Exclude<C[K], undefined> extends infer E extends AnyEvent ? E : never) : never
+type ContractEvents<C, K extends 'events' | 'allow'> = K extends keyof C
+  ? Exclude<C[K], undefined> extends infer E extends AnyEvent
+    ? E
+    : never
+  : never
 
 type ContractAsks<C> = 'asks' extends keyof C
   ? [Exclude<C['asks'], undefined>] extends [never]
@@ -756,21 +759,22 @@ type ContractAsks<C> = 'asks' extends keyof C
  *   events or private child-report events). Reports declared by started children (`Shape['starts']` → child
  *   `Shape['reports']`) are allowed automatically.
  */
-export type Matches<T, C extends { readonly events?: AnyEvent; readonly asks?: Asks; readonly allow?: AnyEvent }> =
-  [0] extends [1 & T]
+export type Matches<T, C extends { readonly events?: AnyEvent; readonly asks?: Asks; readonly allow?: AnyEvent }> = [
+  0,
+] extends [1 & T]
+  ? 'value is not a State'
+  : [T] extends [never]
     ? 'value is not a State'
-    : [T] extends [never]
-      ? 'value is not a State'
-      : [T] extends [AnyState]
-        ? [
-            ContractEvents<C, 'events'>,
-            Exclude<EventsOf<T>, ContractEvents<C, 'allow'> | ChildReportsOf<ShapeOf<T>>>,
-          ] extends [EventsOf<T>, ContractEvents<C, 'events'>]
-          ? [AsksOf<T>, ContractAsks<C>] extends [ContractAsks<C>, AsksOf<T>]
-            ? true
-            : 'state asks do not match the contract'
-          : 'state events do not match the contract'
-        : 'value is not a State'
+    : [T] extends [AnyState]
+      ? [
+          ContractEvents<C, 'events'>,
+          Exclude<EventsOf<T>, ContractEvents<C, 'allow'> | ChildReportsOf<ShapeOf<T>>>,
+        ] extends [EventsOf<T>, ContractEvents<C, 'events'>]
+        ? [AsksOf<T>, ContractAsks<C>] extends [ContractAsks<C>, AsksOf<T>]
+          ? true
+          : 'state asks do not match the contract'
+        : 'state events do not match the contract'
+      : 'value is not a State'
 /** The fields a definition marks `given` in its own data. */
 type GivenIn<D> = D extends { data: infer X }
   ? { [K in keyof X]: X[K] extends Given ? K : never }[keyof X] & string
