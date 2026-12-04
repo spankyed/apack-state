@@ -32,9 +32,9 @@ export type Shape = {
   internal?: AnyEvent
   /**
    * The imperative asks it can call on demand, by name:
-   * - `'single'` / `{ single: In }`: single-flight (deduped), `pending.<name>: boolean`
-   * - `'each'` / `{ each: In }`: keyed concurrent (one per key), `pending.<name>: Readonly<Record<string, true>>`
-   * - `'many'` / `{ many: In }`: unkeyed concurrent, `pending.<name>: number`
+   * - `'single'` / `{ single: In }`: single-flight (deduped by default, or superseded with `whenPending: 'restart'`), `pending.<name>: boolean`
+   * - `'each'` / `{ each: In }`: keyed concurrent (one per key; supports `whenPending` and FIFO `concurrency`), `pending.<name>: Readonly<Record<string, true>>`
+   * - `'many'` / `{ many: In }`: unkeyed concurrent (supports FIFO `concurrency`), `pending.<name>: number`
    */
   calls?: Record<
     string,
@@ -446,8 +446,10 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
 
   /**
    * Fires an ask this state declares under `calls`. It runs when the step commits, with the data as the handler left
-   * it. For `single` and `each`, one already in flight (or in flight for that key) is deduped and not started twice; for
-   * `many`, each call runs concurrently. How each finishes goes to its declared `done` handler.
+   * it. For `single` and `each`, one already in flight (or in flight for that key) is deduped by default
+   * (`whenPending: 'ignore'`), or cancelled and restarted with `whenPending: 'restart'`; for `each` and `many`,
+   * `concurrency` caps active invocations and queues additional calls FIFO. How each finishes goes to its declared
+   * `done` handler.
    */
   call<K extends keyof CallsAt<R, H> & string>(name: K, ...rest: CallParams<CallsAt<R, H>[K]>): void
   /**
@@ -1165,6 +1167,12 @@ type Keyed<Many> = [Many] extends [string] ? { readonly key: string } : {}
  * alone: `cond ? 'ids' : undefined` is then no field's name, and is refused as any other value that is none.
  */
 type EachOpt<Many> = [Many] extends [undefined] ? { each?: undefined } : { each: Exclude<Many, undefined> }
+type LoadConcurrencyOpt<Many> = [Many] extends [undefined]
+  ? { readonly concurrency?: undefined }
+  : {
+      /** Maximum concurrent active invocations across keys of `each` (whole number `>= 1`; additional keys queue FIFO). */
+      readonly concurrency?: number
+    }
 type FromOpt<From> = undefined extends From
   ? {
       /** The fields one reads. It is read again when one of them changes: every key's, where there is `each`, whose own field is not among them. */
@@ -1274,6 +1282,8 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown, unknown>
+  /** What `call(name)` while already pending does: `'ignore'` (the default) dedupes, `'restart'` aborts the previous call and starts anew. */
+  readonly whenPending?: 'ignore' | 'restart'
   readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
     this: void,
@@ -1289,6 +1299,10 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown, unknown>
+  /** What `call(name, key)` while that key is already pending does: `'ignore'` (the default) dedupes, `'restart'` aborts the previous call for that key and starts anew. */
+  readonly whenPending?: 'ignore' | 'restart'
+  /** Maximum concurrent active invocations across keys (whole number `>= 1`; additional keys queue FIFO). */
+  readonly concurrency?: number
   readonly args?: (this: void, key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
     this: void,
@@ -1304,6 +1318,8 @@ export interface CalledMany<R, H extends string, E extends AnyEvent, N extends N
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown, unknown>
+  /** Maximum concurrent active invocations (whole number `>= 1`; additional calls queue FIFO). */
+  readonly concurrency?: number
   readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
     this: void,
@@ -1321,6 +1337,8 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: undefined
     done: (
       this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
@@ -1335,6 +1353,8 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 ) => CalledSingle<R, H, E, N, I>
 type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, P, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: undefined
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1351,6 +1371,8 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledSingle<R, H, E, N, I>
   <A, T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: undefined
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1363,6 +1385,8 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledSingle<R, H, E, N, I>
   <T, P, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: undefined
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
     progress: (
@@ -1377,6 +1401,8 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledSingle<R, H, E, N, I>
   <T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: undefined
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     progress?: undefined
@@ -1388,7 +1414,8 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   }): CalledSingle<R, H, E, N, I>
 }
 /**
- * Declares an imperative ask called one at a time (deduped). `args` may be omitted when the ask accepts `{}` or `input` directly.
+ * Declares an imperative ask called one at a time (deduped by default, or superseded with `whenPending: 'restart'`).
+ * `args` may be omitted when the ask accepts `{}` or `input` directly.
  *
  * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
  */
@@ -1402,6 +1429,8 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: number
     done: (
       this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
@@ -1416,6 +1445,8 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 ) => CalledEach<R, H, E, N, I>
 type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, P, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: number
     args: [NoInfer<I>] extends [never]
       ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
       : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1432,6 +1463,8 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledEach<R, H, E, N, I>
   <A, T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: number
     args: [NoInfer<I>] extends [never]
       ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
       : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1444,6 +1477,8 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledEach<R, H, E, N, I>
   <T, P, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: number
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
     progress: (
@@ -1458,6 +1493,8 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledEach<R, H, E, N, I>
   <T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
+    readonly concurrency?: number
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     progress?: undefined
@@ -1469,7 +1506,8 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   }): CalledEach<R, H, E, N, I>
 }
 /**
- * Declares an imperative ask called per key. `args` may be omitted for bare `'each'` when the ask accepts `{}`.
+ * Declares an imperative ask called per key (deduped per key by default, or superseded with `whenPending: 'restart'`,
+ * with optional FIFO `concurrency` cap across keys). `args` may be omitted for bare `'each'` when the ask accepts `{}`.
  *
  * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
  */
@@ -1483,6 +1521,8 @@ type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+    readonly whenPending?: undefined
+    readonly concurrency?: number
     done: (
       this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
@@ -1497,6 +1537,8 @@ type CallManyAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 ) => CalledMany<R, H, E, N, I>
 type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, P, I = never>(options: {
+    readonly whenPending?: undefined
+    readonly concurrency?: number
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1513,6 +1555,8 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledMany<R, H, E, N, I>
   <A, T, I = never>(options: {
+    readonly whenPending?: undefined
+    readonly concurrency?: number
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1525,6 +1569,8 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledMany<R, H, E, N, I>
   <T, P, I = never>(options: {
+    readonly whenPending?: undefined
+    readonly concurrency?: number
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
     progress: (
@@ -1539,6 +1585,8 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledMany<R, H, E, N, I>
   <T, I = never>(options: {
+    readonly whenPending?: undefined
+    readonly concurrency?: number
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     progress?: undefined
@@ -1550,7 +1598,8 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   }): CalledMany<R, H, E, N, I>
 }
 /**
- * Declares an unkeyed concurrent imperative ask. `args` may be omitted when the ask accepts `{}` or `input` directly.
+ * Declares an unkeyed concurrent imperative ask (with optional FIFO `concurrency` cap). `args` may be omitted when the
+ * ask accepts `{}` or `input` directly.
  *
  * In place of a system and an ask it may be given work of the state's own, as `load` may.
  */
@@ -1665,6 +1714,8 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
    * key, while a `from` change cancels the waiting timer and asks immediately.
    */
   readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
+  /** Maximum concurrent active invocations across keys of `each` (whole number `>= 1`; additional keys queue FIFO). */
+  readonly concurrency?: number
   readonly done: (
     this: void,
     outcome: Outcome<unknown, { readonly kind: string; readonly message: string }>,
@@ -1689,7 +1740,8 @@ type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: StandingArgsOpt<R, H, From, Many, AskOf<N, S, Q>['args']> &
-    EachOpt<Many> & {
+    EachOpt<Many> &
+    LoadConcurrencyOpt<Many> & {
       readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
       done: (
         this: void,
@@ -1717,7 +1769,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       : readonly Exclude<K, Many>[],
   >(
     options: FromOpt<From> &
-      EachOpt<Many> & {
+      EachOpt<Many> &
+      LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). To gate a read on a mode or lifecycle rather than a field, place it on that substate. */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
@@ -1742,7 +1795,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       : readonly Exclude<K, Many>[],
   >(
     options: FromOpt<From> &
-      EachOpt<Many> & {
+      EachOpt<Many> &
+      LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). To gate a read on a mode or lifecycle rather than a field, place it on that substate. */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
@@ -1767,7 +1821,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       : readonly Exclude<K, Many>[],
   >(
     options: FromOpt<From> &
-      EachOpt<Many> & {
+      EachOpt<Many> &
+      LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args?: undefined
         work: OwnWork<{}, T, P>
@@ -1790,7 +1845,8 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       : readonly Exclude<K, Many>[],
   >(
     options: FromOpt<From> &
-      EachOpt<Many> & {
+      EachOpt<Many> &
+      LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args?: undefined
         work: OwnWork<{}, T>
@@ -2056,7 +2112,7 @@ const starting = new WeakMap<object, Readonly<Record<string, unknown>>>()
 /** A read or a write as its builder was given it: options with `work` of the state's own, or a system, an ask, and options. */
 const entryOf = (of: unknown, ask?: string, options?: object): object =>
   // A system and an ask always come with their options; only work of a state's own is given alone.
-  typeof of === 'object' ? (of as object) : { of, ask, ...options }
+  typeof of === 'object' ? { ...(of as object) } : { of, ask, ...options }
 /**
  * A timer as its builder was called. What cannot be a timer's options is kept, in words, to be refused when a state
  * declaring it is started: anything passed where they go that is not an object of them, and a `whenArmed` that is

@@ -275,7 +275,12 @@ sub-flow (for example, a selected PR's `details`, `comments`, `threads`, and `fi
 `list` and `access`), declare those `calls` on a child substate (e.g. `selected`). Moving out of or re-entering that
 substate cancels every call it owns automatically without disturbing sibling or ancestor calls and without manual cancel
 lists. When staying in the same state to cancel every active key of an `each` call (or every instance of a `many` call),
-call `cancel(name)` without a key — matching `disarm(name)`.
+call `cancel(name)` without a key — matching `disarm(name)`. For latest-wins supersede on a `single` or `each` call,
+declare `whenPending: 'restart'` (default `'ignore'`) instead of writing manual `cancel(name); call(name)` pairs. To
+bound fan-out on `loads.each`, `calls.each`, or `calls.many`, declare `concurrency: N` (whole number `>= 1`): at most
+`N` invocations run simultaneously while additional keys/calls queue FIFO in memory (`pending` reflects both active and
+queued calls, cancelling a queued entry drops it without invoking `work`/ask, and leaving the state clears the queue and
+aborts active slots).
 
 **Per-state `invariants`.** Any state (root or substate) may declare an `invariants` table of pure `(value) => boolean | string`
 predicates over its frozen committed snapshot (narrowed to that state, with no `Scope`). When `system({ invariants: true })`

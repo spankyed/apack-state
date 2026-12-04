@@ -39,6 +39,13 @@ state<Reader, ReaderEvent>()({
     eachKeyless: load('library', 'LOOKUP', { each: 'watched', from: ['again'], args: ({ again }) => ({ query: String(again) }), done: () => {} }),
     // @ts-expect-error one read from fields alone is not one of many, so how it ended has no key
     unkeyed: load('library', 'LOOKUP', { from: ['query'], args: ({ query }) => ({ query }), done: (_, { key }) => { void key } }),
+    // Valid `concurrency` on `each` loads (both system ask and local work).
+    cappedAsk: load('library', 'LOOKUP', { each: 'watched', concurrency: 2, args: (id) => ({ query: id }), done: () => {} }),
+    cappedWork: load({ each: 'watched', concurrency: 2, args: (id) => ({ id }), work: ({ id }) => id, done: () => {} }),
+    // @ts-expect-error single loads (without `each`) do not take `concurrency`
+    singleAskCapped: load('library', 'LOOKUP', { from: ['query'], concurrency: 2, args: ({ query }) => ({ query }), done: () => {} }),
+    // @ts-expect-error single local work loads (without `each`) do not take `concurrency`
+    singleWorkCapped: load({ concurrency: 2, work: () => 'ok', done: () => {} }),
   }),
   states: { on: {}, off: {} },
 })
