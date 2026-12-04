@@ -1844,7 +1844,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
   <
     A,
     T,
@@ -1870,7 +1870,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
   <
     T,
     P,

@@ -4506,6 +4506,361 @@ const reloadChecks: Array<[string, () => void | Promise<void>]> = [
       sys.stop()
     },
   ],
+  [
+    'reload on a concurrency-capped each load respects FIFO slot limits for queued, active, settled, all-key, in-done, and same-step removed-key reloads',
+    async () => {
+      const started: string[] = []
+      const aborted: string[] = []
+      const pending = new Map<string, (v: string) => void>()
+      const onStart = new Map<string, () => void>()
+      const waitForStart = (tag: string): Promise<void> =>
+        started.includes(tag)
+          ? Promise.resolve()
+          : reached(
+              new Promise<void>((resolve) => {
+                onStart.set(tag, resolve)
+              }),
+            )
+      let runCount = 0
+      const box = forNet()<
+        {
+          data: { keys: string[]; results: Record<string, string>; retryKey: string | null }
+          loads: { items: 'each' }
+        },
+        | { type: 'RELOAD'; key?: string }
+        | { type: 'ARM_RETRY'; key: string }
+        | { type: 'RELOAD_AND_REMOVE'; key: string }
+      >()({
+        data: { keys: ['a', 'b'], results: {}, retryKey: null },
+        on: {
+          RELOAD: ({ key }, { reload }) => {
+            if (key === undefined) reload('items')
+            else reload('items', key)
+          },
+          ARM_RETRY: ({ key }) => ({ data: { retryKey: key } }),
+          RELOAD_AND_REMOVE: ({ key }, { data, reload }) => {
+            reload('items', key)
+            return { data: { keys: data.keys.filter((k) => k !== key) } }
+          },
+        },
+        loads: (load) => ({
+          items: load({
+            each: 'keys',
+            concurrency: 1,
+            args: (key) => ({ key }),
+            work: ({ key }, { signal }) =>
+              new Promise<string>((resolve) => {
+                const tag = `${key}#${++runCount}`
+                started.push(tag)
+                onStart.get(tag)?.()
+                signal.addEventListener('abort', () => aborted.push(tag), { once: true })
+                pending.set(tag, resolve)
+              }),
+            done: (o, { key, data, reload }) => {
+              if (!o.ok) return
+              if (data.retryKey === key) {
+                reload('items', key)
+                return {
+                  data: (d) => {
+                    d.retryKey = null
+                    d.results[key] = o.value
+                  },
+                }
+              }
+              return {
+                data: (d) => {
+                  d.results[key] = o.value
+                },
+              }
+            },
+          }),
+        }),
+      })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('box', box)
+      // On entry, only 'a' starts; 'b' waits in the concurrency: 1 queue.
+      deepStrictEqual(started, ['a#1'])
+      // Reloading queued key 'b' splices the old queued task and re-queues fresh 'b' without disturbing active 'a'.
+      sys.send(h, { type: 'RELOAD', key: 'b' })
+      deepStrictEqual(started, ['a#1'])
+      deepStrictEqual(aborted, [])
+      // Reloading active key 'a' aborts a#1, queues fresh 'a' behind 'b' FIFO, and drains 'b' immediately.
+      sys.send(h, { type: 'RELOAD', key: 'a' })
+      deepStrictEqual(aborted, ['a#1'])
+      deepStrictEqual(started, ['a#1', 'b#2'])
+      // Finishing b#2 drains the queued reloaded 'a' (a#3).
+      pending.get('b#2')!('B1')
+      await waitForStart('a#3')
+      deepStrictEqual(started, ['a#1', 'b#2', 'a#3'])
+      deepStrictEqual(sys.read(h).data.results, { b: 'B1' })
+      pending.get('a#3')!('A1')
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(sys.read(h).data.results, { a: 'A1', b: 'B1' })
+      // Reloading a settled single key starts only that key; reloading it from `done` re-runs it cleanly.
+      sys.send(h, { type: 'ARM_RETRY', key: 'a' })
+      sys.send(h, { type: 'RELOAD', key: 'a' })
+      deepStrictEqual(started, ['a#1', 'b#2', 'a#3', 'a#4'])
+      pending.get('a#4')!('A2')
+      await waitForStart('a#5')
+      deepStrictEqual(started, ['a#1', 'b#2', 'a#3', 'a#4', 'a#5'])
+      pending.get('a#5')!('A3')
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(sys.read(h).data.results, { a: 'A3', b: 'B1' })
+      // Reloading all keys without a key respects concurrency: 1 (FIFO: 'a' starts first, 'b' waits).
+      sys.send(h, { type: 'RELOAD' })
+      deepStrictEqual(started, ['a#1', 'b#2', 'a#3', 'a#4', 'a#5', 'a#6'])
+      // Reloading and removing queued key 'b' in the same step removes it without launching a fresh task.
+      sys.send(h, { type: 'RELOAD_AND_REMOVE', key: 'b' })
+      pending.get('a#6')!('A4')
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(started, ['a#1', 'b#2', 'a#3', 'a#4', 'a#5', 'a#6'])
+      deepStrictEqual(sys.read(h).data.results, { a: 'A4', b: 'B1' })
+      sys.stop()
+    },
+  ],
+  [
+    'reloading two distinct keys of one each load and two distinct loads on one state in a single step refreshes every target once',
+    async () => {
+      const seenItems: string[] = []
+      let alphaRuns = 0
+      let betaRuns = 0
+      const box = forNet()<
+        {
+          data: { keys: string[]; alpha: number; beta: number; items: Record<string, number> }
+          loads: { items: 'each'; alpha: 'single'; beta: 'single' }
+        },
+        { type: 'RELOAD_TWO_KEYS' } | { type: 'RELOAD_TWO_LOADS' }
+      >()({
+        data: { keys: ['a', 'b', 'c'], alpha: 0, beta: 0, items: {} },
+        on: {
+          RELOAD_TWO_KEYS: (_, { reload }) => {
+            reload('items', 'a')
+            reload('items', 'c')
+          },
+          RELOAD_TWO_LOADS: (_, { reload }) => {
+            reload('alpha')
+            reload('beta')
+          },
+        },
+        loads: (load) => ({
+          items: load({
+            each: 'keys',
+            args: (k) => ({ k }),
+            work: ({ k }) => {
+              seenItems.push(k)
+              return seenItems.filter((x) => x === k).length
+            },
+            done: (o, { key }) =>
+              o.ok
+                ? {
+                    data: (d) => {
+                      d.items[key] = o.value
+                    },
+                  }
+                : undefined,
+          }),
+          alpha: load({
+            work: () => ++alphaRuns,
+            done: (o) => (o.ok ? { data: { alpha: o.value } } : undefined),
+          }),
+          beta: load({
+            work: () => ++betaRuns,
+            done: (o) => (o.ok ? { data: { beta: o.value } } : undefined),
+          }),
+        }),
+      })
+      const sys = system({ side: 'backend' })
+      const h = sys.start('box', box)
+      await rest()
+      deepStrictEqual(seenItems, ['a', 'b', 'c'])
+      strictEqual(alphaRuns, 1)
+      strictEqual(betaRuns, 1)
+      // Reloading two distinct keys ('a' and 'c') in one step refreshes both without touching 'b'.
+      sys.send(h, { type: 'RELOAD_TWO_KEYS' })
+      await rest()
+      deepStrictEqual(seenItems, ['a', 'b', 'c', 'a', 'c'])
+      deepStrictEqual(sys.read(h).data.items, { a: 2, b: 1, c: 2 })
+      // Reloading two distinct loads ('alpha' and 'beta') on one Active state in one step refreshes both.
+      sys.send(h, { type: 'RELOAD_TWO_LOADS' })
+      await rest()
+      strictEqual(alphaRuns, 2)
+      strictEqual(betaRuns, 2)
+      strictEqual(sys.read(h).data.alpha, 2)
+      strictEqual(sys.read(h).data.beta, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'args throwing during imperative reload while an every load is in flight keeps the in-flight read, stops polling on settle, and recovers on a later reload',
+    async () => {
+      const manual = manualClock()
+      const defects: string[] = []
+      const resolvers: Array<(v: string) => void> = []
+      let shouldThrow = false
+      let calls = 0
+      const box = forNet()<{ data: { val: string | null }; loads: { poll: 'single' } }, { type: 'RELOAD' }>()({
+        data: { val: null },
+        on: { RELOAD: (_, { reload }) => void reload('poll') },
+        loads: (load) => ({
+          poll: load({
+            every: 100,
+            args: () => {
+              if (shouldThrow) throw new Error('args boom')
+              return { n: ++calls }
+            },
+            work: ({ n }) =>
+              new Promise<string>((resolve) => {
+                resolvers.push((v) => resolve(`${n}:${v}`))
+              }),
+            done: (o) => (o.ok ? { data: { val: o.value } } : undefined),
+          }),
+        }),
+      })
+      const sys = system({
+        side: 'backend',
+        clock: manual.clock,
+        onDefect: (d) => defects.push(d.message),
+      })
+      const h = sys.start('box', box)
+      strictEqual(resolvers.length, 1)
+      strictEqual(manual.activeCount(), 0)
+      // Trigger imperative reload while read #1 is in flight and args() throws (cancelPoll is undefined, poll = false).
+      shouldThrow = true
+      sys.send(h, { type: 'RELOAD' })
+      strictEqual(defects.length, 1)
+      ok(defects[0]!.includes('args boom'))
+      strictEqual(resolvers.length, 1)
+      // Read #1 still finishes and delivers its value, and polling does NOT schedule afterwards.
+      resolvers[0]!('first')
+      await rest()
+      strictEqual(sys.read(h).data.val, '1:first')
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(500)
+      strictEqual(resolvers.length, 1)
+      // A later reload with valid args recovers and resumes polling after settling.
+      shouldThrow = false
+      sys.send(h, { type: 'RELOAD' })
+      strictEqual(resolvers.length, 2)
+      resolvers[1]!('second')
+      await rest()
+      strictEqual(sys.read(h).data.val, '2:second')
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(100)
+      strictEqual(resolvers.length, 3)
+      sys.stop()
+    },
+  ],
+  [
+    'reload with invariants enabled skips invariants on a pure reload step and runs them when reloaded done changes data',
+    async () => {
+      const defects: Array<{ message: string; invariant?: string }> = []
+      let checks = 0
+      let nextVal = 1
+      let resolveNext: ((v: number) => void) | undefined
+      const box = forNet()<{ data: { value: number }; loads: { job: 'single' } }, { type: 'RELOAD' }>()({
+        data: { value: 0 },
+        invariants: {
+          nonNegative: ({ data }) => {
+            checks++
+            return data.value >= 0 || `negative: ${data.value}`
+          },
+        },
+        on: { RELOAD: (_, { reload }) => void reload('job') },
+        loads: (load) => ({
+          job: load({
+            work: () =>
+              new Promise<number>((resolve) => {
+                resolveNext = resolve
+              }),
+            done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+          }),
+        }),
+      })
+      const sys = system({
+        side: 'backend',
+        invariants: true,
+        onDefect: (d) => defects.push({ message: d.message, invariant: d.invariant }),
+      })
+      const h = sys.start('box', box)
+      strictEqual(checks, 1)
+      resolveNext!(nextVal)
+      await rest()
+      strictEqual(checks, 2)
+      strictEqual(defects.length, 0)
+      // Pure reload changes neither data nor state nor pending/armed, so invariants are not re-run on the reload step.
+      sys.send(h, { type: 'RELOAD' })
+      strictEqual(checks, 2)
+      // When the reloaded load settles and updates data to a violating value, invariants run and report a defect.
+      nextVal = -5
+      resolveNext!(nextVal)
+      await rest()
+      strictEqual(checks, 3)
+      strictEqual(defects.length, 1)
+      strictEqual(defects[0]!.invariant, 'nonNegative')
+      ok(defects[0]!.message.includes('negative: -5'))
+      sys.stop()
+    },
+  ],
+  [
+    'reload on a local-work load with frame-batched progress flushes pre-reload progress, discards post-abort progress, and delivers fresh progress and result',
+    async () => {
+      const frames: Array<() => void> = []
+      const flushFrames = (): void => {
+        while (frames.length) frames.shift()!()
+      }
+      let runs = 0
+      const controls: Array<{ progress: (u: string) => void; resolve: (v: string) => void }> = []
+      const box = forNet()<
+        {
+          data: { updates: string[]; value: string | null }
+          loads: { job: 'single' }
+        },
+        { type: 'RELOAD' }
+      >()({
+        data: { updates: [], value: null },
+        on: { RELOAD: (_, { reload }) => void reload('job') },
+        loads: (load) => ({
+          job: load({
+            args: () => ({ attempt: ++runs }),
+            progress: (batch: readonly string[]) => ({
+              data: (d) => {
+                d.updates.push(...batch)
+              },
+            }),
+            work: ({ attempt }, { progress }) =>
+              new Promise<string>((resolve) => {
+                controls.push({ progress: (u) => progress(`${attempt}:${u}`), resolve })
+              }),
+            done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+          }),
+        }),
+      })
+      const sys = system({ side: 'backend', frame: (run) => void frames.push(run) })
+      const h = sys.start('box', box)
+      strictEqual(controls.length, 1)
+      controls[0]!.progress('before-reload')
+      // Sending RELOAD flushes buffered pre-reload progress causally before aborting run #1 and starting run #2.
+      sys.send(h, { type: 'RELOAD' })
+      strictEqual(controls.length, 2)
+      deepStrictEqual(sys.read(h).data.updates, ['1:before-reload'])
+      // Late progress from aborted run #1 is discarded; run #2 batches onto the frame and delivers cleanly.
+      controls[0]!.progress('after-abort')
+      controls[1]!.progress('fresh-1')
+      controls[1]!.progress('fresh-2')
+      flushFrames()
+      deepStrictEqual(sys.read(h).data.updates, ['1:before-reload', '2:fresh-1', '2:fresh-2'])
+      controls[0]!.resolve('OLD')
+      controls[1]!.resolve('NEW')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'NEW')
+      deepStrictEqual(sys.read(h).data.updates, ['1:before-reload', '2:fresh-1', '2:fresh-2'])
+      strictEqual(sys.idle(), true)
+      sys.stop()
+    },
+  ],
 ]
 
 const reloadingRace = (schedule: Schedule): (() => void) => {

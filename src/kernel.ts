@@ -2381,6 +2381,7 @@ export function system<N extends Net = Net>(host: {
 
       const matchLoads = (): void => {
         const reloaded = reloads.get(at)
+        reloads.delete(at)
         for (const [name, declared] of Object.entries(declaredBy(at.def).loads)) {
           const of = declared.work ? undefined : resolveFor(top, declared.of!)
           if (!declared.work && of === undefined) continue
@@ -3373,7 +3374,7 @@ export function system<N extends Net = Net>(host: {
         const { name, key } = item
         let of: Active | undefined = item.of
         while (of && !Object.hasOwn(declaredBy(of.def).loads, name)) of = of.around
-        if (!of) return MADE
+        if (!of || of.controller.signal.aborted) return MADE
         const byName = reloads.get(of) ?? reloads.set(of, new Map()).get(of)!
         const now = byName.get(name)
         if (key === undefined) byName.set(name, 'all')

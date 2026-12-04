@@ -277,6 +277,104 @@ forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }>()({
   data: { ids: [] },
 })
 
+// Own-work loads with `args`, `progress`, and `concurrency` preserve `Shape['loads']` cardinality.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { single: 'single'; keyed: 'each' } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
+      reload('single')
+      reload('keyed')
+      reload('keyed', 'k1')
+    },
+  },
+  loads: (load) => ({
+    single: load({
+      args: () => ({ n: 1 }),
+      progress: (_updates: readonly number[]) => {},
+      work: ({ n }, { progress }) => {
+        progress(n)
+        return n
+      },
+      done: () => {},
+    }),
+    keyed: load({
+      each: 'ids',
+      concurrency: 1,
+      args: (id) => ({ id }),
+      progress: (_updates: readonly string[], { key }) => {
+        const _k: string = key
+        void _k
+      },
+      work: ({ id }, { progress }) => {
+        progress(id)
+        return id
+      },
+      done: () => {},
+    }),
+  }),
+})
+
+// Union load names and `reload` across `setup`, `run`, `answers`, `done`, `progress`, and `expired`.
+forNet<BatchNet>()<
+  {
+    data: { ids: string[] }
+    loads: { status: 'single'; backup: 'single'; itemA: 'each'; itemB: 'each' }
+    arms: { retry: 'single' }
+  },
+  { type: 'UNION'; singleName: 'status' | 'backup'; eachName: 'itemA' | 'itemB' },
+  { REFRESH: { args: {}; answer: void } }
+>()({
+  data: { ids: [] },
+  setup: ({ reload }) => {
+    reload('status')
+    reload('itemA')
+    reload('itemA', 'k1')
+  },
+  run: ({ reload }) => {
+    reload('backup')
+    reload('itemB', 'k2')
+  },
+  on: {
+    UNION: ({ singleName, eachName }, { reload }) => {
+      reload(singleName)
+      reload(eachName)
+      reload(eachName, 'k1')
+    },
+  },
+  answers: {
+    REFRESH: (_, { reload }) => {
+      reload('status')
+      reload('itemA', 'k1')
+    },
+  },
+  arms: ({ single }) => ({
+    retry: single({
+      after: 100,
+      expired: ({ reload }) => {
+        reload('status')
+        reload('itemB')
+      },
+    }),
+  }),
+  loads: (load) => ({
+    status: load({
+      progress: (_updates: readonly string[], { reload }) => {
+        reload('backup')
+      },
+      work: (_, { progress }) => {
+        progress('p')
+        return 'ok'
+      },
+      done: (_, { reload }) => {
+        reload('itemA', 'k1')
+      },
+    }),
+    backup: load('svc', 'PING', { done: () => {} }),
+    itemA: load('svc', 'PING', { each: 'ids', done: () => {} }),
+    itemB: load('svc', 'PING', { each: 'ids', done: () => {} }),
+  }),
+})
+
 // A nested state cannot shadow a load declared in an enclosing state's `Shape['loads']`.
 forNet<BatchNet>()<{
   loads: { status: 'single' }
