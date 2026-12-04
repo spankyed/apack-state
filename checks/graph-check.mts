@@ -2824,7 +2824,7 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
     }),
     dynDone: load({
       work: async () => 1,
-      done: () => ({ at: 'b' as string }) as unknown as { at: 'a' | 'b' },
+      done: () => ({ at: k }),
     }),
   }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
