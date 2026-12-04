@@ -53,6 +53,7 @@ try {
     "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'isRefusal', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
+    "if (typeof index.isRefusal !== 'function' || index.isRefusal(new Error('nope'))) throw new Error('@apackdev/state isRefusal did not classify non-refusal error')",
     "const testingCore = await import('@apackdev/state/testing/core')",
     "for (const name of ['defectGuard', 'manualClock', 'waitFor']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const syncCore = createRequire(import.meta.url)('./node_modules/@apackdev/state/dist/testing-core.js')",
@@ -99,13 +100,14 @@ try {
     }),
   )
   const bareTypes = [
-    "import { state, system, type Clock } from '@apackdev/state'",
+    "import { isRefusal, state, system, type Clock } from '@apackdev/state'",
     "import { createInspector } from '@apackdev/state/inspect'",
     "import { defectGuard, manualClock, waitFor, type Defect, type DefectGuard, type ManualClock, type WaitForOptions } from '@apackdev/state/testing/core'",
     "const counter = state<{ data: { count: number } }, { type: 'ADD' }>()({",
     '  data: { count: 0 },',
     '  on: { ADD: (_, { data }) => ({ data: { count: data.count + 1 } }) },',
     '})',
+    'const checkRefusal: (err: unknown) => boolean = isRefusal',
     'const inspector = createInspector()',
     'const defects: Defect[] = []',
     'const guard: DefectGuard = defectGuard((d) => defects.push(d))',
@@ -118,7 +120,7 @@ try {
     "const sys = system({ side: 'window', clock, onDefect: guard.onDefect })",
     "const handle = sys.start('counter', counter)",
     'const pending: Promise<{ readonly data: { readonly count: number } }> = waitFor(sys, handle, (v) => v.data.count === 1, opts)',
-    'void pending; void unwatch; void inspGuard; void ran',
+    'void checkRefusal; void pending; void unwatch; void inspGuard; void ran',
   ].join('\n')
   fs.writeFileSync(path.join(bare, 'check.ts'), bareTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: bare, stdio: 'inherit' })
@@ -144,6 +146,7 @@ try {
     "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
     "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'isRefusal', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
+    "if (typeof index.isRefusal !== 'function' || index.isRefusal(new Error('nope'))) throw new Error('@apackdev/state isRefusal did not classify non-refusal error')",
     "const vue = await import('@apackdev/state/vue')",
     "if (typeof vue.vueBinding !== 'function') throw new Error('@apackdev/state/vue has no vueBinding')",
     "const testingCore = await import('@apackdev/state/testing/core')",
@@ -186,7 +189,7 @@ try {
     }),
   )
   const consumerTypes = [
-    "import { answered, forNet, given, state, system, type AsksOf, type EventsOf, type ShapeOf } from '@apackdev/state'",
+    "import { answered, forNet, given, isRefusal, state, system, type AsksOf, type EventsOf, type ShapeOf } from '@apackdev/state'",
     "import { vueBinding } from '@apackdev/state/vue'",
     "import { connect, defectGuard, everyOrder, manualClock, onSchedule, type Defect, type ManualClock } from '@apackdev/state/testing'",
     "import { defectGuard as coreDefectGuard, manualClock as coreManualClock, waitFor as coreWaitFor, type WaitForOptions } from '@apackdev/state/testing/core'",
@@ -238,7 +241,8 @@ try {
     'const _g: (files: readonly string[], options?: GraphOptions) => ReadonlyMap<string, readonly StateGraph[]> = analyseGraphs',
     'const _mc: ManualClock = manualClock(0)',
     'const _wo: WaitForOptions = { timeout: 10, clock: _mc }',
-    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreManualClock; void coreWaitFor; void _wo',
+    'const _refusalCheck: (err: unknown) => boolean = isRefusal',
+    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreManualClock; void coreWaitFor; void _wo; void _refusalCheck',
   ].join('\n')
   fs.writeFileSync(path.join(full, 'check.ts'), consumerTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: full, stdio: 'inherit' })
