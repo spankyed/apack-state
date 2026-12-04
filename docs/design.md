@@ -68,18 +68,25 @@ state or adding a new `each` key waits `ms` before the first poll (no `args` cal
 leaving or removing the key before `ms` cancels it with zero requests), while any `from` change cancels the waiting
 timer and loads immediately for the new inputs. If `args` returns nothing or throws (either on a `from` change or on a
 poll tick), further polling pauses for those values — reporting one defect on a throw while letting any read already
-under way finish — until a named field changes, its key goes and comes back, or the state is re-entered. A named field
+under way finish — until a named field changes, `reload` is called, its key goes and comes back, or the state is
+re-entered. A named field
 changed by what the load itself led to is a circle and asks nothing, but it still lets go of the values `args` threw
 for: polling goes on as it was before the throw, the next poll `ms` after.
 
-So changing data is how they start and stop:
+To refresh a standing `load` imperatively without adding a counter field to `data` and `from`, declare its cardinality
+on `Shape.loads` (`'single'` or `'each'`) and call **`reload(name, key?)`** from a handler: it aborts any in-flight
+request or waiting `every` poll timer, re-evaluates `args` against current `data`, and starts a fresh load immediately
+(or stays idle if `args` returns nothing). For an `each` load, pass `key` to reload that active key alone (no-op if
+inactive) or omit `key` to reload every currently active key.
 
-| To do this | Change the data like this |
+So changing data is how they start and stop (and `reload` refreshes a standing load on demand):
+
+| To do this | Do this |
 |---|---|
 | Open a thread's state | Add its id to `titles` |
 | Follow another thread's detail | Set `id` |
-| Read the status again | Count `revision` up |
-| Read every open diff again | Count `revision` up, where each is `each: 'openDiffs', from: ['revision']` |
+| Read the status again | `reload('status')` |
+| Read every open diff again | `reload('diff')` (or `reload('diff', path)` for one open diff) |
 
 ## A write is called once
 
@@ -242,9 +249,9 @@ the guarded value in TypeScript automatically.
 
 | What it is | Use |
 |---|---|
-| A value fetched for some arguments | `loads`, with `from` (and `every` to poll after each read settles) |
+| A value fetched for some arguments | `loads`, with `from` (and `every` to poll after each read settles, or `reload(name)` to refresh on demand) |
 | A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask (with optional frame-batched `progress`) |
-| A value fetched for each of many things | `loads`, with `each` |
+| A value fetched for each of many things | `loads`, with `each` (`reload(name, key)` for one key, `reload(name)` for all active keys) |
 | A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
 | A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`); `cancel(name, key)` cancels one key, `cancel(name)` cancels every active key |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
@@ -303,6 +310,7 @@ zero per-step cost.
 | `report(event)` | A state that was started | The state that started it |
 | `call(name, ...)` / `cancel(name, key?)` | A state | The kernel: fire a declared write (with key and/or typed input), or cancel it (or all in flight for `many`) |
 | `arm(name, ...)` / `disarm(name, key?)` | A state | The kernel: arm a declared timer (with key and/or `ms`), or disarm it (or all keys of `each`) |
+| `reload(name, key?)` | A state | The kernel: imperatively refresh a standing `loads` entry (`single`, one key of `each`, or all active keys when `key` is omitted) |
 
 A component reads and sends. It does not ask.
 

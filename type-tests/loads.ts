@@ -158,3 +158,136 @@ forNet<BatchNet>()<{ data: { ids: string[]; rev: number }; calls: { run: 'single
     each: each('svc', 'BATCH', { args: (_key, data) => ({ ids: data.ids }), done: () => {} }),
   }),
 })
+
+// `reload(name, key?)` on standing loads declared in `Shape['loads']`.
+forNet<BatchNet>()<
+  {
+    data: { ids: string[]; rev: number }
+    loads: { status: 'single'; item: 'each' }
+    states: {
+      child: { loads: { local: 'single' } }
+      siblingA: { loads: { shared: 'single' } }
+      siblingB: { loads: { shared: 'each' } }
+    }
+  },
+  { type: 'GO' }
+>()({
+  data: { ids: [], rev: 0 },
+  initial: 'child',
+  on: {
+    GO: (_, { reload }) => {
+      reload('status')
+      reload('item', 'k1')
+      reload('item')
+      // @ts-expect-error a single load takes no key when reloaded
+      reload('status', 'extra')
+      // @ts-expect-error an each load's key must be a string
+      reload('item', 123)
+      // @ts-expect-error there is no such load declared here
+      reload('missing')
+      // @ts-expect-error a load declared on a child state cannot be reloaded from its enclosing state
+      reload('local')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { from: ['rev'], done: () => {} }),
+    item: load('svc', 'PING', { each: 'ids', done: () => {} }),
+  }),
+  states: {
+    child: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('status')
+          reload('item', 'k1')
+          reload('item')
+          reload('local')
+          // @ts-expect-error a sibling state's load cannot be reloaded here
+          reload('shared')
+        },
+      },
+      loads: (load) => ({
+        local: load({ work: () => 'ok', done: () => {} }),
+      }),
+    },
+    siblingA: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('shared')
+          // @ts-expect-error shared is a single load in siblingA
+          reload('shared', 'k1')
+        },
+      },
+      loads: (load) => ({
+        shared: load('svc', 'PING', { done: () => {} }),
+      }),
+    },
+    siblingB: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('shared')
+          reload('shared', 'k1')
+        },
+      },
+      loads: (load) => ({
+        shared: load({ each: 'ids', args: (id) => id, work: (id) => id, done: () => {} }),
+      }),
+    },
+  },
+})
+
+// A state that omits `loads` from `Shape` cannot call `reload` at compile time.
+forNet<BatchNet>()<{ data: { ids: string[] } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
+      // @ts-expect-error no reloadable loads are declared in this state's shape
+      reload('status')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// `Def.loads` must match the keys and cardinalities declared in `Shape['loads']`.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single'; item: 'each' } }>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    // @ts-expect-error status is declared as 'single' in Shape, so it cannot use each
+    status: load('svc', 'PING', { each: 'ids', done: () => {} }),
+    // @ts-expect-error item is declared as 'each' in Shape, so it must declare each
+    item: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// Own-work loads are also checked against `Shape['loads']` cardinality.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single'; item: 'each' } }>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    // @ts-expect-error own-work load with each does not match 'single' in Shape
+    status: load({ each: 'ids', work: () => 1, done: () => {} }),
+    // @ts-expect-error own-work load without each does not match 'each' in Shape
+    item: load({ work: () => 1, done: () => {} }),
+  }),
+})
+
+// Omitting `loads` when `Shape['loads']` is non-empty is refused.
+// @ts-expect-error loads is required when declared in Shape
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }>()({
+  data: { ids: [] },
+})
+
+// A nested state cannot shadow a load declared in an enclosing state's `Shape['loads']`.
+forNet<BatchNet>()<{
+  loads: { status: 'single' }
+  states: { child: { loads: { status: 'single' } } }
+}>()({
+  initial: 'child',
+  loads: (load) => ({ status: load('svc', 'PING', { done: () => {} }) }),
+  states: {
+    child: {
+      // @ts-expect-error load 'status' is already declared by an enclosing state
+      loads: (load) => ({ status: load('svc', 'PING', { done: () => {} }) }),
+    },
+  },
+})

@@ -15,6 +15,7 @@
 //
 //   call(name, key?)         from a state: fires one of the asks it declares under `calls`, once
 //   cancel(name, key?)       cancels an in-flight call
+//   reload(name, key?)       imperatively refreshes a standing load declared under `loads`
 //
 // What a state starts, the views it follows and the asks it loads are declared, each naming the fields of the data
 // it depends on. Which of them are live follows from the data, and is looked at again only when one of those changes.
@@ -481,6 +482,7 @@ type Item = Led &
     | { kind: 'cancel'; of: Active; name: string; key: string | undefined }
     | { kind: 'arm'; of: Active; name: string; key: string | undefined; ms: number | undefined }
     | { kind: 'disarm'; of: Active; name: string; key: string | undefined }
+    | { kind: 'reload'; of: Active; name: string; key: string | undefined }
     | { kind: 'expired'; of: Active; name: string; id: string; key: string | undefined; live: Armed }
     | { kind: 'poll'; made?: false; of: Active; name: string; id: string; key: string | undefined; live: Live }
     | {
@@ -529,6 +531,7 @@ export interface Handled {
     | 'cancel'
     | 'arm'
     | 'disarm'
+    | 'reload'
     | 'expired'
     | 'poll'
     | 'answer'
@@ -1517,6 +1520,9 @@ export function system<N extends Net = Net>(host: {
       disarm: (name: string, k?: string) => {
         if (alive()) enqueue({ kind: 'disarm', of: mine, name, key: k }, began)
       },
+      reload: (name: string, k?: string) => {
+        if (alive()) enqueue({ kind: 'reload', of: mine, name, key: k }, began)
+      },
       report: (event: AnyEvent) => {
         if (!alive()) return
         const starter = mine.top.starter
@@ -1966,10 +1972,10 @@ export function system<N extends Net = Net>(host: {
     seen: readonly unknown[],
     args: () => unknown,
     begin: (what: unknown, entry: Live) => (() => void) | undefined,
-    force = false,
+    mode: 'match' | 'poll' | 'reload' = 'match',
   ): void => {
     const now = live.get(id)
-    if (!force) {
+    if (mode === 'match') {
       if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index])))
         return
     }
@@ -1984,7 +1990,7 @@ export function system<N extends Net = Net>(host: {
         now.seen = seen
         // Its polling stops here if a poll is waiting, which is cancelled, or is being taken, which asks nothing. A
         // read under way goes on, and its polling stops as it ends.
-        now.threw = now.threw === 'stopped' || now.cancelPoll || force ? 'stopped' : true
+        now.threw = now.threw === 'stopped' || now.cancelPoll || mode === 'poll' ? 'stopped' : true
         now.cancelPoll?.()
       } else live.set(id, { seen, because: new Set(), stop: () => {} })
       return
@@ -1998,7 +2004,7 @@ export function system<N extends Net = Net>(host: {
     const here = `${top.ref}#${id}`
     // A circle would be asked again, deliver again, and never come to rest, each round a read. It is refused
     // where it closes: this one goes on as it was.
-    if (now && hearing && (hearing.id === here || hearing.because.has(here))) {
+    if (mode === 'match' && now && hearing && (hearing.id === here || hearing.because.has(here))) {
       defect(
         hearing.id === here
           ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
@@ -2132,7 +2138,7 @@ export function system<N extends Net = Net>(host: {
     key: string | undefined,
     from: readonly string[],
     seen: readonly unknown[],
-    force = false,
+    mode: 'match' | 'poll' | 'reload' = 'match',
   ): void => {
     settle(
       at.top,
@@ -2141,7 +2147,7 @@ export function system<N extends Net = Net>(host: {
       seen,
       () => loadArgs(at.top, declared, key, from),
       (what, entry) => beginLoad(at, name, declared, of, id, key, what, entry),
-      force,
+      mode,
     )
   }
 
@@ -2569,6 +2575,7 @@ export function system<N extends Net = Net>(host: {
       aboveData: ReadonlySet<string>,
       aboveCalls: ReadonlySet<string>,
       aboveArms: ReadonlySet<string>,
+      aboveLoads: ReadonlySet<string>,
       path: string,
     ): string | undefined => {
       const ownData = Object.keys(part(node, 'data') ?? {})
@@ -2580,18 +2587,22 @@ export function system<N extends Net = Net>(host: {
       const ownArms = Object.keys(declaredBy(node).arms)
       for (const name of ownArms)
         if (aboveArms.has(name)) return `declares timer ${name} again at ${path}, shadowing an enclosing state`
+      const ownLoads = Object.keys(declaredBy(node).loads)
+      for (const name of ownLoads)
+        if (aboveLoads.has(name)) return `declares load ${name} again at ${path}, shadowing an enclosing state`
       const states = part(node, 'states')
       if (!states) return undefined
       const nextData = new Set([...aboveData, ...ownData])
       const nextCalls = new Set([...aboveCalls, ...ownCalls])
       const nextArms = new Set([...aboveArms, ...ownArms])
+      const nextLoads = new Set([...aboveLoads, ...ownLoads])
       for (const [name, inner] of Object.entries(states)) {
-        const problem = shadowed(inner, nextData, nextCalls, nextArms, path ? `${path}.${name}` : name)
+        const problem = shadowed(inner, nextData, nextCalls, nextArms, nextLoads, path ? `${path}.${name}` : name)
         if (problem) return problem
       }
       return undefined
     }
-    const shadow = shadowed(def, new Set(), new Set(), new Set(), '')
+    const shadow = shadowed(def, new Set(), new Set(), new Set(), new Set(), '')
     if (shadow) return { problem: shadow }
     const seenCalls = new Map<string, 'single' | 'each' | 'many'>()
     const seenArms = new Map<string, 'single' | 'each'>()
@@ -2963,6 +2974,7 @@ export function system<N extends Net = Net>(host: {
       case 'cancel':
       case 'arm':
       case 'disarm':
+      case 'reload':
       case 'expired':
       case 'poll':
         return {
@@ -3336,11 +3348,38 @@ export function system<N extends Net = Net>(host: {
           return NOT_MADE
         }
       }
+      case 'reload': {
+        note(item)
+        const { name, key } = item
+        let of: Active | undefined = item.of
+        while (of && !Object.hasOwn(declaredBy(of.def).loads, name)) of = of.around
+        if (!of || of.controller.signal.aborted) return MADE
+        const at = of
+        const top = at.top
+        const declared = declaredBy(at.def).loads[name]!
+        const target = declared.work ? undefined : resolveFor(top, declared.of!)
+        if (!declared.work && target === undefined) return NOT_MADE
+        const from = declared.from ?? []
+        const read = from.map((field) => top.data[field])
+        if (declared.each !== undefined) {
+          const activeKeys = keysOf(top.data[declared.each])
+          if (key !== undefined) {
+            if (!activeKeys.includes(key)) return MADE
+            launchLoad(at, name, declared, target, `${name}/${key}`, key, from, [key, ...read], 'reload')
+          } else {
+            for (const k of activeKeys)
+              launchLoad(at, name, declared, target, `${name}/${k}`, k, from, [k, ...read], 'reload')
+          }
+        } else {
+          launchLoad(at, name, declared, target, name, undefined, from, read, 'reload')
+        }
+        return MADE
+      }
       case 'poll': {
         note(item)
         const declared = declaredBy(item.of.def).loads[item.name]!
         const of = declared.work ? undefined : resolveFor(item.of.top, declared.of!)
-        launchLoad(item.of, item.name, declared, of, item.id, item.key, declared.from ?? [], item.live.seen, true)
+        launchLoad(item.of, item.name, declared, of, item.id, item.key, declared.from ?? [], item.live.seen, 'poll')
         return MADE
       }
       case 'done':

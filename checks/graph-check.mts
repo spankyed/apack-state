@@ -3207,6 +3207,29 @@ export const s = state<S, { type: 'GO' }>()({
       deepStrictEqual(computedInArms!.unreadArms, [{ name: 't', in: 'a' }])
     },
   ],
+  [
+    'graph scans reload calls into reaches and treats reload as a scope-guarded action in run()',
+    () => {
+      const [g] = graphsIn(`
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }, { type: 'REFRESH' }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  on: { REFRESH: (_, { reload }) => { reload('status') } },
+  states: { a: {} },
+})`)
+      ok(g!.reaches.includes("reload 'status'"), JSON.stringify(g!.reaches))
+      deepStrictEqual(g!.findings, [])
+      // Calling reload after an unowned await in run() is guarded by the kernel (like raise/call/arm), so it is not flagged.
+      const [afterUnowned] = graphsIn(`
+declare const ext: () => Promise<void>
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  states: { a: { async run({ reload }) { await ext(); reload('status') }, failed: () => {} } },
+})`)
+      deepStrictEqual(afterUnowned!.findings, [])
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {

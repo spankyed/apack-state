@@ -51,6 +51,7 @@ export interface CausalEdge {
     | 'cancel'
     | 'arm'
     | 'disarm'
+    | 'reload'
     | 'expired'
     | 'poll'
   readonly fromSystem: string

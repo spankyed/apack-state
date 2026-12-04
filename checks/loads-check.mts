@@ -3428,7 +3428,767 @@ const makePollingRace =
     }
   }
 
-await run([...checks, ...staleChecks, ...pollChecks], async (tally) => {
+// ── imperative reload(name, key?) on standing loads ──────────────────────────────────────────────────────────────────
+
+type ReloadAsks = { FETCH: { args: { tag: string }; answer: string } }
+const reloadState = forNet<{ systems: { svc: { events: never; asks: ReloadAsks } }; surfaces: {}; views: {} }>()
+
+/** Shared async ask fixture for `reload(name, key?)` checks: each ask pauses until `finish(tag)` or aborts. */
+const reloadService = () => {
+  const did: string[] = []
+  const pending = new Map<string, { resolve: (value: string) => void; seq: number }[]>()
+  let seq = 0
+  const svc = reloadState<{}, never, ReloadAsks>()({
+    answers: {
+      FETCH: async ({ tag }, { signal }) => {
+        const n = ++seq
+        const label = `${tag}#${n}`
+        did.push(`start ${label}`)
+        return new Promise<string>((resolve) => {
+          const onAbort = (): void => {
+            did.push(`abort ${label}`)
+          }
+          const list = pending.get(tag) ?? []
+          list.push({
+            resolve: (value: string) => {
+              signal.removeEventListener('abort', onAbort)
+              resolve(value)
+            },
+            seq: n,
+          })
+          pending.set(tag, list)
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+      },
+    },
+  })
+  const finish = (tag: string, value?: string): void => {
+    const list = pending.get(tag)
+    const next = list?.shift()
+    if (!next) throw new Error(`no pending FETCH for ${tag}`)
+    next.resolve(value ?? `${tag}#${next.seq}`)
+  }
+  return { svc, did, finish }
+}
+
+const reloadChecks: Array<[string, () => void | Promise<void>]> = [
+  [
+    'reload refreshes a settled single load without changing from fields and logs kind reload',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const logs: StepLog[] = []
+      const sys = system({ side: 'backend', log: (step) => logs.push(step) })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<
+          { data: { tag: string; value: string | null }; loads: { status: 'single' } },
+          { type: 'REFRESH' }
+        >()({
+          data: { tag: 'main', value: null },
+          on: { REFRESH: (_, { reload }) => void reload('status') },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              from: ['tag'],
+              args: ({ tag }) => ({ tag }),
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      finish('main')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'main#1')
+      strictEqual(sys.idle(), true)
+
+      sys.send(h, { type: 'REFRESH' })
+      strictEqual(sys.idle(), false)
+      finish('main')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'main#2')
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(did, ['start main#1', 'start main#2'])
+      ok(
+        logs.some((s) =>
+          s.handled.some(
+            (entry) =>
+              entry.kind === 'reload' && entry.ref === 'box' && entry.name === 'status' && entry.key === undefined,
+          ),
+        ),
+      )
+      sys.stop()
+    },
+  ],
+  [
+    'reload aborts an in-flight single load, ignores its late settlement, and tracks idle accurately',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const sys = system({ side: 'backend' })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<{ data: { tag: string; values: string[] }; loads: { status: 'single' } }, { type: 'REFRESH' }>()({
+          data: { tag: 'main', values: [] },
+          on: { REFRESH: (_, { reload }) => void reload('status') },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              from: ['tag'],
+              args: ({ tag }) => ({ tag }),
+              done: (o) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.values.push(o.value)
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      strictEqual(sys.idle(), false)
+      sys.send(h, { type: 'REFRESH' })
+      // Old request (#1) was aborted; settling it later must be ignored.
+      finish('main', 'stale#1')
+      await turns(2)
+      strictEqual(sys.idle(), false)
+      deepStrictEqual(sys.read(h).data.values, [])
+      finish('main', 'fresh#2')
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(sys.read(h).data.values, ['fresh#2'])
+      deepStrictEqual(did, ['start main#1', 'abort main#1', 'start main#2'])
+      sys.stop()
+    },
+  ],
+  [
+    'reload stays idle and aborts in-flight work when args returns null, undefined, or false',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      let allow: 'ok' | null | undefined | false = 'ok'
+      const sys = system({ side: 'backend' })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<{ data: { value: string | null }; loads: { status: 'single' } }, { type: 'REFRESH' }>()({
+          data: { value: null },
+          on: { REFRESH: (_, { reload }) => void reload('status') },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              args: () => (allow === 'ok' ? { tag: 'main' } : allow),
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      for (const empty of [null, undefined, false] as const) {
+        allow = empty
+        sys.send(h, { type: 'REFRESH' })
+      }
+      finish('main', 'stale')
+      await rest()
+      strictEqual(sys.idle(), true)
+      strictEqual(sys.read(h).data.value, null)
+      deepStrictEqual(did, ['start main#1', 'abort main#1'])
+      // Later reload when args returns a value starts a fresh load.
+      allow = 'ok'
+      sys.send(h, { type: 'REFRESH' })
+      finish('main', 'recovered')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'recovered')
+      sys.stop()
+    },
+  ],
+  [
+    'reload reports a defect when args throws, cancels a waiting poll timer, and recovers on a later reload',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const manual = manualClock()
+      const defects: Defect[] = []
+      let broken = false
+      const sys = system({ side: 'backend', clock: manual.clock, onDefect: (d) => defects.push(d) })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<{ data: { value: string | null }; loads: { status: 'single' } }, { type: 'REFRESH' }>()({
+          data: { value: null },
+          on: { REFRESH: (_, { reload }) => void reload('status') },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              every: 100,
+              args: () => {
+                if (broken) throw new Error('args boom')
+                return { tag: 'main' }
+              },
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      finish('main')
+      await rest()
+      strictEqual(manual.activeCount(), 1)
+      broken = true
+      sys.send(h, { type: 'REFRESH' })
+      strictEqual(defects.length, 1)
+      ok(defects[0]!.message.includes('args boom'))
+      strictEqual(manual.activeCount(), 0)
+      manual.advance(500)
+      await rest()
+      deepStrictEqual(did, ['start main#1'])
+      // Recover on a later reload once args succeeds again.
+      broken = false
+      sys.send(h, { type: 'REFRESH' })
+      finish('main')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'main#2')
+      strictEqual(manual.activeCount(), 1)
+      sys.stop()
+    },
+  ],
+  [
+    'reload resets an every poll timer and loads immediately (including every first: after)',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const manual = manualClock()
+      const sys = system({ side: 'backend', clock: manual.clock })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<{ data: { value: string | null }; loads: { status: 'single' } }, { type: 'REFRESH' }>()({
+          data: { value: null },
+          on: { REFRESH: (_, { reload }) => void reload('status') },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              every: { ms: 100, first: 'after' },
+              args: () => ({ tag: 'poll' }),
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      // Initially waiting on the 100ms `first: 'after'` timer with no request yet.
+      deepStrictEqual(did, [])
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(30)
+      sys.send(h, { type: 'REFRESH' })
+      // Reload cancelled the waiting timer and asked immediately.
+      strictEqual(manual.activeCount(), 0)
+      deepStrictEqual(did, ['start poll#1'])
+      finish('poll')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'poll#1')
+      // Next poll timer is armed for 100ms after settlement (t=130); old t=100 timer never fires.
+      strictEqual(manual.activeCount(), 1)
+      manual.advance(80)
+      await rest()
+      deepStrictEqual(did, ['start poll#1'])
+      // Reload again while waiting on the poll timer: cancels old timer and starts #2 immediately.
+      sys.send(h, { type: 'REFRESH' })
+      strictEqual(manual.activeCount(), 0)
+      finish('poll')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'poll#2')
+      // Advancing 99ms does not poll; advancing the 100th ms fires poll #3.
+      manual.advance(99)
+      await rest()
+      deepStrictEqual(did, ['start poll#1', 'start poll#2'])
+      manual.advance(1)
+      finish('poll')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'poll#3')
+      sys.stop()
+    },
+  ],
+  [
+    'reload on an each load refreshes one active key alone, ignores inactive keys, and reloads all active keys when key is omitted',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const logs: StepLog[] = []
+      const sys = system({ side: 'backend', log: (step) => logs.push(step) })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<
+          { data: { ids: string[]; values: Record<string, string> }; loads: { item: 'each' } },
+          { type: 'RELOAD_ONE'; key: string } | { type: 'RELOAD_ALL' } | { type: 'SET_IDS'; ids: string[] }
+        >()({
+          data: { ids: ['a', 'b'], values: {} },
+          on: {
+            RELOAD_ONE: ({ key }, { reload }) => void reload('item', key),
+            RELOAD_ALL: (_, { reload }) => void reload('item'),
+            SET_IDS: ({ ids }) => ({ data: { ids } }),
+          },
+          loads: (load) => ({
+            item: load('svc', 'FETCH', {
+              each: 'ids',
+              args: (id) => ({ tag: id }),
+              done: (o, { key }) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.values[key] = o.value
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      finish('a')
+      finish('b')
+      await rest()
+      deepStrictEqual(sys.read(h).data.values, { a: 'a#1', b: 'b#2' })
+
+      // Reload single active key `a` — leaves `b` untouched.
+      sys.send(h, { type: 'RELOAD_ONE', key: 'a' })
+      finish('a')
+      await rest()
+      deepStrictEqual(sys.read(h).data.values, { a: 'a#3', b: 'b#2' })
+
+      // Reload inactive key `z` — silent no-op.
+      sys.send(h, { type: 'RELOAD_ONE', key: 'z' })
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(did, ['start a#1', 'start b#2', 'start a#3'])
+
+      // Reload without key — reloads every active key (`a` and `b`).
+      sys.send(h, { type: 'RELOAD_ALL' })
+      finish('a')
+      finish('b')
+      await rest()
+      deepStrictEqual(sys.read(h).data.values, { a: 'a#4', b: 'b#5' })
+      ok(logs.some((s) => s.handled.some((e) => e.kind === 'reload' && e.name === 'item' && e.key === 'a')))
+      ok(logs.some((s) => s.handled.some((e) => e.kind === 'reload' && e.name === 'item' && e.key === undefined)))
+
+      // Reload without key when collection is empty — silent no-op.
+      sys.send(h, { type: 'SET_IDS', ids: [] })
+      sys.send(h, { type: 'RELOAD_ALL' })
+      await rest()
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(did, ['start a#1', 'start b#2', 'start a#3', 'start a#4', 'start b#5'])
+      sys.stop()
+    },
+  ],
+  [
+    'reload is rolled back when the handler throws and is a no-op if the declaring state exits in the same step',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const defects: Defect[] = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<
+          { states: { on: { loads: { status: 'single' } }; off: {} } },
+          { type: 'BOOM' } | { type: 'LEAVE' }
+        >()({
+          initial: 'on',
+          states: {
+            on: {
+              on: {
+                BOOM: (_, { reload }) => {
+                  reload('status')
+                  throw new Error('handler exploded')
+                },
+                LEAVE: (_, { reload }) => {
+                  reload('status')
+                  return { at: 'off' }
+                },
+              },
+              loads: (load) => ({
+                status: load('svc', 'FETCH', { args: () => ({ tag: 'on' }), done: () => {} }),
+              }),
+            },
+            off: {},
+          },
+        }),
+      )
+      finish('on')
+      await rest()
+      deepStrictEqual(did, ['start on#1'])
+
+      // Handler throws after calling reload -> rolled back, no second ask.
+      sys.send(h, { type: 'BOOM' })
+      await rest()
+      strictEqual(defects.length, 1)
+      deepStrictEqual(did, ['start on#1'])
+
+      // Handler transitions out of `on` after calling reload -> declaring state exited, silent no-op.
+      sys.send(h, { type: 'LEAVE' })
+      await rest()
+      strictEqual(sys.read(h).at, 'off')
+      deepStrictEqual(did, ['start on#1'])
+      sys.stop()
+    },
+  ],
+  [
+    'a child substate can reload an ancestor-declared load even while transitioning to a sibling substate',
+    async () => {
+      const { svc, did, finish } = reloadService()
+      const sys = system({ side: 'backend' })
+      sys.start('svc', svc)
+      const h = sys.start(
+        'box',
+        reloadState<
+          { data: { value: string | null }; loads: { status: 'single' }; states: { a: {}; b: {} } },
+          { type: 'REFRESH' } | { type: 'SWAP_AND_REFRESH' }
+        >()({
+          data: { value: null },
+          initial: 'a',
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              args: () => ({ tag: 'root' }),
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+          states: {
+            a: {
+              on: {
+                REFRESH: (_, { reload }) => void reload('status'),
+                SWAP_AND_REFRESH: (_, { reload }) => {
+                  reload('status')
+                  return { at: 'b' }
+                },
+              },
+            },
+            b: {},
+          },
+        }),
+      )
+      finish('root')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'root#1')
+
+      sys.send(h, { type: 'REFRESH' })
+      finish('root')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'root#2')
+
+      sys.send(h, { type: 'SWAP_AND_REFRESH' })
+      strictEqual(sys.read(h).at, 'b')
+      finish('root')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'root#3')
+      deepStrictEqual(did, ['start root#1', 'start root#2', 'start root#3'])
+      sys.stop()
+    },
+  ],
+  [
+    'reload works for own-work loads (single and each), aborting previous signals',
+    async () => {
+      const events: string[] = []
+      const pending = new Map<string, Array<(v: string) => void>>()
+      let seq = 0
+      const startWork = (tag: string, signal: AbortSignal): Promise<string> => {
+        const n = ++seq
+        const label = `${tag}#${n}`
+        events.push(`work ${label}`)
+        return new Promise<string>((resolve) => {
+          const list = pending.get(tag) ?? []
+          list.push(resolve)
+          pending.set(tag, list)
+          signal.addEventListener('abort', () => events.push(`abort ${label}`), { once: true })
+        })
+      }
+      const sys = system({ side: 'backend' })
+      const h = sys.start(
+        'worker',
+        reloadState<
+          {
+            data: { ids: string[]; one: string | null; many: Record<string, string> }
+            loads: { one: 'single'; many: 'each' }
+          },
+          { type: 'RELOAD_ONE' } | { type: 'RELOAD_MANY'; key?: string }
+        >()({
+          data: { ids: ['x', 'y'], one: null, many: {} },
+          on: {
+            RELOAD_ONE: (_, { reload }) => void reload('one'),
+            RELOAD_MANY: ({ key }, { reload }) => void reload('many', key),
+          },
+          loads: (load) => ({
+            one: load({
+              work: (_, { signal }) => startWork('one', signal),
+              done: (o) => (o.ok ? { data: { one: o.value } } : undefined),
+            }),
+            many: load({
+              each: 'ids',
+              args: (id) => id,
+              work: (id, { signal }) => startWork(id, signal),
+              done: (o, { key }) =>
+                o.ok
+                  ? {
+                      data: (d) => {
+                        d.many[key] = o.value
+                      },
+                    }
+                  : undefined,
+            }),
+          }),
+        }),
+      )
+      // Reload single while in flight -> aborts #1, starts #4.
+      sys.send(h, { type: 'RELOAD_ONE' })
+      pending.get('one')!.shift()!('stale')
+      pending.get('one')!.shift()!('one-fresh')
+      pending.get('x')!.shift()!('x-1')
+      pending.get('y')!.shift()!('y-1')
+      await rest()
+      strictEqual(sys.read(h).data.one, 'one-fresh')
+      deepStrictEqual(sys.read(h).data.many, { x: 'x-1', y: 'y-1' })
+
+      // Reload all keys of own-work `each`.
+      sys.send(h, { type: 'RELOAD_MANY' })
+      pending.get('x')!.shift()!('x-2')
+      pending.get('y')!.shift()!('y-2')
+      await rest()
+      deepStrictEqual(sys.read(h).data.many, { x: 'x-2', y: 'y-2' })
+      ok(events.includes('abort one#1'))
+      sys.stop()
+    },
+  ],
+  [
+    'reload in done allows bounded retries without false-positive cycle defects, and same-step from change + reload asks once',
+    async () => {
+      const defects: Defect[] = []
+      const asked: string[] = []
+      let attempts = 0
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      sys.start(
+        'svc',
+        reloadState<{}, never, ReloadAsks>()({
+          answers: {
+            FETCH: ({ tag }) => {
+              asked.push(tag)
+              attempts++
+              if (tag === 'flaky' && attempts < 3) throw new Error('transient')
+              return `${tag}@${attempts}`
+            },
+          },
+        }),
+      )
+      const h = sys.start(
+        'retry',
+        reloadState<
+          { data: { tag: string; retries: number; value: string | null }; loads: { status: 'single' } },
+          { type: 'CHANGE_AND_RELOAD'; tag: string }
+        >()({
+          data: { tag: 'flaky', retries: 0, value: null },
+          on: {
+            CHANGE_AND_RELOAD: ({ tag }, { reload }) => {
+              reload('status')
+              return { data: { tag } }
+            },
+          },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              from: ['tag'],
+              args: ({ tag }) => ({ tag }),
+              done: (o, { data, reload }) => {
+                if (!o.ok && data.retries < 3) {
+                  reload('status')
+                  return { data: { retries: data.retries + 1 } }
+                }
+                if (o.ok) return { data: { value: o.value } }
+              },
+            }),
+          }),
+        }),
+      )
+      await rest()
+      strictEqual(sys.read(h).data.retries, 2)
+      strictEqual(sys.read(h).data.value, 'flaky@3')
+      deepStrictEqual(defects, [])
+      deepStrictEqual(asked, ['flaky', 'flaky', 'flaky'])
+
+      // Same-step `from` change + `reload`: asks ONCE for the new tag (no double-load).
+      sys.send(h, { type: 'CHANGE_AND_RELOAD', tag: 'next' })
+      await rest()
+      strictEqual(sys.read(h).data.value, 'next@4')
+      deepStrictEqual(asked, ['flaky', 'flaky', 'flaky', 'next'])
+      deepStrictEqual(defects, [])
+      sys.stop()
+    },
+  ],
+  [
+    'nested shadowed loads are refused on start while sibling states may share a load name with different cardinalities',
+    async () => {
+      const sys = system({ side: 'backend' })
+      sys.start('svc', reloadState<{}, never, ReloadAsks>()({ answers: { FETCH: ({ tag }) => tag } }))
+      throws(
+        () =>
+          sys.start('shadowed', {
+            def: {
+              initial: 'child',
+              loads: (load: Function) => ({
+                status: load('svc', 'FETCH', { args: () => ({ tag: 'a' }), done: () => {} }),
+              }),
+              states: {
+                child: {
+                  loads: (load: Function) => ({
+                    status: load('svc', 'FETCH', { args: () => ({ tag: 'b' }), done: () => {} }),
+                  }),
+                },
+              },
+            },
+          } as never),
+        { message: 'shadowed declares load status again at child, shadowing an enclosing state' },
+      )
+      // Sibling states may declare the same load name as `'single'` in one and `'each'` in the other.
+      const h = sys.start(
+        'siblings',
+        reloadState<
+          {
+            data: { ids: string[]; got: string[] }
+            states: { one: { loads: { item: 'single' } }; many: { loads: { item: 'each' } } }
+          },
+          { type: 'GO_MANY' } | { type: 'RELOAD' }
+        >()({
+          data: { ids: ['p', 'q'], got: [] },
+          initial: 'one',
+          on: { GO_MANY: () => ({ at: 'many' }) },
+          states: {
+            one: {
+              on: { RELOAD: (_, { reload }) => void reload('item') },
+              loads: (load) => ({
+                item: load('svc', 'FETCH', {
+                  args: () => ({ tag: 'single' }),
+                  done: (o) => (o.ok ? { data: (d) => void d.got.push(o.value) } : undefined),
+                }),
+              }),
+            },
+            many: {
+              on: { RELOAD: (_, { reload }) => void reload('item', 'p') },
+              loads: (load) => ({
+                item: load('svc', 'FETCH', {
+                  each: 'ids',
+                  args: (id) => ({ tag: id }),
+                  done: (o) => (o.ok ? { data: (d) => void d.got.push(o.value) } : undefined),
+                }),
+              }),
+            },
+          },
+        }),
+      )
+      await rest()
+      sys.send(h, { type: 'RELOAD' })
+      await rest()
+      sys.send(h, { type: 'GO_MANY' })
+      await rest()
+      sys.send(h, { type: 'RELOAD' })
+      await rest()
+      deepStrictEqual(sys.read(h).data.got, ['single', 'single', 'p', 'q', 'p'])
+      sys.stop()
+    },
+  ],
+  [
+    'reload from async run after await emits a causal reload edge in createInspector and clears aborted in-flight ops',
+    async () => {
+      const { svc, finish } = reloadService()
+      const inspector = createInspector()
+      const sys = system({ side: 'backend', ...inspector.hooks('backend') })
+      sys.start('svc', svc)
+      let releaseRun!: () => void
+      const h = sys.start(
+        'box',
+        reloadState<{ data: { value: string | null }; loads: { status: 'single' } }>()({
+          data: { value: null },
+          run: async ({ outside, reload }) => {
+            await outside(
+              () =>
+                new Promise<void>((resolve) => {
+                  releaseRun = resolve
+                }),
+            )
+            reload('status')
+          },
+          failed: () => {},
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              args: () => ({ tag: 'main' }),
+              done: (o) => (o.ok ? { data: { value: o.value } } : undefined),
+            }),
+          }),
+        }),
+      )
+      releaseRun()
+      await turns(3)
+      finish('main', 'stale')
+      finish('main', 'fresh')
+      await rest()
+      strictEqual(sys.read(h).data.value, 'fresh')
+      deepStrictEqual(inspector.inFlight(), [])
+      ok(inspector.edges.some((e) => e.kind === 'reload' && e.ref === 'box' && e.name === 'status'))
+      ok(inspector.format().includes('reload box status'))
+      sys.stop()
+    },
+  ],
+]
+
+const reloadingRace = (schedule: Schedule): (() => void) => {
+  const sys = system({ side: 'backend', ...onSchedule(schedule, 'the backend') })
+  let version = 0
+  sys.start(
+    'svc',
+    reloadState<{}, never, ReloadAsks>()({
+      answers: {
+        FETCH: async ({ tag }) => {
+          const v = ++version
+          await schedule.work(`fetch ${tag}#${v}`, null)
+          return `${tag}#${v}`
+        },
+      },
+    }),
+  )
+  let delivered = 0
+  let deliveredAtLeave = -1
+  const h = sys.start(
+    'box',
+    reloadState<
+      { data: { latest: string | null }; states: { on: { loads: { status: 'single' } }; off: {} } },
+      { type: 'REFRESH' } | { type: 'LEAVE' }
+    >()({
+      data: { latest: null },
+      initial: 'on',
+      states: {
+        on: {
+          on: {
+            REFRESH: (_, { reload }) => void reload('status'),
+            LEAVE: () => ({ at: 'off' }),
+          },
+          loads: (load) => ({
+            status: load('svc', 'FETCH', {
+              args: () => ({ tag: 'v' }),
+              done: (o) => {
+                delivered++
+                return o.ok ? { data: { latest: o.value } } : undefined
+              },
+            }),
+          }),
+        },
+        off: {},
+      },
+    }),
+  )
+  schedule.does(
+    'the user',
+    ['reload', () => sys.send(h, { type: 'REFRESH' })],
+    [
+      'leave',
+      () => {
+        sys.send(h, { type: 'LEAVE' })
+        deliveredAtLeave = delivered
+      },
+    ],
+  )
+  return () => {
+    strictEqual(sys.idle(), true)
+    strictEqual(sys.read(h).at, 'off')
+    strictEqual(delivered, deliveredAtLeave)
+  }
+}
+
+await run([...checks, ...staleChecks, ...pollChecks, ...reloadChecks], async (tally) => {
   await tally.every(
     'each open diff ends as its last read says and no read given up is heard, however the reads race the changes',
     () => explore(rereading),
@@ -3456,6 +4216,10 @@ await run([...checks, ...staleChecks, ...pollChecks], async (tally) => {
       ok(repeatedQueries > 0, 'expected at least one poll-triggered repeat delivery for an unchanged query')
       return explored
     },
+  )
+  await tally.every(
+    'reload racing in-flight responses and state exit never delivers after exit and leaves the system idle',
+    () => explore(reloadingRace),
   )
   await tally.every(
     'the diff shown is of the file selected last, whichever read ends first',

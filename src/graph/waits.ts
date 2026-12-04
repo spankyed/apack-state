@@ -40,6 +40,7 @@ const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
   cancel: true,
   arm: true,
   disarm: true,
+  reload: true,
   onExit: true,
   defer: true,
   sleep: true,
