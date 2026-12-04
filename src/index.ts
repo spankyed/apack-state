@@ -56,6 +56,7 @@ export {
   type Start,
   type Started,
   type State,
+  type StateContract,
   type Value,
   type ViewHost,
   type ViewUpdate,

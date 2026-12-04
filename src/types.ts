@@ -202,9 +202,16 @@ type KeysField<D> = {
   [K in keyof D & string]: D[K] extends readonly string[] | Readonly<Record<string, unknown>> ? K : never
 }[keyof D & string]
 type UnionToIntersection<U> = (U extends unknown ? (of: U) => void : never) extends (of: infer I) => void ? I : never
+type StartRecordsOf<S> =
+  | StartsOf<S>
+  | ([Names<S>] extends [never] ? never : { [K in Names<S>]: StartRecordsOf<StatesOf<S>[K]> }[Names<S>])
+type KeysOfUnion<U> = U extends unknown ? keyof U : never
+type ValueInUnion<U, K extends PropertyKey> = U extends unknown ? (K extends keyof U ? U[K] : never) : never
+type MergedStarts<S> = {
+  [K in KeysOfUnion<StartRecordsOf<S>>]: ValueInUnion<StartRecordsOf<S>, K>
+}
 /** Everything a state starts, whichever of its states declares it: what can be reached from outside it. */
-export type AllStarts<S> = StartsOf<S> &
-  ([Names<S>] extends [never] ? {} : UnionToIntersection<{ [K in Names<S>]: AllStarts<StatesOf<S>[K]> }[Names<S>]>)
+export type AllStarts<S> = MergedStarts<S>
 export type HandleOf<T> =
   T extends Each<infer X>
     ? HandleOf<X>
@@ -719,62 +726,328 @@ export type EventsOf<T> = T extends State<any, infer E, any, any> ? E : never
 /** Extracts the asks `A` answered by a `State`. */
 export type AsksOf<T> = T extends State<any, any, infer A, any> ? A : never
 
-type ChildReportsOf<S> =
-  AllStarts<S> extends infer Starts
-    ? [keyof Starts] extends [never]
-      ? never
-      : {
-          [K in keyof Starts]: Starts[K] extends Each<infer Inner>
-            ? Inner extends AnyState
-              ? ReportsOf<ShapeOf<Inner>>
-              : never
-            : Starts[K] extends AnyState
-              ? ReportsOf<ShapeOf<Starts[K]>>
-              : never
-        }[keyof Starts]
-    : never
-
-type ContractEvents<C, K extends 'events' | 'allow'> = K extends keyof C
-  ? Exclude<C[K], undefined> extends infer E extends AnyEvent
-    ? E
-    : never
-  : never
-
-type ContractAsks<C> = 'asks' extends keyof C
-  ? [Exclude<C['asks'], undefined>] extends [never]
-    ? {}
-    : Exclude<C['asks'], undefined> extends infer A extends Asks
-      ? A
-      : {}
-  : {}
+/** Contract that `Matches<T, C>` checks a `State` against. */
+export interface StateContract {
+  /** External events the state must accept (exact set, excluding `allow` and started children's `reports`). Defaults to `never`. */
+  readonly events?: AnyEvent
+  /** Asks the state must answer (exact keys, `args`, `answer`, `refuses`, and `progress`). Defaults to `{}`. */
+  readonly asks?: Asks
+  /** Optional extra events the state may accept (such as host lifecycle or private child-report events). Defaults to `never`. */
+  readonly allow?: AnyEvent
+  /** Reports the state must declare (`Shape['reports']`). Checked bidirectionally only when present on the contract. */
+  readonly reports?: AnyEvent
+  /** Root `given` fields the state must require. Checked bidirectionally only when present on the contract (e.g. `given: never`). */
+  readonly given?: string
+}
 
 /**
- * Bidirectional, tuple-wrapped contract check for a `State`: resolves to `true` when `T` is a `State` whose
- * declared events and asks match `C`, or a human-readable string literal explaining the mismatch.
+ * Bidirectional contract check for a `State`: resolves to `true` when `T` is a typed `State` (or a union of `State`s,
+ * each checked independently) matching `C`, or a human-readable string literal pinpointing each mismatch.
  *
  * - `C['events']` (defaults to `never`): every event in `events` must be accepted by `T`, and every event `T`
- *   accepts outside `C['allow']` and its started children's `reports` must belong to `events`.
- * - `C['asks']` (defaults to `{}`): must match `AsksOf<T>` in both directions.
+ *   accepts outside `C['allow']` and its started children's `reports` must belong to `events` with matching payload.
+ * - `C['asks']` (defaults to `{}`): every ask key, `args`, `answer`, `refuses`, and `progress` must match in both
+ *   directions.
  * - `C['allow']` (defaults to `never`): optional extra events `T` may opt into accepting (such as host lifecycle
  *   events or private child-report events). Reports declared by started children (`Shape['starts']` → child
  *   `Shape['reports']`) are allowed automatically.
+ * - `C['reports']` (opt-in): when present, checks the state's own `Shape['reports']` bidirectionally.
+ * - `C['given']` (opt-in): when present, checks the state's root `given` field names bidirectionally.
  */
-export type Matches<T, C extends { readonly events?: AnyEvent; readonly asks?: Asks; readonly allow?: AnyEvent }> = [
-  0,
-] extends [1 & T]
-  ? 'value is not a State'
-  : [T] extends [never]
-    ? 'value is not a State'
-    : [T] extends [AnyState]
-      ? [
-          ContractEvents<C, 'events'>,
-          Exclude<EventsOf<T>, ContractEvents<C, 'allow'> | ChildReportsOf<ShapeOf<T>>>,
-        ] extends [EventsOf<T>, ContractEvents<C, 'events'>]
-        ? [AsksOf<T>, ContractAsks<C>] extends [ContractAsks<C>, AsksOf<T>]
-          ? true
-          : 'state asks do not match the contract'
-        : 'state events do not match the contract'
-      : 'value is not a State'
+export type Matches<T, C extends StateContract> = [unknown] extends [C]
+  ? [C] extends [{}]
+    ? 'contract is untyped (any)'
+    : 'value is not a State'
+  : [
+        | ('events' extends keyof C
+            ? [unknown] extends [C['events']]
+              ? [C['events']] extends [{}]
+                ? true
+                : never
+              : never
+            : never)
+        | ('asks' extends keyof C
+            ? [unknown] extends [C['asks']]
+              ? [C['asks']] extends [{}]
+                ? true
+                : never
+              : never
+            : never)
+        | ('allow' extends keyof C
+            ? [unknown] extends [C['allow']]
+              ? [C['allow']] extends [{}]
+                ? true
+                : never
+              : never
+            : never)
+        | ('reports' extends keyof C
+            ? [unknown] extends [C['reports']]
+              ? [C['reports']] extends [{}]
+                ? true
+                : never
+              : never
+            : never)
+        | ('given' extends keyof C
+            ? [unknown] extends [C['given']]
+              ? [C['given']] extends [{}]
+                ? true
+                : never
+              : never
+            : never),
+      ] extends [never]
+    ? [unknown] extends [T]
+      ? 'value is not a State'
+      : [T] extends [never]
+        ? 'value is not a State'
+        : T extends State<infer S, infer E, infer A, infer G>
+          ? [
+              | ([unknown] extends [S] ? ([S] extends [{}] ? true : never) : never)
+              | ([unknown] extends [E] ? ([E] extends [{}] ? true : never) : never)
+              | ([unknown] extends [A] ? ([A] extends [{}] ? true : never) : never)
+              | ([unknown] extends [G] ? ([G] extends [{}] ? true : never) : never),
+            ] extends [never]
+            ? (
+                'events' extends keyof C
+                  ? Exclude<C['events'], undefined> extends infer Ev extends AnyEvent
+                    ? Ev
+                    : never
+                  : never
+              ) extends infer CE extends AnyEvent
+              ?
+                  | ('allow' extends keyof C
+                      ? Exclude<C['allow'], undefined> extends infer Ev extends AnyEvent
+                        ? Ev
+                        : never
+                      : never)
+                  | {
+                      [K in keyof AllStarts<S>]:
+                        | Extract<AllStarts<S>[K], AnyState>
+                        | (Exclude<AllStarts<S>[K], AnyState> extends infer EStart
+                            ? [EStart] extends [never]
+                              ? never
+                              : EStart extends Each<infer Inner>
+                                ? Inner
+                                : never
+                            : never) extends infer Child
+                        ? ShapeOf<Child> extends infer CS
+                          ? [unknown] extends [CS]
+                            ? never
+                            : Extract<CS, { reports: AnyEvent }> extends infer WithReports
+                              ? [WithReports] extends [never]
+                                ? never
+                                : WithReports extends { reports: infer CR }
+                                  ? [unknown] extends [CR]
+                                    ? never
+                                    : CR & AnyEvent
+                                  : never
+                              : never
+                          : never
+                        : never
+                    }[keyof AllStarts<S>] extends infer Allowed extends AnyEvent
+                ? (
+                    'asks' extends keyof C
+                      ? [Exclude<C['asks'], undefined>] extends [never]
+                        ? {}
+                        : Exclude<C['asks'], undefined> extends infer As extends Asks
+                          ? As
+                          : {}
+                      : {}
+                  ) extends infer CA extends Asks
+                  ?
+                      | (Exclude<CE['type'], E['type']> extends infer M extends string
+                          ? [M] extends [never]
+                            ? never
+                            : `state is missing contract event "${M}"`
+                          : never)
+                      | (Exclude<E['type'], (CE | Allowed)['type']> extends infer X extends string
+                          ? [X] extends [never]
+                            ? never
+                            : `state accepts unexpected event "${X}"`
+                          : never)
+                      | {
+                          [K in Extract<CE['type'], E['type']>]: [
+                            Extract<CE, { type: K }>,
+                            Exclude<Extract<E, { type: K }>, Allowed>,
+                          ] extends [Extract<E, { type: K }>, Extract<CE, { type: K }>]
+                            ? never
+                            : `state event "${K & string}" payload does not match the contract`
+                        }[Extract<CE['type'], E['type']>]
+                      | (Extract<
+                          Exclude<E, CE | Allowed>,
+                          { type: Exclude<Allowed['type'], CE['type']> }
+                        >['type'] extends infer B extends string
+                          ? [B] extends [never]
+                            ? never
+                            : `state event "${B}" payload does not match the contract`
+                          : never)
+                      | {
+                          [K in keyof A & string]: [unknown] extends [A[K]]
+                            ? [A[K]] extends [{}]
+                              ? 'state is untyped (AnyState or any events/asks)'
+                              : never
+                            : never
+                        }[keyof A & string]
+                      | {
+                          [K in keyof CA & string]: [unknown] extends [CA[K]]
+                            ? [CA[K]] extends [{}]
+                              ? 'contract is untyped (any)'
+                              : never
+                            : never
+                        }[keyof CA & string]
+                      | (Exclude<keyof CA & string, keyof A & string> extends infer M extends string
+                          ? [M] extends [never]
+                            ? never
+                            : `state is missing contract ask "${M}"`
+                          : never)
+                      | (Exclude<keyof A & string, keyof CA & string> extends infer X extends string
+                          ? [X] extends [never]
+                            ? never
+                            : `state answers unexpected ask "${X}"`
+                          : never)
+                      | {
+                          [K in keyof CA & keyof A & string]: [unknown] extends [A[K]]
+                            ? never
+                            : [unknown] extends [CA[K]]
+                              ? never
+                              : | ([
+                                    A[K]['args'],
+                                    CA[K]['args'],
+                                    [unknown] extends [A[K]['args']] ? ([A[K]['args']] extends [{}] ? 1 : 0) : 0,
+                                    [unknown] extends [CA[K]['args']] ? ([CA[K]['args']] extends [{}] ? 1 : 0) : 0,
+                                  ] extends [
+                                    CA[K]['args'],
+                                    A[K]['args'],
+                                    [unknown] extends [CA[K]['args']] ? ([CA[K]['args']] extends [{}] ? 1 : 0) : 0,
+                                    [unknown] extends [A[K]['args']] ? ([A[K]['args']] extends [{}] ? 1 : 0) : 0,
+                                  ]
+                                    ? never
+                                    : `state ask "${K}" args do not match the contract`)
+                                | ([
+                                    A[K]['answer'],
+                                    CA[K]['answer'],
+                                    [unknown] extends [A[K]['answer']] ? ([A[K]['answer']] extends [{}] ? 1 : 0) : 0,
+                                    [unknown] extends [CA[K]['answer']] ? ([CA[K]['answer']] extends [{}] ? 1 : 0) : 0,
+                                  ] extends [
+                                    CA[K]['answer'],
+                                    A[K]['answer'],
+                                    [unknown] extends [CA[K]['answer']] ? ([CA[K]['answer']] extends [{}] ? 1 : 0) : 0,
+                                    [unknown] extends [A[K]['answer']] ? ([A[K]['answer']] extends [{}] ? 1 : 0) : 0,
+                                  ]
+                                    ? never
+                                    : `state ask "${K}" answer does not match the contract`)
+                                | ((
+                                    A[K] extends { refuses: infer R }
+                                      ? [unknown] extends [R]
+                                        ? [R] extends [{}]
+                                          ? any
+                                          : {}
+                                        : [R] extends [string]
+                                          ? { [P in R]: {} }
+                                          : R
+                                      : {}
+                                  ) extends infer AR
+                                    ? (
+                                        CA[K] extends { refuses: infer R }
+                                          ? [unknown] extends [R]
+                                            ? [R] extends [{}]
+                                              ? any
+                                              : {}
+                                            : [R] extends [string]
+                                              ? { [P in R]: {} }
+                                              : R
+                                          : {}
+                                      ) extends infer CR
+                                      ? [
+                                          AR,
+                                          CR,
+                                          [unknown] extends [AR] ? ([AR] extends [{}] ? 1 : 0) : 0,
+                                          [unknown] extends [CR] ? ([CR] extends [{}] ? 1 : 0) : 0,
+                                        ] extends [
+                                          CR,
+                                          AR,
+                                          [unknown] extends [CR] ? ([CR] extends [{}] ? 1 : 0) : 0,
+                                          [unknown] extends [AR] ? ([AR] extends [{}] ? 1 : 0) : 0,
+                                        ]
+                                        ? never
+                                        : `state ask "${K}" refuses do not match the contract`
+                                      : never
+                                    : never)
+                                | ((A[K] extends { progress: infer P } ? P : never) extends infer AP
+                                    ? (CA[K] extends { progress: infer P } ? P : never) extends infer CP
+                                      ? [
+                                          AP,
+                                          CP,
+                                          [unknown] extends [AP] ? ([AP] extends [{}] ? 1 : 0) : 0,
+                                          [unknown] extends [CP] ? ([CP] extends [{}] ? 1 : 0) : 0,
+                                        ] extends [
+                                          CP,
+                                          AP,
+                                          [unknown] extends [CP] ? ([CP] extends [{}] ? 1 : 0) : 0,
+                                          [unknown] extends [AP] ? ([AP] extends [{}] ? 1 : 0) : 0,
+                                        ]
+                                        ? never
+                                        : `state ask "${K}" progress does not match the contract`
+                                      : never
+                                    : never)
+                        }[keyof CA & keyof A & string]
+                      | ('reports' extends keyof C
+                          ? (
+                              [S] extends [never] ? never : S extends { reports: infer R extends AnyEvent } ? R : never
+                            ) extends infer ARep
+                            ? [unknown] extends [ARep]
+                              ? [ARep] extends [{}]
+                                ? 'state is untyped (AnyState or any events/asks)'
+                                : never
+                              : [ARep] extends [AnyEvent]
+                                ? (
+                                    Exclude<C['reports'], undefined> extends infer R extends AnyEvent ? R : never
+                                  ) extends infer CRep extends AnyEvent
+                                  ? | (Exclude<CRep['type'], ARep['type']> extends infer M extends string
+                                        ? [M] extends [never]
+                                          ? never
+                                          : `state is missing contract report "${M}"`
+                                        : never)
+                                    | (Exclude<ARep['type'], CRep['type']> extends infer X extends string
+                                        ? [X] extends [never]
+                                          ? never
+                                          : `state declares unexpected report "${X}"`
+                                        : never)
+                                    | {
+                                        [K in Extract<CRep['type'], ARep['type']>]: [
+                                          Extract<CRep, { type: K }>,
+                                          Extract<ARep, { type: K }>,
+                                        ] extends [Extract<ARep, { type: K }>, Extract<CRep, { type: K }>]
+                                          ? never
+                                          : `state report "${K & string}" payload does not match the contract`
+                                      }[Extract<CRep['type'], ARep['type']>]
+                                  : never
+                                : never
+                            : never
+                          : never)
+                      | ('given' extends keyof C
+                          ? Exclude<C['given'], undefined> & string extends infer CG extends string
+                            ? | (Exclude<CG, G> extends infer M extends string
+                                  ? [M] extends [never]
+                                    ? never
+                                    : `state is missing contract given field "${M}"`
+                                  : never)
+                              | (Exclude<G, CG> extends infer X extends string
+                                  ? [X] extends [never]
+                                    ? never
+                                    : `state requires unexpected given field "${X}"`
+                                  : never)
+                            : never
+                          : never) extends infer Err
+                    ? [Err] extends [never]
+                      ? true
+                      : Err
+                    : never
+                  : never
+                : never
+              : never
+            : 'state is untyped (AnyState or any events/asks)'
+          : 'value is not a State'
+    : 'contract is untyped (any)'
 /** The fields a definition marks `given` in its own data. */
 type GivenIn<D> = D extends { data: infer X }
   ? { [K in keyof X]: X[K] extends Given ? K : never }[keyof X] & string

@@ -249,20 +249,42 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `pollBadFirst: load('svc', 'PING', { every: { ms: 1000, first: 'later' }, done: () => {}…` | TS2820: Type '"later"' is not assignable to type '"after" \| "immediately" \| undefined'. Did you mean '"after"'? | every.first must be `'immediately'` or `'after'` |
 | `pollMissingMs: load('svc', 'PING', { every: { first: 'after' }, done: () => {} }),` | TS2322: Type '{ first: "after"; }' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every object requires `ms` |
 
-## Contract matching (`Matches<T, C>`): bidirectional, tuple-wrapped event and ask checks for a `State`.
+## Contract matching (`Matches<T, C>`): sound bidirectional contract checks with pinpoint compiler diagnostics.
 
 `type-tests/matches.ts`
 
 | What was written | What TypeScript says | Why |
 |---|---|---|
-| `export type _missingEvent = Check<Matches<typeof fullState, { events: PingEvent \| { typ…` | TS2344: Type '"state events do not match the contract"' does not satisfy the constraint 'true'. | missing required incoming event in the state |
-| `export type _extraEvent = Check<Matches<typeof fullState, { events: PingEvent; asks: Co…` | TS2344: Type '"state events do not match the contract"' does not satisfy the constraint 'true'. | extra unallowed event accepted by the state |
-| `export type _extraAsk = Check<Matches<typeof fullState, { events: PingEvent; asks: { RE…` | TS2344: Type '"state asks do not match the contract"' does not satisfy the constraint 'true'. | asks mismatch (missing ask on contract) |
-| `export type _wrongAskAnswer = Check<Matches<typeof fullState, { events: PingEvent; asks…` | TS2344: Type '"state asks do not match the contract"' does not satisfy the constraint 'true'. | asks mismatch (wrong answer type) |
-| `export type _notAState = Check<Matches<{ not: 'state' }, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | non-State values, `never`, `any`, and `unknown` are all refused |
-| `export type _neverState = Check<Matches<never, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `never` is not a State (tuple-wrapped check does not collapse) |
+| `export type _notAState = Check<Matches<{ not: 'state' }, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | non-State object is refused |
+| `export type _neverState = Check<Matches<never, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `never` is not a State |
 | `export type _anyState = Check<Matches<any, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `any` is not a State |
 | `export type _unknownState = Check<Matches<unknown, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `unknown` is not a State |
+| `export type _untypedAnyState = Check<Matches<AnyState, { events: PingEvent; asks: Count…` | TS2344: Type '"state is untyped (AnyState or any events/asks)"' does not satisfy the constraint 'true'. | `AnyState` must not silently satisfy contracts |
+| `export type _anyEventsState = Check<Matches<State<{}, any, CounterAsks>, { events: Ping…` | TS2344: Type '"state is untyped (AnyState or any events/asks)"' does not satisfy the constraint 'true'. | `State` with `any` events must fail |
+| `export type _anyAsksState = Check<Matches<State<{}, PingEvent, any>, { events: PingEven…` | TS2344: Type '"state is untyped (AnyState or any events/asks)"' does not satisfy the constraint 'true'. | `State` with `any` asks must fail |
+| `export type _anyShapeState = Check<Matches<State<any, PingEvent, CounterAsks>, { events…` | TS2344: Type '"state is untyped (AnyState or any events/asks)"' does not satisfy the constraint 'true'. | `State` with `any` shape must fail |
+| `export type _anyGivenState = Check<Matches<State<{}, PingEvent, CounterAsks, any>, { ev…` | TS2344: Type '"state is untyped (AnyState or any events/asks)"' does not satisfy the constraint 'true'. | `State` with `any` given must fail |
+| `export type _anyContractEvents = Check<Matches<typeof emptyState, { events: any }>>` | TS2344: Type '"contract is untyped (any)"' does not satisfy the constraint 'true'. | contract with `any` events must fail |
+| `export type _anyContractAsks = Check<Matches<typeof emptyState, { asks: any }>>` | TS2344: Type '"contract is untyped (any)"' does not satisfy the constraint 'true'. | contract with `any` asks must fail |
+| `export type _anyContractAllow = Check<Matches<typeof emptyState, { allow: any }>>` | TS2344: Type '"contract is untyped (any)"' does not satisfy the constraint 'true'. | contract with `any` allow must fail |
+| `export type _anyStartedChild = Check<Matches<State<{ starts: { c: AnyState } }, { type:…` | TS2344: Type '"state accepts unexpected event \"SNEAKY\""' does not satisfy the constraint 'true'. | `AnyState` started child must not silently allow arbitrary extra events |
+| `export type _splitUnion = Check<Matches<typeof onlyAState \| typeof onlyBState, { events…` | TS2344: Type '"state is missing contract event \"B\"" \| "state is missing contract event \"A\""' does not satisfy the constraint 'true'. | union of states where neither satisfies the full contract must fail |
+| `export type _missingEvent = Check<Matches<typeof fullState, { events: PingEvent \| { typ…` | TS2344: Type '"state is missing contract event \"MISSING\""' does not satisfy the constraint 'true'. | missing required incoming event in the state |
+| `export type _extraEvent = Check<Matches<typeof fullState, { events: PingEvent; asks: Co…` | TS2344: Type '"state accepts unexpected event \"SEND_STATE\"" \| "state accepts unexpected event \"PACK_CHANGED\""' does not satisfy the constraint 'true'. | extra unallowed event accepted by the state |
+| `export type _badEventPayload = Check<Matches<typeof fullState, { events: { type: 'PING'…` | TS2344: Type '"state event \"PING\" payload does not match the contract"' does not satisfy the constraint 'true'. | event payload drift on existing event type |
+| `export type _badAllowPayload = Check<Matches<typeof fullState, { events: PingEvent; ask…` | TS2344: Type '"state event \"PACK_CHANGED\" payload does not match the contract"' does not satisfy the constraint 'true'. | allowed-only event payload drift |
+| `export type _missingAsk = Check<Matches<typeof emptyState, { asks: { PING: { args: {}; …` | TS2344: Type '"state is missing contract ask \"PING\""' does not satisfy the constraint 'true'. | missing contract ask on state |
+| `export type _extraAsk = Check<Matches<typeof fullState, { events: PingEvent; asks: { RE…` | TS2344: Type '"state answers unexpected ask \"ADD\""' does not satisfy the constraint 'true'. | extra ask answered by state |
+| `export type _wrongAskArgs = Check<Matches<typeof fullState, { events: PingEvent; asks: …` | TS2344: Type '"state ask \"ADD\" args do not match the contract"' does not satisfy the constraint 'true'. | ask args mismatch |
+| `export type _wrongAskAnswer = Check<Matches<typeof fullState, { events: PingEvent; asks…` | TS2344: Type '"state ask \"READ\" answer does not match the contract"' does not satisfy the constraint 'true'. | ask answer mismatch |
+| `export type _wrongAskRefuses = Check<Matches<typeof fullState, { events: PingEvent; ask…` | TS2344: Type '"state ask \"SAVE\" refuses do not match the contract"' does not satisfy the constraint 'true'. | ask refuses mismatch |
+| `export type _wrongAskProgress = Check<Matches<typeof fullState, { events: PingEvent; as…` | TS2344: Type '"state ask \"SAVE\" progress does not match the contract"' does not satisfy the constraint 'true'. | ask progress mismatch |
+| `export type _anyAskArgs = Check<Matches<State<{}, never, { ADD: { args: any; answer: nu…` | TS2344: Type '"state ask \"ADD\" args do not match the contract"' does not satisfy the constraint 'true'. | ask args `any` must not match typed args |
+| `export type _missingReport = Check<Matches<typeof emptyState, { reports: ChildReport }>>` | TS2344: Type '"state is missing contract report \"CHILD_READY\""' does not satisfy the constraint 'true'. | missing contract report |
+| `export type _extraReport = Check<Matches<typeof givenChild, { events: { type: 'GO' }; r…` | TS2344: Type '"state declares unexpected report \"CHILD_READY\""' does not satisfy the constraint 'true'. | unexpected report when contract expects `reports: never` |
+| `export type _badReportPayload = Check<Matches<typeof givenChild, { events: { type: 'GO'…` | TS2344: Type '"state report \"CHILD_READY\" payload does not match the contract"' does not satisfy the constraint 'true'. | report payload drift |
+| `export type _extraGiven = Check<Matches<typeof givenChild, { events: { type: 'GO' }; gi…` | TS2344: Type '"state requires unexpected given field \"userId\""' does not satisfy the constraint 'true'. | state requires unexpected given field when contract specifies `given: never` |
+| `export type _missingGiven = Check<Matches<typeof givenChild, { events: { type: 'GO' }; …` | TS2344: Type '"state is missing contract given field \"orgId\""' does not satisfy the constraint 'true'. | state is missing contract given field |
 
 ## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
 
@@ -312,7 +334,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 
 | What was written | What TypeScript says | Why |
 |---|---|---|
-| `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, {}>' is not assignable to parameter of type 'Handle&lt;unknown, never, Asks, any> &amp; { readonly _s… | child handles belong to their starter; change the starter's data to stop them |
+| `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, AllStarts&lt;{ data: { id: string; }; }>>' is not assignable to parameter of type 'Handle&lt;unknown… | child handles belong to their starter; change the starter's data to stop them |
 | `setup: ({ ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | asking is for `run` and for an ask's handler, not `setup` |
 | `setup: ({ sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | sleeping is for `run` and for an ask's handler, not `setup` |
 | `setup: ({ outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | waiting for outside work is for `run` and for an ask's handler, not `setup` |
@@ -373,7 +395,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `it.send({ type: 'SHUFFLE' })` | TS2322: Type '"SHUFFLE"' is not assignable to type '"ADD" \| "CLOSE" \| "REMOVE" \| "BUMP" \| "RETITLE"'. | the board takes no such event |
 | `it.child('card')` | TS2554: Expected 2 arguments, but got 1. | a card is one of many, so reaching one takes its key |
 | `void one.state.value.data.bumps` | TS18048: 'one.state.value' is possibly 'undefined'. | a card may not be running, so what it holds cannot be read without saying what if it is not |
-| `void it.ask` | TS2339: Property 'ask' does not exist on type 'Bound&lt;Value&lt;Board>, BoardEvent, { card: Each&lt;State&lt;Card, { type: "BUMP"; }, {}, "id" \| "label">>; }>'. | a component sends; it does not ask |
+| `void it.ask` | TS2339: Property 'ask' does not exist on type 'Bound&lt;Value&lt;Board>, BoardEvent, AllStarts&lt;Board>>'. | a component sends; it does not ask |
 
 ## `within`: narrowing a state read from outside by where it is.
 
