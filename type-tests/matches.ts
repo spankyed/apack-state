@@ -186,6 +186,10 @@ export type _anyContractAsks = Check<Matches<typeof emptyState, { asks: any }>>
 // @ts-expect-error contract with `any` allow must fail
 export type _anyContractAllow = Check<Matches<typeof emptyState, { allow: any }>>
 
+// @ts-expect-error `never` contract must fail
+export type _neverContract = Check<Matches<typeof emptyState, never>>
+export type _msgNeverContract = Check<Exact<Matches<typeof emptyState, never>, 'contract is untyped (never)'>>
+
 // @ts-expect-error `AnyState` started child must not silently allow arbitrary extra events
 export type _anyStartedChild = Check<Matches<State<{ starts: { c: AnyState } }, { type: 'SNEAKY' }, {}>, {}>>
 export type _msgAnyStartedChild = Check<
@@ -242,6 +246,15 @@ export type _msgBadAllowPayload = Check<
       { events: PingEvent; asks: CounterAsks; allow: { type: 'SEND_STATE' } | { type: 'PACK_CHANGED'; packId: number } }
     >,
     'state event "PACK_CHANGED" payload does not match the contract'
+  >
+>
+
+// @ts-expect-error allowed-only event with extra required field on state must fail (bidirectional check)
+export type _extraFieldOnAllowEvent = Check<Matches<State<{}, { type: 'SEND_STATE'; bogus: number }, {}>, { allow: HostEvent }>>
+export type _msgExtraFieldOnAllowEvent = Check<
+  Exact<
+    Matches<State<{}, { type: 'SEND_STATE'; bogus: number }, {}>, { allow: HostEvent }>,
+    'state event "SEND_STATE" payload does not match the contract'
   >
 >
 

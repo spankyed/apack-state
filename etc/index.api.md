@@ -460,7 +460,7 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
 };
 
 // @public
-export type Matches<T, C extends StateContract> = [unknown] extends [C] ? [C] extends [{}] ? 'contract is untyped (any)' : 'value is not a State' : [
+export type Matches<T, C extends StateContract> = [unknown] extends [C] ? [C] extends [{}] ? 'contract is untyped (any)' : 'value is not a State' : [C] extends [never] ? 'contract is untyped (never)' : [
 ('events' extends keyof C ? [unknown] extends [C['events']] ? [C['events']] extends [{}] ? true : never : never : never) | ('asks' extends keyof C ? [unknown] extends [C['asks']] ? [C['asks']] extends [{}] ? true : never : never : never) | ('allow' extends keyof C ? [unknown] extends [C['allow']] ? [C['allow']] extends [{}] ? true : never : never : never) | ('reports' extends keyof C ? [unknown] extends [C['reports']] ? [C['reports']] extends [{}] ? true : never : never : never) | ('given' extends keyof C ? [unknown] extends [C['given']] ? [C['given']] extends [{}] ? true : never : never : never)
 ] extends [never] ? [unknown] extends [T] ? 'value is not a State' : [T] extends [never] ? 'value is not a State' : T extends State<infer S, infer E, infer A, infer G> ? [
 ([unknown] extends [S] ? ([S] extends [{}] ? true : never) : never) | ([unknown] extends [E] ? ([E] extends [{}] ? true : never) : never) | ([unknown] extends [A] ? ([A] extends [{}] ? true : never) : never) | ([unknown] extends [G] ? ([G] extends [{}] ? true : never) : never)
@@ -483,9 +483,20 @@ export type Matches<T, C extends StateContract> = [unknown] extends [C] ? [C] ex
     }>, Extract<CE, {
         type: K;
     }>] ? never : `state event "${K & string}" payload does not match the contract`;
-}[Extract<CE['type'], E['type']>] | (Extract<Exclude<E, CE | Allowed>, {
-    type: Exclude<Allowed['type'], CE['type']>;
-}>['type'] extends infer B extends string ? [B] extends [never] ? never : `state event "${B}" payload does not match the contract` : never) | {
+}[Extract<CE['type'], E['type']>] | {
+    [K in Extract<Exclude<Allowed['type'], CE['type']>, E['type']>]: [
+    Extract<Allowed, {
+        type: K;
+    }>,
+    Extract<E, {
+        type: K;
+    }>
+    ] extends [Extract<E, {
+        type: K;
+    }>, Extract<Allowed, {
+        type: K;
+    }>] ? never : `state event "${K & string}" payload does not match the contract`;
+}[Extract<Exclude<Allowed['type'], CE['type']>, E['type']>] | {
     [K in keyof A & string]: [unknown] extends [A[K]] ? [A[K]] extends [{}] ? 'state is untyped (AnyState or any events/asks)' : never : never;
 }[keyof A & string] | {
     [K in keyof CA & string]: [unknown] extends [CA[K]] ? [CA[K]] extends [{}] ? 'contract is untyped (any)' : never : never;
@@ -516,13 +527,13 @@ export type Matches<T, C extends StateContract> = [unknown] extends [C] ? [C] ex
     ] extends [A[K]['answer']] ? ([A[K]['answer']] extends [{}] ? 1 : 0) : 0,
     [
     unknown
-    ] extends [CA[K]['answer']] ? ([CA[K]['answer']] extends [{}] ? 1 : 0) : 0
+    ] extends [CA[K]['answer']] ? [CA[K]['answer']] extends [{}] ? 1 : 0 : 0
     ] extends [
     CA[K]['answer'],
     A[K]['answer'],
     [
     unknown
-    ] extends [CA[K]['answer']] ? ([CA[K]['answer']] extends [{}] ? 1 : 0) : 0,
+    ] extends [CA[K]['answer']] ? [CA[K]['answer']] extends [{}] ? 1 : 0 : 0,
     [
     unknown
     ] extends [A[K]['answer']] ? ([A[K]['answer']] extends [{}] ? 1 : 0) : 0
@@ -961,13 +972,13 @@ export interface WorkScope {
 // .temp/api-types/types.d.ts:646:5 - (ae-forgotten-export) The symbol "ArmNeedsMs" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:668:5 - (ae-forgotten-export) The symbol "StatesOf" needs to be exported by the entry point index.d.ts
 // .temp/api-types/types.d.ts:668:5 - (ae-forgotten-export) The symbol "Join" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:977:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:977:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1213:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1218:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1218:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1218:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
-// .temp/api-types/types.d.ts:1218:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:988:5 - (ae-forgotten-export) The symbol "Keyed" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:988:5 - (ae-forgotten-export) The symbol "Next" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1224:5 - (ae-forgotten-export) The symbol "ArmExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1229:5 - (ae-forgotten-export) The symbol "ArmRead" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1229:5 - (ae-forgotten-export) The symbol "ArmEachExpired" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1229:5 - (ae-forgotten-export) The symbol "StrictArmOptions" needs to be exported by the entry point index.d.ts
+// .temp/api-types/types.d.ts:1229:5 - (ae-forgotten-export) The symbol "ArmGivesNoDuration" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
