@@ -1671,6 +1671,44 @@ const either: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
+    'useState mounted while stopped starts undefined, updates on later start, and retains that snapshot across a subsequent stop',
+    async () => {
+      const sys = system({ side: 'window' })
+      let mountedState: unknown = 'unset'
+      const unmountedReads: string[] = []
+      const host = node('late')
+      const app = createApp(
+        defineComponent({
+          setup() {
+            const { state } = binding.useState('board')
+            mountedState = state.value
+            onUnmounted(() => {
+              unmountedReads.push(state.value ? state.value.data.title : 'none')
+            })
+            return () => h('p', state.value ? state.value.data.title : 'none')
+          },
+        }),
+      )
+      binding.provide(app, sys)
+      app.mount(host)
+      strictEqual(mountedState, undefined)
+      strictEqual(shown(host), 'none')
+
+      const handle = sys.start('board', board)
+      sys.send(handle, { type: 'RETITLE', title: 'StartedLater' })
+      await nextTick()
+      strictEqual(shown(host), 'StartedLater')
+
+      sys.stop(handle)
+      await nextTick()
+      strictEqual(shown(host), 'StartedLater')
+
+      app.unmount()
+      deepStrictEqual(unmountedReads, ['StartedLater'])
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
+  [
     'compiled template component retains top-level snapshot across whole-system sys.stop() and unmounts cleanly',
     async () => {
       const sys = system({ side: 'window' })
