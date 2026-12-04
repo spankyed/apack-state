@@ -591,13 +591,13 @@ const classifyMove = (obs: ObservedMove, graph: StateGraph): 'unknown' | 'undecl
 }
 
 const formatHandled = (h: Handled): string => {
-  const parts = h.kind === 'start' ? ['start', h.ref, h.at] : [h.kind, h.ref, h.name]
+  const parts = [h.kind, h.ref, h.kind === 'start' ? h.at : h.name]
   if (h.key !== undefined) parts.push(`[${h.key}]`)
   if (h.id !== undefined) parts.push(`#${h.id}`)
   if (h.own) parts.push('(own)')
   if (h.across) parts.push(`(from ${h.across === 'window' ? 'a window' : 'the backend'})`)
   if (h.ignored) parts.push('(ignored)')
-  return parts.filter((p) => p !== undefined).join(' ')
+  return parts.join(' ')
 }
 
 const formatSent = (s: Sent): string => {
@@ -1049,11 +1049,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           )
         }
       }
-      // What moved a state is what it handled that says so (excluding `kind: 'start'` initial placements).
+      // What moved a state is what it handled that says so.
       const moving = (h: Handled): h is Handled & { readonly at: string } =>
-        h.kind !== 'start' && h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
+        h.at !== undefined && Object.hasOwn(log.changed, h.ref) && log.changed[h.ref]!.moved
       const movedIn = new Set(log.handled.filter(moving).map((h) => h.ref))
-      const startedIn = new Set(log.handled.filter((h) => h.kind === 'start' && h.at).map((h) => h.ref))
+      const startedIn = new Set(log.handled.filter((h) => h.kind === 'start').map((h) => h.ref))
       // Violations are said in the order what they are of happened. A state first seen here, neither started nor
       // moved in the step, was where it is before the step began.
       for (const [ref, change] of Object.entries(log.changed)) {
@@ -1067,11 +1067,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       // Starts, arms, and moves appear in `log.handled` in the exact order they happened.
       for (const h of log.handled) {
         if (h.kind === 'start') {
-          if (h.at) {
-            lastAt.set(`${systemName}\0${h.ref}`, h.at)
-            visit(h.ref, h.at)
-            checkInitial(h.ref, h.at)
-          }
+          lastAt.set(`${systemName}\0${h.ref}`, h.at!)
+          visit(h.ref, h.at!)
+          checkInitial(h.ref, h.at!)
           continue
         }
         // The kernel names every arm it logs. Where a state is, if it is known, is where its last placement or move

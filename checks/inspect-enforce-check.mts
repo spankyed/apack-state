@@ -1314,4 +1314,31 @@ await run([
       deepStrictEqual(said, ['a (arm) t'])
     },
   ],
+  [
+    'distinct refs started back-to-back in one step report violations in their exact start order in StepLog.handled',
+    () => {
+      const graph = graphOf({ title: 'P', states: ['a', 'z'], initials: { '': ['z'] } })
+      const runOrder = (first: 'x' | 'y', second: 'x' | 'y'): string[] => {
+        const said: string[] = []
+        const inspector = createInspector({
+          graphs: { x: graph, y: graph },
+          onUndeclared: (move) => said.push(`${move.ref}->${move.to}`),
+        })
+        const still = { fields: [], moved: false, at: 'a', pending: false, armed: false }
+        inspector.hooks('one').log({
+          number: 1,
+          status: 'committed',
+          handled: [
+            { kind: 'start', ref: first, at: 'a' },
+            { kind: 'start', ref: second, at: 'a' },
+          ],
+          changed: { x: still, y: still },
+          sent: [],
+        })
+        return said
+      }
+      deepStrictEqual(runOrder('x', 'y'), ['x->a', 'y->a'])
+      deepStrictEqual(runOrder('y', 'x'), ['y->a', 'x->a'])
+    },
+  ],
 ])
