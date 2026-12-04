@@ -562,32 +562,22 @@ export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>(
         strictEqual(ran.went, 'c', source)
         notWrong(ran, 'GO')
       }
-      // Even in a state definition, a helper that builds a non-plain object before a shallow freeze stays `'not all'`.
+      // Even in a state definition, a non-plain object before a shallow freeze stays `'not all'` (the spread is unread).
       {
-        const defSource = `type Target = { to: 'a' | 'b' | 'c' }
-type Box = { own: null; inner?: Target }
-const make = (): Target => {
-  const u = { to: 'a' as const, __proto__: {} }
-  const f = Object.freeze({ x: {} })
-  void f
-  return u
-}
-const next = make()
-type S = { data: { sub: Box }; states: { a: {}; b: {}; c: {} } }
-export const s = state<S, { type: 'WRITE' } | { type: 'GO' }>()({
-  data: { sub: { own: null, inner: next } }, initial: 'a',
-  states: {
-    a: { on: {
-      WRITE: (_, { data }) => { const i = data.sub.inner; if (i) { const w: Target = i; w.to = 'c' } },
-      GO: () => ({ at: next.to }),
-    } },
-    b: {}, c: {},
+        const defSource = `type S = { data: { a: { n: number }; b: unknown }; states: { a: {}; b: {} } }
+const next = {
+  data: {
+    a: { __proto__: {}, n: 0 },
+    b: Object.freeze({ x: {} }),
   },
-})`
+  initial: 'a' as const,
+  on: { GO: () => ({ at: 'b' as const }) },
+}
+export const s = state<S, { type: 'GO' }>()({ ...next, states: { a: {}, b: {} } })`
         deepStrictEqual(typeErrorsIn(defSource), [], defSource)
-        const ran = await ranUnder(defSource, { send: ['WRITE', 'GO'] })
-        strictEqual(ran.went, 'c', defSource)
-        notWrong(ran, 'GO')
+        const ran = await ranUnder(defSource, { send: ['GO'] })
+        strictEqual(ran.went, 'b', defSource)
+        strictEqual(ran.graph.complete, false, defSource)
       }
       // One with no prototype is plain, and frozen; so is what is spread out of one that has another.
       for (const source of [

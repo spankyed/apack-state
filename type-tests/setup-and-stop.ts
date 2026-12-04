@@ -1,4 +1,4 @@
-// `listen` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
+// `setup` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
@@ -18,11 +18,11 @@ type Shape = {
 }
 type Event = { type: 'GO' }
 
-// Valid `listen` usages (returns cleanup or void, at root and in substates, independent of `run`).
+// Valid `setup` usages (returns cleanup or void, at root and in substates, independent of `run`).
 const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>()({
   data: { count: 0 },
   initial: 'a',
-  listen({ raise, tell, broadcast, onExit, data, signal }) {
+  setup({ raise, tell, broadcast, onExit, data, signal }) {
     void data.count
     void signal.aborted
     raise({ type: 'TICK' })
@@ -37,7 +37,7 @@ const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>
   answers: { READ: (_, { data }) => data.count },
   states: {
     a: {
-      listen: ({ raise }) => { raise({ type: 'TICK' }) },
+      setup: ({ raise }) => { raise({ type: 'TICK' }) },
       async run({ ask }) { await ask('svc', 'GET', {}) },
       failed: () => ({ at: 'b' }),
     },
@@ -66,52 +66,52 @@ const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>
   sys.stop()
 }
 
-// What must not compile in `listen`:
+// What must not compile in `setup`:
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error asking is for `run` and for an ask's handler, not `listen`
-  listen: ({ ask }) => { void ask },
+  // @ts-expect-error asking is for `run` and for an ask's handler, not `setup`
+  setup: ({ ask }) => { void ask },
   states: { a: {}, b: {} },
 })
 
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error sleeping is for `run` and for an ask's handler, not `listen`
-  listen: ({ sleep }) => { void sleep },
+  // @ts-expect-error sleeping is for `run` and for an ask's handler, not `setup`
+  setup: ({ sleep }) => { void sleep },
   states: { a: {}, b: {} },
 })
 
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error waiting for outside work is for `run` and for an ask's handler, not `listen`
-  listen: ({ outside }) => { void outside },
+  // @ts-expect-error waiting for outside work is for `run` and for an ask's handler, not `setup`
+  setup: ({ outside }) => { void outside },
   states: { a: {}, b: {} },
 })
 
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error work-scoped deferral is for `run` and for an ask's handler, not `listen`
-  listen: ({ defer }) => { void defer },
+  // @ts-expect-error work-scoped deferral is for `run` and for an ask's handler, not `setup`
+  setup: ({ defer }) => { void defer },
   states: { a: {}, b: {} },
 })
 
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error `listen` returns a cleanup function or nothing, never a transition
-  listen: () => ({ at: 'b' }),
+  // @ts-expect-error `setup` returns a cleanup function or nothing, never a transition
+  setup: () => ({ at: 'b' }),
   states: { a: {}, b: {} },
 })
 
 netState<Shape, Event>()({
   data: { count: 0 },
   initial: 'a',
-  // @ts-expect-error `listen` must be synchronous (a Promise is not a cleanup function)
-  async listen() {},
+  // @ts-expect-error `setup` must be synchronous (a Promise is not a cleanup function)
+  async setup() {},
   states: { a: {}, b: {} },
 })
 
@@ -120,8 +120,8 @@ netState<Shape, Event, { READ: { args: {}; answer: number } }>()({
   data: { count: 0 },
   // @ts-expect-error `initial` is called unbound (`this: void`), so it cannot declare a `this` receiver
   initial(this: { a: number }) { void this.a; return 'a' as const },
-  // @ts-expect-error `listen` is called unbound (`this: void`), so it cannot declare a `this` receiver
-  listen(this: { a: number }) { void this.a },
+  // @ts-expect-error `setup` is called unbound (`this: void`), so it cannot declare a `this` receiver
+  setup(this: { a: number }) { void this.a },
   // @ts-expect-error `run` is called unbound (`this: void`), so it cannot declare a `this` receiver
   run(this: { a: number }) { void this.a },
   // @ts-expect-error `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver

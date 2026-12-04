@@ -1274,7 +1274,7 @@ await run([
       let fire!: () => void
       const listener = kinds<{ data: { n: number } }, { type: 'BUMP' }>()({
         data: { n: 0 },
-        listen: ({ raise }) => {
+        setup: ({ raise }) => {
           fire = () => raise({ type: 'BUMP' })
         },
         on: { BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }) },
@@ -1335,7 +1335,7 @@ await run([
       peerSys.start(
         'l',
         peerNet<{}, never>()({
-          listen: ({ tell }) => {
+          setup: ({ tell }) => {
             sendPeer = () => tell({ peer: 'audit' }, { type: 'LOG' })
           },
         }),

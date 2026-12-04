@@ -345,16 +345,16 @@ const LONG = 20_000
 
 await run([
   [
-    'super in a listen of a spread source is the definition, frozen, and a write through it throws',
+    'super in a setup of a spread source is the definition, frozen, and a write through it throws',
     async () => {
-      const source = `const sub = { on: { GO: ${QUIET} }, listen() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
+      const source = `const sub = { on: { GO: ${QUIET} }, setup() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
       read(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
-    'super in a listen beside a spread cannot replace the table the spread brought, the definition being frozen',
+    'super in a setup beside a spread cannot replace the table the spread brought, the definition being frozen',
     async () => {
-      const a = `{ ...sub, listen() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
+      const a = `{ ...sub, setup() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
       read(await seen(SUB + stateWith(a)))
     },
   ],
@@ -418,9 +418,9 @@ const leaked = sub.on
     },
   ],
   [
-    'a listen that changes its own definition through this, with no spread, throws, and the table is read',
+    'a setup that changes its own definition through this, with no spread, throws, and the table is read',
     async () => {
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } }`)))
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, setup() { (this as unknown as Tabled).on.GO = armsU } }`)))
     },
   ],
   [
@@ -436,10 +436,10 @@ const leaked = sub.on
     },
   ],
   [
-    'a listen of the definition a state is made with cannot change the tables of the states in it',
+    'a setup of the definition a state is made with cannot change the tables of the states in it',
     async () => {
-      const listen = `\n  listen() { (this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU },`
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top: listen })))
+      const setup = `\n  setup() { (this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU },`
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top: setup })))
     },
   ],
   [
@@ -450,32 +450,32 @@ const leaked = sub.on
     },
   ],
   [
-    'a definition frozen by hand is frozen deeply as the state is made, so a listen writing its table throws',
+    'a definition frozen by hand is frozen deeply as the state is made, so a setup writing its table throws',
     async () => {
-      const a = `Object.freeze({ on: { GO: ${QUIET} }, listen() { (this as unknown as Tabled).on.GO = armsU } })`
+      const a = `Object.freeze({ on: { GO: ${QUIET} }, setup() { (this as unknown as Tabled).on.GO = armsU } })`
       read(await seen(stateWith(a)))
     },
   ],
   [
-    'a listen a spread brings cannot change the table written beside it',
+    'a setup a spread brings cannot change the table written beside it',
     async () => {
-      const source = `const listens = { listen() { (this as unknown as Tabled).on.GO = armsU } }\n`
+      const source = `const listens = { setup() { (this as unknown as Tabled).on.GO = armsU } }\n`
       read(await seen(source + stateWith(`{ on: { GO: ${QUIET} }, ...listens }`)))
     },
   ],
   [
-    'a listen a call makes may see its definition, which is frozen, and the table it shares is read',
+    'a setup a call makes may see its definition, which is frozen, and the table it shares is read',
     async () => {
       const made = `const made = () =>\n  function (this: unknown) {\n    ;(this as Tabled).on.GO = armsInA\n  }`
-      const { graph, armed } = await seen(twoSharing(`${V}, listen: made()`, made), MOVE_THEN_GO)
+      const { graph, armed } = await seen(twoSharing(`${V}, setup: made()`, made), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
   [
-    'a listen method of one state cannot change the table it shares with another',
+    'a setup method of one state cannot change the table it shares with another',
     async () => {
-      const b = `${V}, listen() { (this as unknown as Tabled).on.GO = armsInA }`
+      const b = `${V}, setup() { (this as unknown as Tabled).on.GO = armsInA }`
       read(await seen(twoSharing(b), MOVE_THEN_GO))
     },
   ],
@@ -524,7 +524,7 @@ const leaked = sub.on
     'a timer whose expired a spread not read may replace is not read as the expired written',
     async () => {
       const replaced = `let replace: { expired?: () => { at: 'b' } } = { expired: () => ({ at: 'b' }) }\nreplace = { ...replace }\n`
-      const top = `listen: ({ arm }) => {\n    arm('t')\n  },`
+      const top = `setup: ({ arm }) => {\n    arm('t')\n  },`
       const arms = `arms: ({ single }) => ({ t: single({ after: 5, expired: () => {}, ...replace }), u: single({ after: 5 }) }),`
       const source = `type Timed = { arms: { t: 'single'; u: 'single' }; states: { a: {}; b: {} } }\n${replaced}
 export const g = state<Timed, { type: 'GO' }>()({
@@ -562,16 +562,16 @@ export const evaluate = (code: string): unknown => eval(code)
     },
   ],
   [
-    'a listen that does not see its definition leaves the table read',
+    'a setup that does not see its definition leaves the table read',
     async () => {
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, listen: () => {} }`)))
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, setup: () => {} }`)))
     },
   ],
   [
-    'a listen method whose this is its own inner function leaves the table read',
+    'a setup method whose this is its own inner function leaves the table read',
     async () => {
-      const listen = `listen() { return function (this: unknown) { void this } }`
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${listen} }`)))
+      const setup = `setup() { return function (this: unknown) { void this } }`
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${setup} }`)))
     },
   ],
   [
@@ -898,9 +898,9 @@ export namespace N {
     },
   ],
   [
-    'a listen under a computed name written as a const of its name is read',
+    'a setup under a computed name written as a const of its name is read',
     async () => {
-      const source = `const LISTEN = 'listen' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
+      const source = `const LISTEN = 'setup' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
       read(await seen(source))
     },
   ],
@@ -1007,7 +1007,7 @@ export const g = mk()({
       const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const g = state<Timed, { type: 'GO' }>()({
   initial: 'a',
-  listen: ({ arm }) => {
+  setup: ({ arm }) => {
     arm('t')
   },
   arms: ({ single }) => ({
@@ -1069,20 +1069,20 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     },
   ],
   [
-    'a listen chosen down a diamond ternary DAG is read in linear time',
+    'a setup chosen down a diamond ternary DAG is read in linear time',
     async () => {
       const depth = 35
       const dag = Array.from({ length: depth }, (_, i) => `const f${i + 1} = cond ? f${i} : f${i}`).join('\n')
       const before = `const cond = true\nconst f0 = (): void => {}\n${dag}`
-      const { graph, armed } = await seen(twoSharing(`${V}, listen: f${depth}`, before), MOVE_THEN_GO)
+      const { graph, armed } = await seen(twoSharing(`${V}, setup: f${depth}`, before), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
   [
-    'a listen that writes its own table through g.def, with no spread, throws, and the table is read as written',
+    'a setup that writes its own table through g.def, with no spread, throws, and the table is read as written',
     async () => {
-      const top = `\n  listen: () => {\n    ${armedThrough('g')}\n  },`
+      const top = `\n  setup: () => {\n    ${armedThrough('g')}\n  },`
       readAndThrew(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
     },
   ],

@@ -212,7 +212,7 @@ const jumpy = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
   on: { GO: () => ({ at: 'b' }) },
   states: {
     a: {
-      listen: ({ raise }) => {
+      setup: ({ raise }) => {
         raise({ type: 'GO' })
       },
     },
@@ -1312,6 +1312,29 @@ await run([
         sent: [],
       })
       deepStrictEqual(said, ['a (arm) t'])
+    },
+  ],
+  [
+    'malformed GraphJson with non-array files reports graphs.files is not a list while a record with version and files refs still works',
+    () => {
+      throws(
+        () => createInspector({ graphs: { version: 1, files: 'not-an-array' } as never }),
+        (err: unknown) => err instanceof TypeError && err.message === 'graphs.files is not a list',
+      )
+      const g = graphOf({ title: 'G', states: ['a'], initials: { '': ['a'] } })
+      const inspector = createInspector({ graphs: { version: g, files: g } })
+      deepStrictEqual(
+        inspector.coverage().map((c) => c.ref),
+        ['version', 'files'],
+      )
+      throws(
+        () => createInspector({ graphs: { version: 'bad', files: g } as never }),
+        (err: unknown) => err instanceof TypeError && err.message.startsWith('graphs.version is not a StateGraph'),
+      )
+      throws(
+        () => createInspector({ graphs: { version: g, files: 'bad' } as never }),
+        (err: unknown) => err instanceof TypeError && err.message.startsWith('graphs.files is not a StateGraph'),
+      )
     },
   ],
   [

@@ -10,7 +10,7 @@ The kernel tracks four distinct lifetimes. They nest, but they are **not** inter
 | Lifetime | Begins | Ends | What is atomic or cancelled |
 |---|---|---|---|
 | **System** | `system(...)` | `stop()` / `[Symbol.dispose]()` or a lost transaction | Stops all running states, cancels all work and asks, detaches ports |
-| **State** | Root `start()` or parent `starts` / transition `at` | Parent removes it, state moves away, top-level `stop(handle)`, or system stops | Cancels owned `listen`, `run()`, `starts`, `follows`, `loads`, `calls`, `arms`, and runs `onExit` releases (LIFO) |
+| **State** | Root `start()` or parent `starts` / transition `at` | Parent removes it, state moves away, top-level `stop(handle)`, or system stops | Cancels owned `setup`, `run()`, `starts`, `follows`, `loads`, `calls`, `arms`, and runs `onExit` releases (LIFO) |
 | **Work** (`run` or `answers` handler) | Handler is invoked | Handler returns or throws, state leaves, asker leaves, or system stops | Cancels any kernel `ask()`, `sleep()` or `outside()` it started, runs `defer` releases (LIFO, interleaved with `onExit` on state exit), and closes its scope so later `raise`/`tell`/`progress` calls are ignored |
 | **Transactional step** | One outside arrival (`send`, `ask`, view update, work result) | `transact` returns and `flush()` runs | Data updates, database rows written via `transact`, and managed outgoing sends (`tell`, `broadcast`, `ask`, `answer`, `peer`) commit or roll back together |
 
@@ -83,7 +83,7 @@ network) that already ran.
   does not await a returned promise (so async work after a release's first `await` is not ordered before the next
   `enter` — when asynchronous teardown must finish before the next state runs, model a `closing` state whose `run`
   awaits it before moving on). Returns a function that takes `release` back without running it. If called after the work or its owner has
-  already ended, `release` runs at once. Throwing or rejecting releases (in `defer`, `onExit`, or `listen` cleanup)
+  already ended, `release` runs at once. Throwing or rejecting releases (in `defer`, `onExit`, or `setup` cleanup)
   report a `Defect` and the remaining releases still run.
 - **Outside work that has ended is given on a later turn.** A promise's ending is heard in a microtask, with whatever
   else was queued in that turn still to run, and any of it may leave the state. So `outside()` does not end its wait
@@ -108,12 +108,12 @@ network) that already ran.
 - **Late `onExit()` while work is still in flight.** If the state is left *while* async `run()` is still running (before
   `run()` returns), any subsequent `onExit(release)` registered before `run()` exits executes `release()` immediately under
   exception isolation so acquired resources are not leaked.
-- **`listen` vs. `run()`.** `listen` runs synchronously on entry (before `run()`) with a state-lifetime `EventScope` (no
+- **`setup` vs. `run()`.** `setup` runs synchronously on entry (before `run()`) with a state-lifetime `EventScope` (no
   `ask`, `sleep`, `outside`, or `defer`) and does not block `sys.idle()`. If it returns a cleanup function, that function is registered with
   `onExit` and runs LIFO on exit (returning a non-function non-`undefined` value reports a `Defect`). Any late callback
   firing after the state exits ignores `raise`, `tell`, `broadcast`, `call`, `cancel`, `arm`, `disarm`, and `report`, while a late
   `onExit(release)` runs `release()` immediately under exception isolation so resources never leak (consistent with
-  `run()`). Throwing synchronously inside `listen` rolls back its writes, sayings (`unsay`), and any `onExit` releases it
+  `run()`). Throwing synchronously inside `setup` rolls back its writes, sayings (`unsay`), and any `onExit` releases it
   registered before throwing, skips `run()`, and routes the failure to `failed` (or reports a `Defect` if `failed` is
   absent, matching synchronous `run()`).
 - **Imperative calls (`calls`) and timers (`arms`).** Each projects into one flat namespace per machine (`pending` and
@@ -124,7 +124,7 @@ network) that already ran.
   they obey exact FIFO ordering within a step (`disarm; arm`, `arm; disarm`) and roll back whole under `unsay` if the
   handler throws or returns a refused edit. Armed timers belong to the active state instance that declared them
   (disarming automatically when that state exits, self-re-enters, or the system stops; to arm a timer on entry or
-  self-transition, call `arm` from that state's `listen` or `run`), never block `sys.idle()`, and never deliver or log
+  self-transition, call `arm` from that state's `setup` or `run`), never block `sys.idle()`, and never deliver or log
   stale expirations after disarm, re-arm, or exit. An `each` key must be a string — calling or arming an `each` entry
   with `undefined`, a number, or any other non-string reports a structured `Defect` without starting the call or timer,
   because `pending` and `armed` are plain objects where `5` and `'5'` would coerce to one entry `'5'` while
@@ -145,7 +145,7 @@ network) that already ran.
   function `initial` returning `any`) names every state at once to the compiler, so a `given` field in any of them is
   refused where the definition is written. When entering a nested compound state chain (`outer` → `inner`), all
   `initial(data)` functions along the chain are resolved up front against the frozen entering/merged data before any
-  state is exited or any `listen`/`run` executes, so an `initial` that throws, returns what is not one of its states, or
+  state is exited or any `setup`/`run` executes, so an `initial` that throws, returns what is not one of its states, or
   writes to the plain data it is given (frozen, so the write throws) refuses the entire start or move atomically. What
   it is given is the data as the state will hold it, copied so that a refused start or move leaves its values unfrozen.
   What `freeze` looks at is read as `freeze` reads it and copied and frozen, holes and array class kept: an object's
@@ -154,6 +154,27 @@ network) that already ran.
   data does: one under a symbol, one that is not enumerated, and an array's key that is not an item. A class instance
   (`Map`, `Date`, a class of its own) is the very one the data holds, which is not frozen, so what `initial` does to one
   is not undone when the start or move is refused.
+- **`setup` and `run` lifecycle guarantees.** `setup` and `run` are distinct primitives with separate scopes and
+  lifetimes:
+  - **Mental model:** `setup` establishes synchronous state-lifetime behavior and resources; `run` performs tracked,
+    cancellable work; `onExit` releases state-owned resources when the state exits; `defer` releases work-owned
+    resources when `run` (or an ask) ends or its owner exits, whichever comes first.
+  - **Entry order:** On entering a state, `data` is initialized and deeply frozen first, then `setup(EventScope)` runs
+    synchronously (if present), then `run(Scope)` starts synchronously (if present and the state was not already
+    aborted), and then child states are entered top-down.
+  - **Scope separation:** `setup` receives `EventScope` (`data`, `snapshot`, `now`, `signal`, `raise`, `tell`,
+    `broadcast`, `child`, `call`, `arm`, `disarm`, `onExit`) — never `ask`, `sleep`, `outside`, or `defer`. `run`
+    receives `Scope` (adding `ask`, `sleep`, `outside`, and `defer`). Neither promotes capabilities across lifetimes.
+  - **Cleanup & return contract (`setup`):** Returning a cleanup function from `setup` registers it in the state's
+    `onExit` release list (or invokes it immediately via `safely` if the state was already aborted). Returning any
+    non-function, non-`undefined` value reports a `Defect` and is not applied as a transition. On state exit, `onExit`
+    releases run in LIFO order.
+  - **Rollback & failure routing (`setup`):** `setup` executes inside `host.transact` with `sayings()`/`unsay()`. A
+    synchronous throw rolls back `host.transact` and all sayings made during `setup`, runs any `onExit` releases
+    already registered on that state in LIFO order and clears them, queues a failure to `failed` (or reports a `Defect`
+    if `failed` is absent), and skips `run`.
+  - **Idleness:** `setup` and its registered `onExit` cleanups do not block `sys.idle()`; async `run` work does until
+    it settles or is cancelled on state exit.
 - **Unified `run()` turn path.** Whatever `run()` returns — synchronous or asynchronous — is applied through `apply()`
   against the state's data then, with any draft edit and function `initial(data)` running once on frozen data: a
   synchronous data-only return (`at` omitted) applies on entry after `run()` returns, while a move (`at` present) joins
@@ -259,7 +280,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
 - **Durability outside `transact`.** State snapshots live in memory; durability comes from the database rows written inside
   `transact` and the transport contract (`@apackdev/link`).
 - **Frozen plain state data.** Every plain object and array stored in state data is frozen deeply when it enters state —
-  including before synchronous `listen` and `run` handlers execute on entry, and as a change to data is made, whether
+  including before synchronous `setup` and `run` handlers execute on entry, and as a change to data is made, whether
   it is an object literal or an edit to a draft. A change that is refused is never made, so what it was handed stays
   its giver's, unfrozen. Non-plain values (class instances, `Map`, `Date`) are left untouched. Freezing stops at objects that are
   already frozen, so external plain objects handed into state must either be unfrozen or already deeply frozen (never
@@ -271,7 +292,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
   `data` is frozen with), and unlike data's freezing it walks on through an object that is already frozen, so a part
   the author froze shallowly has its plain children frozen too. A write after construction throws in strict code,
   wherever it is made: through `g.def`, or through a spread source's shared nested object. Every callback, handler,
-  table builder, and table-option hook (`listen`, `run`, `on`, `internal`, `answers`, `failed`, `initial`,
+  table builder, and table-option hook (`setup`, `run`, `on`, `internal`, `answers`, `failed`, `initial`,
   `starts`/`follows`/`loads`/`calls`/`arms`, `given`, `args`, `work`, `updated`, `done`, `progress`, `expired`) is typed
   `this: void` and called unbound (`this === undefined`), never on `def`, an entry object, or an internal wrapper.
 - **Built tables, and when each is built.** The kernel never calls a table builder: it reads the tables the builder
@@ -286,7 +307,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
   start, can still be written to; from the first start it is frozen. A definition made without the builder has every
   table built and frozen the first time a system reads it.
 - **Own keys only.** The kernel reads
-  a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `listen`, `run`, `failed`, `starts`,
+  a definition's keys (`data`, `initial`, `states`, `on`, `internal`, `answers`, `setup`, `run`, `failed`, `starts`,
   `follows`, `loads`, `calls`, `arms`) and its tables' entries as own enumerable properties only, so a key inherited
   from `Object.prototype` or any prototype, or held without being enumerated (which is not frozen with the rest), is not
   a declaration. A key written as a getter is read through it, each time the kernel reads that key.

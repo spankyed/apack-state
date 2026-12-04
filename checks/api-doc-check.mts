@@ -90,8 +90,8 @@ await run([
         )
       })
       strictEqual(wrongShape.status, 1)
-      ok(wrongShape.err.includes("Def key 'listen': missing documented shape(s): function (=>)"), wrongShape.err)
-      ok(wrongShape.err.includes("Def key 'listen': stale documented shape(s)"), wrongShape.err)
+      ok(wrongShape.err.includes("Def key 'setup': missing documented shape(s): function (=>)"), wrongShape.err)
+      ok(wrongShape.err.includes("Def key 'setup': stale documented shape(s)"), wrongShape.err)
     },
   ],
   [
