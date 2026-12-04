@@ -594,7 +594,7 @@ export const isReadOnlyConst = (
 /** The literals being flattened, each in the reading of the one before: one reached through itself is not read. */
 const flattening = new Set<TS.ObjectLiteralExpression>()
 /** Whether a property-access lookup inside `literalOf` hit an uncached (cycle or depth-capped) flatten. */
-let lookupIncomplete = false
+let lookupIncomplete: boolean | undefined
 
 export const literalOf = (
   env: GraphEnv,

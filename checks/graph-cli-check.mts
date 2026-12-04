@@ -68,8 +68,19 @@ await run([
         const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
         ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
 
-        // Direct readConfigOptions on a missing explicit tsconfig hits unrecoverable diagnostic handling.
+        // Direct readConfigOptions on a missing explicit tsconfig hits unrecoverable diagnostic handling,
+        // and normalizes Windows backslashes and tolerates undefined parsed result without unrecoverable diagnostic.
         throws(() => readConfigOptions(loadTs(root), join(work, 'no-such.json'), true), /Invalid tsconfig.*TS5083/)
+        let normalizedPath = ''
+        const fakeTs = {
+          sys: loadTs(root).sys,
+          getParsedCommandLineOfConfigFile: (p: string) => {
+            normalizedPath = p
+            return undefined
+          },
+        } as unknown as ReturnType<typeof loadTs>
+        strictEqual(readConfigOptions(fakeTs, 'C:\\fake\\tsconfig.json', false), undefined)
+        strictEqual(normalizedPath, 'C:/fake/tsconfig.json')
 
         const arrayRoot = join(work, 'array.json')
         writeFileSync(arrayRoot, '[]')

@@ -1324,33 +1324,35 @@ const analyseState = (
         unreadHandler(here)
       }
     }
-    let depends: string
-    if (name === 'calls') {
-      const helper = helperOf(entry.initializer.expression)
-      depends = helper === 'each' ? 'for each key it is told' : helper === 'many' ? 'many at once' : 'one at a time'
-    } else {
-      const eachOption = optionOf(entries, 'each')
-      const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
-      const eachKey = each && !isNothing(each) ? each : undefined
-      const fromOption = optionOf(entries, 'from')
-      const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
-      // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
-      const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
-      const interval = readEveryLabel(everyOption, hasAccessor)
-      const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
-      const parts = [
-        eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
-        named && eachKey ? `each ${named}` : named,
-        interval,
-      ].filter((part): part is string => part !== undefined)
-      depends = parts.length
-        ? anyUnread(entries) && !hasUnknownOption
-          ? `${parts.join(', ')}, ?`
-          : parts.join(', ')
-        : anyUnread(entries)
-          ? 'from ?'
-          : 'from nothing: once'
-    }
+    const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
+    const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
+    const eachKey = each && !isNothing(each) ? each : undefined
+    const helper = helperOf(entry.initializer.expression)
+    // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
+    const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
+    const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
+    const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
+    const interval = readEveryLabel(everyOption, hasAccessor)
+    const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
+    const parts = [
+      eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
+      named && eachKey ? `each ${named}` : named,
+      interval,
+    ].filter((part): part is string => part !== undefined)
+    const depends =
+      name === 'calls'
+        ? helper === 'each'
+          ? 'for each key it is told'
+          : helper === 'many'
+            ? 'many at once'
+            : 'one at a time'
+        : parts.length
+          ? anyUnread(entries) && !hasUnknownOption
+            ? `${parts.join(', ')}, ?`
+            : parts.join(', ')
+          : anyUnread(entries)
+            ? 'from ?'
+            : 'from nothing: once'
     const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
       `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,

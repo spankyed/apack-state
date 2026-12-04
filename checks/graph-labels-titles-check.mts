@@ -3,7 +3,7 @@
 // named is its name, which states sharing it share.
 //
 //   npx vitest run checks/graph-labels-titles-check.mts
-import { deepStrictEqual } from 'node:assert'
+import { deepStrictEqual, ok } from 'node:assert'
 import { run } from './checks.mts'
 import { graphsIn } from './graph-helpers.mts'
 
@@ -481,18 +481,45 @@ export const s = state<Shape>()({
     'a field literally ending in ? still gets trailing , ? when an unread spread is present',
     () => {
       const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
+  surfaces: {}
+  views: { svc: { v: { args: {}; result: number } } }
+}
+const net = forNet<Net>()
 declare const extra: Record<string, unknown>
-type Shape = { data: { 'ready?': number }; states: { a: {} } }
-export const s = state<Shape>()({
+declare const dynFrom: any
+const withFrom = { from: dynFrom }
+const withEvery = { every: 500 }
+type Shape = { data: { 'ready?': number }; calls: { c: { args: {} } }; states: { a: {} } }
+export const s = net<Shape>()({
   data: { 'ready?': 0 },
   initial: 'a',
   loads: (load) => ({
     q: load({ ...extra, from: ['ready?'], work: async () => 1, done: () => {} }),
     fromOverwritten: load({ from: ['ready?'], ...extra, work: async () => 1, done: () => {} }),
+    dyn: load({ from: dynFrom, work: async () => 1, done: () => {} }),
+  }),
+  follows: (follow) => ({
+    f: follow('svc', 'v', { ...withEvery, updated: () => {} }),
+  }),
+  calls: ({ single }) => ({
+    c: single('svc', 'PING', { ...withFrom, done: () => {} }),
   }),
   states: { a: {} },
 })`)
-      deepStrictEqual(g!.loads, ['q: its own work, from ready?, ?', 'fromOverwritten: its own work, from ?'])
+      deepStrictEqual(g!.loads, [
+        'q: its own work, from ready?, ?',
+        'fromOverwritten: its own work, from ?',
+        'dyn: its own work, from what dynFrom names',
+      ])
+      deepStrictEqual(g!.follows, ['f: svc v, from nothing: once'])
+      deepStrictEqual(g!.calls, ['c: svc PING, one at a time'])
+      ok(
+        g!.findings.some((f) => f.message === 'could not statically read from in loads.dyn'),
+        JSON.stringify(g!.findings),
+      )
+      ok(!g!.findings.some((f) => f.message.includes('calls.c')), JSON.stringify(g!.findings))
     },
   ],
   [
