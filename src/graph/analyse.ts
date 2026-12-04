@@ -820,7 +820,10 @@ const analyseState = (
               value
                 .getProperties()
                 .some(
-                  (prop) => prop.name.startsWith('__@ANSWERED@') && prop.declarations![0]!.getSourceFile() === library,
+                  (prop) =>
+                    prop.name.startsWith('__@ANSWERED@') &&
+                    prop.declarations !== undefined &&
+                    prop.declarations[0]!.getSourceFile() === library,
                 ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))

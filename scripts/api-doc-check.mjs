@@ -1036,7 +1036,6 @@ function readRunGraphCli(sf, importedFiles) {
     const nonExiting = []
     const exited = []
     let link = node
-    let hasElse = false
     while (link) {
       const prior = [...before]
       const tests = testsOf(link.expression)
@@ -1057,14 +1056,11 @@ function readRunGraphCli(sf, importedFiles) {
       if (link.elseStatement && ts.isIfStatement(link.elseStatement)) {
         link = link.elseStatement
       } else {
-        if (link.elseStatement) {
-          hasElse = true
-          walkChains(link.elseStatement, [...before])
-        }
+        if (link.elseStatement) walkChains(link.elseStatement, [...before])
         break
       }
     }
-    return !hasElse && exited.length ? [...inherited, ...exited] : inherited
+    return exited.length ? [...inherited, ...exited] : inherited
   }
   const walkSwitch = (node, inherited) => {
     const before = [...inherited]

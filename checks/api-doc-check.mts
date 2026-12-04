@@ -431,7 +431,7 @@ await run([
         editFile(
           join(dir, 'src', 'graph.ts'),
           "    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      if (arg === '--json') {\n        json = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      }\n      if (arg === '--late') {\n        check = true\n      }\n      files.push(arg)\n    }",
+          "    } else {\n      if (arg === '--json') {\n        json = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--late') {\n        check = true\n      }\n    }",
         )
       })
       strictEqual(mixedExitingIf.status, 1)

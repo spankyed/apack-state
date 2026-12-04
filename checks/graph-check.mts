@@ -2665,6 +2665,7 @@ import { answered, type Answered } from '${join(root, 'src', 'index.ts').replace
 type S = { states: { a: {}; b: {}; c: {}; d: {} } }
 const ANSWERED = Symbol('fake')
 interface FakeSym { readonly [ANSWERED]: true; readonly answer: number; readonly next: { at: 'b' } }
+type FakeRec = Record<typeof ANSWERED, true> & { readonly answer: number; readonly next: { at: 'b' } }
 type LibNoBrand = Pick<Answered<number, { at: 'b' }>, 'answer' | 'next'>
 type Asks = {
   RO: { args: {}; answer: number }
@@ -2673,6 +2674,7 @@ type Asks = {
   PLAIN: { args: {}; answer: { answer: number; next: { at: 'b' } } }
   FAKE: { args: {}; answer: FakeAnswered<number, { at: 'b' }> }
   FAKE_SYM: { args: {}; answer: FakeSym }
+  FAKE_REC: { args: {}; answer: FakeRec }
   LIB_NO_BRAND: { args: {}; answer: LibNoBrand }
 }
 interface SubAnswered extends Answered<number, { at: 'd' }> {}
@@ -2684,6 +2686,7 @@ declare const ans: {
   PLAIN: () => { answer: number; next: { at: 'b' } }
   FAKE: () => FakeAnswered<number, { at: 'b' }>
   FAKE_SYM: () => FakeSym
+  FAKE_REC: () => FakeRec
   LIB_NO_BRAND: () => LibNoBrand
 }
 export const s = state<S, never, Asks>()({
