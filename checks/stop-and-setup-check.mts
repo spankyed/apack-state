@@ -310,7 +310,7 @@ await run(
     ],
 
     [
-      'sys.stop(handle) updates Vue mirror and useState reactively and survives hot reload',
+      'sys.stop(handle) clears mirror to undefined while top-level useState retains its last snapshot and updates reactively on hot reload',
       async () => {
         const packA = state<{ data: { version: number } }, { type: 'BUMP' }>()({
           data: { version: 1 },
@@ -342,8 +342,7 @@ await run(
             const { state: s } = useState('packA')
             return () => {
               rendersA++
-              const current = s.value as { readonly data: { readonly version: number } } | undefined
-              return h('span', current ? `v${current.data.version}` : 'unloaded')
+              return h('span', `v${s.value.data.version}`)
             }
           },
         })
@@ -365,13 +364,13 @@ await run(
         strictEqual(rendersA, 1)
         strictEqual(rendersB, 1)
 
-        // Unload packA only.
+        // Unload packA only: mirror clears to undefined, while top-level useState retains its last committed snapshot.
         sys.stop(hA)
         await nextTick()
         strictEqual(readMirrorA(), undefined)
         strictEqual(mB.value.data.label, 'steady')
-        strictEqual(shown(root), 'unloadedsteady')
-        strictEqual(rendersA, 2)
+        strictEqual(shown(root), 'v1steady')
+        strictEqual(rendersA, 1)
         strictEqual(rendersB, 1)
 
         // Hot-reload packA with v2.
@@ -379,13 +378,13 @@ await run(
         await nextTick()
         strictEqual(readMirrorA()?.data.version, 10)
         strictEqual(shown(root), 'v10steady')
-        strictEqual(rendersA, 3)
+        strictEqual(rendersA, 2)
         strictEqual(rendersB, 1)
 
         sys.send(hAv2, { type: 'BUMP' })
         await nextTick()
         strictEqual(shown(root), 'v11steady')
-        strictEqual(rendersA, 4)
+        strictEqual(rendersA, 3)
         strictEqual(rendersB, 1)
 
         app.unmount()
