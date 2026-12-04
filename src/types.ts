@@ -32,8 +32,8 @@ export type Shape = {
   internal?: AnyEvent
   /**
    * The imperative asks it can call on demand, by name:
-   * - `'single'` / `{ single: In }`: single-flight (deduped), `pending.<name>: boolean`
-   * - `'each'` / `{ each: In }`: keyed concurrent (one per key), `pending.<name>: Readonly<Record<string, true>>`
+   * - `'single'` / `{ single: In }`: single-flight (deduped by default, or superseded with `whenPending: 'restart'`), `pending.<name>: boolean`
+   * - `'each'` / `{ each: In }`: keyed concurrent (one per key; deduped by default, or superseded with `whenPending: 'restart'`), `pending.<name>: Readonly<Record<string, true>>`
    * - `'many'` / `{ many: In }`: unkeyed concurrent, `pending.<name>: number`
    */
   calls?: Record<
@@ -443,8 +443,9 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
 
   /**
    * Fires an ask this state declares under `calls`. It runs when the step commits, with the data as the handler left
-   * it. For `single` and `each`, one already in flight (or in flight for that key) is deduped and not started twice; for
-   * `many`, each call runs concurrently. How each finishes goes to its declared `done` handler.
+   * it. For `single` and `each`, one already in flight (or in flight for that key) is ignored by default
+   * (`whenPending: 'ignore'`), or aborted and started anew when declared with `whenPending: 'restart'`; for `many`,
+   * each call runs concurrently. How each finishes goes to its declared `done` handler.
    */
   call<K extends keyof CallsAt<R, H> & string>(name: K, ...rest: CallParams<CallsAt<R, H>[K]>): void
   /** Cancels an in-flight call (`single`, one key of `each`, or all active instances when `key` is omitted on `each` or on `many`): the responder is aborted and `done` is not called. */
@@ -1246,6 +1247,7 @@ export interface CalledSingle<R, H extends string, E extends AnyEvent, N extends
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
+  readonly whenPending?: 'ignore' | 'restart'
   readonly args?: (this: void, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
     this: void,
@@ -1261,6 +1263,7 @@ export interface CalledEach<R, H extends string, E extends AnyEvent, N extends N
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown>
+  readonly whenPending?: 'ignore' | 'restart'
   readonly args?: (this: void, key: string, ...given: [input: unknown, data: object] | [data: object]) => unknown
   readonly done: (
     this: void,
@@ -1293,6 +1296,8 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: UnkeyedArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+    /** What calling it while already pending does: `'ignore'` (the default, dedupe) or `'restart'` (abort in-flight and start anew). */
+    readonly whenPending?: 'ignore' | 'restart'
     done: (
       this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
@@ -1307,6 +1312,7 @@ type CallSingleAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 ) => CalledSingle<R, H, E, N, I>
 type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1318,6 +1324,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledSingle<R, H, E, N, I>
   <T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     done: (
@@ -1328,7 +1335,8 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   }): CalledSingle<R, H, E, N, I>
 }
 /**
- * Declares an imperative ask called one at a time (deduped). `args` may be omitted when the ask accepts `{}` or `input` directly.
+ * Declares an imperative ask called one at a time (`whenPending: 'ignore'` dedupes by default; `whenPending: 'restart'`
+ * aborts the in-flight call and starts anew). `args` may be omitted when the ask accepts `{}` or `input` directly.
  *
  * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
  */
@@ -1342,6 +1350,8 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   of: S,
   ask: Q,
   options: EachArgsOpt<DataAt<R, H>, AskOf<N, S, Q>['args'], NoInfer<I>> & {
+    /** What calling a key while it is already pending does: `'ignore'` (the default, dedupe) or `'restart'` (abort that key's in-flight call and start anew). */
+    readonly whenPending?: 'ignore' | 'restart'
     done: (
       this: void,
       outcome: OutcomeOf<AskOf<N, S, Q>>,
@@ -1356,6 +1366,7 @@ type CallEachAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
 ) => CalledEach<R, H, E, N, I>
 type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <A, T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
     args: [NoInfer<I>] extends [never]
       ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
       : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
@@ -1367,6 +1378,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     ) => Next<R, H> | void
   }): CalledEach<R, H, E, N, I>
   <T, I = never>(options: {
+    readonly whenPending?: 'ignore' | 'restart'
     args?: undefined
     work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
     done: (
@@ -1377,7 +1389,8 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   }): CalledEach<R, H, E, N, I>
 }
 /**
- * Declares an imperative ask called per key. `args` may be omitted for bare `'each'` when the ask accepts `{}`.
+ * Declares an imperative ask called per key (`whenPending: 'ignore'` dedupes per key by default; `whenPending: 'restart'`
+ * aborts that key's in-flight call and starts anew). `args` may be omitted for bare `'each'` when the ask accepts `{}`.
  *
  * In place of a system and an ask it may be given options with `work` of the state's own, as `load` may.
  */

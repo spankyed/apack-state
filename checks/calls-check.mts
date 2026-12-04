@@ -1250,7 +1250,467 @@ function makeTypedCallsFixture() {
   }
 }
 
-await run([...checks, ...staleChecks], async (tally) => {
+const whenPendingChecks: Array<[string, () => Promise<void>]> = [
+  [
+    "single call with whenPending: 'restart' aborts prior in-flight ask, drops stale progress and done, and skips spurious pending notice",
+    async () => {
+      type AskNet = {
+        systems: {
+          svc: { events: never; asks: { SAVE: { args: { text: string }; progress: string; answer: string } } }
+        }
+        surfaces: {}
+        views: {}
+      }
+      const net = forNet<AskNet>()
+      const pendingAsks: Array<{
+        text: string
+        signal: AbortSignal
+        progress: (u: string) => void
+        resolve: (v: string) => void
+      }> = []
+      const aborted: string[] = []
+      const svc = net<{}, never, AskNet['systems']['svc']['asks']>()({
+        answers: {
+          SAVE: ({ text }, { progress, signal }) =>
+            new Promise<string>((resolve) => {
+              signal.addEventListener(
+                'abort',
+                () => {
+                  aborted.push(text)
+                },
+                { once: true },
+              )
+              pendingAsks.push({ text, signal, progress, resolve })
+            }),
+        },
+      })
+      const editor = net<
+        { data: { heard: string[]; saved: string[] }; calls: { save: { single: { text: string } } } },
+        { type: 'SAVE'; text: string }
+      >()({
+        data: { heard: [], saved: [] },
+        calls: ({ single }) => ({
+          save: single('svc', 'SAVE', {
+            whenPending: 'restart',
+            progress: (updates, { input }) => ({
+              data: (d) => {
+                d.heard.push(`${input.text}:${updates.join(',')}`)
+              },
+            }),
+            done: (outcome, { input }) =>
+              outcome.ok
+                ? {
+                    data: (d) => {
+                      d.saved.push(`${input.text}=${outcome.value}`)
+                    },
+                  }
+                : undefined,
+          }),
+        }),
+        on: {
+          SAVE: ({ text }, { call }) => {
+            call('save', { text })
+          },
+        },
+      })
+
+      const logs: StepLog[] = []
+      const sys = system({ side: 'backend', log: (s) => logs.push(s) })
+      sys.start('svc', svc)
+      const h = sys.start('editor', editor)
+      let subCalls = 0
+      sys.subscribe(() => {
+        subCalls++
+      })
+
+      sys.send(h, { type: 'SAVE', text: 'v1' })
+      strictEqual(sys.read(h).pending.save, true)
+      strictEqual(subCalls, 1)
+      strictEqual(pendingAsks.length, 1)
+
+      // Calling again while pending aborts v1, starts v2, and does not spuriously notify subscribers (`true -> true`).
+      sys.send(h, { type: 'SAVE', text: 'v2' })
+      strictEqual(sys.read(h).pending.save, true)
+      strictEqual(subCalls, 1)
+      deepStrictEqual(aborted, ['v1'])
+      strictEqual(pendingAsks.length, 2)
+      strictEqual(pendingAsks[0]!.signal.aborted, true)
+      strictEqual(pendingAsks[1]!.signal.aborted, false)
+
+      // Late progress and resolution from superseded v1 are completely discarded.
+      pendingAsks[0]!.progress('stale')
+      pendingAsks[0]!.resolve('old-result')
+      pendingAsks[1]!.progress('fresh')
+      pendingAsks[1]!.resolve('new-result')
+      await rest()
+
+      strictEqual(sys.read(h).pending.save, false)
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(sys.read(h).data, { heard: ['v2:fresh'], saved: ['v2=new-result'] })
+      const restartStep = logs.find((s) => s.sent.some((e) => e.kind === 'cancelled'))
+      ok(restartStep !== undefined)
+      strictEqual(restartStep.changed.editor?.pending ?? false, false)
+      sys.stop()
+    },
+  ],
+
+  [
+    "explicit whenPending: 'ignore' on single and each keeps dedupe behavior without aborting",
+    async () => {
+      const { sys, svcState, gated, aborted, stop } = makeTypedCallsFixture()
+      const m = svcState<
+        { data: { log: string[] }; calls: { save: { single: { file: string } }; run: { each: { file: string } } } },
+        { type: 'SAVE'; file: string } | { type: 'RUN'; key: string; file: string }
+      >()({
+        data: { log: [] },
+        calls: ({ single, each }) => ({
+          save: single('svc', 'UPLOAD', {
+            whenPending: 'ignore',
+            done: (o, { input }) => ({
+              data: (d) => {
+                d.log.push(`save:${input.file}:${o.ok ? o.value : o.failure.kind}`)
+              },
+            }),
+          }),
+          run: each('svc', 'UPLOAD', {
+            whenPending: 'ignore',
+            args: (_key, input) => ({ file: input.file }),
+            done: (o, { key, input }) => ({
+              data: (d) => {
+                d.log.push(`run:${key}:${input.file}:${o.ok ? o.value : o.failure.kind}`)
+              },
+            }),
+          }),
+        }),
+        on: {
+          SAVE: ({ file }, { call }) => call('save', { file }),
+          RUN: ({ key, file }, { call }) => call('run', key, { file }),
+        },
+      })
+      const h = sys.start('ign', m)
+      sys.send(h, { type: 'SAVE', file: 'a.txt' })
+      sys.send(h, { type: 'SAVE', file: 'b.txt' })
+      sys.send(h, { type: 'RUN', key: 'k', file: 'k1.txt' })
+      sys.send(h, { type: 'RUN', key: 'k', file: 'k2.txt' })
+      strictEqual(gated.has('upload:b.txt'), false)
+      strictEqual(gated.has('upload:k2.txt'), false)
+      gated.get('upload:a.txt')!()
+      gated.get('upload:k1.txt')!()
+      await rest()
+      deepStrictEqual(aborted, [])
+      deepStrictEqual([...sys.read(h).data.log].sort(), ['run:k:k1.txt:uploaded:k1.txt', 'save:a.txt:uploaded:a.txt'])
+      stop()
+    },
+  ],
+
+  [
+    "each call with whenPending: 'restart' aborts and restarts only the matching key, leaving other keys untouched",
+    async () => {
+      const { sys, svcState, gated, aborted, stop } = makeTypedCallsFixture()
+      const m = svcState<
+        { data: { log: string[] }; calls: { diff: { each: { file: string } } } },
+        { type: 'DIFF'; key: string; file: string }
+      >()({
+        data: { log: [] },
+        calls: ({ each }) => ({
+          diff: each('svc', 'UPLOAD', {
+            whenPending: 'restart',
+            args: (_key, input) => ({ file: input.file }),
+            done: (o, { key, input }) => ({
+              data: (d) => {
+                d.log.push(`${key}:${input.file}:${o.ok ? o.value : o.failure.kind}`)
+              },
+            }),
+          }),
+        }),
+        on: {
+          DIFF: ({ key, file }, { call }) => call('diff', key, { file }),
+        },
+      })
+      const h = sys.start('keyed-restart', m)
+      let subCalls = 0
+      sys.subscribe(() => {
+        subCalls++
+      })
+      sys.send(h, { type: 'DIFF', key: 'a', file: 'a1.ts' })
+      sys.send(h, { type: 'DIFF', key: 'b', file: 'b1.ts' })
+      strictEqual(subCalls, 2)
+      deepStrictEqual(sys.read(h).pending.diff, dict({ a: true, b: true }))
+
+      // Restart key `a` only: `a1.ts` aborts, `b1.ts` continues untouched, and no spurious pending notice fires.
+      sys.send(h, { type: 'DIFF', key: 'a', file: 'a2.ts' })
+      strictEqual(subCalls, 2)
+      deepStrictEqual(aborted, ['upload:a1.ts'])
+      deepStrictEqual(sys.read(h).pending.diff, dict({ a: true, b: true }))
+
+      gated.get('upload:a2.ts')!()
+      gated.get('upload:b1.ts')!()
+      await rest()
+      deepStrictEqual(sys.read(h).pending.diff, dict())
+      deepStrictEqual([...sys.read(h).data.log].sort(), ['a:a2.ts:uploaded:a2.ts', 'b:b1.ts:uploaded:b1.ts'])
+      stop()
+    },
+  ],
+
+  [
+    "local own-work single and each calls with whenPending: 'restart' abort previous signal and run fresh work",
+    async () => {
+      const local = forNet()
+      const started: Array<{ tag: string; signal: AbortSignal; end: (v: string) => void }> = []
+      const hold = (tag: string, signal: AbortSignal): Promise<string> =>
+        new Promise((end) => {
+          started.push({ tag, signal, end })
+        })
+      const m = local<
+        {
+          data: { log: string[] }
+          calls: { save: { single: { text: string } }; sync: { each: { rev: number } } }
+        },
+        { type: 'SAVE'; text: string } | { type: 'DOUBLE_SAVE' } | { type: 'SYNC'; key: string; rev: number }
+      >()({
+        data: { log: [] },
+        calls: ({ single, each }) => ({
+          save: single({
+            whenPending: 'restart',
+            work: ({ text }, { signal }) => hold(`save:${text}`, signal),
+            done: (o, { input }) =>
+              o.ok
+                ? {
+                    data: (d) => {
+                      d.log.push(`save:${input.text}=${o.value}`)
+                    },
+                  }
+                : undefined,
+          }),
+          sync: each({
+            whenPending: 'restart',
+            args: (key, { rev }) => `${key}@${rev}`,
+            work: (tag, { signal }) => hold(`sync:${tag}`, signal),
+            done: (o, { key, input }) =>
+              o.ok
+                ? {
+                    data: (d) => {
+                      d.log.push(`sync:${key}@${input.rev}=${o.value}`)
+                    },
+                  }
+                : undefined,
+          }),
+        }),
+        on: {
+          SAVE: ({ text }, { call }) => call('save', { text }),
+          DOUBLE_SAVE: (_, { call }) => {
+            call('save', { text: 'skipped' })
+            call('save', { text: 'kept' })
+          },
+          SYNC: ({ key, rev }, { call }) => call('sync', key, { rev }),
+        },
+      })
+      const sys = system({ side: 'window' })
+      const h = sys.start('w', m)
+
+      // Same-step double call: first work is aborted before commit and never starts.
+      sys.send(h, { type: 'DOUBLE_SAVE' })
+      deepStrictEqual(
+        started.map((s) => s.tag),
+        ['save:kept'],
+      )
+      // Cross-step restart: aborts previous work's signal and starts fresh work.
+      sys.send(h, { type: 'SAVE', text: 'final' })
+      strictEqual(started[0]!.signal.aborted, true)
+      strictEqual(started[1]!.tag, 'save:final')
+      strictEqual(started[1]!.signal.aborted, false)
+      started[0]!.end('stale')
+      started[1]!.end('fresh')
+
+      // Keyed own-work restart: restarts only the matching key.
+      sys.send(h, { type: 'SYNC', key: 'x', rev: 1 })
+      sys.send(h, { type: 'SYNC', key: 'y', rev: 1 })
+      sys.send(h, { type: 'SYNC', key: 'x', rev: 2 })
+      strictEqual(started[2]!.tag, 'sync:x@1')
+      strictEqual(started[2]!.signal.aborted, true)
+      strictEqual(started[3]!.tag, 'sync:y@1')
+      strictEqual(started[3]!.signal.aborted, false)
+      strictEqual(started[4]!.tag, 'sync:x@2')
+      strictEqual(started[4]!.signal.aborted, false)
+      started[2]!.end('stale-x')
+      started[3]!.end('ok-y')
+      started[4]!.end('ok-x')
+      await rest()
+
+      strictEqual(sys.idle(), true)
+      strictEqual(sys.read(h).pending.save, false)
+      deepStrictEqual(sys.read(h).pending.sync, dict())
+      deepStrictEqual([...sys.read(h).data.log].sort(), ['save:final=fresh', 'sync:x@2=ok-x', 'sync:y@1=ok-y'])
+      sys.stop()
+    },
+  ],
+
+  [
+    "whenPending: 'restart' leaves the previous in-flight call intact when args() or the calling handler throws",
+    async () => {
+      const { sys, svcState, gated, aborted, defects, stop } = makeTypedCallsFixture()
+      const m = svcState<
+        { data: { saved: string[] }; calls: { save: { single: { file: string } } } },
+        { type: 'SAVE'; file: string } | { type: 'SAVE_AND_THROW'; file: string }
+      >()({
+        data: { saved: [] },
+        calls: ({ single }) => ({
+          save: single('svc', 'UPLOAD', {
+            whenPending: 'restart',
+            args: ({ file }) => {
+              if (file === 'bad-args') throw new Error('args exploded')
+              return { file }
+            },
+            done: (o) =>
+              o.ok
+                ? {
+                    data: (d) => {
+                      d.saved.push(o.value)
+                    },
+                  }
+                : undefined,
+          }),
+        }),
+        on: {
+          SAVE: ({ file }, { call }) => call('save', { file }),
+          SAVE_AND_THROW: ({ file }, { call }) => {
+            call('save', { file })
+            throw new Error('handler exploded')
+          },
+        },
+      })
+      const h = sys.start('atomic', m)
+
+      sys.send(h, { type: 'SAVE', file: 'first.txt' })
+      strictEqual(sys.read(h).pending.save, true)
+
+      // Handler throwing rolls back its queued call without touching the running call.
+      sys.send(h, { type: 'SAVE_AND_THROW', file: 'never.txt' })
+      strictEqual(sys.read(h).pending.save, true)
+      deepStrictEqual(aborted, [])
+
+      // args() throwing reports a defect without aborting or dropping the running call.
+      sys.send(h, { type: 'SAVE', file: 'bad-args' })
+      strictEqual(sys.read(h).pending.save, true)
+      deepStrictEqual(aborted, [])
+
+      gated.get('upload:first.txt')!()
+      await rest()
+      strictEqual(sys.read(h).pending.save, false)
+      deepStrictEqual(sys.read(h).data.saved, ['uploaded:first.txt'])
+      ok(defects.some((d) => d.includes('handler exploded')))
+      ok(defects.some((d) => d.includes('atomic could not say what to ask save for: args exploded')))
+      stop()
+    },
+  ],
+
+  [
+    'invalid whenPending values and whenPending on many are refused at start and report a defect for started children',
+    async () => {
+      const defects: Array<{ message: string; ref?: string }> = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push({ message: d.message, ref: d.ref }) })
+      const singleWith = (whenPending: unknown) => ({
+        def: {
+          calls: ({ single }: { single: Function }) => ({
+            save: single('worker', 'SAVE', { whenPending, done: () => {} }),
+          }),
+        },
+      })
+      const eachWith = (whenPending: unknown) => ({
+        def: {
+          calls: ({ each }: { each: Function }) => ({
+            run: each('worker', 'RUN', { whenPending, args: (id: string) => ({ id }), done: () => {} }),
+          }),
+        },
+      })
+      const manyWith = (whenPending: unknown) => ({
+        def: {
+          calls: ({ many }: { many: Function }) => ({
+            up: many('worker', 'SAVE', { whenPending, done: () => {} }),
+          }),
+        },
+      })
+
+      throws(() => sys.start('bad-str', singleWith('reset') as never), {
+        message: "bad-str declares call save with whenPending 'reset': it is 'ignore' or 'restart'",
+      })
+      throws(() => sys.start('bad-bool', eachWith(true) as never), {
+        message: "bad-bool declares call run with whenPending true: it is 'ignore' or 'restart'",
+      })
+      throws(
+        () =>
+          sys.start('nested-null', {
+            def: {
+              initial: 'a',
+              states: {
+                a: {
+                  calls: ({ single }: { single: Function }) => ({
+                    save: single({ whenPending: null, work: () => 'x', done: () => {} }),
+                  }),
+                },
+              },
+            },
+          } as never),
+        {
+          message: "nested-null declares call save with whenPending null: it is 'ignore' or 'restart'",
+        },
+      )
+      throws(() => sys.start('many-restart', manyWith('restart') as never), {
+        message: 'many-restart declares call up with whenPending: many calls always run concurrently',
+      })
+      throws(() => sys.start('many-ignore', manyWith('ignore') as never), {
+        message: 'many-ignore declares call up with whenPending: many calls always run concurrently',
+      })
+      throws(
+        () =>
+          sys.start('many-work', {
+            def: {
+              calls: ({ many }: { many: Function }) => ({
+                up: many({ whenPending: 'restart', work: () => 'x', done: () => {} }),
+              }),
+            },
+          } as never),
+        {
+          message: 'many-work declares call up with whenPending: many calls always run concurrently',
+        },
+      )
+
+      // Valid values start cleanly.
+      for (const whenPending of ['ignore', 'restart', undefined]) {
+        deepStrictEqual(sys.read(sys.start(`ok-s-${String(whenPending)}`, singleWith(whenPending) as never)), {
+          data: {},
+          pending: { save: false },
+        })
+        deepStrictEqual(sys.read(sys.start(`ok-e-${String(whenPending)}`, eachWith(whenPending) as never)), {
+          data: {},
+          pending: { run: dict() },
+        })
+      }
+      deepStrictEqual(sys.read(sys.start('ok-m-undef', manyWith(undefined) as never)), {
+        data: {},
+        pending: { up: 0 },
+      })
+
+      // A child started via `starts` with an invalid `whenPending` reports a Defect and is not started.
+      const parent = {
+        def: {
+          starts: () => ({ child: singleWith('bogus') }),
+        },
+      }
+      sys.start('parent', parent as never)
+      strictEqual('parent/child' in sys.snapshot(), false)
+      deepStrictEqual(defects, [
+        {
+          message: "parent/child declares call save with whenPending 'bogus': it is 'ignore' or 'restart'",
+          ref: 'parent/child',
+        },
+      ])
+      sys.stop()
+    },
+  ],
+]
+
+await run([...checks, ...staleChecks, ...whenPendingChecks], async (tally) => {
   await tally.every(
     'two files staged at once are both staged, nothing is left under way, and the status shown is the last',
     () => sample(staging, { seed: 1, runs: 3_000 }),

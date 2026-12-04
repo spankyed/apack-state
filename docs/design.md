@@ -241,8 +241,8 @@ follows: (follow) => ({
 | A value fetched for some arguments | `loads`, with `from` (and `every` to poll after each read settles) |
 | A value worked out by the state itself (a client's call, a file) for some arguments | `loads`, given its own work in place of a system and an ask |
 | A value fetched for each of many things | `loads`, with `each` |
-| A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`) |
-| A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`); `cancel(name, key)` cancels one key, `cancel(name)` cancels every active key |
+| A write to fire, one at a time | `calls`, with `single`, and `call(name, input?)` (`pending.<name>: boolean`; optional `whenPending: 'ignore' \| 'restart'`, default `'ignore'`) |
+| A write to fire, one per key | `calls`, with `each`, and `call(name, key, input?)` (`pending.<name>: Record<string, true>`; optional `whenPending: 'ignore' \| 'restart'`, default `'ignore'`); `cancel(name, key)` cancels one key, `cancel(name)` cancels every active key |
 | A write to fire, several unkeyed at once | `calls`, with `many`, and `call(name, input?)` (`pending.<name>: number`) |
 | A write done by the state itself, fired on demand | `calls`, given its own work in place of a system and an ask |
 | A timer to arm on demand (debounce, throttle, TTL flag, retry) | `arms`, with `single` or `each`, and `arm(name, ...)` / `disarm(name, key?)` (`armed.<name>`) |
@@ -264,7 +264,10 @@ entry timer / sending an entry notification).
 A call may declare a typed input in `Shape.calls` (`{ single: In }`, `{ each: In }`, `{ many: In }`). The frozen input is
 passed to `args`, `progress` (`scope.input`), and `done` (`scope.input`), and is never written to `StepLog`. When the
 ask takes `{}` — or, for `{ single: In }` / `{ many: In }`, when `Read<In>` is a plain object already assignable to the
-ask's args — `args` may be omitted.
+ask's args — `args` may be omitted. On `single` and `each` calls (both system asks and own `work`), `whenPending`
+chooses what calling while already in flight does: `'ignore'` (the default, deduplicating) or `'restart'` (aborting
+the previous in-flight call for that name or key and starting anew, mirroring `arms`'s `whenArmed`). `many` calls
+always run concurrently and refuse `whenPending`.
 
 **Cancelling a group of calls: scope `calls` to a substate.** When a set of imperative calls belongs to a selection or
 sub-flow (for example, a selected PR's `details`, `comments`, `threads`, and `fileDiff`, while the parent still owns

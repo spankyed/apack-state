@@ -227,10 +227,11 @@ type LooseStart =
   | { readonly state: AnyState; readonly each?: undefined; readonly given: (data: Plain) => Plain }
 type LooseFollow = Followed<unknown, string, AnyEvent, Net>
 type LooseLoad = Loaded<unknown, string, AnyEvent, Net>
-type LooseCall =
+type LooseCall = (
   | CalledSingle<unknown, string, AnyEvent, Net, unknown>
   | CalledEach<unknown, string, AnyEvent, Net, unknown>
   | CalledMany<unknown, string, AnyEvent, Net, unknown>
+) & { readonly whenPending?: unknown }
 /** A timer entry, or with `not` what was wrong with the options it was declared with. */
 type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
   readonly not?: string
@@ -2392,6 +2393,11 @@ export function system<N extends Net = Net>(host: {
     const seenArms = new Map<string, 'single' | 'each'>()
     const conflicts = (node: LooseDef): string | undefined => {
       for (const [name, entry] of Object.entries(declaredBy(node).calls)) {
+        if (entry.whenPending !== undefined) {
+          if (entry.kind === 'many') return `declares call ${name} with whenPending: many calls always run concurrently`
+          if (entry.whenPending !== 'ignore' && entry.whenPending !== 'restart')
+            return `declares call ${name} with whenPending ${typeof entry.whenPending === 'string' ? `'${entry.whenPending}'` : String(entry.whenPending)}: it is 'ignore' or 'restart'`
+        }
         const prev = seenCalls.get(name)
         if (prev && prev !== entry.kind)
           return `declares call ${name} with conflicting kinds (${prev} and ${entry.kind})`
@@ -2933,8 +2939,10 @@ export function system<N extends Net = Net>(host: {
           return NOT_MADE
         }
         const id = declared.kind === 'many' ? `${name}/${++manySeq}` : key === undefined ? name : `${name}/${key}`
-        // For `single` and `each`, one already in flight is the same one: a second push while one is pending is that push.
-        if (at.pending.has(id)) return MADE
+        const prev = at.pending.get(id)
+        // For `single` and `each`, one already in flight is ignored by default (`whenPending: 'ignore'`), or superseded
+        // when `whenPending: 'restart'`.
+        if (prev && declared.whenPending !== 'restart') return MADE
         let asked: object
         try {
           if (declared.args) {
@@ -2961,7 +2969,8 @@ export function system<N extends Net = Net>(host: {
         const live: Live = { seen: [], because: new Set(), stop: () => given.abort() }
         const mine = (): boolean => at.pending.get(id) === live && !signal.aborted
         at.pending.set(id, live)
-        pendingChanged(top)
+        if (prev) prev.stop()
+        else pendingChanged(top)
         const { hasInput, input } = item
         const hears =
           declared.progress &&

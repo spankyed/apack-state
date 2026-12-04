@@ -253,3 +253,86 @@ typed<DeepShadowCallsShape, never>()({
     },
   },
 })
+
+// `whenPending: 'ignore' | 'restart'` on `single` and `each` (ask and own-work), and refused on `many`.
+declare const restartFlag: boolean
+type WhenPendingShape = {
+  data: { prefix: string }
+  calls: {
+    sAskRestart: { single: { message: string } }
+    sAskIgnore: 'single'
+    sAskCond: 'single'
+    eAskRestart: { each: { hunk: number } }
+    eAskIgnore: 'each'
+    sWorkArgs: { single: { text: string } }
+    sWorkNoArgs: { single: { text: string } }
+    eWorkArgs: 'each'
+    eWorkNoArgs: { each: { text: string } }
+  }
+}
+typed<WhenPendingShape, never>()({
+  data: { prefix: 'p:' },
+  calls: ({ single, each }) => ({
+    sAskRestart: single('svc', 'COMMIT', { whenPending: 'restart', done: () => {} }),
+    sAskIgnore: single('svc', 'PING', { whenPending: 'ignore', done: () => {} }),
+    sAskCond: single('svc', 'PING', { whenPending: restartFlag ? 'restart' : undefined, done: () => {} }),
+    eAskRestart: each('svc', 'STAGE_HUNK', {
+      whenPending: 'restart',
+      args: (path, input) => ({ path, hunk: input.hunk }),
+      done: () => {},
+    }),
+    eAskIgnore: each('svc', 'PING', { whenPending: 'ignore', done: () => {} }),
+    sWorkArgs: single({
+      whenPending: 'restart',
+      args: (input, data) => data.prefix + input.text,
+      work: (s) => s.length,
+      done: (o) => { const _n: number = o.ok ? o.value : 0; void _n },
+    }),
+    sWorkNoArgs: single({
+      whenPending: 'ignore',
+      work: ({ text }) => text.length,
+      done: (o) => { const _n: number = o.ok ? o.value : 0; void _n },
+    }),
+    eWorkArgs: each({
+      whenPending: 'restart',
+      args: (key, data) => data.prefix + key,
+      work: (s) => s.length,
+      done: (o, { key }) => { const _n: number = o.ok ? o.value : 0; const _k: string = key; void _n; void _k },
+    }),
+    eWorkNoArgs: each({
+      whenPending: 'ignore',
+      work: ({ text }) => text.length,
+      done: (o, { key }) => { const _n: number = o.ok ? o.value : 0; const _k: string = key; void _n; void _k },
+    }),
+  }),
+})
+
+type BadWhenPendingShape = {
+  calls: {
+    badSingleAsk: 'single'
+    badEachAsk: 'each'
+    badSingleWork: { single: string }
+    badEachWork: 'each'
+    badManyRestart: 'many'
+    badManyIgnore: 'many'
+    badManyWork: { many: string }
+  }
+}
+typed<BadWhenPendingShape, never>()({
+  calls: ({ single, each, many }) => ({
+    // @ts-expect-error `whenPending` on `single` is `'ignore'` or `'restart'`
+    badSingleAsk: single('svc', 'PING', { whenPending: 'replace', done: () => {} }),
+    // @ts-expect-error `whenPending` on `each` is `'ignore'` or `'restart'`
+    badEachAsk: each('svc', 'PING', { whenPending: 'replace', done: () => {} }),
+    // @ts-expect-error `whenPending` on own-work `single` is `'ignore'` or `'restart'`
+    badSingleWork: single({ whenPending: 'replace', work: (s) => s.length, done: () => {} }),
+    // @ts-expect-error `whenPending` on own-work `each` is `'ignore'` or `'restart'`
+    badEachWork: each({ whenPending: 'replace', args: (k) => k, work: (k) => k.length, done: () => {} }),
+    // @ts-expect-error `many` calls always run concurrently and do not accept `whenPending`
+    badManyRestart: many('svc', 'PING', { whenPending: 'restart', done: () => {} }),
+    // @ts-expect-error `many` calls do not accept `whenPending: 'ignore'` either
+    badManyIgnore: many('svc', 'PING', { whenPending: 'ignore', done: () => {} }),
+    // @ts-expect-error own-work `many` calls do not accept `whenPending`
+    badManyWork: many({ whenPending: 'restart', work: (s) => s.length, done: () => {} }),
+  }),
+})
