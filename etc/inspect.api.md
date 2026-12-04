@@ -102,7 +102,7 @@ export interface Handled {
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
     // (undocumented)
-    readonly kind: 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
+    readonly kind: 'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
     readonly name?: string;
     readonly own?: true;
     // (undocumented)
@@ -346,10 +346,6 @@ export interface StepLog {
         readonly at: string;
         readonly pending: boolean;
         readonly armed: boolean;
-        readonly started?: readonly {
-            readonly at: string;
-            readonly after: number;
-        }[];
     }>>;
     readonly handled: readonly Handled[];
     readonly now?: number;

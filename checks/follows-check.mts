@@ -1324,7 +1324,12 @@ const atBoard = (host: { limit?: number } = {}) => {
     },
     steps: (): string[] =>
       logs.map((step) =>
-        step.handled.map((one) => `${one.kind} ${one.name}${one.key === undefined ? '' : `/${one.key}`}`).join(', '),
+        step.handled
+          .map((one) => {
+            const label = one.kind === 'start' ? one.at : one.name
+            return `${one.kind} ${label}${one.key === undefined ? '' : `/${one.key}`}`
+          })
+          .join(', '),
       ),
     numbers: (): number[] => logs.map((step) => step.number),
   }
@@ -1361,7 +1366,7 @@ const shown = (it: ReturnType<typeof atBoard>): void => {
 }
 /** Every step `shown` takes: one for each event, and one for each update of a view followed when its turn came. */
 const SHOWN_STEPS = [
-  '',
+  'start on',
   'view total',
   'event CURRENCY',
   'view total',

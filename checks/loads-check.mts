@@ -1178,7 +1178,10 @@ const atDesk = (host: { limit?: number } = {}) => {
         }),
       ),
     /** What began each step, and what it handled after. */
-    steps: (): string[] => logs.map((step) => step.handled.map((one) => `${one.kind} ${one.name}`).join(', ')),
+    steps: (): string[] =>
+      logs.map((step) =>
+        step.handled.map((one) => `${one.kind} ${one.kind === 'start' ? one.at : one.name}`).join(', '),
+      ),
     numbers: (): number[] => logs.map((step) => step.number),
   }
 }
@@ -1234,7 +1237,7 @@ const read = async (it: Desk): Promise<void> => {
 }
 /** Every step `read` takes: one for each event, each answer from the backend, and each delivery of a read awaited. */
 const READ_STEPS = [
-  '',
+  'start on',
   'event QUERY',
   'progress detail',
   'answer DETAIL',

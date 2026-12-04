@@ -2273,6 +2273,7 @@ await run([
       deepStrictEqual(inspector.format().split('\n'), [
         'one#1 [committed @ 7ms]',
         'one#2 [committed @ 7ms]',
+        '  ◀ start lines on',
         'one#3 [committed @ 7ms]',
         '  ◀ event lines GO',
         '  ◀ event lines TWICE (own)',
@@ -4838,11 +4839,25 @@ await run([
 
       deepStrictEqual(violations, [])
       deepStrictEqual(inspector.defects, [])
-      deepStrictEqual(inspector.steps[0]!.log.changed['parent/child']!.started, [{ at: 'a', after: 0 }])
+      deepStrictEqual(
+        inspector.steps[0]!.log.handled.filter((h) => h.kind === 'start'),
+        [
+          { kind: 'start', ref: 'parent', at: 'active' },
+          { kind: 'start', ref: 'parent/child', at: 'a' },
+          { kind: 'start', ref: 'parent/birth', at: 'boot' },
+        ],
+      )
       // Started again once RESET was handled, and before the GO it was told.
-      deepStrictEqual(inspector.steps[2]!.log.changed['parent/child']!.started, [{ at: 'a', after: 1 }])
-      deepStrictEqual(inspector.steps[2]!.log.changed['parent/birth']!.started, [{ at: 'boot', after: 1 }])
-      strictEqual(inspector.steps[2]!.log.changed.parent!.started, undefined)
+      deepStrictEqual(
+        inspector.steps[2]!.log.handled.map((h) => ({ kind: h.kind, ref: h.ref, ...(h.at ? { at: h.at } : {}) })),
+        [
+          { kind: 'event', ref: 'parent', at: 'active' },
+          { kind: 'start', ref: 'parent/child', at: 'a' },
+          { kind: 'start', ref: 'parent/birth', at: 'boot' },
+          { kind: 'result', ref: 'parent/birth', at: 'done' },
+          { kind: 'event', ref: 'parent/child', at: 'b' },
+        ],
+      )
       const byRef = Object.fromEntries(inspector.coverage().map((c) => [c.ref, c]))
       deepStrictEqual(byRef['parent/child']!.observedMoves, [{ from: 'a', on: 'GO', to: 'b' }])
       deepStrictEqual(byRef['parent/birth']!.observedMoves, [{ from: 'boot', on: '(its work ends)', to: 'done' }])
@@ -5288,10 +5303,13 @@ await run([
       multiSys.start('m', multi)
       multiSys.stop()
       // Started at bad1, and at bad2 once the NEXT it reported from there was handled.
-      deepStrictEqual(multiInsp.steps[0]!.log.changed['m/c']!.started, [
-        { at: 'bad1', after: 0 },
-        { at: 'bad2', after: 1 },
-      ])
+      deepStrictEqual(
+        multiInsp.steps[0]!.log.handled.filter((h) => h.ref === 'm/c' && h.kind === 'start'),
+        [
+          { kind: 'start', ref: 'm/c', at: 'bad1' },
+          { kind: 'start', ref: 'm/c', at: 'bad2' },
+        ],
+      )
       deepStrictEqual(multiViolations, ['->bad1 on (start)', '->bad2 on (start)'])
       deepStrictEqual(multiInsp.coverage()[0]!.visitedStates, ['bad1', 'bad2'])
       deepStrictEqual(multiInsp.coverage()[0]!.undeclaredMoves, [
