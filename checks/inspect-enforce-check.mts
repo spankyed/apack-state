@@ -51,13 +51,26 @@ const timed = state<
   },
   states: { a: {} },
 })
+const armOf = (
+  name: string,
+  within = '',
+  extra: Partial<StateGraph['arms'][number]> = {},
+): StateGraph['arms'][number] => ({
+  name,
+  in: within,
+  kind: 'single',
+  after: '5ms',
+  whenArmed: 'restart',
+  ...extra,
+})
+
 /** What the graph tool reads of `timed` where nothing it reads arms `v`. */
 const timedGraph = graphOf({
   title: 'Timed',
   states: ['a'],
   initials: { '': ['a'] },
   stays: ['U', 'V'],
-  arms: ['u: 5ms, one at a time'],
+  arms: [armOf('u')],
 })
 /**
  * `def` (`timed` unless said) run as `t` under an inspector given `graph` (`timedGraph` unless said), with a clock that
@@ -78,7 +91,7 @@ const armedUnder = (
   for (const type of send) sys.send(h, { type } as never)
   sys.stop()
   const logged = inspector.steps.flatMap((step) => step.log.handled.filter((h) => h.kind === 'arm').map((h) => h.name))
-  return { said, defects: inspector.defects.map((d) => d.message), guard, logged }
+  return { said, defects: inspector.defects.map((d) => d.message), guard, logged, coverage: inspector.coverage()[0]! }
 }
 
 /** `x` and `y` each declare a timer `t` and arm it on `T`; `Y` moves to `y`. */
@@ -308,8 +321,8 @@ const stepOf = (
   sent: [],
 })
 
-/** What `apack-state-graph --json` prints, parsed: graphs by file, not by the ref a state runs under. */
-const envelope = { version: 1, files: [{ file: '/states.mts', graphs: [moverGraph] }] }
+/** What `apack-state-graph --json` prints, parsed: graphs by file, accepted directly by createInspector & coverage. */
+const envelope = { version: 1 as const, files: [{ file: '/states.mts', graphs: [moverGraph] }] }
 
 await run([
   [
@@ -329,7 +342,17 @@ await run([
     'primitive and null graphs inputs are refused by both createInspector and coverage',
     () => {
       const expected = { name: 'TypeError', message: /graphs must be a Record<string, StateGraph>/ }
-      for (const bad of [42, true, null, 'abc'] as const) {
+      for (const bad of [
+        42,
+        true,
+        null,
+        'abc',
+        new Map([['mover', moverGraph]]),
+        new Set([moverGraph]),
+        new Date(),
+        /re/,
+        Promise.resolve(),
+      ] as const) {
         throws(() => createInspector({ graphs: bad as never }), expected, String(bad))
         throws(() => createInspector().coverage(bad as never), expected, String(bad))
       }
@@ -370,6 +393,9 @@ await run([
     'a graph is refused for each part of it the inspector reads that is not what a graph holds there',
     () => {
       const broken: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+        ['title', { title: Symbol('x') }],
+        ['title', { title: Object.create(null) }],
+        ['title', { title: undefined }],
         ['states', { states: [1] }],
         ['initials', { initials: { '': 'a' } }],
         ['initials', { initials: [] }],
@@ -379,9 +405,16 @@ await run([
         ['unknown', { unknown: [{ on: 'GO' }] }],
         ['unknown', { unknown: [{ from: 'idle', on: 1 }] }],
         ['unknown', { unknown: {} }],
-        ['arms', { arms: ['u: 5ms, one at a time', 1] }],
-        ['arms', { arms: 'u: 5ms, one at a time' }],
-        ['unreadArms', { unreadArms: [1] }],
+        ['arms', { arms: [armOf('u'), null] }],
+        ['arms', { arms: [{ ...armOf('u'), name: 1 }] }],
+        ['arms', { arms: [{ ...armOf('u'), in: 1 }] }],
+        ['arms', { arms: [{ ...armOf('u'), kind: 'many' }] }],
+        ['arms', { arms: [{ ...armOf('u'), after: 5 }] }],
+        ['arms', { arms: [{ ...armOf('u'), whenArmed: 'drop' }] }],
+        ['arms', { arms: 'u' }],
+        ['unreadArms', { unreadArms: [null] }],
+        ['unreadArms', { unreadArms: [{ name: 1, in: '' }] }],
+        ['unreadArms', { unreadArms: [{ name: 'u', in: 1 }] }],
         ['unreadArms', { unreadArms: undefined }],
       ]
       for (const [part, overrides] of broken) {
@@ -393,33 +426,205 @@ await run([
       }
       throws(() => createInspector({ graphs: { bad: null } as never }), { message: /graphs\.bad .*not an object/ })
       throws(() => createInspector({ graphs: { bad: 'Mover' } as never }), { message: /graphs\.bad .*not an object/ })
-      // What it does not read is not asked of it.
-      createInspector({ graphs: { good: { ...moverGraph, initials: { '': 'any' }, text: undefined } as never } })
+      // Sparse array holes in states/moves/arms/unreadArms/unknown are refused (not skipped by .every).
+      const sparseMoves: unknown[] = []
+      sparseMoves.length = 1
+      throws(() => createInspector({ graphs: { bad: { ...moverGraph, moves: sparseMoves } } as never }), {
+        name: 'TypeError',
+        message: /graphs\.bad .*moves/,
+      })
+      const sparseStates: unknown[] = []
+      sparseStates.length = 1
+      throws(() => createInspector({ graphs: { bad: { ...moverGraph, states: sparseStates } } as never }), {
+        name: 'TypeError',
+        message: /graphs\.bad .*states/,
+      })
+      // What it does not read is not asked of it; valid `each` + `ignore` arm entries are accepted.
+      createInspector({
+        graphs: {
+          good: {
+            ...moverGraph,
+            initials: { '': 'any' },
+            arms: [armOf('e', '', { kind: 'each', whenArmed: 'ignore' })],
+            text: undefined,
+          } as never,
+        },
+      })
     },
   ],
   [
-    "the graph tool's --json output given as graphs is refused, saying to key its graphs by ref, and keyed so it is checked",
+    "the graph tool's --json output is accepted directly, matching exact and unique case-insensitive titles without child-segment guessing",
     () => {
-      throws(() => createInspector({ graphs: envelope as never }), {
-        name: 'TypeError',
-        message: /--json.*\bref\b/s,
+      const kidGraph = graphOf({
+        title: 'Kid',
+        states: ['a', 'b', 'c'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'anywhere', on: 'GO', to: ['b'] }],
       })
+      const flatGraph = graphOf({
+        title: 'Flat',
+        states: [],
+        initials: {},
+        moves: [],
+      })
+      const flat = state<{ data: { n: number } }, { type: 'INC' }>()({
+        data: { n: 0 },
+        on: { INC: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+      })
+      const multiEnvelope = {
+        version: 1 as const,
+        files: [
+          { file: '/mover.mts', graphs: [moverGraph] },
+          { file: '/kid.mts', graphs: [kidGraph, flatGraph] },
+        ],
+      }
       const said: string[] = []
-      const keyed = Object.fromEntries(envelope.files.flatMap((each) => each.graphs.map((graph) => ['mover', graph])))
       const inspector = createInspector({
-        graphs: keyed,
-        onUndeclared: (move) => said.push(`${move.from} -> ${move.to} on ${move.on}`),
+        graphs: multiEnvelope,
+        onUndeclared: (move) => said.push(`${move.ref}: ${move.from} -> ${move.to} on ${move.on}`),
       })
       const sys = system({ side: 'backend', ...inspector.hooks('one') })
-      const handle = sys.start('mover', mover)
-      sys.send(handle, { type: 'GO' })
-      sys.send(handle, { type: 'GO' })
+      // Case-insensitive match ('mover' -> 'Mover') catches undeclared move.
+      const hMover = sys.start('mover', mover)
+      sys.send(hMover, { type: 'GO' })
+      sys.send(hMover, { type: 'GO' })
+      // Exact title match ('Mover' -> 'Mover') works alongside case-insensitive matching.
+      const hExact = sys.start('Mover', mover)
+      sys.send(hExact, { type: 'GO' })
+      // Root-only state (states: []) is recorded in seen and reported by coverage().
+      const hFlat = sys.start('flat', flat)
+      sys.send(hFlat, { type: 'INC' })
+      // Unmatched refs and nested/keyed child refs ('parent/kid', 'threads/thread/kid') are left unchecked (no false positives).
+      const hOther = sys.start('unrelated', mover)
+      sys.send(hOther, { type: 'GO' })
+      sys.send(hOther, { type: 'GO' })
+      const hNested = sys.start('threads/thread/kid', mover)
+      sys.send(hNested, { type: 'GO' })
+      sys.send(hNested, { type: 'GO' })
       sys.stop()
-      deepStrictEqual(said, ['busy -> busy on GO'])
-      // The step it was made in is kept, with what it was.
+
+      deepStrictEqual(said, ['mover: busy -> busy on GO'])
       deepStrictEqual(
         inspector.steps.flatMap((step) => step.defects.map((defect) => [step.log.number, defect.message])),
         [[3, 'Undeclared move on mover (Mover): busy -> busy on GO']],
+      )
+      const cov = inspector.coverage()
+      deepStrictEqual(
+        cov.map((c) => [c.ref, c.system]),
+        [
+          ['flat', 'one'],
+          ['Mover', 'one'],
+          ['mover', 'one'],
+        ],
+      )
+      // coverage(envelope) also accepts --json envelopes directly without configured graphs.
+      const plain = createInspector()
+      const sys2 = system({ side: 'backend', ...plain.hooks('one') })
+      sys2.send(sys2.start('mover', mover), { type: 'GO' })
+      sys2.stop()
+      deepStrictEqual(
+        plain.coverage(envelope).map((c) => [c.ref, c.visitedStates]),
+        [['mover', ['idle', 'busy']]],
+      )
+    },
+  ],
+  [
+    'malformed --json envelopes and ambiguous title matches are refused with clear TypeErrors',
+    () => {
+      throws(() => createInspector({ graphs: { version: 2, files: [] } as never }), {
+        name: 'TypeError',
+        message: /unsupported --json version 2: expected 1/,
+      })
+      throws(() => createInspector({ graphs: { version: Object.create(null), files: [] } as never }), {
+        name: 'TypeError',
+        message: /unsupported --json version \[object Object\]: expected 1/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [null] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\] is not an object/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [{ file: 123, graphs: [] }] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\]\.file is not a string/,
+      })
+      throws(() => createInspector({ graphs: { version: 1, files: [{ file: '/a.ts', graphs: {} }] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\]\.graphs is not a list/,
+      })
+      throws(
+        () =>
+          createInspector({ graphs: { version: 1, files: [{ file: '/a.ts', graphs: [{ title: 'Bad' }] }] } as never }),
+        {
+          name: 'TypeError',
+          message: /graphs\.files\[0\]\.graphs\[0\] is not a StateGraph: its states are not a list of names/,
+        },
+      )
+
+      // Exact-title ambiguity refuses when that ref runs, while leaving unrelated refs alone.
+      const dupExact = {
+        version: 1 as const,
+        files: [
+          { file: '/a.ts', graphs: [moverGraph] },
+          { file: '/b.ts', graphs: [moverGraph] },
+        ],
+      }
+      const inspUnrelated = createInspector({ graphs: dupExact })
+      const sysUnrelated = system({ side: 'backend', ...inspUnrelated.hooks('one') })
+      sysUnrelated.start('other', mover)
+      sysUnrelated.stop()
+      deepStrictEqual(inspUnrelated.defects, [])
+      // Exact ambiguous match reports count and title.
+      throws(
+        () =>
+          createInspector({ graphs: dupExact })
+            .hooks('one')
+            .log({
+              number: 1,
+              status: 'committed',
+              handled: [],
+              changed: {
+                Mover: {
+                  fields: [],
+                  moved: false,
+                  at: 'idle',
+                  pending: false,
+                  armed: false,
+                  started: [{ at: 'idle', after: 0 }],
+                },
+              },
+              sent: [],
+            }),
+        { name: 'TypeError', message: /matches 2 graphs titled 'Mover' for ref 'Mover'/ },
+      )
+      // Case-insensitive ambiguity refuses clearly too.
+      const dupCase = {
+        version: 1 as const,
+        files: [
+          { file: '/a.ts', graphs: [graphOf({ ...moverGraph, title: 'Mover' })] },
+          { file: '/b.ts', graphs: [graphOf({ ...moverGraph, title: 'mover' })] },
+        ],
+      }
+      throws(
+        () =>
+          createInspector({ graphs: dupCase })
+            .hooks('one')
+            .log({
+              number: 1,
+              status: 'committed',
+              handled: [],
+              changed: {
+                MOVER: {
+                  fields: [],
+                  moved: false,
+                  at: 'idle',
+                  pending: false,
+                  armed: false,
+                  started: [{ at: 'idle', after: 0 }],
+                },
+              },
+              sent: [],
+            }),
+        { name: 'TypeError', message: /matches 2 graphs for ref 'MOVER' \(case-insensitive 'MOVER'\)/ },
       )
     },
   ],
@@ -739,30 +944,33 @@ await run([
     },
   ],
   [
-    'a graph whose arms are not a list of timers is refused where it is given',
+    'a graph whose arms are not structured timer records is refused where it is given',
     () => {
       throws(
         () => createInspector({ graphs: { t: { ...timedGraph, arms: undefined as never } } }),
-        /arms are not a list of timers/,
+        /arms are not each \{ name, in, kind, after, whenArmed \}/,
       )
     },
   ],
   [
-    'a timer armed twice that the graph does not name is said each time, though arming it again changes nothing the log says changed',
+    'a timer armed twice that the graph does not name is said each time, though arming it again changes nothing the log says changed, and appears once in coverage',
     () => {
-      const { said } = armedUnder(['V', 'V'])
+      const { said, coverage } = armedUnder(['V', 'V'])
       deepStrictEqual(said, [
         { from: 'a', on: '(arm)', to: 'v' },
         { from: 'a', on: '(arm)', to: 'v' },
       ])
+      deepStrictEqual(coverage.undeclaredMoves, [{ from: 'a', on: '(arm)', to: 'v' }])
     },
   ],
   [
     "a timer is held to the state it is armed in: another state's timer of that name the graph names is not it",
     () => {
-      const graph = twinsGraph({ arms: ['t in x: 5ms, one at a time'] })
+      const graph = twinsGraph({ arms: [armOf('t', 'x')] })
       deepStrictEqual(armedUnder(['T'], { def: twins, graph }).said, [])
-      deepStrictEqual(armedUnder(['Y', 'T'], { def: twins, graph }).said, [{ from: 'y', on: '(arm)', to: 't' }])
+      const missed = armedUnder(['T', 'Y', 'T'], { def: twins, graph })
+      deepStrictEqual(missed.said, [{ from: 'y', on: '(arm)', to: 't' }])
+      deepStrictEqual(missed.coverage.undeclaredMoves, [{ from: 'y', on: '(arm)', to: 't' }])
     },
   ],
   [
@@ -773,11 +981,12 @@ await run([
         states: ['p', 'p.c'],
         initials: { '': ['p'], p: ['c'] },
         stays: ['p.c.T'],
-        arms: ['t in p: 5ms, one at a time'],
+        arms: [armOf('t', 'p')],
       })
-      const { said, defects } = armedUnder(['T'], { def: parent, graph })
+      const { said, defects, coverage } = armedUnder(['T'], { def: parent, graph })
       deepStrictEqual(said, [])
       deepStrictEqual(defects, [])
+      deepStrictEqual(coverage.undeclaredMoves, [])
     },
   ],
   [
@@ -787,7 +996,7 @@ await run([
         title: 'Nested',
         states: ['outer', 'outer.middle', 'outer.middle.inner'],
         initials: { '': ['outer'], outer: ['middle'], 'outer.middle': ['inner'] },
-        arms: ['wide in outer: 5ms', 'deep in outer.middle: 5ms', 'other in middle: 5ms'],
+        arms: [armOf('wide', 'outer'), armOf('deep', 'outer.middle'), armOf('other', 'middle')],
       })
       const said: string[] = []
       const inspector = createInspector({
@@ -812,7 +1021,7 @@ await run([
         title: 'Late',
         states: ['a', 'b'],
         initials: { '': ['a'] },
-        arms: ['mine in a: 5ms', 'theirs in b: 5ms'],
+        arms: [armOf('mine', 'a'), armOf('theirs', 'b')],
         moves: [{ from: 'a', on: 'GO', to: ['b'] }],
       })
       const said: string[] = []
@@ -831,27 +1040,34 @@ await run([
     },
   ],
   [
-    "a timer whose name is another's with a colon after it is not that other",
+    "a timer whose name holds a colon or ' in ' is never confused with another timer",
     () => {
       const graph = graphOf({
         title: 'Colons',
         states: ['a'],
         initials: { '': ['a'] },
-        arms: ['r:s: 5ms, one at a time'],
+        arms: [armOf('r:s'), armOf('r in a'), armOf('r: a')],
       })
       deepStrictEqual(armedUnder(['R'], { def: colons, graph }).said, [{ from: 'a', on: '(arm)', to: 'r' }])
-      const both = graphOf({ ...graph, arms: ['r:s: 5ms, one at a time', 'r: 5ms, one at a time'] })
+      const both = graphOf({ ...graph, arms: [armOf('r:s'), armOf('r')] })
       deepStrictEqual(armedUnder(['R'], { def: colons, graph: both }).said, [])
     },
   ],
   [
     'a timer whose arms entry the graph could not read is no violation where the graph says it may be armed, and is held to its state',
     () => {
-      const unread = graphOf({ ...timedGraph, arms: [], unreadArms: ['u', 'v'] })
+      const unread = graphOf({
+        ...timedGraph,
+        arms: [],
+        unreadArms: [
+          { name: 'u', in: '' },
+          { name: 'v', in: '' },
+        ],
+      })
       const { said, defects } = armedUnder(['U', 'V'], { graph: unread })
       deepStrictEqual(said, [])
       deepStrictEqual(defects, [])
-      const graph = twinsGraph({ unreadArms: ['t in x'] })
+      const graph = twinsGraph({ unreadArms: [{ name: 't', in: 'x' }] })
       deepStrictEqual(armedUnder(['T'], { def: twins, graph }).said, [])
       deepStrictEqual(armedUnder(['Y', 'T'], { def: twins, graph }).said, [{ from: 'y', on: '(arm)', to: 't' }])
     },
@@ -861,7 +1077,7 @@ await run([
     () => {
       const graph = graphOf({ title: 'Keyed', states: ['a'], initials: { '': ['a'] } })
       deepStrictEqual(armedUnder(['E'], { def: keyed, graph }).said, [{ from: 'a', on: '(arm)', to: 'e' }])
-      const named = graphOf({ ...graph, arms: ['e: 5ms, for each key it is told'] })
+      const named = graphOf({ ...graph, arms: [armOf('e', '', { kind: 'each' })] })
       deepStrictEqual(armedUnder(['E'], { def: keyed, graph: named }).said, [])
     },
   ],
@@ -944,11 +1160,23 @@ await run([
   [
     'an arm of a state not known to be anywhere is held to every state, and said from nowhere, though the step moves it on',
     () => {
-      const { hooks, said } = placements({ arms: ['t in x: 5ms, one at a time'] })
-      hooks.log({
+      const graph = graphOf({
+        title: 'Placed',
+        states: ['x', 'y'],
+        initials: { '': ['x'] },
+        arms: [armOf('root'), armOf('t', 'x')],
+      })
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { r: graph },
+        onUndeclared: (one) =>
+          said.push(one.on === '(arm)' ? `arm ${one.to} from ${one.from || '(nowhere)'}` : `${one.from}->${one.to}`),
+      })
+      inspector.hooks('one').log({
         number: 1,
         status: 'committed',
         handled: [
+          { kind: 'arm', ref: 'r', name: 'root' },
           { kind: 'arm', ref: 'r', name: 't' },
           { kind: 'arm', ref: 'r', name: 'v' },
           { kind: 'event', ref: 'r', name: 'E0', from: 'x', at: 'y' },
@@ -957,6 +1185,53 @@ await run([
         sent: [],
       })
       deepStrictEqual(said, ['arm v from (nowhere)', 'x->y'])
+      deepStrictEqual(inspector.coverage()[0]!.undeclaredMoves, [
+        { from: '', on: '(arm)', to: 'v' },
+        { from: 'x', on: 'E0', to: 'y' },
+      ])
+    },
+  ],
+  [
+    'a graphs record reads files once and ignores inherited files when checking for a --json envelope',
+    () => {
+      let fileReads = 0
+      const withGetter = {
+        version: moverGraph,
+        get files() {
+          fileReads++
+          return moverGraph
+        },
+      }
+      createInspector({ graphs: withGetter as never })
+      strictEqual(fileReads, 1)
+
+      // Inherited `files: []` on prototype with own `version` is not mistaken for a --json envelope.
+      const inheritedRecord = Object.assign(Object.create({ files: [] }), { version: moverGraph })
+      createInspector({ graphs: inheritedRecord as never })
+
+      const inheritedGraph = Object.assign(Object.create({ files: [] }), { ...moverGraph, version: 1 })
+      const resolved = createInspector({ graphs: () => inheritedGraph as never })
+      const hooks = resolved.hooks('one')
+      hooks.log(stepOf(1, [], [['idle', 0]]))
+      strictEqual(resolved.defects.length, 0)
+    },
+  ],
+  [
+    'a synthetic StepLog with empty started: [] still checks the first-seen state against graph.initials',
+    () => {
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: { q: graphOf({ title: 'Q', initials: { '': ['z'] } }) },
+        onUndeclared: (move) => said.push(`${move.ref} ${move.from || '(nowhere)'} -> ${move.to}`),
+      })
+      inspector.hooks('one').log({
+        number: 1,
+        status: 'committed',
+        handled: [{ kind: 'event', ref: 'q', name: 'E0', from: 'x' }],
+        changed: { q: { fields: ['n'], moved: false, pending: false, armed: false, at: 'x', started: [] } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['q (nowhere) -> x'])
     },
   ],
   [
@@ -971,6 +1246,41 @@ await run([
         ]),
       )
       deepStrictEqual(said, ['start a'])
+    },
+  ],
+  [
+    'an arm made before a state stops in the same step is still checked against the state it was in',
+    () => {
+      const said: string[] = []
+      const inspector = createInspector({
+        graphs: {
+          q: graphOf({
+            title: 'Q',
+            states: ['a', 'b'],
+            initials: { '': ['a'] },
+            arms: [{ name: 't', in: 'b', kind: 'single', after: '10ms', whenArmed: 'restart' }],
+          }),
+        },
+        onUndeclared: (move) => said.push(`${move.from} ${move.on} ${move.to}`),
+      })
+      const hooks = inspector.hooks('one')
+      hooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: {
+          q: { fields: [], moved: false, pending: false, armed: false, at: 'a', started: [{ after: 0, at: 'a' }] },
+        },
+        sent: [],
+      })
+      hooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [{ kind: 'arm', ref: 'q', name: 't' }],
+        changed: { q: { fields: [], moved: false, pending: false, armed: false, at: '' } },
+        sent: [],
+      })
+      deepStrictEqual(said, ['a (arm) t'])
     },
   ],
 ])

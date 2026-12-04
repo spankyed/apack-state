@@ -85,6 +85,15 @@ export interface GraphFinding {
 }
 
 // @public
+export interface GraphJson {
+    readonly files: ReadonlyArray<{
+        readonly file: string;
+        readonly graphs: readonly StateGraph[];
+    }>;
+    readonly version: 1;
+}
+
+// @public
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
@@ -177,7 +186,7 @@ export interface Inspector {
         snapshot(): Record<string, unknown>;
     }): () => void;
     clear(): void;
-    coverage(graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
+    coverage(graphs?: Readonly<Record<string, StateGraph>> | GraphJson | ((ref: string, system: string) => StateGraph | undefined)): readonly StateCoverage[];
     readonly defects: readonly InspectedDefect[];
     readonly edges: readonly CausalEdge[];
     explain(ref: string, options?: {
@@ -205,7 +214,7 @@ export interface InspectorHooks {
 // @public
 export interface InspectorOptions {
     readonly captureSnapshots?: boolean;
-    readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined);
+    readonly graphs?: Readonly<Record<string, StateGraph>> | GraphJson | ((ref: string, system: string) => StateGraph | undefined);
     readonly limit?: number;
     readonly onUndeclared?: (move: {
         readonly system: string;
@@ -285,7 +294,13 @@ export interface StateCoverage {
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
-    readonly arms: readonly string[];
+    readonly arms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+        readonly kind: 'single' | 'each';
+        readonly after: string;
+        readonly whenArmed: 'restart' | 'ignore';
+    }>;
     // (undocumented)
     readonly calls: readonly string[];
     readonly complete: boolean;
@@ -317,7 +332,10 @@ export interface StateGraph {
         readonly from: string;
         readonly on: string;
     }>;
-    readonly unreadArms: readonly string[];
+    readonly unreadArms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+    }>;
 }
 
 // @public

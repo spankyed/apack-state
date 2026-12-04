@@ -111,7 +111,7 @@ export const typo = state<${shape}>()({ initial: 'idel', states: { idle: {}, a: 
       ok(
         errors.some((error) =>
           error.includes(
-            `'"idel"' is not assignable to type '"idle" | "a" | "b" | ((data: {}) => "idle" | "a" | "b")'`,
+            `'"idel"' is not assignable to type '"idle" | "a" | "b" | ((this: void, data: {}) => "idle" | "a" | "b")'`,
           ),
         ),
         errors.join('\n---\n'),

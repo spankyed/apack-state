@@ -3,7 +3,7 @@
 // named is its name, which states sharing it share.
 //
 //   npx vitest run checks/graph-labels-titles-check.mts
-import { deepStrictEqual } from 'node:assert'
+import { deepStrictEqual, ok } from 'node:assert'
 import { run } from './checks.mts'
 import { graphsIn } from './graph-helpers.mts'
 
@@ -426,23 +426,111 @@ export const b = ${S}`),
     },
   ],
   [
-    'a shape taken from an object literal by typeof is inline, read through a builder bound by let',
+    'a shape taken from an object literal by typeof is inline through both const and let builders',
     () => {
       deepStrictEqual(
         titlesOf(`const o = { states: { a: {} } }
 let b = state<typeof o>()
-export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['viaLet'],
+export const viaLet = b({ initial: 'a', states: { a: {} } })
+const c = state<typeof o>()
+export const viaConst = c({ initial: 'a', states: { a: {} } })`),
+        ['viaLet', 'viaConst'],
       )
     },
   ],
   [
-    'a mapped shape is titled by its type through a builder bound by let, as when written in place',
+    'multiline unbound inline-shape titles are normalized onto a single line',
     () => {
       deepStrictEqual(
-        titlesOf(`let b = state<{ [K in 'states']: { a: {} } }>()
+        titlesOf(`declare function keep<T>(made: T): T
+keep(state<{
+  states: {
+    a: {}
+  }
+}>()({ initial: 'a', states: { a: {} } }))`),
+        ['{ states: { a: {} } }'],
+      )
+    },
+  ],
+  [
+    'each: undefined is treated as absent, and unread spreads around from/every/each format ? accurately',
+    () => {
+      const [g] = graphsIn(`
+type Shape = { data: { id: number; items: Record<string, number> }; states: { a: {} } }
+let later: { every?: number; each?: 'items' } = { every: 9000 }
+export const s = state<Shape>()({
+  data: { id: 0, items: {} },
+  initial: 'a',
+  loads: (load) => ({
+    absentEach: load({ each: undefined, work: async () => 1, done: () => {} }),
+    spreadBeforeFrom: load({ ...later, from: ['id'], every: 500, work: async () => 1, done: () => {} }),
+    everyOverwritten: load({ every: 500, ...later, from: ['id'], work: async () => 1, done: () => {} }),
+    eachOverwritten: load({ each: 'items', ...later, work: async () => 1, done: () => {} }),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.loads, [
+        'absentEach: its own work, from nothing: once',
+        'spreadBeforeFrom: its own work, from id, every 500ms, ?',
+        'everyOverwritten: its own work, from id, every ?',
+        'eachOverwritten: its own work, each ?',
+      ])
+    },
+  ],
+  [
+    'a field literally ending in ? still gets trailing , ? when an unread spread is present',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
+  surfaces: {}
+  views: { svc: { v: { args: {}; result: number } } }
+}
+const net = forNet<Net>()
+declare const extra: Record<string, unknown>
+declare const dynFrom: any
+const withFrom = { from: dynFrom }
+const withEvery = { every: 500 }
+type Shape = { data: { 'ready?': number }; calls: { c: { args: {} } }; states: { a: {} } }
+export const s = net<Shape>()({
+  data: { 'ready?': 0 },
+  initial: 'a',
+  loads: (load) => ({
+    q: load({ ...extra, from: ['ready?'], work: async () => 1, done: () => {} }),
+    fromOverwritten: load({ from: ['ready?'], ...extra, work: async () => 1, done: () => {} }),
+    dyn: load({ from: dynFrom, work: async () => 1, done: () => {} }),
+  }),
+  follows: (follow) => ({
+    f: follow('svc', 'v', { ...withEvery, updated: () => {} }),
+  }),
+  calls: ({ single }) => ({
+    c: single('svc', 'PING', { ...withFrom, done: () => {} }),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.loads, [
+        'q: its own work, from ready?, ?',
+        'fromOverwritten: its own work, from ?',
+        'dyn: its own work, from what dynFrom names',
+      ])
+      deepStrictEqual(g!.follows, ['f: svc v, from nothing: once'])
+      deepStrictEqual(g!.calls, ['c: svc PING, one at a time'])
+      ok(
+        g!.findings.some((f) => f.message === 'could not statically read from in loads.dyn'),
+        JSON.stringify(g!.findings),
+      )
+      ok(!g!.findings.some((f) => f.message.includes('calls.c')), JSON.stringify(g!.findings))
+    },
+  ],
+  [
+    'a mapped or indexed shape is titled by its type rather than its binding name',
+    () => {
+      deepStrictEqual(
+        titlesOf(`type Holder = { inner: { states: { a: {} } } }
+export const indexed = state<Holder['inner']>()({ initial: 'a', states: { a: {} } })
+let b = state<{ [K in 'states']: { a: {} } }>()
 export const viaLet = b({ initial: 'a', states: { a: {} } })`),
-        ['{ states: { a: {}; }; }'],
+        ["Holder['inner']", '{ states: { a: {}; }; }'],
       )
     },
   ],

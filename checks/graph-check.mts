@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatGraphs } from '../src/graph.ts'
+import { graphText } from '../src/graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
 import { run } from './checks.mts'
 import { dead, findingsIn, graphsIn, messages, root, runCli } from './graph-helpers.mts'
@@ -299,10 +300,10 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         const g = graphs[0]!
         // `unused`, which nothing arms, is not among what the state arms: its finding says so.
         deepStrictEqual(g.arms, [
-          'pulse: 300ms, one at a time',
-          'timeout: 5000ms, one at a time',
-          'backoff: ms at arm, one at a time, ignored while armed',
-          'flash: 200ms, for each key it is told',
+          { name: 'pulse', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+          { name: 'timeout', in: '', kind: 'single', after: '5000ms', whenArmed: 'restart' },
+          { name: 'backoff', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'ignore' },
+          { name: 'flash', in: '', kind: 'each', after: '200ms', whenArmed: 'restart' },
         ])
         deepStrictEqual(g.moves, [{ from: 'anywhere', on: 'timeout (expired)', to: ['timedOut'] }])
         ok(g.stays.includes('backoff (expired)'), g.stays.join(', '))
@@ -317,7 +318,9 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         ])
         // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
         deepStrictEqual(messages(g), ['nothing arms unused'])
-        ok(g.text.includes('  arms    pulse: 300ms, one at a time'), g.text)
+        ok(g.text.split('\n').includes('  arms pulse: 300ms, one at a time'), g.text)
+        ok(g.text.split('\n').includes('  arms backoff: ms at arm, one at a time, ignored while armed'), g.text)
+        ok(g.text.split('\n').includes('  arms flash: 200ms, for each key it is told'), g.text)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -347,11 +350,13 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
         // A timer nothing arms is not among what the state arms: its finding says so.
-        deepStrictEqual(graphs[0]!.arms, ['bare: ms at arm, one at a time'])
+        deepStrictEqual(graphs[0]!.arms, [
+          { name: 'bare', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
+        ])
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
         deepStrictEqual(graphs[1]!.arms, [
-          'inParens: 100ms, one at a time',
-          'twice: ms at arm, for each key it is told, ignored while armed',
+          { name: 'inParens', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'twice', in: '', kind: 'each', after: 'ms at arm', whenArmed: 'ignore' },
         ])
         deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
       } finally {
@@ -429,12 +434,12 @@ export const short = state<{ arms: { quiet: 'single'; loud: 'single'; maybeQuiet
         const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         deepStrictEqual(graphs[0]!.arms, [
-          'quiet: 100ms, one at a time, ignored while armed',
-          'loud: 100ms, one at a time',
-          'maybeQuiet: 100ms, one at a time',
-          'later: ms at arm, one at a time',
-          'laterShort: ms at arm, for each key it is told',
-          'laterVoid: ms at arm, one at a time',
+          { name: 'quiet', in: '', kind: 'single', after: '100ms', whenArmed: 'ignore' },
+          { name: 'loud', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'maybeQuiet', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+          { name: 'later', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
+          { name: 'laterShort', in: '', kind: 'each', after: 'ms at arm', whenArmed: 'restart' },
+          { name: 'laterVoid', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
         ])
         // Written short with a duration in it, `after` is that duration, said by its name.
         const held = join(work, 'held.ts')
@@ -451,7 +456,7 @@ export const heldShort = state<{ arms: { held: 'single' } }, { type: 'GO' }>()({
         )
         deepStrictEqual(
           (analyseGraphs([held], { tsconfig: join(root, 'tsconfig.json') }).get(held) ?? []).map((g) => [...g.arms]),
-          [['held: after, one at a time']],
+          [[{ name: 'held', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }]],
         )
       } finally {
         rmSync(work, { recursive: true, force: true })
@@ -703,7 +708,10 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
         deepStrictEqual(messages(graphs[3]!), ['nothing arms t in b'])
         deepStrictEqual(graphs[4]!.findings, [])
         deepStrictEqual(messages(graphs[5]!), ['nothing arms dead-first, so nothing arms dead-next'])
-        deepStrictEqual(graphs[6]!.arms, ['pulse in active: 100ms, one at a time'])
+        deepStrictEqual(graphs[6]!.arms, [
+          { name: 'pulse', in: 'active', kind: 'single', after: '100ms', whenArmed: 'restart' },
+        ])
+        ok(graphs[6]!.text.split('\n').includes('    arms pulse: 100ms, one at a time'), graphs[6]!.text)
         deepStrictEqual(graphs[6]!.findings, [])
         deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
         // An unrelated event/data field named `arm` does not suppress unused-timer findings,
@@ -1662,10 +1670,10 @@ export const s = net<Shape, never>()({
     }),
   }),
 })`)
-      deepStrictEqual(g!.arms, ['pulse: after, one at a time'])
+      deepStrictEqual(g!.arms, [{ name: 'pulse', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }])
       deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
       deepStrictEqual(g!.follows, ['items: docs item, one for each key of each'])
-      for (const line of [...g!.arms, ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
+      for (const line of [...g!.arms.map((a) => a.after), ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
     },
   ],
   [
@@ -2190,11 +2198,12 @@ export const dyn = state<UnknownInit>()({
   states: { a: {}, b: {} },
 })`)
       const lines = nested!.text.split('\n')
-      ok(lines.includes('  (initial) → outer | idle'), nested!.text)
-      ok(lines.includes('  outer (initial) → outer.a | outer.b'), nested!.text)
-      ok(lines.includes('  outer.a (initial) → outer.a.one | outer.a.two'), nested!.text)
-      ok(!nested!.text.includes('outer.b (initial)'), nested!.text)
-      ok(unknownInit!.text.split('\n').includes('  (initial) → ?'), unknownInit!.text)
+      // Each compound state's initial is written first under it, a static one as well as one worked out from data.
+      ok(lines.includes('  initial → outer | idle'), nested!.text)
+      ok(lines.includes('    initial → outer.a | outer.b'), nested!.text)
+      ok(lines.includes('      initial → outer.a.one | outer.a.two'), nested!.text)
+      ok(lines.includes('      initial → outer.b.x'), nested!.text)
+      ok(unknownInit!.text.split('\n').includes('  initial → ?'), unknownInit!.text)
     },
   ],
   [
@@ -2450,6 +2459,752 @@ void bag`)
         ['def', '{ states: { a: {} } } (1)', '{ states: { a: {} } } (2)'],
       )
       strictEqual(gs[0]!.text.split('\n')[0], 'def')
+    },
+  ],
+  [
+    'graph.text is an outline: each state nested in its parent, with all it holds written under it',
+    () => {
+      const [graph] = graphsIn(`
+declare const read: (id: string) => Promise<string>
+type Shape = {
+  data: { id: string }
+  states: { idle: {}; busy: { arms: { late: 'single' }; states: { fetching: {}; saving: {} } }; failed: {} }
+}
+export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE' }>()({
+  data: { id: '' },
+  initial: 'idle',
+  on: { BACK: () => ({ at: 'idle' }), NOTE: () => {} },
+  states: {
+    idle: { on: { GO: () => ({ at: 'busy' }) } },
+    busy: {
+      initial: 'fetching',
+      arms: ({ single }) => ({ late: single({ after: 100, expired: () => ({ at: 'failed' }) }) }),
+      on: { BACK: () => ({ at: 'busy.fetching' }) },
+      states: {
+        fetching: {
+          loads: (load) => ({ got: load({ from: ['id'], args: ({ id }) => id, work: read, done: (_, { arm }) => { arm('late'); return { at: 'busy.saving' } } }) }),
+        },
+        saving: { run: () => ({ at: 'idle' }), failed: () => ({ at: 'failed' }) },
+      },
+    },
+    failed: {},
+  },
+})`)
+      strictEqual(
+        graph!.text,
+        [
+          'Shape',
+          '  initial → idle',
+          '  on BACK → idle',
+          '  on NOTE: data only',
+          '  idle',
+          '    on GO → busy',
+          '  busy',
+          '    initial → busy.fetching',
+          '    on BACK → busy.fetching',
+          '    arms late: 100ms, one at a time',
+          '      expired → failed',
+          '    fetching',
+          '      loads got: its own work, from id',
+          '        done → busy.saving',
+          '    saving',
+          '      run ends → idle',
+          '      run fails → failed',
+          '  failed',
+          "  reaches: arm 'late'",
+          '  findings: none',
+        ].join('\n'),
+      )
+
+      // Internal handlers, entries written out of KINDS order, on/internal events shaped like `<name> (<heard>)`,
+      // colliding names across kinds, starts (root + nested Each), loads progress, unarmed-timer expiry, mixed known + ?,
+      // '' state, leaf with initial, stray states (multiple handlers + placed-only), and CRLF normalization.
+      const [, rich, strayGraph, leafWithInit] = graphsIn(`
+import type { Each } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+declare const flag: boolean
+declare const anyNext: () => any
+declare const read: (v: number) => Promise<number>
+type Child = { data: { v: number } }
+const child = state<Child>()({ data: { v: 0 } })
+type Net = {
+  svc: { data: { v: number }; asks: { PING: { args: {}; answer: number } } }
+}
+const net = forNet<Net>()
+type Rich = {
+  data: { v: number }
+  internal: { type: 'STEP' } | { type: 'got (done)' }
+  starts: { ping: typeof child }
+  calls: { ping: 'single' }
+  arms: { drop: 'single'; pulse: 'each' }
+  states: { '': {}; ready: { starts: { kid: Each<typeof child> } }; done: {} }
+}
+export const r = net<Rich, { type: 'GO' } | { type: 'got (done)' }, { GET: { args: {}; answer: number } }>()({
+  data: { v: 0 },
+  initial: '',
+  arms: ({ single, each }) => ({
+    drop: single({ after: 50, expired: () => ({ at: 'done' }) }),
+    pulse: each({ after: 100, whenArmed: 'ignore', expired: () => ({ at: 'ready' }) }),
+  }),
+  calls: ({ single }) => ({ ping: single('svc', 'PING', { done: () => ({ at: 'done' }), progress: () => {} }) }),
+  loads: (load) => ({
+    got: load({ from: ['v'], args: ({ v }) => v, work: read, done: () => ({ at: 'done' }), progress: () => {} }),
+  }),
+  follows: (follow) => ({ watch: follow('svc', 'v', { updated: () => ({ at: 'done' }) }) }),
+  starts: () => ({ ping: child }),
+  answers: { GET: () => answered(1, { at: 'done' }) },
+  internal: { STEP: () => ({ at: 'done' }), 'got (done)': () => ({ at: 'ready' }) },
+  on: {
+    GO: (_, { arm, disarm }) => {
+      arm('pulse', 'k')
+      disarm('pulse', 'k')
+      if (flag) return { at: 'ready' }
+      return anyNext()
+    },
+    'got (done)': () => ({ at: 'done' }),
+  },
+  states: { '': {}, ready: { starts: (start) => ({ kid: start.each(child) }) }, done: {} },
+})
+type Stray = { states: { a: {} } }
+export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
+  initial: 'a',
+  states: {
+    a: {},
+    ghost: { on: { GO: () => ({ at: 'a' as const }), BACK: () => {} } },
+    ghost2: { follows: (follow) => ({ w: follow('svc', 'v', {}) }) },
+  },
+})
+export const leaf = state<{}>()({ initial: 'a' })`)
+      deepStrictEqual(rich!.starts, ['ping', 'kid (one for each key) in ready'])
+      strictEqual(
+        rich!.text,
+        [
+          'Rich',
+          "  initial → ''",
+          '  internal STEP → done',
+          '  internal got (done) → ready',
+          '  on GO → ready | ?',
+          '  on got (done) → done',
+          '  drop (expired) → done',
+          '  answers GET',
+          '    answering → done',
+          '  starts ping',
+          '  follows watch: svc v, from nothing: once',
+          '    updated → done',
+          '  loads got: its own work, from v',
+          '    done → done',
+          '    progress: data only',
+          '  calls ping: svc PING, one at a time',
+          '    done → done',
+          '    progress: data only',
+          '  arms pulse: 100ms, for each key it is told, ignored while armed',
+          '    expired → ready',
+          "  ''",
+          '  ready',
+          '    starts kid (one for each key)',
+          '  done',
+          "  reaches: arm 'pulse', disarm 'pulse'",
+          '  findings: nothing arms drop; could not statically read moves of GO: anyNext() is any; give it a type that names the state names it moves to',
+        ].join('\n'),
+      )
+      strictEqual(
+        strayGraph!.text,
+        [
+          'Stray',
+          '  initial → a',
+          '  a',
+          '  ghost',
+          '    on GO → a',
+          '    on BACK: data only',
+          '  ghost2',
+          '    follows w: svc v, from nothing: once',
+          '  findings: none',
+        ].join('\n'),
+      )
+      ok(!leafWithInit!.text.includes('initial →'), leafWithInit!.text)
+      const [crlf, crlfState] = graphsIn(
+        [
+          'void state<{',
+          '  states: { a: {} }',
+          '}>()({ initial: "a", states: { a: {} } })',
+          "export const crlfState = state<{ states: { 'a\\r\\nb': {} } }>()({ initial: 'a\\r\\nb', states: { 'a\\r\\nb': {} } })",
+        ].join('\r\n'),
+      )
+      ok(crlf!.text.startsWith('{ states: { a: {} } }\n'), crlf!.text)
+      ok(!crlf!.text.includes('\r'), crlf!.text)
+      ok(crlfState!.text.includes('  a\nb\n'), crlfState!.text)
+      ok(!crlfState!.text.includes('\r'), crlfState!.text)
+    },
+  ],
+  [
+    'on and internal handlers with the same event keep separate dynamic-note ownership',
+    () => {
+      const [g] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+declare const ext: () => { at: string }
+export const s = state<S, { type: 'TICK' }>()({
+  initial: 'a',
+  on: { TICK: () => ({ at: 'b' as string }) },
+  internal: { TICK: ext },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(g!.complete, false)
+      ok(
+        g!.findings.some((f) => f.message.includes('dynamic move target in TICK (at is string)')),
+        JSON.stringify(g!.findings),
+      )
+      const dyn = g!.findings.find((f) => f.message.includes('dynamic move target in TICK (at is string)'))!
+      // Points to the surviving internal.TICK handler (line 7) rather than the overwritten on.TICK (line 6).
+      strictEqual(dyn.line, 7)
+    },
+  ],
+  [
+    'answers recognizes wrapped, intersected, and extended Answered types while ignoring plain objects and fake Answered',
+    () => {
+      const [g] = graphsIn(`
+import { answered, type Answered } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+type S = { states: { a: {}; b: {}; c: {}; d: {} } }
+const ANSWERED = Symbol('fake')
+interface FakeSym { readonly [ANSWERED]: true; readonly answer: number; readonly next: { at: 'b' } }
+type FakeRec = Record<typeof ANSWERED, true> & { readonly answer: number; readonly next: { at: 'b' } }
+type LibNoBrand = Pick<Answered<number, { at: 'b' }>, 'answer' | 'next'>
+type Asks = {
+  RO: { args: {}; answer: number }
+  INTER: { args: {}; answer: number }
+  SUB: { args: {}; answer: number }
+  PLAIN: { args: {}; answer: { answer: number; next: { at: 'b' } } }
+  FAKE: { args: {}; answer: FakeAnswered<number, { at: 'b' }> }
+  FAKE_SYM: { args: {}; answer: FakeSym }
+  FAKE_REC: { args: {}; answer: FakeRec }
+  LIB_NO_BRAND: { args: {}; answer: LibNoBrand }
+}
+interface SubAnswered extends Answered<number, { at: 'd' }> {}
+interface FakeAnswered<V, X> { answer: V; next: X }
+declare const ans: {
+  RO: () => Readonly<Answered<number, { at: 'b' }>>
+  INTER: () => Answered<number, { at: 'c' }> & { tag: true }
+  SUB: () => SubAnswered
+  PLAIN: () => { answer: number; next: { at: 'b' } }
+  FAKE: () => FakeAnswered<number, { at: 'b' }>
+  FAKE_SYM: () => FakeSym
+  FAKE_REC: () => FakeRec
+  LIB_NO_BRAND: () => LibNoBrand
+}
+export const s = state<S, never, Asks>()({
+  initial: 'a',
+  answers: ans,
+  states: { a: {}, b: {}, c: {}, d: {} },
+})
+void answered`)
+      deepStrictEqual(g!.moves, [
+        { from: 'anywhere', on: 'RO (answering)', to: ['b'] },
+        { from: 'anywhere', on: 'INTER (answering)', to: ['c'] },
+        { from: 'anywhere', on: 'SUB (answering)', to: ['d'] },
+      ])
+    },
+  ],
+  [
+    'arms table uses right-wins deduplication and drops overwritten entries into unreadArms on unreadable overwrite or spread',
+    () => {
+      const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline, nestedUnknowns] = graphsIn(`
+type S = { arms: { t: 'single'; u: 'single' }; states: { a: { arms: { sub: 'single' } }; b: { arms: { sib: 'single' } } } }
+declare const bad: () => unknown
+declare const more: Record<string, unknown>
+declare const k: string
+declare const cond: boolean
+declare const optsA: { after: number }
+declare const optsB: { after: number }
+declare const noAfterOpts: { whenArmed?: 'ignore' }
+declare const hiddenState: { loads: () => { hiddenLoad: unknown } }
+export const dedup = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    ['t']: single({ after: 200, whenArmed: 'ignore' }),
+    u: single({ after: 300 }),
+  }),
+  loads: (load) => ({
+    ...(more as Record<string, ReturnType<typeof load>>),
+    t: bad() as ReturnType<typeof load>,
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: { arms: ({ single }) => ({ sib: single({ after: 60 }) }), on: { GO: (_e, { arm }) => { arm('sib') } } },
+  },
+})
+export const unreadOverwrite = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    u: single({ after: 300 }),
+    ['t']: bad() as ReturnType<typeof single>,
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: {},
+  },
+})
+export const unreadSpread = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    u: single({ after: 300 }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: {
+      arms: ({ single }) => ({
+        sub: single({ after: 50 }),
+        ...(more as Record<string, ReturnType<typeof single>>),
+      }),
+      on: { GO: (_e, { arm }) => { arm('sub') } },
+    },
+    b: {},
+  },
+})
+export const unreadComputed = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    [k]: single({ after: 200 }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {}, b: {} },
+})
+export const multiline = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({
+      after: cond
+        ? 100
+        : 200,
+    }),
+    u: single(
+      cond
+        ? optsA
+        : optsB,
+    ),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: {
+      arms: ({ single }) => ({ sub: single(noAfterOpts) }),
+      on: { GO: (_e, { arm }) => { arm('sub') } },
+    },
+    b: {},
+  },
+})
+export const nestedUnknowns = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({
+      after: 10,
+      get expired() {
+        return () => ({ at: 'b' as const })
+      },
+    }),
+    u: single({
+      after: 20,
+      expired: () => ({ at: 'b' as const }),
+      ...(more as Record<string, unknown>),
+    }),
+  }),
+  loads: (load) => ({
+    getDone: load({
+      work: async () => 1,
+      get done() {
+        return () => ({ at: 'b' as const })
+      },
+    }),
+    overDone: load({
+      work: async () => 1,
+      done: () => ({ at: 'b' as const }),
+      ...(more as Record<string, unknown>),
+    }),
+    dynDone: load({
+      work: async () => 1,
+      done: () => ({ at: k }),
+    }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
+  states: {
+    a: {
+      ...(hiddenState as typeof hiddenState),
+      arms: ({ single }) => ({ sub: single({ after: 50 }) }),
+      on: { GO: (_e, { arm }) => { arm('sub') } },
+    },
+    b: {
+      arms: ({ single }) => ({ sib: single({ after: 60, expired: () => ({ at: 'a' }) }) }),
+      on: { GO: (_e, { arm }) => { arm('sib') } },
+    },
+  },
+})`)
+      deepStrictEqual(dedup!.arms, [
+        { name: 't', in: '', kind: 'single', after: '200ms', whenArmed: 'ignore' },
+        { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+        { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+        { name: 'sib', in: 'b', kind: 'single', after: '60ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(dedup!.unreadArms, [])
+      deepStrictEqual(unreadOverwrite!.arms, [
+        { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+        { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(unreadOverwrite!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadSpread!.arms, [
+        { name: 't', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
+        { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(unreadSpread!.unreadArms, [{ name: 'sub', in: 'a' }])
+      deepStrictEqual(unreadComputed!.arms, [])
+      deepStrictEqual(unreadComputed!.unreadArms, [
+        { name: 't', in: '' },
+        { name: 'u', in: '' },
+      ])
+      deepStrictEqual(multiline!.arms, [
+        { name: 't', in: '', kind: 'single', after: 'cond ? 100 : 200', whenArmed: 'restart' },
+        { name: 'u', in: '', kind: 'single', after: 'cond ? optsA : optsB.after', whenArmed: 'restart' },
+        { name: 'sub', in: 'a', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
+      ])
+      for (const arm of multiline!.arms) ok(!arm.after.includes('\n'), arm.after)
+      ok(!multiline!.unknown.some((u) => u.on === 'u (expired)'), JSON.stringify(multiline!.unknown))
+      // Verify table-tagged unknown outcomes nest under their arms/loads entries, hidden state marks only its own timers/loads.
+      ok(nestedUnknowns!.text.includes('  arms t: 10ms, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('  arms u: after ?, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('    arms sub: 50ms, one at a time\n      expired → ?'), nestedUnknowns!.text)
+      ok(
+        nestedUnknowns!.text.includes('  loads getDone: its own work, from nothing: once\n    done → b | ?'),
+        nestedUnknowns!.text,
+      )
+      ok(
+        nestedUnknowns!.text.includes('  loads overDone: its own work, from ?\n    done → b | ?'),
+        nestedUnknowns!.text,
+      )
+      ok(
+        nestedUnknowns!.unknown.some((u) => u.from === 'a' && u.on === 'hiddenLoad (done)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
+      ok(
+        nestedUnknowns!.unknown.some((u) => u.from === 'a' && u.on === 'sub (expired)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
+      ok(
+        !nestedUnknowns!.unknown.some((u) => u.from === 'b' && u.on === 'sib (expired)'),
+        JSON.stringify(nestedUnknowns!.unknown),
+      )
+      // Reader-noted dynamic return on dynDone must not also emit a duplicate type-level dynamic move target note.
+      ok(
+        !nestedUnknowns!.findings.some((f) => f.message.includes('dynamic move target in dynDone')),
+        JSON.stringify(nestedUnknowns!.findings),
+      )
+    },
+  ],
+  [
+    'text formatter keeps same-named loads/calls distinct, literal work-named events separate, and guards malformed/duplicate strays',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type S = { calls: { ping: { args: {} } }; states: { a: {}; b: {}; c: {} } }
+declare const sideEffect: () => void
+export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)' }>()({
+  initial: 'a',
+  on: {
+    '(its work ends)': (() => {
+      void (async () => {
+        await Promise.resolve()
+        sideEffect()
+      })
+      return { at: 'b' }
+    }),
+    '(its work fails)': () => ({ at: 'c' }),
+  },
+  loads: (load) => ({
+    ping: load('svc', 'PING', { args: () => ({}), done: () => ({ at: 'b' }) }),
+  }),
+  calls: ({ single }) => ({
+    ping: single('svc', 'PING', { done: () => ({ at: 'c' }) }),
+  }),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      strictEqual(
+        g!.text,
+        [
+          'S',
+          '  initial → a',
+          '  on (its work ends) → b',
+          '  on (its work fails) → c',
+          '  loads ping: svc PING, from nothing: once',
+          '    done → b',
+          '  calls ping: svc PING, one at a time',
+          '    done → c',
+          '  a',
+          '  b',
+          '  c',
+          '  findings: none',
+        ].join('\n'),
+      )
+      // An async on handler literally named '(its work ends)' and an async failed handler are not scanned by waitsOf as run().
+      const [asyncWorkEvent] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+declare const ext: () => Promise<void>
+declare const effect: () => void
+export const s = state<S, { type: '(its work ends)' }>()({
+  initial: 'a',
+  on: {
+    '(its work ends)': async () => {
+      await ext()
+      effect()
+    },
+  },
+  states: {
+    a: {
+      run: () => {},
+      failed: async () => {
+        await ext()
+        effect()
+      },
+    },
+    b: {},
+  },
+})`)
+      ok(!asyncWorkEvent!.findings.some((f) => f.message.includes('awaits')), JSON.stringify(asyncWorkEvent!.findings))
+      // Direct graphText guard checks: malformed labels, empty-name entry, starts entry (no HEARS), and parent+child strays.
+      const direct = graphText({
+        title: 'Direct',
+        childrenOf: new Map([
+          ['', new Set(['a'])],
+          ['orphan', new Set(['child'])],
+        ]),
+        initialOf: new Map([['', ['a']]]),
+        handled: [
+          { path: '', on: 'xdone)', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'bare (doneX', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: ' (done)', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'bare (done)', table: 'starts', to: new Set(['a']), unknown: false },
+          { path: 'orphan', on: 'GO', table: 'on', to: new Set(['a']), unknown: false },
+          { path: 'orphan.child', on: 'BACK', table: 'on', to: new Set(['a']), unknown: false },
+        ],
+        placed: [
+          { path: '', kind: 'starts', name: 'bare', detail: '' },
+          { path: '', kind: 'loads', name: 'xdone', detail: 'its own work, from nothing: once' },
+          { path: '', kind: 'loads', name: 'bare', detail: 'its own work, from nothing: once' },
+          { path: '', kind: 'loads', name: '', detail: 'its own work, from nothing: once' },
+        ],
+        arms: [],
+        reaches: [],
+        findings: [],
+      })
+      strictEqual(
+        direct,
+        [
+          'Direct',
+          '  initial → a',
+          '  xdone) → a',
+          '  bare (doneX → a',
+          '  bare (done) → a',
+          '  starts bare',
+          '  loads xdone: its own work, from nothing: once',
+          '  loads bare: its own work, from nothing: once',
+          '  loads : its own work, from nothing: once',
+          '    done → a',
+          '  a',
+          '  orphan',
+          '    on GO → a',
+          '    child',
+          '      on BACK → a',
+          '  findings: none',
+        ].join('\n'),
+      )
+    },
+  ],
+  [
+    'property-access spread at the flattening depth cap does not poison the leaf literal cache for later shallow reads',
+    () => {
+      const chain = Array.from({ length: 62 }, (_, i) => `const c${i} = { ...${i === 0 ? 'leaf' : `c${i - 1}`} }`).join(
+        '\n',
+      )
+      const [g] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+const box = { inner: { GO: () => ({ at: 'b' as const }) } }
+const leaf = { ...box.inner }
+${chain}
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: { on: { ...c61 } },
+    b: { on: { ...leaf } },
+  },
+})`)
+      strictEqual(g!.complete, false)
+      deepStrictEqual(g!.unknown, [{ from: 'a', on: 'GO' }])
+      ok(
+        g!.findings.some((f) => f.message.includes('on in a')),
+        JSON.stringify(g!.findings),
+      )
+      ok(!g!.findings.some((f) => f.message.includes('on in b')), JSON.stringify(g!.findings))
+      ok(
+        g!.moves.some((m) => m.from === 'b' && m.on === 'GO' && m.to.includes('b')),
+        JSON.stringify(g!.moves),
+      )
+      // A shallow property-access spread caches cleanly so a diamond DAG of spreads stays linear.
+      const dag = Array.from({ length: 22 }, (_, i) => {
+        const prev = i === 0 ? 'leaf' : `d${i - 1}`
+        return `const d${i} = { ...${prev}, ...${prev} }`
+      }).join('\n')
+      const [dagGraph] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+const box = { inner: { GO: () => ({ at: 'b' as const }) } }
+const leaf = { ...box.inner }
+${dag}
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { ...d21 } }, b: {} },
+})`)
+      strictEqual(dagGraph!.complete, true)
+    },
+  ],
+  [
+    'trailing unread spreads and computed keys after arms or states drop overwritten timers into unreadArms without touching unaffected scopes',
+    () => {
+      const [spreadAfter] = graphsIn(`
+type S = {
+  states: {
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' }; states: { sub: { arms: { inner: 'single' } } } }
+  }
+}
+declare const override: Record<string, unknown>
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    b: {
+      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('kept') } },
+    },
+    a: {
+      initial: 'sub',
+      arms: ({ single }) => ({ t: single({ after: 100 }) }),
+      on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
+      states: {
+        sub: {
+          arms: ({ single }) => ({ inner: single({ after: 50 }) }),
+          on: { GO: (_, { arm }) => { arm('inner') } },
+        },
+      },
+      ...(override as {}),
+    },
+  },
+})`)
+      strictEqual(spreadAfter!.complete, false)
+      deepStrictEqual(spreadAfter!.arms, [
+        { name: 'kept', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(spreadAfter!.unreadArms, [
+        { name: 't', in: 'a' },
+        { name: 'inner', in: 'a.sub' },
+      ])
+
+      const [spreadInStates] = graphsIn(`
+type S = {
+  arms: { rootT: 'single' }
+  states: {
+    b: { arms: { bT: 'single' } }
+    a: { arms: { aT: 'single' }; states: { sub: { arms: { subT: 'single' } } } }
+  }
+}
+declare const override: Record<string, unknown>
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  on: { GO: (_, { arm }) => { arm('rootT') } },
+  states: {
+    b: {
+      arms: ({ single }) => ({ bT: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('bT') } },
+    },
+    a: {
+      initial: 'sub',
+      arms: ({ single }) => ({ aT: single({ after: 100 }) }),
+      on: { GO: (_, { arm }) => { arm('aT'); return { at: 'b' as const } } },
+      states: {
+        sub: {
+          arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+          on: { GO: (_, { arm }) => { arm('subT') } },
+        },
+        ...(override as {}),
+      },
+    },
+  },
+})`)
+      strictEqual(spreadInStates!.complete, false)
+      deepStrictEqual(spreadInStates!.arms, [
+        { name: 'rootT', in: '', kind: 'single', after: '200ms', whenArmed: 'restart' },
+        { name: 'bT', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+        { name: 'aT', in: 'a', kind: 'single', after: '100ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(spreadInStates!.unreadArms, [{ name: 'subT', in: 'a.sub' }])
+
+      const [protoTrailing] = graphsIn(`
+type S = {
+  arms: { rootT: 'single' }
+  states: { a: { arms: { subT: 'single' } } }
+}
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  on: { GO: (_, { arm }) => { arm('rootT') } },
+  states: {
+    a: {
+      arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+      on: { GO: (_, { arm }) => { arm('subT') } },
+    },
+    ...({}),
+    __proto__: Object.prototype,
+  },
+  __proto__: Object.prototype,
+})`)
+      strictEqual(protoTrailing!.complete, false)
+      deepStrictEqual(protoTrailing!.arms, [
+        { name: 'rootT', in: '', kind: 'single', after: '200ms', whenArmed: 'restart' },
+        { name: 'subT', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(protoTrailing!.unreadArms, [])
+
+      const [computedInArms] = graphsIn(`
+type S = {
+  states: {
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' } }
+  }
+}
+declare const dynKey: string
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    b: {
+      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('kept') } },
+    },
+    a: {
+      arms: ({ single }) => ({
+        t: single({ after: 100 }),
+        [dynKey]: single({ after: 50 }),
+      }),
+      on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
+    },
+  },
+})`)
+      strictEqual(computedInArms!.complete, false)
+      deepStrictEqual(computedInArms!.arms, [
+        { name: 'kept', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(computedInArms!.unreadArms, [{ name: 't', in: 'a' }])
     },
   ],
 ])

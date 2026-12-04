@@ -1,4 +1,4 @@
-// State discovery, declaration scanning, reachability, dead-state causes, and graph formatting for `@apackdev/state/graph`.
+// State discovery, declaration scanning, reachability, and dead-state causes for `@apackdev/state/graph`.
 import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
@@ -16,6 +16,7 @@ import {
   type FlattenedEntry,
   type SpreadCache,
 } from './literal.ts'
+import { graphText, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
   getTypeArguments,
@@ -345,9 +346,19 @@ const analyseState = (
   const follows: string[] = []
   const loads: string[] = []
   const calls: string[] = []
-  const arms: string[] = []
+  const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
+  const dropArms = (matches: (arm: StateGraph['arms'][number], key: string) => boolean): void => {
+    for (let i = armKeys.length - 1; i >= 0; i--) {
+      if (matches(arms[i]!, armKeys[i]!)) {
+        armKeys.splice(i, 1)
+        arms.splice(i, 1)
+      }
+    }
+  }
+  /** Each non-arm entry by name, with the state it is written in, for the outline. */
+  const placed: PlacedEntry[] = []
   const reachesSet = new Set<string>()
   const uncertain = new Map<string, TS.Node | undefined>()
   let unreadEvents = false
@@ -356,21 +367,36 @@ const analyseState = (
   const noteUncertain = (message: string, node: TS.Node | undefined): void => {
     if (!uncertain.has(message)) uncertain.set(message, node)
   }
-  const hasDynamicNote = (path: string, on: string): boolean => {
-    const prefix = `dynamic move target in ${where(path, on)} `
-    for (const msg of uncertain.keys()) if (msg.startsWith(prefix)) return true
-    return false
-  }
   /**
    * The handlers whose returns were read one by one and could not all be: what was said of each return says what to
    * fix, and what its type says (`read`) is not said again.
    */
   const readerNoted = new Set<string>()
-  const forgetTypeNotes = (path: string, on: string): void => {
-    readerNoted.add(`${path}\0${on}`)
-    const dynamic = `dynamic move target in ${where(path, on)} `
-    const anyReturn = `could not statically read moves of ${where(path, on)} (returns any)`
-    for (const msg of [...uncertain.keys()]) if (msg.startsWith(dynamic) || msg === anyReturn) uncertain.delete(msg)
+  const typeNotes = new Map<string, Map<string, TS.Node | undefined>>()
+  const noteTypeUncertain = (
+    path: string,
+    on: string,
+    table: string,
+    message: string,
+    node: TS.Node | undefined,
+  ): void => {
+    const key = `${path}\0${table}\0${on}`
+    const owned = typeNotes.get(key) ?? new Map<string, TS.Node | undefined>()
+    owned.set(message, node)
+    typeNotes.set(key, owned)
+    noteUncertain(message, node)
+  }
+  const forgetTypeNotes = (path: string, on: string, table: string): void => {
+    const key = `${path}\0${table}\0${on}`
+    readerNoted.add(key)
+    const owned = typeNotes.get(key)
+    if (!owned) return
+    typeNotes.delete(key)
+    for (const msg of owned.keys()) {
+      const surviving = [...typeNotes.values()].find((other) => other.has(msg))
+      if (surviving) uncertain.set(msg, surviving.get(msg))
+      else uncertain.delete(msg)
+    }
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
   const unowned: UnownedFinding[] = []
@@ -390,9 +416,9 @@ const analyseState = (
     const started = of.getProperty('starts')
     if (started) {
       for (const each of typeOf(env, started).getProperties()) {
-        startsStates.push(
-          `${each.name}${typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''}${within ? ` in ${within}` : ''}`,
-        )
+        const forEach = typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''
+        startsStates.push(`${each.name}${forEach}${within ? ` in ${within}` : ''}`)
+        placed.push({ path: within, kind: 'starts', name: `${each.name}${forEach}`, detail: '' })
       }
     }
     const armed = of.getProperty('arms')
@@ -489,8 +515,6 @@ const analyseState = (
   const initialOf = new Map<string, readonly string[] | 'any'>()
   /** States whose `initial` is read where it is written. */
   const readInitials = new Set<string>()
-  /** States whose `initial` is written as a function (data-dependent). */
-  const functionInitials = new Set<string>()
 
   /**
    * What a handler returns, by its type. One with more than one way to be called, or that may be either of two
@@ -585,13 +609,7 @@ const analyseState = (
         const resolvedTarget = unwrapConst(env, target)
         const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
         reachesSet.add(`${verb} ${childCall ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`)
-        const staticTarget = childCall
-          ? hasStaticTarget(env, resolvedTarget.arguments[0]!)
-          : hasStaticTarget(env, target)
-        if (!staticTarget) {
-          noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
-          if (verb === 'arm') at.armsAround = true
-        } else if (verb === 'arm') {
+        if (verb === 'arm') {
           // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
           readValueNames(target, {
             env,
@@ -609,6 +627,8 @@ const analyseState = (
               noteUncertain(reason, node)
             },
           })
+        } else if (!(childCall ? hasStaticTarget(env, resolvedTarget.arguments[0]!) : hasStaticTarget(env, target))) {
+          noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
         }
       }
     }
@@ -675,10 +695,17 @@ const analyseState = (
     const to = new Set<string>()
     let dynamicAt: string | undefined
     const entry = handlerAt(path, on, table)
-    const saidByReader = readerNoted.has(`${path}\0${on}`)
+    const saidByReader = readerNoted.has(`${path}\0${table}\0${on}`)
     for (const value of returned) {
       if (value.flags & ts.TypeFlags.Any) {
-        if (!saidByReader) noteUncertain(`could not statically read moves of ${where(path, on)} (returns any)`, node)
+        if (!saidByReader)
+          noteTypeUncertain(
+            path,
+            on,
+            table,
+            `could not statically read moves of ${where(path, on)} (returns any)`,
+            node,
+          )
         entry.unknown = true
       }
       const next = value.getProperty('at')
@@ -690,8 +717,11 @@ const analyseState = (
       }
     }
     if (dynamicAt !== undefined) {
-      if (!saidByReader && !hasDynamicNote(path, on))
-        noteUncertain(
+      if (!saidByReader)
+        noteTypeUncertain(
+          path,
+          on,
+          table,
           `dynamic move target in ${where(path, on)} (at is ${dynamicAt}): annotate what it returns with the state names`,
           node,
         )
@@ -754,7 +784,7 @@ const analyseState = (
       if (property.name === 'calls' || property.name === 'loads' || property.name === 'follows') {
         const hears = property.name === 'follows' ? ['updated'] : ['done', 'progress']
         for (const entry of entriesOf(type))
-          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: '' })
+          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
       }
       if (property.name === 'on' || property.name === 'internal') {
         for (const h of type.getProperties()) {
@@ -770,14 +800,32 @@ const analyseState = (
           heardByType.push({ path, on: `${h.name} (answering)`, table: 'answers' })
           takes.add(h.name)
           answers.push(where(path, h.name))
+          placed.push({ path, kind: 'answers', name: h.name, detail: '' })
           const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
           const label = `${h.name} (answering)`
           if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
             here.anywhere = true
             handlerAt(path, label, 'answers').unknown = true
-            noteUncertain(`could not statically read moves of ${where(path, label)} (returns any)`, h.valueDeclaration)
+            noteTypeUncertain(
+              path,
+              label,
+              'answers',
+              `could not statically read moves of ${where(path, label)} (returns any)`,
+              h.valueDeclaration,
+            )
           }
-          const changes = returned.filter((value) => Boolean(value.getProperty('next') && value.getProperty('answer')))
+          const changes = returned.filter(
+            (value) =>
+              Boolean(value.getProperty('next')) &&
+              value
+                .getProperties()
+                .some(
+                  (prop) =>
+                    prop.name.startsWith('__@ANSWERED@') &&
+                    prop.declarations !== undefined &&
+                    prop.declarations[0]!.getSourceFile() === library,
+                ),
+          )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
           if (nexts.some((next) => Boolean(next.flags & ts.TypeFlags.Any))) here.anywhere = true
           if (changes.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
@@ -796,7 +844,6 @@ const analyseState = (
       } else if (property.name === 'listen') {
         working.add(path)
       } else if (property.name === 'initial') {
-        if (kinds.some((k) => k.getCallSignatures().length > 0)) functionInitials.add(path)
         const readInitial = readInitialTypes(kinds)
         initialByType.set(path, {
           names: readInitial,
@@ -880,13 +927,13 @@ const analyseState = (
         markAnywhere: (reason, node) => {
           at.anywhere = true
           handlerAt(path, on, table).unknown = true
-          forgetTypeNotes(path, on)
+          forgetTypeNotes(path, on, table)
           noteUncertain(reason, node)
         },
       })
       // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
       // it goes on to do then is its own to do.
-      if (on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
+      if (table === '' && on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
     }
   }
 
@@ -1108,7 +1155,7 @@ const analyseState = (
       const after = afterOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(afterOption?.node))
       if (afterOption === '?' || (!afterOption && anyUnread(entries))) msLabel = 'after ?'
       else if (after && !isNothing(after))
-        msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after)
+        msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after).replace(/\s+/g, ' ')
       // Ignored while armed only where that is all it can be.
       const whenArmedOption = optionOf(entries, 'whenArmed')
       const whenArmed =
@@ -1121,17 +1168,17 @@ const analyseState = (
       const expiredFound = findFlattenedOption(entries, 'expired')
       const expiredProp = expiredFound?.entry.node
       if (expiredFound?.entry.kind === 'accessor' || (!expiredFound && hasAccessor)) {
-        handlerAt(path, `${entryName} (expired)`, '').unknown = true
+        handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
       } else if (expiredProp) {
-        handler(expiredProp, expired, path, `${entryName} (expired)`)
+        handler(expiredProp, expired, path, `${entryName} (expired)`, 'arms')
       }
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
       const returned = expiredNode
         ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each, expired) ?? [])
         : []
-      if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
-      if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      if (returned.length) read(returned, path, `${entryName} (expired)`, expired, 'arms', expiredProp)
+      if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
     } else {
       scan(entry.initializer, expired)
       if (armOpts) {
@@ -1139,17 +1186,27 @@ const analyseState = (
         unreadHandler(expired)
         noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
         const optionsType = checker.getTypeAtLocation(armOpts)
-        if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
+        if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts).replace(/\s+/g, ' ')}.after`
         const expiredProp = optionsType.getProperty('expired')
         const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
-        if (returned) read(returned, path, `${entryName} (expired)`, expired, '', armOpts)
-        if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+        if (returned) read(returned, path, `${entryName} (expired)`, expired, 'arms', armOpts)
+        if (expiredProp) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
       }
     }
-    armKeys.push(timerKey(path, entryName))
-    arms.push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${msLabel}, ${helper === 'each' ? 'for each key it is told' : 'one at a time'}${ignoredWhileArmed ? ', ignored while armed' : ''}`,
-    )
+    const key = timerKey(path, entryName)
+    const arm: StateGraph['arms'][number] = {
+      name: entryName,
+      in: path,
+      kind: helper === 'each' ? 'each' : 'single',
+      after: msLabel,
+      whenArmed: ignoredWhileArmed ? 'ignore' : 'restart',
+    }
+    const existing = armKeys.indexOf(key)
+    if (existing >= 0) arms[existing] = arm
+    else {
+      armKeys.push(key)
+      arms.push(arm)
+    }
   }
 
   const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
@@ -1157,6 +1214,7 @@ const analyseState = (
     if (item.kind === 'unread') {
       if (ts.isSpreadAssignment(inner)) noteUncertain(spreadNote(inner, where(path, 'states')), inner)
       else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
+      if (!isNonComputedProtoProp(env, inner)) dropArms((arm) => arm.in !== path && around(path, arm.in))
       hideTable(path)
       scan(inner, here)
       return
@@ -1202,6 +1260,7 @@ const analyseState = (
         `spread in ${where(path, name)} could not be statically read: write each of its entries out, made by what ${name} is handed`,
         entry,
       )
+      if (name === 'arms') dropArms((arm) => arm.in === path)
       unreadEntries()
       scan(entry, unplaced)
       return
@@ -1219,6 +1278,8 @@ const analyseState = (
         `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
         entry,
       )
+      if (name === 'arms')
+        dropArms((arm, key) => (entryName === undefined ? arm.in === path : key === timerKey(path, entryName)))
       // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
       const expired =
         name === 'arms' && entryName !== undefined && byTimerKey.has(timerKey(path, entryName))
@@ -1267,16 +1328,17 @@ const analyseState = (
     }
     const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
     const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
+    const eachKey = each && !isNothing(each) ? each : undefined
     const helper = helperOf(entry.initializer.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
-    const named =
-      name === 'calls'
-        ? undefined
-        : readFromLabel(optionOf(entries, 'from'), where(path, `${name}.${entryName}`), hasAccessor)
-    const interval = name === 'loads' ? readEveryLabel(optionOf(entries, 'every'), hasAccessor) : undefined
+    const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
+    const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
+    const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
+    const interval = readEveryLabel(everyOption, hasAccessor)
+    const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
     const parts = [
-      eachOption === '?' ? 'each ?' : each ? `one for each key of ${nodeText(ts, each)}` : undefined,
-      named && each ? `each ${named}` : named,
+      eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
+      named && eachKey ? `each ${named}` : named,
       interval,
     ].filter((part): part is string => part !== undefined)
     const depends =
@@ -1287,20 +1349,24 @@ const analyseState = (
             ? 'many at once'
             : 'one at a time'
         : parts.length
-          ? parts.join(', ')
+          ? anyUnread(entries) && !hasUnknownOption
+            ? `${parts.join(', ')}, ?`
+            : parts.join(', ')
           : anyUnread(entries)
             ? 'from ?'
             : 'from nothing: once'
+    const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`,
+      `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,
     )
+    placed.push({ path, kind: name, name: entryName, detail })
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
       if (found?.entry.kind === 'accessor' || (!found && hasAccessor)) {
-        handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+        handlerAt(path, `${entryName} (${hears})`, name).unknown = true
       } else if (heard) {
-        handler(heard, here, path, `${entryName} (${hears})`)
+        handler(heard, here, path, `${entryName} (${hears})`, name)
       }
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
@@ -1310,8 +1376,8 @@ const analyseState = (
             return by ? [by] : []
           })
         : []
-      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, '', heard)
-      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, name, heard)
+      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, name).unknown = true
     }
   }
 
@@ -1319,6 +1385,7 @@ const analyseState = (
     const here = handlersIn(path)
     for (const item of flattenObjectLiteral(env, object, spreadCache)) {
       if (item.kind === 'unread') {
+        if (!isNonComputedProtoProp(env, item.node)) dropArms((arm) => around(path, arm.in))
         if (ts.isSpreadAssignment(item.node)) {
           noteUncertain(spreadNote(item.node, path || 'definition'), item.node)
           hideTable(path)
@@ -1393,7 +1460,6 @@ const analyseState = (
         // An `initial` given as a value is read where it is written, as one a function returns is.
         if (!isFnInitial && given && ts.isExpression(given)) readValueNames(given, initialHost)
         if (isFnInitial) {
-          functionInitials.add(path)
           const fn = ts.isMethodDeclaration(property)
             ? property.body
               ? property
@@ -1490,7 +1556,7 @@ const analyseState = (
   for (const h of hiddenPaths) {
     for (const each of heardByType) if (around(h, each.path)) handlerAt(each.path, each.on, each.table).unknown = true
     for (const timer of declaredTimers)
-      if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, '').unknown = true
+      if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
   const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, working, sites)
@@ -1541,35 +1607,12 @@ const analyseState = (
   const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
   const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
 
-  const lines: string[] = [title]
-  if (declared.length) lines.push(`  states: ${declared.join(', ')}`)
-  for (const [path, choices] of initialOf) {
-    if (!functionInitials.has(path) && choices !== 'any' && choices.length <= 1) continue
-    const label = path ? `${path} (initial)` : '(initial)'
-    const targets = choices === 'any' || !choices.length ? ['?'] : choices.map((child) => joinPath(path, child))
-    lines.push(`  ${label} → ${targets.join(' | ')}`)
-  }
-  for (const each of handled) {
-    if (!each.to.size && !each.unknown) continue
-    const from = each.path || 'anywhere'
-    const targets = [...each.to, ...(each.unknown ? ['?'] : [])]
-    lines.push(`    ${from.padEnd(16)} ${each.on.padEnd(18)} → ${targets.join(' | ')}`)
-  }
-  if (stays.length) lines.push(`  changes data only: ${stays.join(', ')}`)
-  if (answers.length) lines.push(`  answers: ${answers.join(', ')}`)
-  if (startsStates.length) lines.push(`  starts: ${startsStates.join(', ')}`)
-  for (const followed of follows) lines.push(`  follows ${followed}`)
-  for (const loaded of loads) lines.push(`  loads   ${loaded}`)
-  for (const called of calls) lines.push(`  calls   ${called}`)
   // A timer nothing can arm is said by its finding, and is not among what the state arms.
   const armed = arms.filter((_, i) => liveTimers.has(armKeys[i]!))
-  for (const entry of armed) lines.push(`  arms    ${entry}`)
   // A timer that can be armed and whose entry was not read is named without what its entry says.
   const unreadArmed = declaredTimers
     .filter((timer) => liveTimers.has(timer.key) && !armKeys.includes(timer.key))
-    .map((timer) => `${timer.name}${timer.within ? ` in ${timer.within}` : ''}`)
-  if (reaches.length) lines.push(`  reaches: ${reaches.join(', ')}`)
-  lines.push(`  findings: ${findings.length ? findings.map((entry) => entry.message).join('; ') : 'none'}`)
+    .map((timer) => ({ name: timer.name, in: timer.within }))
 
   return {
     title,
@@ -1588,7 +1631,16 @@ const analyseState = (
     reaches,
     findings,
     complete,
-    text: lines.join('\n').replaceAll('\r\n', '\n'),
+    text: graphText({
+      title,
+      childrenOf,
+      initialOf,
+      handled,
+      placed,
+      arms: armed,
+      reaches,
+      findings: findings.map((entry) => entry.message),
+    }),
   }
 }
 
@@ -1601,7 +1653,7 @@ const unwrapTypeParens = (ts: GraphEnv['ts'], node: TS.TypeNode | undefined): TS
 const isInlineShape = (env: GraphEnv, titleNode: TS.TypeNode | undefined, shapeType: TS.Type): boolean => {
   const { ts } = env
   const unwrapped = unwrapTypeParens(ts, titleNode)
-  if (unwrapped) return ts.isTypeLiteralNode(unwrapped)
+  if (unwrapped && !ts.isTypeQueryNode(unwrapped)) return ts.isTypeLiteralNode(unwrapped)
   if (shapeType.aliasSymbol || !(shapeType.flags & ts.TypeFlags.Object)) return false
   if (!((shapeType as TS.ObjectType).objectFlags & ts.ObjectFlags.Anonymous)) return false
   return (
@@ -1809,7 +1861,7 @@ export const analyseFile = (
     const builder = unwrapConst(env, node.expression)
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
     const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
-    const fallbackTitle = titleNode ? titleNode.getText() : checker.typeToString(shapeType)
+    const fallbackTitle = (titleNode ? titleNode.getText() : checker.typeToString(shapeType)).replace(/\s+/g, ' ')
     const inline = isInlineShape(env, titleNode, shapeType)
     const binding = inline ? enclosingBinding(ts, node) : undefined
     const title = binding?.name ?? fallbackTitle

@@ -593,6 +593,8 @@ export const isReadOnlyConst = (
  */
 /** The literals being flattened, each in the reading of the one before: one reached through itself is not read. */
 const flattening = new Set<TS.ObjectLiteralExpression>()
+/** Whether a property-access lookup inside `literalOf` hit an uncached (cycle or depth-capped) flatten. */
+let lookupIncomplete: boolean | undefined
 
 export const literalOf = (
   env: GraphEnv,
@@ -610,7 +612,9 @@ export const literalOf = (
     const key = ts.isPropertyAccessExpression(cur) ? cur.name.text : writtenKey(env, cur.argumentExpression)
     const under = key === undefined ? undefined : literalOf(env, cur.expression, cache, depth + 1)
     if (!under || !ts.isObjectLiteralExpression(under)) return undefined
-    const found = findFlattenedOption(flattenObjectLiteral(env, under, cache), key!)
+    const flattened = flattenObjectLiteral(env, under, cache)
+    if (!cache.flattened.has(under)) lookupIncomplete = true
+    const found = findFlattenedOption(flattened, key!)
     if (!found || found.overwrittenByUnread || found.entry.kind !== 'prop') return undefined
     const { node: entry } = found.entry
     if (ts.isPropertyAssignment(entry)) return literalOf(env, entry.initializer, cache, depth + 1)
@@ -678,7 +682,7 @@ export const flattenObjectLiteral = (
   const cached = cache.flattened.get(obj)
   if (cached) return cached
   const unread = (node: TS.ObjectLiteralElementLike): FlattenedEntry => ({ kind: 'unread', node, fromSpread: false })
-  if (flattening.has(obj) || flattening.size > DEEPEST) return obj.properties.map(unread)
+  if (flattening.has(obj) || flattening.size >= DEEPEST) return obj.properties.map(unread)
   flattening.add(obj)
   try {
     const raw: FlattenedEntry[] = []
@@ -690,7 +694,11 @@ export const flattenObjectLiteral = (
         if (entry) raw.push(entry)
         continue
       }
+      const prevIncomplete = lookupIncomplete
+      lookupIncomplete = false
       const source = literalOf(env, prop.expression, cache)
+      if (lookupIncomplete) whole = false
+      lookupIncomplete = prevIncomplete
       if (!source || !ts.isObjectLiteralExpression(source) || flattening.has(source)) {
         whole &&= !(source && ts.isObjectLiteralExpression(source) && flattening.has(source))
         raw.push(unread(prop))
@@ -701,6 +709,7 @@ export const flattenObjectLiteral = (
         if (entry.kind === 'unread' && !entry.fromSpread && isNonComputedProtoProp(env, entry.node)) continue
         raw.push({ ...entry, fromSpread: true })
       }
+      if (!cache.flattened.has(source)) whole = false
     }
     const entries = dedupeEntries(raw)
     if (whole) cache.flattened.set(obj, entries)
@@ -754,9 +763,18 @@ const keysOfType = (env: GraphEnv, types: readonly TS.Type[]): string[] | undefi
 }
 
 /** The names a list of names holds, each once: written out (`literalOf`), or as its type says (`typesAsHeld`). */
-const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number): readonly string[] | undefined => {
+const keysOf = (
+  env: GraphEnv,
+  node: TS.Node,
+  cache: SpreadCache,
+  depth: number,
+  capped: { hit?: boolean },
+): readonly string[] | undefined => {
   const { ts } = env
-  if (depth > DEEPEST) return undefined
+  if (depth > DEEPEST) {
+    capped.hit = true
+    return undefined
+  }
   const cur = unwrapAssertions(ts, unwrapTransparentOrFreeze(env, node))
   if (!cur) return undefined
   const written = literalOf(env, cur, cache)
@@ -769,10 +787,11 @@ const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number)
   cache.keys.set(written, undefined)
   const keys = new Set<string>()
   let whole = true
+  const sub: { hit?: boolean } = {}
   for (const el of written.elements) {
     if (ts.isOmittedExpression(el)) whole = false
     else if (ts.isSpreadElement(el)) {
-      const some = keysOf(env, el.expression, cache, depth + 1)
+      const some = keysOf(env, el.expression, cache, depth + 1, sub)
       if (some) for (const key of some) keys.add(key)
       else whole = false
     } else {
@@ -784,6 +803,11 @@ const keysOf = (env: GraphEnv, node: TS.Node, cache: SpreadCache, depth: number)
       else whole = false
     }
     if (!whole) break
+  }
+  if (sub.hit) {
+    cache.keys.delete(written)
+    capped.hit = true
+    return undefined
   }
   const answer = whole ? [...keys] : undefined
   cache.keys.set(written, answer)
@@ -817,7 +841,7 @@ const isUnassigned = (env: GraphEnv, symbol: TS.Symbol, cache: SpreadCache): boo
     const file = decl.getSourceFile()
     if (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) answer = true
     else if (!file.isDeclarationFile && ts.isExternalModule(file) && ts.isIdentifier(decl.name))
-      answer = neverWritten(env, symbol, decl.name, cache)
+      answer = symbol.declarations!.length === 1 && neverWritten(env, symbol, decl.name, cache)
   }
   cache.unassigned.set(symbol, answer)
   return answer
@@ -860,7 +884,7 @@ export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): r
     const key = ts.isPropertyAccessExpression(cur) ? cur.name.text : writtenKey(env, cur.argumentExpression)
     const held = key === undefined ? undefined : typesAsHeld(env, cur.expression, cache)
     if (!held) return undefined
-    const parts: TS.Type[] = []
+    const parts = new Set<TS.Type>()
     for (const m of held) {
       if (m.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined
       if (m.flags & env.flags.empty) continue
@@ -872,9 +896,9 @@ export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): r
           checker.getIndexTypeOfType(apparent, ts.IndexKind.String))
       // One that declares it neither way may hold anything there.
       if (!type) return undefined
-      parts.push(...members(type))
+      for (const part of members(type)) parts.add(part)
     }
-    return parts.length ? parts : undefined
+    return parts.size ? [...parts] : undefined
   }
   return undefined
 }
@@ -885,7 +909,7 @@ export const typesAsHeld = (env: GraphEnv, node: TS.Node, cache: SpreadCache): r
  * what to show, where it is anything else.
  */
 export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCache): ResolvedFrom => {
-  const keys = keysOf(env, expr, cache, 0)
+  const keys = keysOf(env, expr, cache, 0, {})
   if (keys) return { kind: 'static', keys: [...new Set(keys)] }
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }

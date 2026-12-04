@@ -5,7 +5,17 @@
 import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
-import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
+import {
+  answered,
+  Cancelled,
+  given,
+  forNet,
+  type Defect,
+  type Each,
+  type Handle,
+  type StepLog,
+  type System,
+} from '../src/index.ts'
 import { isOwnFrame, OWN_DIR, ownDirOf, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
@@ -2825,20 +2835,21 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
-    'sync run move to static compound target with stray field or bad draft target rolls back transact and sayings',
+    'sync run refused move is refused at its turn without rolling back run writes/sayings, while sync throw rolls them back',
     () => {
-      for (const kind of ['stray-static-compound', 'bad-draft-target'] as const) {
+      for (const kind of ['stray-static-compound', 'bad-draft-target', 'sync-throw'] as const) {
         let committed = false
-        let rolledBack = false
+        let wrote = false
         const defects: Defect[] = []
         const sys = system({
           side: 'backend',
           onDefect: (d) => defects.push(d),
           transact: (fn) => {
+            const before = wrote
             try {
               return fn()
             } catch (error) {
-              rolledBack = true
+              wrote = before
               throw error
             }
           },
@@ -2864,7 +2875,9 @@ const moves: Array<[string, () => void]> = [
             outer: { initial: 'inner', states: { inner: {} } },
             bad: {
               run: ({ raise }) => {
+                wrote = true
                 raise({ type: 'MARK' })
+                if (kind === 'sync-throw') throw new Error('sync boom')
                 if (kind === 'stray-static-compound') return { at: 'outer', data: { nope: 1 } } as never
                 return {
                   at: 'missing' as never,
@@ -2878,16 +2891,22 @@ const moves: Array<[string, () => void]> = [
         })
         const h = sys.start(`sync-refuse-${kind}`, m)
         sys.send(h, { type: 'GO' })
-        strictEqual(rolledBack, true, kind)
-        strictEqual(committed, false, kind)
-        deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 0 } }, kind)
+        if (kind === 'sync-throw') {
+          strictEqual(wrote, false, kind)
+          strictEqual(committed, false, kind)
+          deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 0 } }, kind)
+        } else {
+          strictEqual(wrote, true, kind)
+          strictEqual(committed, true, kind)
+          deepStrictEqual(sys.read(h), { at: 'bad', data: { n: 1 } }, kind)
+          ok(
+            defects[0]!.message.includes(
+              kind === 'stray-static-compound' ? 'will have no field nope at outer' : 'has no state missing to go to',
+            ),
+            defects[0]!.message,
+          )
+        }
         strictEqual(defects.length, 1, kind)
-        ok(
-          defects[0]!.message.includes(
-            kind === 'stray-static-compound' ? 'will have no field nope at outer' : 'has no state missing to go to',
-          ),
-          defects[0]!.message,
-        )
         sys.stop()
       }
     },
@@ -3062,6 +3081,105 @@ const moves: Array<[string, () => void]> = [
       strictEqual(snap.data.circArr[1], snap.data.circArr)
       strictEqual(Object.getPrototypeOf(snap.data.nullDict), null)
       sys.stop()
+    },
+  ],
+  [
+    'workOut updates a plain __proto__ data field via put without mutating the data prototype',
+    () => {
+      const protoState = {
+        def: {
+          data: { ['__proto__']: { tag: 'first' } },
+          on: {
+            UPDATE: () => ({ data: { ['__proto__']: { tag: 'second' } } }),
+          },
+        },
+      }
+      const sys = system({ side: 'backend' })
+      const h = sys.start('protoField', protoState as never)
+      sys.send(h as never, { type: 'UPDATE' } as never)
+      const data = (sys.read(h as never) as { data: Record<string, unknown> }).data
+      strictEqual(Object.getPrototypeOf(data), Object.prototype)
+      strictEqual(Object.hasOwn(data, '__proto__'), true)
+      deepStrictEqual(Object.getOwnPropertyDescriptor(data, '__proto__')?.value, { tag: 'second' })
+      sys.stop()
+    },
+  ],
+  [
+    'frozenCopy handles getters that delete later properties on plain objects and arrays without throwing',
+    () => {
+      const deleting: unknown[] & { extra?: number } = Object.assign(Array.from({ length: 2 }), { extra: 9 })
+      Object.defineProperty(deleting, '0', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          delete deleting[0]
+          delete deleting[1]
+          delete deleting.extra
+          return { x: 1 }
+        },
+      })
+      Object.defineProperty(deleting, '1', {
+        configurable: true,
+        enumerable: true,
+        value: { x: 2 },
+      })
+      const deletingObj: Record<string, unknown> = {
+        get a() {
+          delete deletingObj.b
+          return 1
+        },
+        b: 2,
+      }
+      const withGiven = forNet()<{
+        data: { items: unknown[]; obj: Record<string, unknown> }
+        states: { a: {}; b: {} }
+      }>()({
+        data: { items: given, obj: given },
+        initial: (data) => {
+          deepStrictEqual(data.items[0], { x: 1 })
+          strictEqual(1 in data.items, false)
+          strictEqual('extra' in data.items, false)
+          strictEqual(data.obj.a, 1)
+          strictEqual('b' in data.obj, false)
+          return 'a'
+        },
+        states: { a: {}, b: {} },
+      })
+      const defects: Defect[] = []
+      const sys2 = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      const h2 = sys2.start('g', withGiven, { items: deleting, obj: deletingObj })
+      strictEqual(sys2.read(h2).at, 'a')
+      strictEqual(defects.length, 0)
+      sys2.stop()
+    },
+  ],
+  [
+    'sync run returning a move after defer() stops its state logs no spurious result entry',
+    () => {
+      const logs: StepLog[] = []
+      let sysRef!: System
+      let handleRef!: Handle<unknown, never, {}>
+      const m = forNet()<{ states: { a: {}; b: {} } }>()({
+        initial: 'a',
+        states: {
+          a: {
+            run: ({ defer }) => {
+              defer(() => {
+                sysRef.stop(handleRef)
+              })
+              return { at: 'b' }
+            },
+          },
+          b: {},
+        },
+      })
+      sysRef = system({ side: 'backend', log: (s) => logs.push(s) })
+      handleRef = sysRef.start('m', m)
+      sysRef.stop()
+      deepStrictEqual(
+        logs.flatMap((s) => s.handled.filter((h) => h.kind === 'result')),
+        [],
+      )
     },
   ],
 ]

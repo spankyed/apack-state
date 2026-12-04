@@ -3,10 +3,10 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { vi } from 'vitest'
 import { run } from './checks.mts'
-import { forNet } from '../src/index.ts'
-import { createInspector, type InspectorUpdate } from '../src/inspect.ts'
+import { forNet, given } from '../src/index.ts'
+import { createInspector, type GraphJson, type InspectorUpdate, type StateGraph } from '../src/inspect.ts'
 import { system, type Defect } from '../src/kernel.ts'
-import { defectGuard, manualClock, waitFor } from '../src/testing-core.ts'
+import { defectGuard, exploreState, manualClock, waitFor } from '../src/testing-core.ts'
 import { nextTurn } from '../src/turn.ts'
 
 const state = forNet()
@@ -995,6 +995,857 @@ await run([
       }
       strictEqual(guard.defects.length, 2)
       guard[Symbol.dispose]()
+    },
+  ],
+  [
+    'exploreState runs deterministic seeded sequences, checks invariants, and supports given, setup, and window side',
+    async () => {
+      const peer = state<{ data: { n: number } }, { type: 'PING' }>()({
+        data: { n: 0 },
+        on: { PING: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+      })
+      const gated = state<
+        { data: { base: number; count: number }; states: { low: {}; high: {} } },
+        { type: 'ADD'; by: number } | { type: 'RESET' }
+      >()({
+        data: { base: given, count: 0 },
+        initial: 'low',
+        on: {
+          ADD: ({ by }, { data }) => {
+            const count = data.count + by
+            return { at: count >= data.base ? 'high' : 'low', data: { count } }
+          },
+          RESET: () => ({ at: 'low', data: { count: 0 } }),
+        },
+        states: { low: {}, high: {} },
+      })
+      const seenA: string[] = []
+      const seenB: string[] = []
+      let peerStarts = 0
+      const runWith = (log: string[], reverseKeys: boolean) =>
+        exploreState({
+          state: gated,
+          ref: 'gated',
+          side: 'window',
+          given: { base: 3 },
+          setup: (sys) => {
+            peerStarts++
+            sys.start('peer', peer)
+          },
+          events: reverseKeys
+            ? {
+                RESET: () => ({ type: 'RESET' }),
+                ADD: (random, value) => ({ type: 'ADD', by: random.int(3) + (value.at === 'high' ? 0 : 1) }),
+              }
+            : {
+                ADD: (random, value) => ({ type: 'ADD', by: random.int(3) + (value.at === 'high' ? 0 : 1) }),
+                RESET: () => ({ type: 'RESET' }),
+              },
+          invariant: (value, trace) => {
+            ok(value.data.count >= 0)
+            log.push(`${trace.at(-1) ?? 'start'}:${value.at}:${value.data.count}`)
+          },
+          steps: 10,
+          runs: 3,
+          seed: 7,
+        })
+      const resA = await runWith(seenA, false)
+      const resB = await runWith(seenB, true)
+      deepStrictEqual(resA, resB)
+      strictEqual(resA.runs, 3)
+      strictEqual(resA.steps, 30)
+      strictEqual(resA.seed, 7)
+      deepStrictEqual(resA.coverage, [])
+      deepStrictEqual(seenA, seenB)
+      strictEqual(peerStarts, 6)
+    },
+  ],
+  [
+    'exploreState drives manualClock ticks for timers and timer-only states, and supports steps: 0',
+    async () => {
+      const timed = state<
+        { data: { fired: number; pings: number }; arms: { t: 'single' }; states: { idle: {}; armed: {} } },
+        { type: 'ARM' } | { type: 'PING' }
+      >()({
+        data: { fired: 0, pings: 0 },
+        initial: 'idle',
+        arms: ({ single }) => ({
+          t: single({
+            after: 10,
+            expired: ({ data }) => ({ at: 'idle', data: { fired: data.fired + 1 } }),
+          }),
+        }),
+        on: {
+          ARM: (_, { arm }) => {
+            arm('t')
+            return { at: 'armed' }
+          },
+          PING: (_, { data }) => ({ data: { pings: data.pings + 1 } }),
+        },
+        states: { idle: {}, armed: {} },
+      })
+      let maxFired = 0
+      let eventsWhileArmed = 0
+      let ticksSeen = 0
+      const res = await exploreState({
+        state: timed,
+        events: { ARM: () => ({ type: 'ARM' }), PING: () => ({ type: 'PING' }) },
+        tickMs: [5, 10],
+        invariant: (value, trace) => {
+          maxFired = Math.max(maxFired, value.data.fired)
+          const last = trace.at(-1)
+          if (last?.startsWith('tick ')) ticksSeen++
+          else if (value.at === 'armed' && last) eventsWhileArmed++
+        },
+        steps: 25,
+        runs: 4,
+        seed: 3,
+      })
+      ok(maxFired > 0, `expected timers to fire, got ${maxFired}`)
+      ok(eventsWhileArmed > ticksSeen, `expected events (${eventsWhileArmed}) > ticks (${ticksSeen})`)
+      strictEqual(res.steps, 100)
+
+      // Never ticks when clock.pending === 0 (state with no timers), and timed state without tickMs never calls clock.
+      await exploreState({
+        state: counter,
+        events: { INC: () => ({ type: 'INC' }) },
+        tickMs: 10,
+        invariant: (_, trace) => {
+          ok(!trace.some((step) => step.startsWith('tick ')), `unexpected tick with no pending timers: ${trace.join()}`)
+        },
+        steps: 10,
+        runs: 2,
+        seed: 1,
+      })
+      await exploreState({
+        state: timed,
+        events: { ARM: () => ({ type: 'ARM' }) },
+        steps: 3,
+        runs: 1,
+        seed: 1,
+      })
+
+      // Timer-only state (no events, single tickMs number).
+      const autoTimer = state<{ data: { done: boolean }; arms: { t: 'single' }; states: { a: {}; b: {} } }>()({
+        data: { done: false },
+        initial: 'a',
+        arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'b', data: { done: true } }) }) }),
+        states: {
+          a: {
+            listen: ({ arm }) => {
+              arm('t')
+            },
+          },
+          b: {},
+        },
+      })
+      let reachedB = false
+      await exploreState({
+        state: autoTimer,
+        tickMs: 5,
+        invariant: (value) => {
+          if (value.at === 'b') reachedB = true
+        },
+        steps: 2,
+        runs: 1,
+      })
+      strictEqual(reachedB, true)
+
+      // steps: 0 runs startup invariant without needing events or tickMs.
+      let startupChecked = 0
+      const zero = await exploreState({
+        state: autoTimer,
+        steps: 0,
+        runs: 2,
+        invariant: (value, trace) => {
+          strictEqual(value.at, 'a')
+          deepStrictEqual(trace, [])
+          startupChecked++
+        },
+      })
+      strictEqual(startupChecked, 2)
+      strictEqual(zero.steps, 0)
+    },
+  ],
+  [
+    'exploreState enforces single StateGraph, GraphJson envelopes, and aggregates coverage across runs',
+    async () => {
+      const twoPath = state<
+        { states: { a: {}; b: {}; c: {} } },
+        { type: 'TO_B' } | { type: 'TO_C' } | { type: 'BACK' }
+      >()({
+        initial: 'a',
+        on: {
+          TO_B: () => ({ at: 'b' }),
+          TO_C: () => ({ at: 'c' }),
+          BACK: () => ({ at: 'a' }),
+        },
+        states: { a: {}, b: {}, c: {} },
+      })
+      const fullGraph: StateGraph = {
+        title: 'TwoPath',
+        states: ['a', 'b', 'c'],
+        initials: { '': ['a'] },
+        moves: [
+          { from: 'anywhere', on: 'TO_B', to: ['b'] },
+          { from: 'anywhere', on: 'TO_C', to: ['c'] },
+          { from: 'anywhere', on: 'BACK', to: ['a'] },
+        ],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        unreadArms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'TwoPath',
+      }
+      // Single StateGraph bound automatically to ref; 1 step per run across multiple runs aggregates both b and c.
+      const singleRes = await exploreState({
+        state: twoPath,
+        events: {
+          TO_B: () => ({ type: 'TO_B' }),
+          TO_C: () => ({ type: 'TO_C' }),
+          BACK: () => ({ type: 'BACK' }),
+        },
+        graphs: fullGraph,
+        steps: 1,
+        runs: 12,
+        seed: 1,
+      })
+      strictEqual(singleRes.coverage.length, 1)
+      const cov = singleRes.coverage[0]!
+      strictEqual(cov.ref, 'under test')
+      strictEqual(cov.system, 'backend')
+      deepStrictEqual(cov.visitedStates, ['a', 'b', 'c'])
+      deepStrictEqual(cov.unvisitedStates, [])
+      strictEqual(cov.declaredMoves.filter((m) => m.hit).length >= 2, true)
+      ok(cov.observedMoves.length >= 2)
+      strictEqual(cov.currentAt, undefined)
+
+      // GraphJson (--json envelope) matches ref 'twopath' case-insensitively to title 'TwoPath', deduplicates observedMoves,
+      // and tracks unvisitedStates + unhit declaredMoves accurately across runs.
+      const json: GraphJson = { version: 1, files: [{ file: '/two.ts', graphs: [fullGraph] }] }
+      const jsonRes = await exploreState({
+        state: twoPath,
+        ref: 'twopath',
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: json,
+        steps: 2,
+        runs: 3,
+        seed: 1,
+      })
+      strictEqual(jsonRes.coverage.length, 1)
+      const jsonCov = jsonRes.coverage[0]!
+      strictEqual(jsonCov.title, 'TwoPath')
+      deepStrictEqual(jsonCov.visitedStates, ['a', 'b'])
+      deepStrictEqual(jsonCov.unvisitedStates, ['c'])
+      deepStrictEqual(jsonCov.observedMoves, [
+        { from: 'a', on: 'TO_B', to: 'b' },
+        { from: 'b', on: 'TO_B', to: 'b' },
+      ])
+      deepStrictEqual(
+        jsonCov.declaredMoves.map((m) => [m.on, m.hit]),
+        [
+          ['TO_B', true],
+          ['TO_C', false],
+          ['BACK', false],
+        ],
+      )
+
+      // GraphJson with a single graph auto-binds ref to the graph's title when ref is omitted.
+      const autoJsonRes = await exploreState({
+        state: twoPath,
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: json,
+        steps: 1,
+        runs: 1,
+        seed: 1,
+      })
+      strictEqual(autoJsonRes.coverage.length, 1)
+      strictEqual(autoJsonRes.coverage[0]!.ref, 'TwoPath')
+      deepStrictEqual(autoJsonRes.coverage[0]!.visitedStates, ['a', 'b'])
+
+      // Root-only state (states: []) with single-graph GraphJson auto-matches and reports coverage cleanly.
+      const counterGraph: StateGraph = {
+        ...fullGraph,
+        title: 'Counter',
+        states: [],
+        initials: {},
+        moves: [],
+      }
+      const counterRes = await exploreState({
+        state: counter,
+        events: { INC: () => ({ type: 'INC' }) },
+        graphs: { version: 1, files: [{ file: '/counter.ts', graphs: [counterGraph] }] },
+        steps: 3,
+        runs: 2,
+        seed: 1,
+      })
+      strictEqual(counterRes.coverage.length, 1)
+      strictEqual(counterRes.coverage[0]!.ref, 'Counter')
+      strictEqual(counterRes.coverage[0]!.system, 'backend')
+
+      // Inherited `files` on prototype of a graphs Record is ignored by soleGraphTitle, and empty title falls back to 'under test'.
+      const inheritedGraphs = Object.assign(Object.create({ files: [null] }), { 'under test': fullGraph })
+      const inheritedRes = await exploreState({
+        state: twoPath,
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: inheritedGraphs,
+        steps: 1,
+        runs: 1,
+      })
+      strictEqual(inheritedRes.coverage[0]!.ref, 'under test')
+      await rejects(
+        exploreState({
+          state: twoPath,
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { version: 1, files: [{ file: '/empty.ts', graphs: [{ ...fullGraph, title: '' }] }] },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+
+      // Multi-graph GraphJson or Record without a matching ref throws before run 1 (setup never runs).
+      let unmatchedSetupCalls = 0
+      const twoGraphsJson: GraphJson = {
+        version: 1,
+        files: [{ file: '/two.ts', graphs: [fullGraph, { ...fullGraph, title: 'Other' }] }],
+      }
+      await rejects(
+        exploreState({
+          state: twoPath,
+          setup: () => {
+            unmatchedSetupCalls++
+          },
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: twoGraphsJson,
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+      strictEqual(unmatchedSetupCalls, 0)
+      await rejects(
+        exploreState({
+          state: twoPath,
+          setup: (sys) => {
+            sys.start('other', twoPath)
+          },
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { other: fullGraph },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+      await rejects(
+        exploreState({
+          state: twoPath,
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { version: 1, files: [] },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+
+      // Resolver returning graphs with differing declaredMoves lengths across runs merges cleanly by exact (from, on, to).
+      const richGraph: StateGraph = {
+        ...fullGraph,
+        moves: [
+          { from: 'anywhere', on: 'TO_B', to: ['b', 'c'] },
+          { from: 'b', on: 'TO_B', to: ['b'] },
+          { from: 'anywhere', on: 'TO_C', to: ['b', 'c'] },
+        ],
+      }
+      const altGraph: StateGraph = {
+        ...fullGraph,
+        moves: [{ from: 'anywhere', on: 'TO_B', to: ['b'] }],
+      }
+      let runIdx = 0
+      let varySend = 0
+      const varyRes = await exploreState({
+        state: twoPath,
+        ref: 'vary',
+        setup: () => {
+          runIdx++
+        },
+        events: {
+          TO_B: () => ({ type: ++varySend === 1 ? 'TO_C' : 'TO_B' }) as { type: 'TO_B' },
+        },
+        graphs: (r) => (r === 'vary' ? (runIdx <= 1 ? richGraph : altGraph) : undefined),
+        steps: 1,
+        runs: 2,
+      })
+      deepStrictEqual(varyRes.coverage[0]!.declaredMoves, [
+        { from: 'anywhere', on: 'TO_B', to: 'b', hit: true },
+        { from: 'anywhere', on: 'TO_B', to: 'c', hit: false },
+        { from: 'b', on: 'TO_B', to: 'b', hit: false },
+        { from: 'anywhere', on: 'TO_C', to: 'b', hit: false },
+        { from: 'anywhere', on: 'TO_C', to: 'c', hit: true },
+      ])
+
+      // Resolver function and Record with 'title'/'states' keys are accepted without being mistaken for a single StateGraph.
+      const fnRes = await exploreState({
+        state: twoPath,
+        ref: 'custom',
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: (r) => (r === 'custom' ? fullGraph : undefined),
+        steps: 1,
+        runs: 1,
+      })
+      strictEqual(fnRes.coverage[0]!.ref, 'custom')
+      const keyRes = await exploreState({
+        state: twoPath,
+        ref: 'title',
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: { title: fullGraph, states: fullGraph },
+        steps: 1,
+        runs: 1,
+      })
+      strictEqual(keyRes.coverage.length, 2)
+
+      // Record<string, StateGraph> merges system upgrades (unran on run 1, started in setup on run 2) and defect sums.
+      const defective = state<{ states: { a: {} } }, { type: 'BOOM' }>()({
+        initial: 'a',
+        on: {
+          BOOM: () => {
+            throw new Error('allowed boom')
+          },
+        },
+        states: { a: {} },
+      })
+      const defGraph: StateGraph = {
+        ...fullGraph,
+        title: 'Def',
+        states: ['a'],
+        initials: { '': ['a'] },
+        moves: [],
+      }
+      let setupRun = 0
+      const allowedRes = await exploreState({
+        state: defective,
+        ref: 'def',
+        setup: (sys) => {
+          setupRun++
+          if (setupRun === 2) sys.start('sometimes', defective)
+        },
+        events: { BOOM: () => ({ type: 'BOOM' }) },
+        graphs: { def: defGraph, sometimes: defGraph, idleRef: defGraph },
+        allowDefects: ['allowed boom'],
+        steps: 2,
+        runs: 2,
+        seed: 1,
+      })
+      const defCov = allowedRes.coverage.find((c) => c.ref === 'def')!
+      const sometimesCov = allowedRes.coverage.find((c) => c.ref === 'sometimes')!
+      const idleCov = allowedRes.coverage.find((c) => c.ref === 'idleRef')!
+      strictEqual(defCov.defects, 4)
+      strictEqual(sometimesCov.system, 'backend')
+      strictEqual(Object.hasOwn(idleCov, 'system'), false)
+      strictEqual(idleCov.currentAt, undefined)
+    },
+  ],
+  [
+    'exploreState fails immediately on undeclared moves, kernel defects, startup/teardown errors, and shrinks to a 1-minimal trace',
+    async () => {
+      let exits = 0
+      const buggy = state<
+        { data: { armed: boolean }; states: { a: {}; b: {}; c: {} } },
+        { type: 'NOOP' } | { type: 'PRIME' } | { type: 'TRIGGER' }
+      >()({
+        data: { armed: false },
+        initial: 'a',
+        listen: ({ onExit }) => {
+          onExit(() => {
+            exits++
+          })
+        },
+        on: {
+          NOOP: () => {},
+          PRIME: () => ({ at: 'b', data: { armed: true } }),
+          TRIGGER: (_, { data }) => (data.armed ? { at: 'c' } : undefined),
+        },
+        states: { a: {}, b: {}, c: {} },
+      })
+      const missingCGraph: StateGraph = {
+        title: 'Buggy',
+        states: ['a', 'b', 'c'],
+        initials: { '': ['a'] },
+        moves: [{ from: 'anywhere', on: 'PRIME', to: ['b'] }],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        unreadArms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'Buggy',
+      }
+      // Fails on undeclared move b -> c and shrinks noisy NOOPs down to exact 2-step trace PRIME -> TRIGGER.
+      let caught: Error | undefined
+      try {
+        await exploreState({
+          state: buggy,
+          events: {
+            NOOP: () => ({ type: 'NOOP' }),
+            PRIME: () => ({ type: 'PRIME' }),
+            TRIGGER: () => ({ type: 'TRIGGER' }),
+          },
+          graphs: missingCGraph,
+          steps: 30,
+          runs: 10,
+          seed: 1,
+        })
+      } catch (error) {
+        caught = error as Error
+      }
+      ok(caught instanceof Error)
+      ok(caught.message.includes('Undeclared move'), caught.message)
+      ok(caught.message.includes('Trace: PRIME -> TRIGGER'), caught.message)
+      ok(caught.message.includes('after 2 step(s) (shrunk from '), caught.message)
+      ok(caught.message.includes('Causal trace:'), caught.message)
+      // Causal trace is captured before sys.stop(), so it ends at the failing step rather than a teardown step.
+      ok(caught.message.includes('backend#3 [committed'), caught.message)
+      ok(!caught.message.includes('backend#4 ['), caught.message)
+      ok(caught.cause instanceof Error)
+      ok(exits > 0, 'failing run must stop system and run onExit')
+
+      // Fixpoint 1-minimal shrinking: dropping a later step unlocks removing an earlier step ([A, B, D] -> [D]).
+      const unlock = state<{ data: { s: number; failed: boolean } }, { type: 'A' } | { type: 'B' } | { type: 'D' }>()({
+        data: { s: 0, failed: false },
+        on: {
+          A: () => ({ data: { s: 1 } }),
+          B: (_, { data }) => ({ data: { s: data.s === 0 ? 99 : 0 } }),
+          D: (_, { data }) => ({ data: { failed: data.s === 0 || data.s === 1 } }),
+        },
+      })
+      let stepIdx = 0
+      const scripted = ['A', 'B', 'D'] as const
+      await rejects(
+        exploreState({
+          state: unlock,
+          events: {
+            A: () => ({ type: scripted[stepIdx++] as 'A' }),
+          },
+          invariant: (value) => {
+            if (value.data.failed) throw new Error('unlocked fail')
+          },
+          steps: 3,
+          runs: 1,
+          seed: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('after 1 step(s) (shrunk from 3)') &&
+          err.message.includes('Trace: D\n'),
+      )
+
+      // Timer-triggered failure shrinks with clock tick actions replayed and formatted as `tick <ms>ms`.
+      const badTimer = state<
+        { arms: { boom: 'single' }; states: { idle: {}; armed: {}; bad: {} } },
+        { type: 'NOOP' } | { type: 'ARM' }
+      >()({
+        initial: 'idle',
+        arms: ({ single }) => ({ boom: single({ after: 10, expired: () => ({ at: 'bad' }) }) }),
+        on: {
+          NOOP: () => {},
+          ARM: (_, { arm }) => {
+            arm('boom')
+            return { at: 'armed' }
+          },
+        },
+        states: { idle: {}, armed: {}, bad: {} },
+      })
+      await rejects(
+        exploreState({
+          state: badTimer,
+          events: { NOOP: () => ({ type: 'NOOP' }), ARM: () => ({ type: 'ARM' }) },
+          tickMs: 10,
+          invariant: (value, trace) => {
+            if (value.at === 'bad') {
+              strictEqual(trace.at(-1), 'tick 10ms')
+              throw new Error('timer reached bad')
+            }
+          },
+          steps: 30,
+          runs: 5,
+          seed: 2,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('timer reached bad') &&
+          err.message.includes('Trace: ARM -> tick 10ms'),
+      )
+
+      // Run 2 reports run 2 with seed baseSeed + 1, and 1-step failure captures causal trace before teardown.
+      await rejects(
+        exploreState({
+          state: buggy,
+          events: { NOOP: () => ({ type: 'NOOP' }) },
+          invariant: (_, trace) => {
+            if (trace.length === 1) throw new Error('one-step fail')
+          },
+          steps: 3,
+          runs: 1,
+          seed: 10,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.startsWith('exploreState failed on run 1 (seed 10) after 1 step(s):\none-step fail\n') &&
+          err.message.includes('backend#2 [committed') &&
+          !err.message.includes('backend#3 ['),
+      )
+
+      // Long trace (100 NOOPs + 1 fail) shrinks fast via ddmin chunk halving (far fewer than 100 replays).
+      let ddminSetups = 0
+      let ddminStep = 0
+      await rejects(
+        exploreState({
+          state: counter,
+          setup: () => {
+            ddminSetups++
+          },
+          events: {
+            INC: () => ({ type: 'INC' }),
+          },
+          invariant: (value) => {
+            if (ddminStep === 0 && value.data.count === 60) {
+              ddminStep = 1
+              throw new Error('fail-at-60')
+            }
+            if (ddminStep > 0 && value.data.count === 1) throw new Error('fail-at-1')
+          },
+          steps: 60,
+          runs: 1,
+          seed: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('after 1 step(s) (shrunk from 60)') &&
+          err.message.includes('Trace: INC\n'),
+      )
+      ok(ddminSetups < 20, `expected ddmin chunk halving (<20 setups), got ${ddminSetups}`)
+
+      let runTwoSeen = 0
+      await rejects(
+        exploreState({
+          state: buggy,
+          setup: () => {
+            runTwoSeen++
+          },
+          events: { NOOP: () => ({ type: 'NOOP' }) },
+          invariant: (_, trace) => {
+            if (runTwoSeen === 2 && trace.length === 1) throw new Error('run-two fail')
+          },
+          steps: 1,
+          runs: 2,
+          seed: 10,
+        }),
+        (err: unknown) =>
+          err instanceof Error && err.message.startsWith('exploreState failed on run 2 (seed 11) after 1 step(s):\n'),
+      )
+
+      // Deep failure >20 steps bounds Causal trace to last 20 steps (omitting backend#1).
+      await rejects(
+        exploreState({
+          state: counter,
+          events: { INC: () => ({ type: 'INC' }) },
+          invariant: (value, trace) => {
+            if (value.data.count === 25) {
+              strictEqual(trace.length, 25)
+              throw new Error('hit 25')
+            }
+          },
+          steps: 30,
+          runs: 1,
+          seed: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('hit 25') &&
+          err.message.includes('backend#25 [') &&
+          !err.message.includes('backend#1 ['),
+      )
+
+      // Startup invariant failure reports (startup) trace, handles non-Error throws, and does not replay an empty trace.
+      let startupSetups = 0
+      await rejects(
+        exploreState({
+          state: buggy,
+          setup: () => {
+            startupSetups++
+          },
+          events: { NOOP: () => ({ type: 'NOOP' }) },
+          invariant: () => {
+            throw 'bad-start'
+          },
+          steps: 5,
+          runs: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.startsWith(
+            'exploreState failed on run 1 (seed 1) after 0 step(s):\nbad-start\nTrace: (startup)',
+          ) &&
+          err.cause === 'bad-start',
+      )
+      strictEqual(startupSetups, 1)
+
+      // Teardown defect (throwing in onExit) is caught at sys.stop() and shrinks a 1-step run to 0 steps ((startup)).
+      const badExit = state<{ states: { a: {} } }, { type: 'NOOP' }>()({
+        initial: 'a',
+        listen: ({ onExit }) => {
+          onExit(() => {
+            throw new Error('exit boom')
+          })
+        },
+        on: { NOOP: () => {} },
+        states: { a: {} },
+      })
+      await rejects(
+        exploreState({
+          state: badExit,
+          events: { NOOP: () => ({ type: 'NOOP' }) },
+          steps: 1,
+          runs: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('exit boom') &&
+          err.message.includes('after 0 step(s) (shrunk from 1)') &&
+          err.message.includes('Trace: (startup)'),
+      )
+
+      // Non-reproducible failure (external state flips once) keeps the original failing trace bounded to last 20 steps.
+      let once = true
+      await rejects(
+        exploreState({
+          state: counter,
+          events: { INC: () => ({ type: 'INC' }) },
+          invariant: (_, trace) => {
+            if (trace.length === 25 && once) {
+              once = false
+              throw new Error('transient')
+            }
+          },
+          steps: 25,
+          runs: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('transient') &&
+          err.message.includes('after 25 step(s):\n') &&
+          err.message.includes('backend#25 [') &&
+          !err.message.includes('backend#1 [') &&
+          !err.message.includes('shrunk'),
+      )
+    },
+  ],
+  [
+    'exploreState validates runs, steps, tickMs, missing actions, and invalid graphs up front',
+    async () => {
+      const base = { state: counter, events: { INC: () => ({ type: 'INC' as const }) } }
+      for (const bad of [0, -1, 1.5, Number.NaN]) {
+        await rejects(exploreState({ ...base, runs: bad }), { name: 'RangeError', message: /exploreState runs/ })
+      }
+      for (const bad of [-1, 1.5, Number.NaN]) {
+        await rejects(exploreState({ ...base, steps: bad }), { name: 'RangeError', message: /exploreState steps/ })
+      }
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        await rejects(exploreState({ ...base, seed: bad }), { name: 'RangeError', message: /exploreState seed/ })
+      }
+      // eslint-disable-next-line no-sparse-arrays
+      const sparseTicks = [10, , 20] as unknown as readonly number[]
+      for (const bad of [0, -5, Number.POSITIVE_INFINITY, [], [10, 0], sparseTicks] as const) {
+        await rejects(exploreState({ ...base, tickMs: bad }), { name: 'RangeError', message: /exploreState tickMs/ })
+      }
+      await rejects(exploreState({ state: counter, steps: 1 }), /at least one event maker/)
+      await rejects(exploreState({ state: counter, events: { INC: undefined }, steps: 1 }), /at least one event maker/)
+      for (const badGraph of [null, 42, []] as const) {
+        await rejects(exploreState({ ...base, graphs: badGraph as never }), {
+          name: 'TypeError',
+          message: /graphs must be/,
+        })
+      }
+      await rejects(exploreState({ ...base, graphs: { version: 99, files: [] } as never }), {
+        name: 'TypeError',
+        message: /unsupported --json version 99/,
+      })
+      await rejects(exploreState({ ...base, graphs: { version: 1, files: [null] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.files\[0\] is not an object/,
+      })
+      await rejects(exploreState({ ...base, graphs: { title: 'Half', states: [] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.under test is not a StateGraph/,
+      })
+      await rejects(exploreState({ ...base, graphs: { states: [] } as never }), {
+        name: 'TypeError',
+        message: /graphs\.states is not a StateGraph/,
+      })
+
+      // Graph-resolution TypeErrors raised during post-run coverage() propagate directly rather than shrinking as a state failure.
+      const flatPeer = state<{ data: { n: number } }>()({ data: { n: 0 } })
+      const emptyGraph = (title: string): StateGraph => ({
+        title,
+        states: [],
+        initials: {},
+        moves: [],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        unreadArms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: title,
+      })
+      const ambiguousPeerEnvelope: GraphJson = {
+        version: 1,
+        files: [
+          {
+            file: 'a.mts',
+            graphs: [emptyGraph('Counter'), emptyGraph('Peer'), emptyGraph('peer')],
+          },
+        ],
+      }
+      let peerSetups = 0
+      await rejects(
+        exploreState({
+          ...base,
+          ref: 'Counter',
+          graphs: ambiguousPeerEnvelope,
+          setup: (sys) => {
+            peerSetups++
+            sys.start('PEER', flatPeer)
+          },
+          steps: 3,
+          runs: 1,
+        }),
+        (err: unknown) =>
+          err instanceof TypeError &&
+          err.message.includes("matches 2 graphs for ref 'PEER'") &&
+          !err.message.includes('exploreState failed on run'),
+      )
+      strictEqual(peerSetups, 1)
     },
   ],
 ])

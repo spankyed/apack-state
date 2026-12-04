@@ -219,7 +219,7 @@ const peeking = forNet()<{}, never, { PEEK: { args: {}; answer: 'ok'; refuses: {
 
 const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
   [
-    'a synchronous run with states entered after it, whose move nothing in the data can make, has written and said nothing',
+    'a synchronous run with states entered after it whose move is refused keeps what it wrote and said and reports one defect',
     async () => {
       const said = {
         static: 'a cannot enter static.x without g',
@@ -233,9 +233,10 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
         const other = sys.start('peer', peer)
         const h = sys.start('a', refusedBeforeChild(target, store))
         await rest()
-        strictEqual(sys.read(h).data.n, 0, target)
-        strictEqual(sys.read(other).data.got, 0, target)
-        strictEqual(store.get('thread', 't'), undefined, target)
+        strictEqual(sys.read(h).at, 'idle', target)
+        strictEqual(sys.read(h).data.n, 1, target)
+        strictEqual(sys.read(other).data.got, 1, target)
+        deepStrictEqual(store.get('thread', 't'), { by: 'run' }, target)
         deepStrictEqual(
           defects.map((d) => d.message),
           [said[target]],
@@ -283,7 +284,7 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
     },
   ],
   [
-    'a synchronous run whose move no data can make has written and said nothing, whatever it raised first',
+    'a synchronous run whose move is refused at its turn keeps what it wrote and said, matching async run',
     async () => {
       for (const target of ['static', 'none'] as const) {
         for (const [where, made] of [
@@ -299,18 +300,18 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
           await rest()
           deepStrictEqual(
             sys.read(h),
-            where === 'move' ? { at: 'p', data: { n: 0 } } : { data: { n: 0 } },
+            where === 'move' ? { at: 'p', data: { n: 1 } } : { data: { n: 1 } },
             `${where} ${target}`,
           )
-          strictEqual(sys.read(other).data.got, 0, `${where} ${target}`)
-          strictEqual(store.get('thread', 't'), undefined, `${where} ${target}`)
+          strictEqual(sys.read(other).data.got, 1, `${where} ${target}`)
+          deepStrictEqual(store.get('thread', 't'), { by: 'run' }, `${where} ${target}`)
           strictEqual(defects.length, 1, `${where} ${target}`)
         }
       }
     },
   ],
   [
-    'a synchronous run whose move an initial refuses, with nothing waiting to be handled for its state before it, has written and said nothing',
+    'a synchronous run whose move an initial refuses keeps what it wrote and said, even with nothing waiting before it',
     async () => {
       for (const [where, made] of [
         ['start', quietAtStart],
@@ -330,13 +331,9 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
         if (where === 'move') sys.send(h, { type: 'GO' } as never)
         await rest()
         strictEqual(sys.read(h).at, where === 'move' ? 'p' : undefined, where)
-        strictEqual(store.get('thread', 't'), undefined, where)
-        strictEqual(sys.read(other).data.got, 0, where)
-        deepStrictEqual(
-          logs.flatMap((s) => s.sent),
-          [],
-          where,
-        )
+        deepStrictEqual(store.get('thread', 't'), { by: 'run' }, where)
+        strictEqual(sys.read(other).data.got, 1, where)
+        strictEqual(logs.flatMap((s) => s.sent).length, 1, where)
         deepStrictEqual(
           defects.map((d) => d.message),
           ["a fn's initial threw: never here"],
@@ -668,21 +665,24 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
         ['outer.other.sub', 'm cannot enter outer.other without g'],
         ['outer.p', 'm cannot enter outer.p without g'],
       ] as const) {
-        const store = memory()
-        const defects: Defect[] = []
-        const sys = system<Net>({ side: 'backend', transact: store.transact, onDefect: (d) => defects.push(d) })
-        const other = sys.start('peer', peer)
-        const h = sys.start('m', make(target, false, store))
-        sys.send(h, { type: 'GO', g: 42 })
-        await rest()
-        deepStrictEqual(sys.read(h), { at: 'outer.p.sub1', data: { n: 0, g: 42 } }, target)
-        strictEqual(sys.read(other).data.got, 0, target)
-        strictEqual(store.get('thread', 't'), undefined, target)
-        deepStrictEqual(
-          defects.map((d) => d.message),
-          [expected],
-          target,
-        )
+        for (const async of [false, true]) {
+          const which = `${target} ${async ? 'async' : 'sync'}`
+          const store = memory()
+          const defects: Defect[] = []
+          const sys = system<Net>({ side: 'backend', transact: store.transact, onDefect: (d) => defects.push(d) })
+          const other = sys.start('peer', peer)
+          const h = sys.start('m', make(target, async, store))
+          sys.send(h, { type: 'GO', g: 42 })
+          await rest()
+          deepStrictEqual(sys.read(h), { at: 'outer.p.sub1', data: { n: 1, g: 42 } }, which)
+          strictEqual(sys.read(other).data.got, 1, which)
+          deepStrictEqual(store.get('thread', 't'), { by: 'run' }, which)
+          deepStrictEqual(
+            defects.map((d) => d.message),
+            [expected],
+            which,
+          )
+        }
       }
     },
   ],
@@ -767,6 +767,47 @@ const given_: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
       const [seen, held] = await seenAndHeld(value, read)
       deepStrictEqual(seen, [true, true, false, false, 3, false, 4])
       deepStrictEqual(seen, held)
+    },
+  ],
+  [
+    'initial copies array indices via defineProperty: avoids inherited setters and preserves non-enumerable indices',
+    async () => {
+      let setterCalls = 0
+      class Guarded<T> extends Array<T> {
+        set 0(_v: T) {
+          setterCalls++
+        }
+      }
+      const sub = new Guarded<{ n: number }>()
+      Object.defineProperty(sub, '0', { value: { n: 1 }, writable: true, enumerable: true, configurable: true })
+      const [seenSub] = await seenAndHeld(sub, (o) => {
+        const arr = o as Guarded<{ n: number }>
+        return [
+          arr instanceof Guarded,
+          arr[0]!.n,
+          Object.isFrozen(arr[0]),
+          Object.prototype.propertyIsEnumerable.call(arr, '0'),
+        ]
+      })
+      deepStrictEqual(seenSub, [true, 1, true, true])
+      strictEqual(setterCalls, 0)
+
+      const hiddenInner = { k: 2 }
+      const hiddenArr: unknown[] = []
+      Object.defineProperty(hiddenArr, '0', {
+        value: hiddenInner,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      })
+      const [seenHidden, heldHidden] = await seenAndHeld(hiddenArr, (o) => [
+        Object.prototype.propertyIsEnumerable.call(o, '0'),
+        Object.isFrozen((o as unknown[])[0]),
+        (o as unknown[])[0],
+      ])
+      deepStrictEqual(seenHidden, [false, true, { k: 2 }])
+      deepStrictEqual(seenHidden, heldHidden)
+      strictEqual(Object.isFrozen(hiddenInner), true)
     },
   ],
   [

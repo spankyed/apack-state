@@ -1,6 +1,6 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { analyseFile } from './graph/analyse.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -54,20 +54,27 @@ export interface StateGraph {
   readonly loads: readonly string[]
   readonly calls: readonly string[]
   /**
-   * The timers it may arm whose entry in an `arms` table was read, each `<name>: …` (or `<name> in <state>: …`, for one
-   * a state other than the root declares): how long it runs and how it is armed. A timer nothing can arm is in neither
-   * this nor `unreadArms`, and a finding says so: where the state that declares it can be entered, one names the timer
-   * after `nothing arms` (`nothing arms u, so nothing arms v`); where it cannot, one names that state as never entered
+   * The timers it may arm whose entry in an `arms` table was read, each naming the timer (`name`), the state path that
+   * declares it (`in`, `''` for the root state), its kind (`'single'` or `'each'`), its formatted duration (`after`),
+   * and whether re-arming while armed ignores or restarts (`whenArmed`). A timer nothing can arm is in neither this nor
+   * `unreadArms`, and a finding says so: where the state that declares it can be entered, one names the timer after
+   * `nothing arms` (`nothing arms u, so nothing arms v`); where it cannot, one names that state as never entered
    * (`b is never entered`, `p is never entered, so nothing enters p.b`), and not the timer.
    */
-  readonly arms: readonly string[]
+  readonly arms: ReadonlyArray<{
+    readonly name: string
+    readonly in: string
+    readonly kind: 'single' | 'each'
+    readonly after: string
+    readonly whenArmed: 'restart' | 'ignore'
+  }>
   /**
-   * The timers it may arm whose entry in an `arms` table could not be read, each `<name>` (or `<name> in <state>`): the
-   * table is not an arrow function returning an object literal, the entry is spread in or is not a call of `single` or
-   * `each`, or the definition is not an inline object literal. An `uncertain` finding says what was not read.
-   * `createInspector({ graphs })` holds an arm of one to the state that declares it, as it does one in `arms`.
+   * The timers it may arm whose entry in an `arms` table could not be read, each `{ name, in }` (`in: ''` for the root
+   * state): the table is not an arrow function returning an object literal, the entry is spread in or is not a call of
+   * `single` or `each`, or the definition is not an inline object literal. An `uncertain` finding says what was not
+   * read. `createInspector({ graphs })` holds an arm of one to the state that declares it, as it does one in `arms`.
    */
-  readonly unreadArms: readonly string[]
+  readonly unreadArms: ReadonlyArray<{ readonly name: string; readonly in: string }>
   readonly reaches: readonly string[]
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
@@ -91,10 +98,35 @@ export interface StateGraph {
   readonly text: string
 }
 
+/** Versioned JSON envelope emitted by `apack-state-graph --json`. */
+export interface GraphJson {
+  /** Envelope schema version (always `1`). */
+  readonly version: 1
+  /** Analysed source files and the static `StateGraph`s discovered in each. */
+  readonly files: ReadonlyArray<{
+    readonly file: string
+    readonly graphs: readonly StateGraph[]
+  }>
+}
+
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
 export function formatGraphs(graphs: readonly StateGraph[]): string {
   const joined = graphs.map((graph) => graph.text).join('\n\n')
   return joined ? `${joined}\n` : ''
+}
+
+const checkReadableFile = (file: string, kind: 'file' | 'tsconfig' = 'file'): string | undefined => {
+  try {
+    const stat = statSync(file)
+    if (stat.isDirectory()) return `${file} is a directory`
+    if (!stat.isFile()) return `${file} is not a file`
+    accessSync(file, constants.R_OK)
+    return undefined
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return `No such ${kind}: ${file}`
+    return `${file} cannot be read: ${code}`
+  }
 }
 
 /**
@@ -111,14 +143,8 @@ export function analyseGraphs(
   // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
   // pass for one.
   const unread = resolved.flatMap((file) => {
-    if (!existsSync(file)) return [`No such file: ${file}`]
-    if (statSync(file).isDirectory()) return [`${file} is a directory`]
-    try {
-      accessSync(file, constants.R_OK)
-      return []
-    } catch (error) {
-      return [`${file} cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`]
-    }
+    const why = checkReadableFile(file)
+    return why ? [why] : []
   })
   if (unread.length) throw new Error(unread.join('\n'))
 
@@ -134,9 +160,13 @@ export function analyseGraphs(
     : resolved[0]
       ? ts.findConfigFile(dirname(resolved[0]), ts.sys.fileExists, 'tsconfig.json')
       : undefined
-  if (options?.tsconfig && !existsSync(configPath!)) throw new Error(`No such tsconfig: ${configPath}`)
+  const explicit = Boolean(options?.tsconfig)
+  if (explicit) {
+    const why = checkReadableFile(configPath!, 'tsconfig')
+    if (why) throw new Error(why)
+  }
 
-  const configOptions = configPath ? readConfigOptions(ts, configPath) : undefined
+  const configOptions = configPath ? readConfigOptions(ts, configPath, explicit) : undefined
   const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   const env = createGraphEnv(ts, program)
 

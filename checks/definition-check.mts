@@ -105,21 +105,21 @@ await run([
     },
   ],
   [
-    'a write to its own table from inside listen throws there, and the state goes on as written',
+    'listen is called unbound, so writing through this throws and the state goes on as written',
     () => {
       const defects: Defect[] = []
       const built = state<{ data: { n: number } }, Go>()({
         data: { n: 0 },
         on: { GO: (_, { data }) => ({ data: { n: data.n + 1 } }) },
-        listen(this: Writable) {
-          this.on.GO = () => ({ data: { n: 100 } })
-        },
+        listen: function (this: unknown) {
+          ;(this as Writable).on.GO = () => ({ data: { n: 100 } })
+        } as () => void,
       })
       const sys = system({ side: 'backend', onDefect: (defect) => defects.push(defect), trace: () => {} })
       const it = sys.start('c', built)
-      // What listen threw is its state's failure: a write to what was frozen, in strict code a TypeError.
+      // listen receives no `this`, so dereferencing `this.on` throws a TypeError.
       ok(
-        defects.some((defect) => defect.error instanceof TypeError && /read.only/.test(defect.error.message)),
+        defects.some((defect) => defect.error instanceof TypeError),
         JSON.stringify(defects.map((defect) => `${defect.message}: ${String(defect.error)}`)),
       )
       strictEqual((built.def as Writable).on.GO.length, 2)
@@ -462,6 +462,335 @@ await run([
       }
       deepStrictEqual(heard, [])
       deepStrictEqual(data, { n: 0 })
+    },
+  ],
+  [
+    'every callback, handler, table builder, and table-option hook is called unbound (this === undefined)',
+    async () => {
+      const receivers = new Map<string, unknown>()
+      const record = (name: string, self: unknown): void => {
+        receivers.set(name, self)
+      }
+      const unbound = <F extends (...args: any[]) => any>(name: string, fn: F): F =>
+        function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
+          record(name, this)
+          return fn(...args)
+        } as F
+
+      type ChildShape = { data: { label: string } }
+      const child = state<ChildShape>()({ data: { label: given } })
+
+      type SvcAsks = {
+        FETCH: { args: { k: string }; answer: string; progress: string }
+        PING: { args: { x: number }; answer: number; progress: number }
+      }
+      const svc = state<{}, never, SvcAsks>()({
+        answers: {
+          FETCH: unbound('answers.FETCH', (args: { k: string }, scope: { progress: (v: string) => void }) => {
+            scope.progress(`p:${args.k}`)
+            return `v:${args.k}`
+          }),
+          PING: unbound('answers.PING', (args: { x: number }, scope: { progress: (v: number) => void }) => {
+            scope.progress(args.x + 1)
+            return args.x * 2
+          }),
+        },
+      })
+
+      type Net = {
+        systems: { svc: { events: never; asks: SvcAsks } }
+        surfaces: {}
+        views: { feed: { item: { args: { q: string }; result: string } } }
+      }
+      const net = forNet<Net>()
+
+      const viewHost: ViewHost = (_feature, _view, args, updated) => {
+        const q = (args as { q: string }).q
+        queueMicrotask(() => updated({ ok: true, value: `seen:${q}` }))
+        return () => {}
+      }
+
+      const timers: Array<() => void> = []
+      const clock: Clock = {
+        now: () => 1000,
+        after: (_ms, fn) => {
+          timers.push(fn)
+          return () => {}
+        },
+      }
+
+      type MainShape = {
+        data: { q: string; keys: string[]; n: number }
+        internal: { type: 'INT' }
+        starts: { one: typeof child; many: Each<typeof child> }
+        calls: {
+          singleNoIn: 'single'
+          singleIn: { single: number }
+          eachNoIn: 'each'
+          eachIn: { each: number }
+          ownCall: 'single'
+        }
+        arms: { beat: 'single'; keyed: 'each' }
+        states: { active: {}; failing: {}; done: {} }
+      }
+      type MainEvent = { type: 'GO' } | { type: 'FAIL' } | { type: 'LEAVE' }
+
+      const main = net<MainShape, MainEvent>()({
+        data: { q: 'a', keys: ['k1'], n: 0 },
+        initial: unbound('initial', () => 'active' as const),
+        starts: unbound('starts.builder', (start: any) => ({
+          one: start(child, { given: unbound('starts.one.given', (d: { q: string }) => ({ label: d.q })) }),
+          many: start(child, {
+            each: 'keys',
+            given: unbound('starts.each.given', (k: string, d: { q: string }) => ({ label: `${k}:${d.q}` })),
+          }),
+        })),
+        follows: unbound('follows.builder', (follow: any) => ({
+          one: follow('feed', 'item', {
+            from: ['q'],
+            args: unbound('follows.one.args', ({ q }: { q: string }) => ({ q })),
+            updated: unbound('follows.one.updated', () => {}),
+          }),
+          eachOnly: follow('feed', 'item', {
+            each: 'keys',
+            args: unbound('follows.eachOnly.args', (k: string) => ({ q: k })),
+            updated: unbound('follows.eachOnly.updated', () => {}),
+          }),
+          eachFrom: follow('feed', 'item', {
+            each: 'keys',
+            from: ['q'],
+            args: unbound('follows.eachFrom.args', (k: string, { q }: { q: string }) => ({ q: `${k}:${q}` })),
+            updated: unbound('follows.eachFrom.updated', () => {}),
+          }),
+        })),
+        loads: unbound('loads.builder', (load: any) => ({
+          one: load('svc', 'FETCH', {
+            from: ['q'],
+            args: unbound('loads.one.args', ({ q }: { q: string }) => ({ k: q })),
+            progress: unbound('loads.one.progress', () => {}),
+            done: unbound('loads.one.done', () => {}),
+          }),
+          eachOnly: load('svc', 'FETCH', {
+            each: 'keys',
+            args: unbound('loads.eachOnly.args', (k: string) => ({ k })),
+            done: unbound('loads.eachOnly.done', () => {}),
+          }),
+          eachFrom: load('svc', 'FETCH', {
+            each: 'keys',
+            from: ['q'],
+            args: unbound('loads.eachFrom.args', (k: string, { q }: { q: string }) => ({ k: `${k}:${q}` })),
+            done: unbound('loads.eachFrom.done', () => {}),
+          }),
+          own: load({
+            from: ['q'],
+            args: unbound('loads.own.args', ({ q }: { q: string }) => q),
+            work: unbound('loads.own.work', (q: string) => `own:${q}`),
+            done: unbound('loads.own.done', () => {}),
+          }),
+        })),
+        calls: unbound('calls.builder', ({ single, each }: any) => ({
+          singleNoIn: single('svc', 'PING', {
+            args: unbound('calls.singleNoIn.args', (d: { n: number }) => ({ x: d.n })),
+            progress: unbound('calls.singleNoIn.progress', () => {}),
+            done: unbound('calls.singleNoIn.done', () => {}),
+          }),
+          singleIn: single('svc', 'PING', {
+            args: unbound('calls.singleIn.args', (input: number, d: { n: number }) => ({ x: input + d.n })),
+            done: unbound('calls.singleIn.done', () => {}),
+          }),
+          eachNoIn: each('svc', 'PING', {
+            args: unbound('calls.eachNoIn.args', (k: string, d: { n: number }) => ({ x: k.length + d.n })),
+            done: unbound('calls.eachNoIn.done', () => {}),
+          }),
+          eachIn: each('svc', 'PING', {
+            args: unbound('calls.eachIn.args', (k: string, input: number, d: { n: number }) => ({
+              x: k.length + input + d.n,
+            })),
+            done: unbound('calls.eachIn.done', () => {}),
+          }),
+          ownCall: single({
+            args: unbound('calls.own.args', (d: { n: number }) => d.n),
+            work: unbound('calls.own.work', (n: number) => n + 1),
+            done: unbound('calls.own.done', () => {}),
+          }),
+        })),
+        arms: unbound('arms.builder', ({ single, each }: any) => ({
+          beat: single({ after: 10, expired: unbound('arms.beat.expired', () => {}) }),
+          keyed: each({ after: 10, expired: unbound('arms.keyed.expired', () => {}) }),
+        })),
+        listen: unbound('listen', (scope: any) => {
+          scope.onExit(unbound('onExit', () => {}))
+          return unbound('listen.cleanup', () => {})
+        }),
+        on: {
+          GO: unbound('on.GO', (_: MainEvent, scope: any) => {
+            scope.raise({ type: 'INT' })
+            scope.call('singleNoIn')
+            scope.call('singleIn', 5)
+            scope.call('eachNoIn', 'a')
+            scope.call('eachIn', 'b', 7)
+            scope.call('ownCall')
+            scope.arm('beat')
+            scope.arm('keyed', 'k')
+            return {
+              data: unbound('draft', (d: { n: number }) => {
+                d.n += 1
+              }),
+            }
+          }),
+          FAIL: () => ({ at: 'failing' }),
+          LEAVE: () => ({ at: 'done' }),
+        },
+        internal: {
+          INT: unbound('internal.INT', () => {}),
+        },
+        states: {
+          active: {
+            run: unbound('run', async (scope: any) => {
+              scope.defer(unbound('defer', () => {}))
+              await scope.outside(
+                unbound('outside.work', () => 'res'),
+                { defer: unbound('outside.defer', () => {}) },
+              )
+            }),
+            failed: () => {},
+          },
+          failing: {
+            run: unbound('run.failing', () => {
+              throw new Error('boom')
+            }),
+            failed: unbound('failed', () => ({ at: 'done' as const })),
+          },
+          done: {},
+        },
+      })
+
+      const sys = system({ side: 'backend', clock, views: viewHost, trace: () => {} })
+      sys.start('svc', svc)
+      const h = sys.start('main', main)
+      sys.send(h, { type: 'GO' })
+      await rest()
+      for (const fire of timers.splice(0)) fire()
+      await rest()
+      sys.send(h, { type: 'FAIL' })
+      await rest()
+      sys.stop(h)
+
+      const expected = [
+        'initial',
+        'starts.builder',
+        'starts.one.given',
+        'starts.each.given',
+        'follows.builder',
+        'follows.one.args',
+        'follows.one.updated',
+        'follows.eachOnly.args',
+        'follows.eachOnly.updated',
+        'follows.eachFrom.args',
+        'follows.eachFrom.updated',
+        'loads.builder',
+        'loads.one.args',
+        'loads.one.progress',
+        'loads.one.done',
+        'loads.eachOnly.args',
+        'loads.eachOnly.done',
+        'loads.eachFrom.args',
+        'loads.eachFrom.done',
+        'loads.own.args',
+        'loads.own.work',
+        'loads.own.done',
+        'calls.builder',
+        'calls.singleNoIn.args',
+        'calls.singleNoIn.progress',
+        'calls.singleNoIn.done',
+        'calls.singleIn.args',
+        'calls.singleIn.done',
+        'calls.eachNoIn.args',
+        'calls.eachNoIn.done',
+        'calls.eachIn.args',
+        'calls.eachIn.done',
+        'calls.own.args',
+        'calls.own.work',
+        'calls.own.done',
+        'arms.builder',
+        'arms.beat.expired',
+        'arms.keyed.expired',
+        'answers.FETCH',
+        'answers.PING',
+        'listen',
+        'listen.cleanup',
+        'onExit',
+        'on.GO',
+        'draft',
+        'internal.INT',
+        'run',
+        'defer',
+        'outside.work',
+        'outside.defer',
+        'run.failing',
+        'failed',
+      ]
+      for (const name of expected) {
+        ok(receivers.has(name), `expected ${name} to run`)
+        strictEqual(receivers.get(name), undefined, `expected ${name} to receive undefined as this`)
+      }
+    },
+  ],
+  [
+    'forNet(resolve), scope.ask progress, and sys.ask progress are invoked unbound (this === undefined)',
+    async () => {
+      type Net = {
+        systems: { svc: { events: never; asks: { WORK: { args: {}; answer: string; progress: number } } } }
+        surfaces: {}
+        views: {}
+      }
+      const seen = new Map<string, unknown>()
+      const record = (name: string) =>
+        function (this: unknown, arg: unknown) {
+          seen.set(name, this)
+          return arg
+        }
+      const resolvedNet = forNet<Net>(function (this: unknown, name: string) {
+        seen.set('forNet.resolve', this)
+        return `resolved/${name}`
+      })
+      const svc = state<{}, never, Net['systems']['svc']['asks']>()({
+        answers: {
+          WORK: async (_, { progress }) => {
+            progress(1)
+            await new Promise<void>((r) => setTimeout(r, 0))
+            return 'ok'
+          },
+        },
+      })
+      const caller = resolvedNet<{ states: { idle: {}; asking: {}; done: {} } }, { type: 'GO' }>()({
+        initial: 'idle',
+        on: { GO: () => ({ at: 'asking' }) },
+        states: {
+          idle: {},
+          asking: {
+            async run({ ask }) {
+              await ask('svc', 'WORK', {}, record('scope.ask.progress') as (updates: readonly number[]) => void)
+              return { at: 'done' }
+            },
+            failed: () => ({ at: 'idle' }),
+          },
+          done: {},
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const svcH = sys.start('resolved/svc', svc)
+      const callerH = sys.start('caller', caller)
+      sys.send(callerH, { type: 'GO' })
+      await sys.ask(svcH, 'WORK', {}, record('sys.ask.progress') as (updates: readonly number[]) => void)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      await new Promise<void>((r) => setTimeout(r, 0))
+      sys.stop()
+
+      for (const name of ['forNet.resolve', 'scope.ask.progress', 'sys.ask.progress']) {
+        ok(seen.has(name), `expected ${name} to run`)
+        strictEqual(seen.get(name), undefined, `expected ${name} to receive undefined as this`)
+      }
     },
   ],
 ])

@@ -20,6 +20,15 @@ export interface GraphFinding {
 }
 
 // @public
+export interface GraphJson {
+    readonly files: ReadonlyArray<{
+        readonly file: string;
+        readonly graphs: readonly StateGraph[];
+    }>;
+    readonly version: 1;
+}
+
+// @public
 export interface GraphOptions {
     readonly onSkipped?: (skipped: GraphFinding) => void;
     readonly strict?: boolean;
@@ -36,7 +45,13 @@ export function runGraphCli(argv: readonly string[], io?: {
 export interface StateGraph {
     // (undocumented)
     readonly answers: readonly string[];
-    readonly arms: readonly string[];
+    readonly arms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+        readonly kind: 'single' | 'each';
+        readonly after: string;
+        readonly whenArmed: 'restart' | 'ignore';
+    }>;
     // (undocumented)
     readonly calls: readonly string[];
     readonly complete: boolean;
@@ -68,7 +83,10 @@ export interface StateGraph {
         readonly from: string;
         readonly on: string;
     }>;
-    readonly unreadArms: readonly string[];
+    readonly unreadArms: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+    }>;
 }
 
 // (No @packageDocumentation comment for this package)

@@ -1,9 +1,12 @@
 // Graph CLI (--check, --strict, --, tools/graph.mts), @ts-expect-error directive scoping, and skipped/empty files.
 //
 //   npx vitest run checks/graph-cli-check.mts
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GraphFinding } from '../src/graph.ts'
+import { loadTs, readConfigOptions } from '../src/graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
 import { findingsIn, graph, graphOf, graphsIn, root, runCli, written } from './graph-helpers.mts'
@@ -23,7 +26,7 @@ await run([
       const { out, err, status } = graph('checks/graphs/written-short.mts')
       strictEqual(status, 0, err)
       ok(out.includes('reaches: tell where()'), out)
-      ok(out.includes('loads   lookup: library LOOKUP, from query'), out)
+      ok(out.includes('loads lookup: library LOOKUP, from query'), out)
     },
   ],
   [
@@ -31,7 +34,7 @@ await run([
     () => {
       const { out, err, status } = graph('checks/graphs/keyed-from.mts')
       strictEqual(status, 0, err)
-      ok(out.includes('loads   diff: repo DIFF, one for each key of open, each from rev, depth'), out)
+      ok(out.includes('loads diff: repo DIFF, one for each key of open, each from rev, depth'), out)
       ok(out.includes('once: repo DIFF, one for each key of open\n'), out)
       ok(out.includes('follows blame: repo blame, one for each key of open, each from rev'), out)
       ok(out.includes('findings: none'), out)
@@ -52,6 +55,98 @@ await run([
       ok(unknownFlag.status !== 0 && unknownFlag.err.includes('Unknown option'), unknownFlag.err)
       const missingTsconfig = runCli('--tsconfig', 'no-such-tsconfig.json', 'checks/graphs/entered.mts')
       ok(missingTsconfig.status !== 0 && missingTsconfig.err.includes('No such tsconfig'), missingTsconfig.err)
+
+      const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-bad-'))
+      try {
+        const dirPath = join(work, 'sub')
+        mkdirSync(dirPath)
+        const dirTsconfig = runCli('--tsconfig', dirPath, 'checks/graphs/entered.mts')
+        ok(dirTsconfig.status !== 0 && dirTsconfig.err.includes('is a directory'), dirTsconfig.err)
+
+        const badJson = join(work, 'bad.json')
+        writeFileSync(badJson, '{ broken')
+        const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
+        ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
+
+        // Direct readConfigOptions on a missing explicit tsconfig hits unrecoverable diagnostic handling,
+        // and normalizes Windows backslashes and tolerates undefined parsed result without unrecoverable diagnostic.
+        throws(() => readConfigOptions(loadTs(root), join(work, 'no-such.json'), true), /Invalid tsconfig.*TS5083/)
+        let normalizedPath = ''
+        const fakeTs = {
+          sys: loadTs(root).sys,
+          getParsedCommandLineOfConfigFile: (p: string) => {
+            normalizedPath = p
+            return undefined
+          },
+        } as unknown as ReturnType<typeof loadTs>
+        strictEqual(readConfigOptions(fakeTs, 'C:\\fake\\tsconfig.json', false), undefined)
+        strictEqual(normalizedPath, 'C:/fake/tsconfig.json')
+
+        const arrayRoot = join(work, 'array.json')
+        writeFileSync(arrayRoot, '[]')
+        const arrayTsconfig = runCli('--tsconfig', arrayRoot, 'checks/graphs/entered.mts')
+        ok(arrayTsconfig.status !== 0 && arrayTsconfig.err.includes('Invalid tsconfig'), arrayTsconfig.err)
+
+        const badBase = join(work, 'bad-base.json')
+        const extBad = join(work, 'ext-bad.json')
+        writeFileSync(badBase, '{ broken')
+        writeFileSync(extBad, JSON.stringify({ extends: './bad-base.json' }))
+        const extBadRes = runCli('--tsconfig', extBad, 'checks/graphs/entered.mts')
+        ok(extBadRes.status !== 0 && extBadRes.err.includes('Invalid tsconfig'), extBadRes.err)
+
+        const circA = join(work, 'circ-a.json')
+        const circB = join(work, 'circ-b.json')
+        writeFileSync(circA, JSON.stringify({ extends: './circ-b.json' }))
+        writeFileSync(circB, JSON.stringify({ extends: './circ-a.json' }))
+        const circRes = runCli('--tsconfig', circA, 'checks/graphs/entered.mts')
+        ok(circRes.status !== 0 && circRes.err.includes('Invalid tsconfig'), circRes.err)
+
+        // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly,
+        // and calling analyseGraphs without options works both with an invalid auto-discovered tsconfig and with none.
+        const autoDir = join(work, 'auto')
+        mkdirSync(autoDir)
+        const autoTsconfig = join(autoDir, 'tsconfig.json')
+        writeFileSync(autoTsconfig, '{ broken')
+        const autoFile = join(autoDir, 'empty.ts')
+        writeFileSync(autoFile, 'export const x = 1\n')
+        const autoRes = runCli(autoFile)
+        strictEqual(autoRes.status, 0, autoRes.err)
+        deepStrictEqual(analyseGraphs([autoFile]).get(autoFile), [])
+        // Explicitly passing that same bad tsconfig still throws after in-process auto-discovery caching.
+        throws(() => analyseGraphs([autoFile], { tsconfig: autoTsconfig }), /Invalid tsconfig/)
+        const autoExplicit = runCli('--tsconfig', autoTsconfig, autoFile)
+        ok(autoExplicit.status !== 0 && autoExplicit.err.includes('Invalid tsconfig'), autoExplicit.err)
+        // Without options and with no tsconfig above the file, analyseGraphs does not validate an absent tsconfig.
+        const noCfgDir = join(work, 'nocfg')
+        mkdirSync(noCfgDir)
+        const noCfgFile = join(noCfgDir, 'empty.ts')
+        writeFileSync(noCfgFile, 'export const y = 1\n')
+        deepStrictEqual(analyseGraphs([noCfgFile]).get(noCfgFile), [])
+
+        if (process.platform !== 'win32') {
+          const nonFile = runCli('/dev/null')
+          ok(nonFile.status !== 0 && nonFile.err.includes('is not a file'), nonFile.err)
+          const nonFileTsconfig = runCli('--tsconfig', '/dev/null', 'checks/graphs/entered.mts')
+          ok(nonFileTsconfig.status !== 0 && nonFileTsconfig.err.includes('is not a file'), nonFileTsconfig.err)
+
+          if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+            const locked = join(work, 'locked.json')
+            writeFileSync(locked, '{}')
+            chmodSync(locked, 0o000)
+            try {
+              const unreadableTsconfig = runCli('--tsconfig', locked, 'checks/graphs/entered.mts')
+              ok(
+                unreadableTsconfig.status !== 0 && unreadableTsconfig.err.includes('cannot be read'),
+                unreadableTsconfig.err,
+              )
+            } finally {
+              chmodSync(locked, 0o600)
+            }
+          }
+        }
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
     },
   ],
   [
@@ -63,6 +158,7 @@ const net = forNet()
 export const named = net<{ states: { '': {}; a: {} } }>()({ initial: '', states: { '': {}, a: {} } })
 `)
       strictEqual(empty.status, 0, empty.err)
+      ok(empty.out.includes("  initial → ''\n  ''\n  a\n"), empty.out)
       ok(empty.out.includes('findings: a is never entered\n'), empty.out)
       // Half written, with nothing yet where it starts.
       const halfWritten = graphOf(`
@@ -70,7 +166,7 @@ const net = forNet()
 export const half = net<{ states: { a: {}; b: {} } }>()({ initial: '', states: { a: {}, b: {} } })
 `)
       strictEqual(halfWritten.status, 0, halfWritten.err)
-      ok(halfWritten.out.includes('states: a, b\n'), halfWritten.out)
+      ok(halfWritten.out.includes('  initial → ?\n  a\n  b\n'), halfWritten.out)
       // `box` is first live as the state around `box.second`, and is entered itself after: `box.first` and what that starts at are entered then.
       const entered = (moves: string): string[] =>
         findingsIn(`

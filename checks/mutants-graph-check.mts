@@ -166,6 +166,7 @@ await run([
         'checks/graph-helpers.mts',
         'checks/analyser.mts',
         'checks/analyser-in-process.mts',
+        'checks/api-doc-check.mts',
         'docs/files.md',
         'scripts/mutants-list.mjs',
       ])

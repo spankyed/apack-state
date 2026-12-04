@@ -12,10 +12,10 @@
 // is hooked, under a name of its own; a message is taken after the step that sent it was logged, which is so of a link,
 // which delivers on a later turn; and what was sent across a link arrives. An arrival that nothing sent explains turns
 // its name off, which holds the first two. A tell or a broadcast that a link dropped as it closed is not known of.
-import type { StateGraph } from './graph.ts'
+import type { GraphJson, StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
-export type { GraphFinding, StateGraph } from './graph.ts'
+export type { GraphFinding, GraphJson, StateGraph } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
 /** A structured defect captured by the inspector (serializable, with error reduced to text). */
@@ -124,7 +124,7 @@ export interface StateCoverage {
     readonly hit: boolean
   }>
   readonly observedMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
-  /** Observed runtime moves (and initial placements, with `from: ''` and `on: '(start)'`) not covered by `graph.moves`, `graph.unknown`, or `graph.initials` (indicates a static-analysis soundness hole). */
+  /** Observed runtime moves, initial placements (`from: ''`, `on: '(start)'`), and armed timers (`on: '(arm)'`) not covered by `graph.moves`, `graph.unknown`, `graph.initials`, `graph.arms`, or `graph.unreadArms` (indicates a static-analysis soundness hole). */
   readonly undeclaredMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
   /** Observed runtime moves taken through a handler listed in `graph.unknown` (reported separately from holes). */
   readonly unknownMoves: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>
@@ -154,11 +154,15 @@ export interface InspectorOptions {
   readonly captureSnapshots?: boolean
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
-   * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-   * resolver; running refs with no matching graph are left unchecked. A record with a value that is not a graph, or
-   * `apack-state-graph --json`'s `{ version, files }` output given as it is, is refused with a `TypeError`.
+   * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by
+   * `apack-state-graph --json` (matched to running refs by exact title or unique case-insensitive title), or a
+   * `(ref, system) => StateGraph | undefined` resolver; running refs with no matching graph are left unchecked.
+   * Malformed records, malformed `--json` envelopes, or ambiguous title matches are refused with a `TypeError`.
    */
-  readonly graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
+  readonly graphs?:
+    | Readonly<Record<string, StateGraph>>
+    | GraphJson
+    | ((ref: string, system: string) => StateGraph | undefined)
   /**
    * Called synchronously after recording each committed step that made a move outside its configured `graphs`
    * (neither in `graph.moves` nor covered by `graph.unknown`), entered an initial state outside `graph.initials`
@@ -243,7 +247,10 @@ export interface Inspector {
    * to the `graphs` passed to `createInspector`, if any.
    */
   coverage(
-    graphs?: Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined),
+    graphs?:
+      | Readonly<Record<string, StateGraph>>
+      | GraphJson
+      | ((ref: string, system: string) => StateGraph | undefined),
   ): readonly StateCoverage[]
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
   snapshots(): Readonly<Record<string, Record<string, unknown>>>
@@ -282,13 +289,14 @@ interface Shouts {
   readonly heard: Map<string, { upTo: number; unsure: number }>
 }
 
-/** What one state in one system was seen to be in, and the moves it was seen to make. */
+/** What one state in one system was seen to be in, and the moves and arms it was seen to make. */
 interface Seen {
   readonly system: string
   readonly ref: string
   readonly states: Set<string>
   readonly initials: string[]
   readonly moves: Array<{ readonly from: string; readonly on: string; readonly to: string }>
+  readonly arms: Array<{ readonly from: string | undefined; readonly to: string }>
 }
 
 /** An ask or a follow one system has under way, or has finished and may still hear of. */
@@ -365,22 +373,17 @@ const matchesFrom = (obsFrom: string, declaredFrom: string): boolean =>
   (obsFrom !== '' && (obsFrom === declaredFrom || obsFrom.startsWith(`${declaredFrom}.`)))
 
 /**
- * Whether a graph says a state at `at` may arm the timer it calls `name`: the timer is `<name>` where the state
- * everything is in declares it and `<name> in <state>` where `<state>` does, and the kernel arms the one declared by
- * the state the arm was made in or the nearest around it, which are all `at` or around it. A graph lists one it may arm
- * in `arms`, followed by `: ` and what its entry says, or in `unreadArms`. Where the state is not known to be anywhere,
- * `at` is `undefined` and every state the graph names may be the one.
- *
- * A timer whose name holds ` in ` or `: ` may read as another's, and is then held to either: what is not known is
- * never said.
+ * Whether a graph says a state at `at` may arm the timer it calls `name`: the kernel arms the timer declared by the
+ * state it was made in or an enclosing state (`in: ''` for the root state, or any prefix of `at`; ancestor/descendant
+ * timer shadowing is refused by the type system and kernel, so at most one scope on the path declares `name`). Where
+ * the state is not known to be anywhere, `at` is `undefined` and every state the graph names may be the one.
  */
 const armsTimer = (graph: StateGraph, name: string, at: string | undefined): boolean => {
   const around = at === undefined ? graph.states : at.split('.').map((_, i, parts) => parts.slice(0, i + 1).join('.'))
-  const timers = [name, ...around.map((state) => `${name} in ${state}`)]
-  return (
-    graph.arms.some((entry) => timers.some((timer) => entry.startsWith(`${timer}: `))) ||
-    graph.unreadArms.some((entry) => timers.includes(entry))
-  )
+  const scopes = new Set(['', ...around])
+  const matches = (entry: { readonly name: string; readonly in: string }): boolean =>
+    entry.name === name && scopes.has(entry.in)
+  return graph.arms.some(matches) || graph.unreadArms.some(matches)
 }
 
 /** Whether an observed settled state `obsTo` matches a declared target `target` via compound `initials`. */
@@ -424,7 +427,10 @@ interface UndeclaredMove {
   readonly to: string
 }
 
-type GraphsInput = Readonly<Record<string, StateGraph>> | ((ref: string, system: string) => StateGraph | undefined)
+type GraphsInput =
+  | Readonly<Record<string, StateGraph>>
+  | GraphJson
+  | ((ref: string, system: string) => StateGraph | undefined)
 
 interface ResolvedGraphs {
   readonly resolve: (ref: string, system: string) => StateGraph | undefined
@@ -433,37 +439,101 @@ interface ResolvedGraphs {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
+const everyDense = (value: unknown, check: (item: unknown) => boolean): boolean => {
+  if (!Array.isArray(value)) return false
+  for (let i = 0; i < value.length; i++) if (!check(value[i])) return false
+  return true
+}
+const isNames = (value: unknown): boolean => everyDense(value, (name) => typeof name === 'string')
+
+const isArmEntry = (value: unknown): boolean =>
+  isObject(value) &&
+  typeof value.name === 'string' &&
+  typeof value.in === 'string' &&
+  (value.kind === 'single' || value.kind === 'each') &&
+  typeof value.after === 'string' &&
+  (value.whenArmed === 'restart' || value.whenArmed === 'ignore')
+const isUnreadArmEntry = (value: unknown): boolean =>
+  isObject(value) && typeof value.name === 'string' && typeof value.in === 'string'
 
 const isJsonEnvelope = (value: Record<string, unknown>): boolean =>
-  Object.hasOwn(value, 'version') && Array.isArray(value.files)
+  Object.hasOwn(value, 'version') && Object.hasOwn(value, 'files') && Array.isArray(value.files)
 
 /**
  * What keeps a value from being a graph the inspector can hold a state to, or `undefined` when nothing does: the parts
- * a step is checked against and coverage is drawn from. Its title is only ever said, and is not asked for.
+ * a step is checked against and coverage is drawn from.
  */
 const notAGraph = (value: unknown): string | undefined => {
   if (!isObject(value)) return 'it is not an object'
   if (isJsonEnvelope(value))
-    return "it is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }"
+    return "it is apack-state-graph's --json output ({ version, files }), not a single StateGraph: pass it directly as graphs, not as one entry"
+  if (typeof value.title !== 'string') return 'its title is not a string'
   if (!isNames(value.states)) return 'its states are not a list of names'
   if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
     return "its initials are not each a list of names or 'any'"
   if (
-    !Array.isArray(value.moves) ||
-    !value.moves.every(
+    !everyDense(
+      value.moves,
       (move) => isObject(move) && typeof move.from === 'string' && typeof move.on === 'string' && isNames(move.to),
     )
   )
     return 'its moves are not each { from, on, to: [names] }'
-  if (!isNames(value.arms)) return 'its arms are not a list of timers'
-  if (!isNames(value.unreadArms)) return 'its unreadArms are not a list of timers'
+  if (!everyDense(value.arms, isArmEntry)) return 'its arms are not each { name, in, kind, after, whenArmed }'
+  if (!everyDense(value.unreadArms, isUnreadArmEntry)) return 'its unreadArms are not each { name, in }'
   if (
-    !Array.isArray(value.unknown) ||
-    !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
+    !everyDense(value.unknown, (each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
   )
     return 'its unknown are not each { from, on }'
   return undefined
+}
+
+const indexGraph = (map: Map<string, StateGraph[]>, key: string, graph: StateGraph): void => {
+  const list = map.get(key)
+  if (list) list.push(graph)
+  else map.set(key, [graph])
+}
+
+const parseGraphJson = (version: unknown, files: readonly unknown[]): ResolvedGraphs => {
+  if (version !== 1) throw new TypeError(`graphs has unsupported --json version ${errorText(version)}: expected 1`)
+  const byTitle = new Map<string, StateGraph[]>()
+  const byLower = new Map<string, StateGraph[]>()
+  for (let i = 0; i < files.length; i++) {
+    const entry = files[i]
+    if (!isObject(entry)) throw new TypeError(`graphs.files[${i}] is not an object`)
+    const file = entry.file
+    const list = entry.graphs
+    if (typeof file !== 'string') throw new TypeError(`graphs.files[${i}].file is not a string`)
+    if (!Array.isArray(list)) throw new TypeError(`graphs.files[${i}].graphs is not a list`)
+    for (let j = 0; j < list.length; j++) {
+      const graph = list[j]
+      const why = notAGraph(graph)
+      if (why) throw new TypeError(`graphs.files[${i}].graphs[${j}] is not a StateGraph: ${why}`)
+      const valid = graph as StateGraph
+      const { title } = valid
+      indexGraph(byTitle, title, valid)
+      indexGraph(byLower, title.toLowerCase(), valid)
+    }
+  }
+  return {
+    resolve: (ref) => {
+      const exact = byTitle.get(ref)
+      if (exact) {
+        if (exact.length === 1) return exact[0]
+        throw new TypeError(
+          `graphs matches ${exact.length} graphs titled '${ref}' for ref '${ref}': pass a Record<string, StateGraph> or resolver to disambiguate`,
+        )
+      }
+      const lower = byLower.get(ref.toLowerCase())
+      if (lower) {
+        if (lower.length === 1) return lower[0]
+        throw new TypeError(
+          `graphs matches ${lower.length} graphs for ref '${ref}' (case-insensitive '${ref}'): pass a Record<string, StateGraph> or resolver to disambiguate`,
+        )
+      }
+      return undefined
+    },
+    entries: [],
+  }
 }
 
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
@@ -479,28 +549,27 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
       entries: [],
     }
   }
-  if (!isObject(graphs)) {
+  if (!isObject(graphs) || Object.prototype.toString.call(graphs) !== '[object Object]') {
     throw new TypeError(
-      'graphs must be a Record<string, StateGraph> keyed by runtime ref or a (ref, system) => StateGraph | undefined resolver, not an array or primitive',
+      'graphs must be a Record<string, StateGraph>, a GraphJson envelope, or a (ref, system) => StateGraph | undefined resolver, not an array, Map, Set, or primitive',
     )
   }
   // A value a step is checked against is checked here, or the step's log hook throws on it and the step is not kept.
   // Each is read once, so the value checked is the value kept, whatever reading it again would give.
-  const given: Readonly<Record<string, unknown>> = graphs
-  if (isJsonEnvelope(given)) {
-    throw new TypeError(
-      "graphs is apack-state-graph's --json output ({ version, files }), which holds graphs by file: give each of its files[].graphs under the ref its state runs under, as { [ref]: graph }",
-    )
-  }
+  const given: Readonly<Record<string, unknown>> = graphs as Readonly<Record<string, unknown>>
   const read = Object.entries(given)
-  for (const [key, value] of read) {
+  const byRef = new Map<string, unknown>(read)
+  if (byRef.has('version') && Array.isArray(byRef.get('files'))) {
+    return parseGraphJson(byRef.get('version'), byRef.get('files') as readonly unknown[])
+  }
+  for (const [key, value] of byRef) {
     const why = notAGraph(value)
     if (why) throw new TypeError(`graphs.${key} is not a StateGraph: ${why}`)
   }
-  const byRef = new Map(read as Array<[string, StateGraph]>)
+  const checked = byRef as Map<string, StateGraph>
   return {
-    resolve: (ref) => byRef.get(ref),
-    entries: [...byRef],
+    resolve: (ref) => checked.get(ref),
+    entries: [...checked],
   }
 }
 
@@ -915,7 +984,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         touch(
           seen,
           `${systemName}\0${ref}`,
-          () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [] }),
+          () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [], arms: [] }),
           limit,
         )
       // In a state, it is in each state that one is inside.
@@ -989,7 +1058,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, change] of Object.entries(log.changed)) {
         const wasRunning = knownRunning.has(`${systemName}\0${ref}`)
         if (!change.at) continue
-        if (change.started || movedIn.has(ref)) continue
+        if (change.started?.length || movedIn.has(ref)) continue
         // Where an arm in this step was made, where nothing seen before says it.
         lastAt.set(`${systemName}\0${ref}`, change.at)
         if (!wasRunning) checkInitial(ref, change.at)
@@ -1016,7 +1085,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         // left it; the log says only where it is once the step is over, which a later move in the step changes.
         if (h.kind === 'arm') {
           const graph = resolveGraph(h.ref)
-          const at = lastAt.get(`${systemName}\0${h.ref}`)
+          const at = lastAt.get(`${systemName}\0${h.ref}`) || undefined
+          const { arms } = seenOf(h.ref)
+          if (!arms.some((a) => a.from === at && a.to === h.name!)) pushBounded(arms, { from: at, to: h.name! })
           if (graph && !armsTimer(graph, h.name!, at)) {
             recordUndeclared(
               h.ref,
@@ -1050,6 +1121,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       placeBefore(Infinity)
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
+        seenOf(ref)
         lastAt.delete(stateKey)
         if (!change.at) {
           knownRunning.delete(stateKey)
@@ -1263,6 +1335,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         if (was) {
           for (const initAt of was.initials) {
             if (!matchesInitial(initAt, graph.initials)) undeclaredMoves.push({ from: '', on: '(start)', to: initAt })
+          }
+          for (const arm of was.arms) {
+            if (!armsTimer(graph, arm.to, arm.from)) {
+              undeclaredMoves.push({ from: arm.from ?? '', on: '(arm)', to: arm.to })
+            }
           }
         }
         for (const obs of moves) {

@@ -340,11 +340,6 @@
     "why": "A call taken for a state already exited runs with that state's aborted signal, which ends the ask with Cancelled before it is sent, kept on a record no value reads; and a call is only ever invoked for a name the state declares (types), so the state is always found"
   },
   {
-    "key": "src/kernel.ts | BooleanLiteral | const apply = (active: Active, next: unknown, preDraft?: PreDraft, mayRefuse = false): boolean => { | true",
-    "original": "false",
-    "why": "A refusal can only be thrown in an ask's handler, which already calls apply with mayRefuse; an event handler or a work's result never has one to throw, so the default is never what decides"
-  },
-  {
     "key": "src/kernel.ts | StringLiteral | if (error instanceof Cancelled) return refusal('abandoned', error.message) | \"\"",
     "original": "'abandoned'",
     "why": "When the asker of a handler that was itself asking has gone, the refusal it would get reaches nobody: the asker's own end has already been rejected with Cancelled, here or across the link"

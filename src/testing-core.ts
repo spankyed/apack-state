@@ -1,14 +1,23 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 // Zero-peer testing helpers (`@apackdev/state/testing/core`): waiting for a running state to match a predicate
-// (`waitFor`), a deterministic manual clock (`manualClock`), and capturing structured kernel and inspector defects
-// (`defectGuard`), with no runtime or type dependency on `@apackdev/link` or `@apackdev/orderings`.
+// (`waitFor`), a deterministic manual clock (`manualClock`), capturing structured kernel and inspector defects
+// (`defectGuard`), and seeded deterministic state exploration (`exploreState`), with no runtime or type dependency on
+// `@apackdev/link` or `@apackdev/orderings`.
 import type { Clock } from './port.ts'
-import type { Asks, Handle } from './types.ts'
-import type { Defect, System } from './kernel.ts'
-import type { Inspector } from './inspect.ts'
+import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
+import { system as kernel, type Defect, type System } from './kernel.ts'
+import {
+  createInspector,
+  type Inspector,
+  type InspectorOptions,
+  type StateCoverage,
+  type StateGraph,
+} from './inspect.ts'
+import { seeded, type Random } from './random.ts'
 import { nextTurn } from './turn.ts'
 
 export type { Defect } from './kernel.ts'
+export type { Random } from './random.ts'
 
 /** A deterministic `Clock` whose time advances only when `advance(ms)` or `run(ms)` is called. */
 export interface ManualClock extends Clock {
@@ -378,4 +387,337 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
       }
     },
   }
+}
+
+/** Options for seeded deterministic state exploration (`exploreState`). */
+export type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> = {
+  /** The state definition under test. */
+  readonly state: State<S, E, A, G>
+  /**
+   * Runtime ref to start `state` under (defaults to the sole graph's non-empty `title` when `graphs` is a
+   * single-graph `GraphJson`, or `'under test'`).
+   */
+  readonly ref?: string
+  /** System side to run on (defaults to `'backend'`). */
+  readonly side?: 'backend' | 'window'
+  /**
+   * Makers for the events to send, keyed by event type. Each step picks randomly from the provided makers, or advances
+   * `manualClock` by a `tickMs` increment when timers are pending.
+   */
+  readonly events?: {
+    readonly [K in E['type']]?: (random: Random, value: Value<S>) => Extract<E, { type: K }>
+  }
+  /**
+   * Static graph(s) enforced live via `createInspector({ graphs })` and aggregated into `result.coverage`: a single
+   * `StateGraph` (automatically bound to `ref`), a `Record<string, StateGraph>`, a `GraphJson` envelope from
+   * `apack-state-graph --json`, or a `(ref, system) => StateGraph | undefined` resolver. Any undeclared move, initial
+   * placement, or armed timer fails the run immediately through the built-in `defectGuard`.
+   */
+  readonly graphs?: StateGraph | InspectorOptions['graphs']
+  /** Optional per-run setup invoked before starting `state` (e.g. to start peer states on `sys`). */
+  readonly setup?: (sys: System, clock: ManualClock) => void
+  /** Optional invariant checked after startup and after every action. */
+  readonly invariant?: (value: Value<S>, trace: readonly string[]) => void
+  /**
+   * Positive finite clock advance increment(s) in ms used with `manualClock.run(ms)` whenever timers are pending (or
+   * when no event makers are provided).
+   */
+  readonly tickMs?: number | readonly number[]
+  /** Actions (event sends or clock ticks) per run (integer >= 0, defaults to `50`). */
+  readonly steps?: number
+  /** Number of seeded runs (integer >= 1, defaults to `20`). */
+  readonly runs?: number
+  /** Base 32-bit PRNG seed (defaults to `1`); run `i` uses `(seed + i) >>> 0`. */
+  readonly seed?: number
+  /** Optional defect allowlist patterns forwarded to each run's `defectGuard`. */
+  readonly allowDefects?: ReadonlyArray<string | RegExp | ((defect: Defect) => boolean)>
+} & ([G] extends [never] ? { readonly given?: never } : { readonly given: RootGiven<State<S, E, A, G>> })
+
+/** Result returned by `exploreState` after all seeded runs succeed. */
+export interface ExploreStateResult {
+  /** Number of runs completed cleanly. */
+  readonly runs: number
+  /** Total actions executed across all runs. */
+  readonly steps: number
+  /** Base seed used. */
+  readonly seed: number
+  /** Aggregated `StateCoverage` across all runs when `graphs` was provided (empty otherwise). */
+  readonly coverage: readonly StateCoverage[]
+}
+
+type ExploreAction<E extends AnyEvent> =
+  | { readonly event: E; readonly label: string }
+  | { readonly ms: number; readonly label: string }
+
+interface ExplorePlan<S extends Shape, E extends AnyEvent, A extends Asks, G extends string> {
+  readonly state: State<S, E, A, G>
+  readonly ref: string
+  readonly side: 'backend' | 'window'
+  readonly given: unknown
+  readonly graphs: InspectorOptions['graphs']
+  readonly setup?: (sys: System, clock: ManualClock) => void
+  readonly invariant?: (value: Value<S>, trace: readonly string[]) => void
+  readonly allowDefects?: ReadonlyArray<string | RegExp | ((defect: Defect) => boolean)>
+}
+
+const isSingleGraph = (value: unknown): value is StateGraph =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as Record<string, unknown>).title === 'string' &&
+  Array.isArray((value as Record<string, unknown>).states)
+
+const soleGraphTitle = (graphs: InspectorOptions['graphs']): string | undefined => {
+  if (
+    typeof graphs !== 'object' ||
+    !Object.hasOwn(graphs, 'files') ||
+    !Array.isArray((graphs as { readonly files?: unknown }).files)
+  )
+    return undefined
+  const all = (graphs as { readonly files: ReadonlyArray<{ readonly graphs: readonly StateGraph[] }> }).files.flatMap(
+    (entry) => entry.graphs,
+  )
+  return all.length === 1 && all[0]!.title ? all[0]!.title : undefined
+}
+
+const checkWhole = (name: string, value: number, min: number): void => {
+  if (!Number.isInteger(value) || value < min)
+    throw new RangeError(`exploreState ${name} must be an integer >= ${min}, got ${String(value)}`)
+}
+
+const normalizeTicks = (tickMs: number | readonly number[] | undefined): readonly number[] => {
+  if (tickMs === undefined) return []
+  const list = Array.isArray(tickMs) ? tickMs : [tickMs]
+  if (!list.length)
+    throw new RangeError('exploreState tickMs must be a positive finite number or non-empty list of them')
+  for (let i = 0; i < list.length; i++) {
+    const ms = list[i]
+    if (!Number.isFinite(ms) || ms <= 0)
+      throw new RangeError('exploreState tickMs must be a positive finite number or non-empty list of them')
+  }
+  return list
+}
+
+const mergeMoveList = (
+  a: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>,
+  b: ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }>,
+): ReadonlyArray<{ readonly from: string; readonly on: string; readonly to: string }> => {
+  const seen = new Set(a.map((m) => `${m.from}\0${m.on}\0${m.to}`))
+  const merged = [...a]
+  for (const m of b) {
+    const key = `${m.from}\0${m.on}\0${m.to}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(m)
+    }
+  }
+  return merged
+}
+
+const mergeCoverage = (into: Map<string, StateCoverage>, items: readonly StateCoverage[]): void => {
+  for (const item of items) {
+    const prev = into.get(item.ref)
+    if (!prev) {
+      into.set(item.ref, item)
+      continue
+    }
+    const visited = new Set([...prev.visitedStates, ...item.visitedStates])
+    const system = item.system ?? prev.system
+    into.set(item.ref, {
+      title: prev.title,
+      ...(system === undefined ? {} : { system }),
+      ref: prev.ref,
+      declaredStates: prev.declaredStates,
+      visitedStates: prev.declaredStates.filter((s) => visited.has(s)),
+      unvisitedStates: prev.declaredStates.filter((s) => !visited.has(s)),
+      declaredMoves: prev.declaredMoves.map((move) => ({
+        ...move,
+        hit:
+          move.hit ||
+          item.declaredMoves.some(
+            (other) => other.hit && other.from === move.from && other.on === move.on && other.to === move.to,
+          ),
+      })),
+      observedMoves: mergeMoveList(prev.observedMoves, item.observedMoves),
+      undeclaredMoves: mergeMoveList(prev.undeclaredMoves, item.undeclaredMoves),
+      unknownMoves: mergeMoveList(prev.unknownMoves, item.unknownMoves),
+      defects: prev.defects + item.defects,
+    })
+  }
+}
+
+const startExplored = <S extends Shape, E extends AnyEvent, A extends Asks, G extends string>(
+  plan: ExplorePlan<S, E, A, G>,
+) => {
+  const clock = manualClock()
+  const inspector = createInspector({ graphs: plan.graphs })
+  const guard = defectGuard(inspector)
+  if (plan.allowDefects) for (const pattern of plan.allowDefects) guard.allow(pattern)
+  const sys = kernel({ side: plan.side, clock, ...inspector.hooks(plan.side) })
+  const start = (): Handle<Value<S>, E, A> => {
+    plan.setup?.(sys, clock)
+    return (sys.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>)(
+      plan.ref,
+      plan.state,
+      plan.given,
+    )
+  }
+  return { clock, inspector, guard, sys, start }
+}
+
+const replayActions = async <S extends Shape, E extends AnyEvent, A extends Asks, G extends string>(
+  plan: ExplorePlan<S, E, A, G>,
+  actions: readonly ExploreAction<E>[],
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown; readonly trace: string }> => {
+  const { clock, inspector, guard, sys, start } = startExplored(plan)
+  try {
+    const handle = start()
+    const labels: string[] = []
+    guard.assertNone()
+    plan.invariant?.(sys.read(handle) as Value<S>, labels)
+    for (const action of actions) {
+      labels.push(action.label)
+      if ('event' in action) sys.send(handle, action.event as never)
+      else await clock.run(action.ms)
+      guard.assertNone()
+      plan.invariant?.(sys.read(handle) as Value<S>, labels)
+    }
+    sys.stop()
+    guard.assertNone()
+    return { ok: true }
+  } catch (error) {
+    const trace = inspector.format({ last: 20 })
+    sys.stop()
+    return { ok: false, error, trace }
+  }
+}
+
+const shrinkFailure = async <S extends Shape, E extends AnyEvent, A extends Asks, G extends string>(
+  plan: ExplorePlan<S, E, A, G>,
+  recorded: readonly ExploreAction<E>[],
+  error: unknown,
+  trace: string,
+): Promise<{
+  readonly actions: readonly ExploreAction<E>[]
+  readonly error: unknown
+  readonly trace: string
+}> => {
+  if (!recorded.length) return { actions: recorded, error, trace }
+  const base = await replayActions(plan, recorded)
+  if (base.ok) return { actions: recorded, error, trace }
+  let best = recorded
+  let bestError = base.error
+  let bestTrace = base.trace
+  for (let chunk = best.length; chunk >= 1;) {
+    let reduced = false
+    for (let i = 0; i < best.length; i += chunk) {
+      const candidate = [...best.slice(0, i), ...best.slice(i + chunk)]
+      const attempt = await replayActions(plan, candidate)
+      if (!attempt.ok) {
+        best = candidate
+        bestError = attempt.error
+        bestTrace = attempt.trace
+        reduced = true
+        break
+      }
+    }
+    if (!reduced) chunk = Math.floor(chunk / 2)
+  }
+  return { actions: best, error: bestError, trace: bestTrace }
+}
+
+/**
+ * Seeded deterministic state explorer with zero peer dependencies: drives `manualClock`, `createInspector({ graphs })`,
+ * and `defectGuard` across `runs` seeded runs, checking `invariant` and kernel/graph defects after startup and every
+ * step. On the first failure, shrinks the failing prefix to a 1-minimal action trace and throws an `Error` naming the
+ * reproducing seed, minimal trace, and causal trace captured before teardown (with the underlying failure as `cause`).
+ */
+export async function exploreState<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
+  options: ExploreStateOptions<S, E, A, G>,
+): Promise<ExploreStateResult> {
+  const side = options.side ?? 'backend'
+  const stepCount = options.steps ?? 50
+  const runCount = options.runs ?? 20
+  const baseSeed = options.seed ?? 1
+  checkWhole('runs', runCount, 1)
+  checkWhole('steps', stepCount, 0)
+  if (!Number.isFinite(baseSeed)) throw new RangeError(`exploreState seed must be finite, got ${String(baseSeed)}`)
+  const ticks = normalizeTicks(options.tickMs)
+  const makers = (options.events ?? {}) as Record<string, ((random: Random, value: Value<S>) => E) | undefined>
+  const eventKeys = Object.keys(makers)
+    .filter((key) => makers[key] !== undefined)
+    .sort()
+  if (stepCount > 0 && !eventKeys.length && !ticks.length)
+    throw new Error('exploreState requires at least one event maker in events or tickMs')
+
+  const graphs = isSingleGraph(options.graphs) ? { [options.ref ?? 'under test']: options.graphs } : options.graphs
+  const probe = createInspector({ graphs })
+  const ref = options.ref ?? soleGraphTitle(graphs) ?? 'under test'
+  if (graphs !== undefined) {
+    probe.hooks(side).onDefect({ message: ref, ref })
+    if (!probe.coverage().some((c) => c.ref === ref)) {
+      throw new Error(`exploreState graphs matched no graph for ref '${ref}': pass ref matching a graph title or key`)
+    }
+  }
+
+  const plan: ExplorePlan<S, E, A, G> = {
+    state: options.state,
+    ref,
+    side,
+    given: options.given,
+    graphs,
+    ...(options.setup ? { setup: options.setup } : {}),
+    ...(options.invariant ? { invariant: options.invariant } : {}),
+    ...(options.allowDefects ? { allowDefects: options.allowDefects } : {}),
+  }
+  const coverageByRef = new Map<string, StateCoverage>()
+  let totalSteps = 0
+
+  for (let run = 0; run < runCount; run++) {
+    const runSeed = (baseSeed + run) >>> 0
+    const random = seeded(runSeed)
+    const { clock, inspector, guard, sys, start } = startExplored(plan)
+    const recorded: ExploreAction<E>[] = []
+    const labels: string[] = []
+    try {
+      const handle = start()
+      guard.assertNone()
+      plan.invariant?.(sys.read(handle) as Value<S>, labels)
+      for (let step = 0; step < stepCount; step++) {
+        const useEvent =
+          eventKeys.length > 0 && (!ticks.length || clock.pending === 0 || random.int(eventKeys.length + 1) > 0)
+        if (useEvent) {
+          const type = random.pick(eventKeys)
+          const event = makers[type]!(random, sys.read(handle) as Value<S>)
+          recorded.push({ event, label: event.type })
+          labels.push(event.type)
+          sys.send(handle, event as never)
+        } else {
+          const ms = random.pick(ticks)
+          const label = `tick ${ms}ms`
+          recorded.push({ ms, label })
+          labels.push(label)
+          await clock.run(ms)
+        }
+        totalSteps++
+        guard.assertNone()
+        plan.invariant?.(sys.read(handle) as Value<S>, labels)
+      }
+      sys.stop()
+      guard.assertNone()
+    } catch (error) {
+      const causalTrace = inspector.format({ last: 20 })
+      sys.stop()
+      const minimal = await shrinkFailure(plan, recorded, error, causalTrace)
+      const detail = minimal.error instanceof Error ? minimal.error.message : String(minimal.error)
+      const shrunkNote = minimal.actions.length < recorded.length ? ` (shrunk from ${recorded.length})` : ''
+      const traceText = minimal.actions.map((a) => a.label).join(' -> ') || '(startup)'
+      throw new Error(
+        `exploreState failed on run ${run + 1} (seed ${runSeed}) after ${minimal.actions.length} step(s)${shrunkNote}:\n${detail}\nTrace: ${traceText}\n\nCausal trace:\n${minimal.trace}`,
+        { cause: minimal.error },
+      )
+    }
+    mergeCoverage(coverageByRef, inspector.coverage())
+  }
+
+  return { runs: runCount, steps: totalSteps, seed: baseSeed, coverage: [...coverageByRef.values()] }
 }

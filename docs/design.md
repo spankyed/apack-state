@@ -29,7 +29,7 @@ written. Its keys are read as its own, and nothing it inherits is a declaration.
 | `internal` | The events it raises, which nothing else may send it |
 | `answers` | The asks it answers. A handler returns the answer, or `answered(answer, next)` to change something as it answers |
 | `listen` | External push subscriptions held while it is the case, without blocking `idle()`. Returning a cleanup registers it with `onExit` |
-| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. A move it returns is made at its turn, against the data then, synchronous or not; a synchronous one is also worked out as it returns where its data cannot change before its turn, so that one refused takes back what the `run` wrote and said |
+| `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. Only a synchronous throw inside `run` rolls back its `transact` writes and sayings (`unsay`); whatever `run` returns (sync or async) is applied via `apply()` (moves at their turn against the data then, with any draft edit and `initial(data)` running once; refused returns report a `Defect` and leave data/caller objects untouched while keeping what `run` already wrote and said) |
 | `starts` | Other states it runs |
 | `follows` | Views of the database it keeps up to date |
 | `loads` | Reads it is loading |
@@ -365,7 +365,10 @@ out, is inside it: what it may have written is not read as written. The known ho
 
 Each is caught where it runs instead: `createInspector({ graphs })` holds each step to the graph and `defectGuard`
 fails a test on a move, a placement or an armed timer the graph does not name, whenever a test runs that path. A
-graph's `arms` are the timers it says can be armed: one nothing can arm is said by its finding, and is not among them.
+graph's `arms` (`{ name, in, kind, after, whenArmed }`) and `unreadArms` (`{ name, in }`) are structured records of
+the timers it says can be armed (matching `moves` and `unknown`), so the inspector checks armed timers by exact scope
+and name without parsing display strings, and `coverage()` surfaces undeclared arms in `undeclaredMoves` alongside
+moves and placements: one nothing can arm is said by its finding, and is not among them.
 
 Where the code is honest but its type says too little, the graph is `complete: false`, with a finding that names the
 value, its type and one fix: an unannotated `let` read as `string`, a key worked out at run time, a spread of what is
@@ -397,9 +400,10 @@ what it misses.
   exact inside a field, give each of many a state of its own, or read the part through a `computed`.
 - **A definition is a value, frozen when it is built.** `state()(def)` freezes what it returns, and every plain object
   and array reached from it, by the rule data is frozen with: functions and class instances are left as they are. A
-  write to it afterwards throws on the line that tried, whether it reaches it through `g.def`, through `this` in a
-  `listen` or `run`, or through an object it was spread from, and freezing walks on through what the author froze
-  shallowly. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
+  write to it afterwards throws on the line that tried, whether it reaches it through `g.def` or through an object it
+  was spread from, and freezing walks on through what the author froze shallowly. Every callback, handler, table
+  builder, and table-option hook is typed `this: void` and called unbound (`this === undefined`), never on `def` or an
+  entry object. The kernel never calls a table builder: `follows`, `loads`, `calls` and `arms` are built as the
   definition is, and frozen with what their entries hold; `starts` is built when a state declaring it is first
   started, and frozen then, since a state may start itself and its builder names a state that does not exist until it
   returns. That is the one window: what a `starts` builder closes over, between construction and the first start. The

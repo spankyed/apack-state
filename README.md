@@ -39,7 +39,7 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 
 ## Checking a pack's states
 
-`@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, and `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
+`@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`, and seeded deterministic `exploreState()` with live graph enforcement, coverage aggregation, and 1-minimal failing trace shrinking) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
 `waitFor`'s `timeout` is a finite number of milliseconds, 0 or more, and any other is refused with a `RangeError`
 whichever clock schedules it; without a `clock` it is `setTimeout`, and a timeout longer than a timer holds is waited out
 in full.
@@ -88,7 +88,7 @@ npx apack-state-graph --json path/to/state.ts        # emit { version: 1, files:
 
 Under `--json`, a run that reads its files writes strictly valid JSON with shape `{ version: 1, files: [{ file, graphs }] }`
 to `stdout`, while warnings go to `stderr`. A run that cannot writes nothing to `stdout`, says why on `stderr`, and
-exits `1`: an unknown option, a missing tsconfig, or any path named that is not there, is a directory, cannot be read,
+exits `1`: an unknown option, a `--tsconfig` that is missing, a directory, unreadable, or invalid JSON / config, or any path named that is not there, is a directory, cannot be read,
 or is not a file TypeScript reads as source (such as `.txt`, or `.js` without `allowJs`). An envelope then would read as
 files read with nothing in them. A source file that declares no states is read: it is in the envelope with
 `graphs: []`, with a warning on `stderr`, and fails only `--strict`. When `--check` or `--strict` fails a run that was read, `stdout` is still the JSON and `stderr` ends with a
@@ -96,40 +96,35 @@ one-line failure summary, so a CI log of exit `1` is never blank.
 
 ### Live graph enforcement in tests (`@apackdev/state/inspect`)
 
-Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref or a `(ref, system) => StateGraph | undefined`
-resolver) to `createInspector({ graphs })` to check every committed move, initial placement and armed timer at runtime. The
-`apack-state-graph --json` output holds graphs by file, so it is not given as it is: key each of its `files[].graphs` by
-the ref its state runs under. A record with a value that is not a graph is refused where it is given, naming its key.
+Pass static `StateGraph`s (as a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by
+`apack-state-graph --json`, or a `(ref, system) => StateGraph | undefined` resolver) to `createInspector({ graphs })` to
+check every committed move, initial placement and armed timer at runtime. A `--json` envelope automatically matches
+running refs by exact title or unique case-insensitive title, refusing malformed
+envelopes or ambiguous matches with a `TypeError`.
 
-To fail tests immediately on an undeclared move, initial state or armed timer, pass a throwing `onUndeclared` (an
-armed timer comes with `on: '(arm)'`, `from` the state it was armed in and `to` the timer; when wired into
-`system()`, the kernel's `safely` guard routes throws from `log` to `onDefect`, so forward `onDefect: guard.onDefect`
-to `defectGuard()`):
+Pair `createInspector({ graphs })` directly with `defectGuard(inspector)` so both kernel defects and undeclared
+transitions/arms fail the test, or let `exploreState({ state, events, graphs, tickMs })` drive `manualClock`,
+`createInspector`, `defectGuard`, and `coverage()` together:
 
 ```ts
 import { createInspector } from '@apackdev/state/inspect'
-import { defectGuard } from '@apackdev/state/testing/core'
+import { defectGuard, exploreState } from '@apackdev/state/testing/core'
 
-using guard = defectGuard()
-const inspector = createInspector({
-  graphs: { counter: counterGraph },
-  onUndeclared: (m) => {
-    throw new Error(
-      m.on === '(arm)'
-        ? `Undeclared arm on ${m.ref}: ${m.to}`
-        : `Undeclared move on ${m.ref}: ${m.from} -> ${m.to} on ${m.on}`,
-    )
-  },
-})
-using sys = system({ side: 'backend', ...inspector.hooks('backend', { onDefect: guard.onDefect }) })
-```
-
-Or pass `inspector` directly to `defectGuard(inspector)` so both kernel defects and what the graphs do not declare fail the test:
-
-```ts
-const inspector = createInspector({ graphs: { counter: counterGraph } })
+const inspector = createInspector({ graphs: graphJson })
 using guard = defectGuard(inspector)
 using sys = system({ side: 'backend', ...inspector.hooks('backend') })
+
+// Or explore seeded runs with automatic defect/graph enforcement, clock ticks, coverage, and 1-minimal trace shrinking
+// (pass `ref` matching the graph title when `graphJson` contains multiple graphs; a single-graph envelope auto-matches):
+const result = await exploreState({
+  state: counterState,
+  ref: 'counter',
+  events: { INC: () => ({ type: 'INC' }) },
+  graphs: graphJson,
+  steps: 40,
+  runs: 25,
+  seed: 1,
+})
 ```
 
 ## Installing it
