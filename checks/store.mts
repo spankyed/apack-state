@@ -84,9 +84,9 @@ export function memory(
   let depth = 0
   /** How to take back each write of the open unit, in the order they were made: there once the unit has written. */
   let undo: Array<() => void> | undefined
-  /** Snapshot and tracked read ranges for the open unit before its first write. */
+  /** Snapshot and tracked read ranges for the open unit, opened on entering `transact()` (depth 0 → 1). */
   let snapshot: Map<string, Map<string, Row>> | undefined
-  let unitReadSeq: number | undefined
+  let unitSeq: number | undefined
   let unitReads: KeyRange[] | undefined
   /** Set once the open unit is refused on a write conflict; every later write and its commit also refuse. */
   let poisoned: Error | undefined
@@ -97,26 +97,21 @@ export function memory(
   const resetUnit = (): void => {
     undo = undefined
     snapshot = undefined
-    unitReadSeq = undefined
+    unitSeq = undefined
     unitReads = undefined
     poisoned = undefined
   }
   const readTable = (range: KeyRange): ReadonlyMap<string, Row> => {
     if (depth > 0 && !undo) {
-      if (unitReadSeq === undefined) {
-        unitReadSeq = seq
-        unitReads = []
-        snapshot = cloneTables(tables)
-      }
       unitReads!.push(range)
       return snapshot!.get(range.table) ?? EMPTY_TABLE
     }
     return table(range.table)
   }
   const hasConflict = (): boolean => {
-    if (unitReadSeq === undefined || !unitReads?.length) return false
+    if (unitSeq === undefined || !unitReads?.length) return false
     for (const commit of externalCommits) {
-      if (commit.seq <= unitReadSeq) continue
+      if (commit.seq <= unitSeq) continue
       for (const read of unitReads) {
         for (const wrote of commit.ranges) if (overlaps(read, wrote)) return true
       }
@@ -143,6 +138,11 @@ export function memory(
   return {
     transact: (run) => {
       const mark = undo?.length ?? 0
+      if (depth === 0) {
+        unitSeq = seq
+        unitReads = []
+        snapshot = cloneTables(tables)
+      }
       depth++
       let value: ReturnType<typeof run>
       try {

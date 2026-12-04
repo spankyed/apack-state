@@ -36,30 +36,39 @@ type SvcState = {
 const state = forNet<AuditNet>()
 
 /** Repository commands: each is a unit of its own and joins the step's transaction when called inside one. */
-const repo = (store: MemoryRows, between?: () => void) => ({
+const repo = (
+  store: MemoryRows,
+  hooks: { beforeRead?: () => void; between?: () => void; onRead?: (row: unknown) => void },
+) => ({
   rename: (id: string, topic: string): void =>
     store.transact(() => {
-      store.get('thread', id)
-      between?.()
+      hooks.beforeRead?.()
+      const row = store.get('thread', id)
+      hooks.onRead?.(row)
+      hooks.between?.()
       store.put('thread', id, { topic })
     }),
   createIfAbsent: (id: string, topic: string): void =>
     store.transact(() => {
+      hooks.beforeRead?.()
       if (store.get('thread', id) !== undefined) return
-      between?.()
+      hooks.between?.()
       store.put('thread', id, { topic })
     }),
   insertAfterScan: (from: string, to: string, id: string, topic: string): number =>
     store.transact(() => {
+      hooks.beforeRead?.()
       const existing = store.scan('thread', from, to)
-      between?.()
+      hooks.between?.()
       store.put('thread', id, { topic })
       return existing.length
     }),
 })
 
 interface HarnessOptions {
+  readonly beforeRead?: () => void
   readonly between?: () => void
+  readonly onRead?: (row: unknown) => void
   readonly later?: Schedule['later']
   readonly onFailedWrite?: (error: unknown) => void
   readonly hold?: () => Promise<string>
@@ -88,7 +97,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     ask: () => () => {},
     follow: () => ({ stop: () => {} }),
   })
-  const commands = repo(store, options.between)
+  const commands = repo(store, options)
   const def = state<SvcState, SvcEvents, SvcAsks>()({
     data: { count: 0, problem: null },
     initial: 'idle',
@@ -198,6 +207,27 @@ await run(
         const heard: unknown[] = []
         const outcome = await h.sys.ask(h.handle, 'RENAME', { id: 'a', topic: 'from-step' }, (u) => heard.push(...u))
         ok(!outcome.ok && outcome.failure.kind === 'failed', JSON.stringify(outcome))
+        deepStrictEqual(heard, [])
+        await assertStoppedWithOtherRow(h, 'a', 'from-other')
+      },
+    ],
+    [
+      '1b. conflict when another process commits inside the unit before its first read',
+      async () => {
+        let inject: (() => void) | undefined
+        const seen: unknown[] = []
+        const h = makeHarness({
+          beforeRead: () => inject?.(),
+          onRead: (row) => seen.push(row),
+        })
+        h.seed('a', 'initial')
+        inject = () => {
+          h.store.otherProcess((w) => w.put('thread', 'a', { topic: 'from-other' }))
+        }
+        const heard: unknown[] = []
+        const outcome = await h.sys.ask(h.handle, 'RENAME', { id: 'a', topic: 'from-step' }, (u) => heard.push(...u))
+        ok(!outcome.ok && outcome.failure.kind === 'failed', JSON.stringify(outcome))
+        deepStrictEqual(seen, [{ topic: 'initial' }])
         deepStrictEqual(heard, [])
         await assertStoppedWithOtherRow(h, 'a', 'from-other')
       },
@@ -407,7 +437,7 @@ await run(
   async (tally) => {
     const seenPositions = new Set<'before' | 'between' | 'after'>()
     await tally.every(
-      '5a. every position of the other commit (before read, between read and write, after commit)',
+      '5a. every position of the other commit (before the step begins, between read and write, after commit)',
       () =>
         explore((schedule) => {
           let armed = false

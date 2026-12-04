@@ -1516,6 +1516,10 @@ projects. Each would loosen the fit to this app.
   it was answering is told; and what its views and its calls are on the way back. The brain is ported first,
   with runs that end with the process as they do now.
 - **Rows** ([Rows](#rows)): the rule is proven on elmdb. What is left:
+  - *Write-conflict checks on elmdb v3.* `checks/write-conflict-check.mts` currently runs on the memory store alone
+    (`checks/store-elmdb.mts` implements neither `scan` nor `otherProcess`). When `elmdb` v3's lazy writer lands,
+    `checks/store-elmdb.mts` implements both and `checks/write-conflict-check.mts` runs on both stores (as
+    `checks/rows-check.mts` and `checks/views-check.mts` do), so the memory model is held to the engine.
   - *A step that must be on disk before it answers.* `transact` takes `durable: true`; a handler has no way to ask
     for it yet. It is one more key on what a handler returns, and is added when a handler needs it.
   - *Restart.* Nothing here kills a system between something done outside and the row that records it. That is
