@@ -1732,7 +1732,7 @@ const moves: Array<[string, () => void]> = [
     },
   ],
   [
-    'data is already frozen during synchronous listen and run on entry, transition, and substate exit',
+    'data is already frozen during synchronous setup and run on entry, transition, and substate exit',
     () => {
       const checksSaw: boolean[] = []
       type SyncShape = {
@@ -1742,7 +1742,7 @@ const moves: Array<[string, () => void]> = [
       const syncState = state<SyncShape, { type: 'GO'; extra: { n: number } }>()({
         data: { nested: { n: 1 }, count: 0 },
         initial: 'first',
-        listen: ({ data }) => {
+        setup: ({ data }) => {
           checksSaw.push(Object.isFrozen(data), Object.isFrozen(data.nested))
         },
         on: { GO: ({ extra }) => ({ at: 'second', data: { nested: extra } }) },

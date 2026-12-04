@@ -105,19 +105,19 @@ await run([
     },
   ],
   [
-    'listen is called unbound, so writing through this throws and the state goes on as written',
+    'setup is called unbound, so writing through this throws and the state goes on as written',
     () => {
       const defects: Defect[] = []
       const built = state<{ data: { n: number } }, Go>()({
         data: { n: 0 },
         on: { GO: (_, { data }) => ({ data: { n: data.n + 1 } }) },
-        listen: function (this: unknown) {
+        setup: function (this: unknown) {
           ;(this as Writable).on.GO = () => ({ data: { n: 100 } })
         } as () => void,
       })
       const sys = system({ side: 'backend', onDefect: (defect) => defects.push(defect), trace: () => {} })
       const it = sys.start('c', built)
-      // listen receives no `this`, so dereferencing `this.on` throws a TypeError.
+      // setup receives no `this`, so dereferencing `this.on` throws a TypeError.
       ok(
         defects.some((defect) => defect.error instanceof TypeError),
         JSON.stringify(defects.map((defect) => `${defect.message}: ${String(defect.error)}`)),
@@ -187,7 +187,7 @@ await run([
       const on: Writable = {}
       Object.defineProperty(on, 'GO', { value: () => void heard.push('hidden GO'), enumerable: false })
       const def: Writable = { data: { n: 0 }, on }
-      Object.defineProperty(def, 'listen', { value: () => void heard.push('hidden listen'), enumerable: false })
+      Object.defineProperty(def, 'setup', { value: () => void heard.push('hidden setup'), enumerable: false })
       const built = state<{ data: { n: number } }, Go>()(def as never)
       const sys = system({ side: 'backend', trace: () => {} })
       const it = sys.start('c', built)
@@ -298,7 +298,7 @@ await run([
       const due: Array<() => void> = []
       const clock: Clock = { now: () => 0, after: (_ms, fire) => (due.push(fire), () => {}) }
       const g = state<{ arms: { t: 'single' } }>()({
-        listen: ({ arm }) => {
+        setup: ({ arm }) => {
           arm('t')
         },
         arms: ({ single }) => ({
@@ -443,21 +443,21 @@ await run([
     },
   ],
   [
-    'a listen or an on inherited from Object.prototype is not taken as a declaration',
+    'a setup or an on inherited from Object.prototype is not taken as a declaration',
     () => {
       const heard: string[] = []
       const built = state<{ data: { n: number } }, Go>()({ data: { n: 0 } })
       const sys = system({ side: 'backend', trace: () => {} })
       let data: unknown
       const proto = Object.prototype as Writable
-      Object.defineProperty(proto, 'listen', { value: () => void heard.push('listen'), configurable: true })
+      Object.defineProperty(proto, 'setup', { value: () => void heard.push('setup'), configurable: true })
       Object.defineProperty(proto, 'on', { value: { GO: () => void heard.push('GO') }, configurable: true })
       try {
         const it = sys.start('c', built)
         sys.send(it, { type: 'GO' })
         data = sys.read(it).data
       } finally {
-        delete proto.listen
+        delete proto.setup
         delete proto.on
       }
       deepStrictEqual(heard, [])
@@ -618,9 +618,9 @@ await run([
           beat: single({ after: 10, expired: unbound('arms.beat.expired', () => {}) }),
           keyed: each({ after: 10, expired: unbound('arms.keyed.expired', () => {}) }),
         })),
-        listen: unbound('listen', (scope: any) => {
+        setup: unbound('setup', (scope: any) => {
           scope.onExit(unbound('onExit', () => {}))
-          return unbound('listen.cleanup', () => {})
+          return unbound('setup.cleanup', () => {})
         }),
         on: {
           GO: unbound('on.GO', (_: MainEvent, scope: any) => {
@@ -717,8 +717,8 @@ await run([
         'arms.keyed.expired',
         'answers.FETCH',
         'answers.PING',
-        'listen',
-        'listen.cleanup',
+        'setup',
+        'setup.cleanup',
         'onExit',
         'on.GO',
         'draft',

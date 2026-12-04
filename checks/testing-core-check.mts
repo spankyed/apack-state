@@ -1132,7 +1132,7 @@ await run([
         arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'b', data: { done: true } }) }) }),
         states: {
           a: {
-            listen: ({ arm }) => {
+            setup: ({ arm }) => {
               arm('t')
             },
           },
@@ -1463,7 +1463,7 @@ await run([
       >()({
         data: { armed: false },
         initial: 'a',
-        listen: ({ onExit }) => {
+        setup: ({ onExit }) => {
           onExit(() => {
             exits++
           })
@@ -1707,7 +1707,7 @@ await run([
       // Teardown defect (throwing in onExit) is caught at sys.stop() and shrinks a 1-step run to 0 steps ((startup)).
       const badExit = state<{ states: { a: {} } }, { type: 'NOOP' }>()({
         initial: 'a',
-        listen: ({ onExit }) => {
+        setup: ({ onExit }) => {
           onExit(() => {
             throw new Error('exit boom')
           })

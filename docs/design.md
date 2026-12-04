@@ -24,11 +24,11 @@ written. Its keys are read as its own, and nothing it inherits is a declaration.
 | Key | What it says |
 |---|---|
 | `data` | Its own fields and their starting values. `given` marks one that whoever enters it has to give |
-| `initial`, `states` | The states inside it, and which it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the entering/merged data at that level. `initial(data)` receives the data as the state will hold it, its plain objects and arrays copied and deeply frozen where `freeze` looks (an object's enumerable keys and an array's items, what a getter there returns included), while class instances (`Date`, `Map`, `Set`, custom classes) stored in `data`, and what is held under a symbol, a key not enumerated or an array's key that is not an item, are not cloned or frozen (same rule as `data` across the kernel, so mutating them is the caller's responsibility). When entering a compound state chain (`outer` → `inner`), every `initial(data)` along the chain is resolved up front against the entering data before any state is exited or any `listen`/`run` executes, so a throwing or invalid nested `initial` rolls back the entire start or move atomically. `initial(data)` is not called when a move names a child state directly (e.g. `{ at: 'outer.b' }`), and any child state it can pick cannot declare `given` fields — because `initial(data)` returns only a child name and cannot supply `given` values, those fields must be defaulted in `data` or belong to an ancestor |
+| `initial`, `states` | The states inside it, and which it is at when entered: a child state name, or a pure synchronous `(data) => name` function choosing from the entering/merged data at that level. `initial(data)` receives the data as the state will hold it, its plain objects and arrays copied and deeply frozen where `freeze` looks (an object's enumerable keys and an array's items, what a getter there returns included), while class instances (`Date`, `Map`, `Set`, custom classes) stored in `data`, and what is held under a symbol, a key not enumerated or an array's key that is not an item, are not cloned or frozen (same rule as `data` across the kernel, so mutating them is the caller's responsibility). When entering a compound state chain (`outer` → `inner`), every `initial(data)` along the chain is resolved up front against the entering data before any state is exited or any `setup`/`run` executes, so a throwing or invalid nested `initial` rolls back the entire start or move atomically. `initial(data)` is not called when a move names a child state directly (e.g. `{ at: 'outer.b' }`), and any child state it can pick cannot declare `given` fields — because `initial(data)` returns only a child name and cannot supply `given` values, those fields must be defaulted in `data` or belong to an ancestor |
 | `on` | The events others may send it. A handler is synchronous and returns what happens next: `{ at, data }` |
 | `internal` | The events it raises, which nothing else may send it |
 | `answers` | The asks it answers. A handler returns the answer, or `answered(answer, next)` to change something as it answers |
-| `listen` | External push subscriptions held while it is the case, without blocking `idle()`. Returning a cleanup registers it with `onExit` |
+| `setup` | Synchronous, state-scoped setup hook held while the state is active (subscriptions, resource acquisition, cleanup registration, timer arming, and communication), without blocking `idle()`. Returning a cleanup registers it with `onExit` |
 | `run`, `failed` | Work it does while it is the case, and where it goes if that work fails. Only a synchronous throw inside `run` rolls back its `transact` writes and sayings (`unsay`); whatever `run` returns (sync or async) is applied via `apply()` (moves at their turn against the data then, with any draft edit and `initial(data)` running once; refused returns report a `Defect` and leave data/caller objects untouched while keeping what `run` already wrote and said) |
 | `starts` | Other states it runs |
 | `follows` | Views of the database it keeps up to date |
@@ -132,7 +132,7 @@ expiring does, left out for a pure-TTL flag.
 Which timers are armed lives on `armed` beside `at`, `data`, and `pending`, disarms automatically on state exit, and
 never blocks `idle()`. Like `call`, an `arm` belongs to the active state instance that declared it (so exiting or
 self-re-entering that state in the same step drops it); to arm a timer on state entry or self-transition, call `arm`
-from that state's `listen` or `run`. A name under `calls` or `arms` is one entry of `pending` or `armed` and stands for
+from that state's `setup` or `run`. A name under `calls` or `arms` is one entry of `pending` or `armed` and stands for
 one thing: it has one kind across a definition, and a state does not declare again a name a state around it declares.
 States beside each other may share one.
 
@@ -249,9 +249,17 @@ follows: (follow) => ({
 | Something the surface is *in*, where what it accepts changes | A state with `run`, like `searching` |
 | One long piece of work outside the kernel, waited for step by step | `run`, waiting with `outside((signal) => ...)` so that each wait ends with the state |
 | Cleanup when work ends, when a state exits, or async teardown that must finish first | `defer(release)` (work), `onExit(release)` (state), or a `closing` state whose `run` awaits teardown before moving on |
-| External push events (emitters, watchers, DOM listeners) | `listen` (state-lifetime scope, automatic cleanup, keeps `idle()` true) |
+| State-lifetime setup (external push subscriptions, resource acquisition, initial `arm`/`call`/`tell`) | `setup` (synchronous state-lifetime scope, automatic `onExit` cleanup, keeps `idle()` true) |
 | A thing with a life of its own, one for each id | `starts`, with `each` |
 | Data from the database that keeps changing | `follows` |
+
+**Prefer declarative declarations over imperative `setup`.** Use `starts`, `follows`, `loads` (including `every` for
+polling), `calls`, and `arms` whenever a resource is driven by state data, request/response lifecycles, or timers —
+they are visible to the static graph analyser, automatically re-evaluated on `from`/`each` changes, and tracked in
+`pending`/`armed`/`idle()`. Use `run` for tracked, cancellable work that awaits `ask`, `sleep`, or `outside(...)` or
+returns a state transition. Reserve `setup` for synchronous state-lifetime wiring that has no declarative counterpart
+(attaching external push emitters/DOM listeners, acquiring synchronous resources with `onExit` cleanup, or arming an
+entry timer / sending an entry notification).
 
 A call may declare a typed input in `Shape.calls` (`{ single: In }`, `{ each: In }`, `{ many: In }`). The frozen input is
 passed to `args`, `progress` (`scope.input`), and `done` (`scope.input`), and is never written to `StepLog`. When the
@@ -419,10 +427,10 @@ what it misses.
   refused. A window hears of a step after its views show it. Rows that cannot be kept stop the system, and every ask
   is answered. Nothing outside the database is part of it: git, files and models are
   done first, and the row that records one is written in the step its result arrives in.
-- **Work has one owner and stops when its owner does.** A state's `listen` and `run` are the state's. An ask is the asker's. What a
+- **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state
-  and everything it started without touching sibling top-level states; `stop()` ends them all. `listen` keeps a
-  state-lifetime scope until the state exits without blocking `idle()`, unsubscribes automatically on exit, and ignores
+  and everything it started without touching sibling top-level states; `stop()` ends them all. `setup` keeps a
+  state-lifetime scope until the state exits without blocking `idle()`, cleans up automatically on exit, and ignores
   late callbacks after exit. When `run` or an ask's handler finishes (returns or throws),
   the kernel cancels any `ask`, `sleep` or `outside` it started and ignores any later calls on its scope (`raise`, `tell`,
   `progress`, etc.). Public `scope.signal` means cancellation only (the state was left, the asker left, or the system

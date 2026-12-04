@@ -1,6 +1,6 @@
-// Per-ref `sys.stop(handle)` and state-lifetime `listen` subscriptions.
+// Per-ref `sys.stop(handle)` and state-lifetime `setup` subscriptions.
 //
-//   npx vitest run stop-and-listen
+//   npx vitest run stop-and-setup
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { createRenderer, defineComponent, h, nextTick } from '@vue/runtime-core'
 import { Cancelled, forNet, given, state, type Defect, type Each, type StepLog } from '../src/index.ts'
@@ -532,10 +532,10 @@ await run(
       },
     ],
 
-    // ── Def.listen ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    // ── Def.setup ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
     [
-      'listen receives external push events across turns while sys.idle() stays true and supports raise/tell/broadcast/call/cancel/report',
+      'setup receives external push events across turns while sys.idle() stays true and supports raise/tell/broadcast/call/cancel/report',
       async () => {
         const emitter = makeEmitter<{
           op: 'raise' | 'internal' | 'tell' | 'broadcast' | 'call' | 'cancel' | 'report'
@@ -592,7 +592,7 @@ await run(
         >()({
           data: { own: [], internal: [] },
           calls: ({ single }) => ({ work: single('svc', 'WORK', { done: () => undefined }) }),
-          listen({ raise, tell, broadcast, call, cancel, report }) {
+          setup({ raise, tell, broadcast, call, cancel, report }) {
             return emitter.subscribe((msg) => {
               if (msg.op === 'raise') raise({ type: 'EXT', text: msg.text })
               if (msg.op === 'internal') raise({ type: 'INT', text: msg.text })
@@ -688,7 +688,7 @@ await run(
         deepStrictEqual(backend.read(hParent).data.reports, ['child:five'])
         strictEqual(backend.idle(), true)
 
-        // call + cancel from listen
+        // call + cancel from setup
         emitter.emit({ op: 'call', text: '' })
         strictEqual(backend.read(hChild)?.pending.work, true)
         emitter.emit({ op: 'cancel', text: '' })
@@ -701,7 +701,7 @@ await run(
     ],
 
     [
-      'listen runs after data init and before run, and cleans up LIFO with onExit on transition, stop(handle), and stop()',
+      'setup runs after data init and before run, and cleans up LIFO with onExit on transition, stop(handle), and stop()',
       () => {
         const order: string[] = []
         const emitter = makeEmitter<string>()
@@ -715,15 +715,15 @@ await run(
         >()({
           data: { label: 'root', heard: [] },
           initial: 'a',
-          listen({ data, raise, onExit }) {
-            order.push(`root:listen:${data.label}`)
+          setup({ data, raise, onExit }) {
+            order.push(`root:setup:${data.label}`)
             onExit(() => {
-              order.push('root:onExit-in-listen')
+              order.push('root:onExit-in-setup')
             })
             const off = emitter.subscribe((v) => raise({ type: 'HEAR', value: `root:${v}` }))
             return () => {
               off()
-              order.push('root:listen-return')
+              order.push('root:setup-return')
             }
           },
           run({ onExit }) {
@@ -731,7 +731,7 @@ await run(
             onExit(() => {
               order.push('root:onExit-in-run')
             })
-            // Emitting synchronously during run is observed by listen (since listen ran first).
+            // Emitting synchronously during run is observed by setup (since setup ran first).
             emitter.emit('from-run')
           },
           on: {
@@ -745,13 +745,13 @@ await run(
           },
           states: {
             a: {
-              listen({ onExit }) {
-                order.push('a:listen')
+              setup({ onExit }) {
+                order.push('a:setup')
                 onExit(() => {
-                  order.push('a:onExit-in-listen')
+                  order.push('a:onExit-in-setup')
                 })
                 return () => {
-                  order.push('a:listen-return')
+                  order.push('a:setup-return')
                 }
               },
               run({ onExit }) {
@@ -763,10 +763,10 @@ await run(
             },
             b: {
               data: { sub: given },
-              listen({ data }) {
-                order.push(`b:listen:${data.sub}`)
+              setup({ data }) {
+                order.push(`b:setup:${data.sub}`)
                 return () => {
-                  order.push('b:listen-return')
+                  order.push('b:setup-return')
                 }
               },
             },
@@ -775,28 +775,28 @@ await run(
 
         const sys = system({ side: 'backend' })
         const h = sys.start('m', machine)
-        deepStrictEqual(order, ['root:listen:root', 'root:run', 'a:listen', 'a:run'])
+        deepStrictEqual(order, ['root:setup:root', 'root:run', 'a:setup', 'a:run'])
         deepStrictEqual(sys.read(h).data.heard, ['root:from-run'])
         strictEqual(emitter.size, 1)
 
         // Self-transition re-enters 'a': old 'a' releases LIFO, new 'a' listens again; root stays untouched.
         order.length = 0
         sys.send(h, { type: 'REENTER_A' })
-        deepStrictEqual(order, ['a:onExit-in-run', 'a:listen-return', 'a:onExit-in-listen', 'a:listen', 'a:run'])
+        deepStrictEqual(order, ['a:onExit-in-run', 'a:setup-return', 'a:onExit-in-setup', 'a:setup', 'a:run'])
 
         // Transition from 'a' to 'b': 'a' exits LIFO, 'b' enters with initialized given data; root stays active.
         order.length = 0
         sys.send(h, { type: 'GO_B', sub: 'beta' })
-        deepStrictEqual(order, ['a:onExit-in-run', 'a:listen-return', 'a:onExit-in-listen', 'b:listen:beta'])
+        deepStrictEqual(order, ['a:onExit-in-run', 'a:setup-return', 'a:onExit-in-setup', 'b:setup:beta'])
         strictEqual(emitter.size, 1)
 
         // sys.stop(h): innermost ('b') then root, each LIFO.
         order.length = 0
         sys.stop(h)
-        deepStrictEqual(order, ['b:listen-return', 'root:onExit-in-run', 'root:listen-return', 'root:onExit-in-listen'])
+        deepStrictEqual(order, ['b:setup-return', 'root:onExit-in-run', 'root:setup-return', 'root:onExit-in-setup'])
         strictEqual(emitter.size, 0)
 
-        // Also verify sys.stop() (no arg) cleans up listen.
+        // Also verify sys.stop() (no arg) cleans up setup.
         order.length = 0
         sys.start('m', machine)
         strictEqual(emitter.size, 1)
@@ -804,18 +804,18 @@ await run(
         sys.stop()
         deepStrictEqual(order, [
           'a:onExit-in-run',
-          'a:listen-return',
-          'a:onExit-in-listen',
+          'a:setup-return',
+          'a:onExit-in-setup',
           'root:onExit-in-run',
-          'root:listen-return',
-          'root:onExit-in-listen',
+          'root:setup-return',
+          'root:onExit-in-setup',
         ])
         strictEqual(emitter.size, 0)
       },
     ],
 
     [
-      'late listen callback after state exit ignores sends/calls while late onExit runs immediately under exception isolation',
+      'late setup callback after state exit ignores sends/calls while late onExit runs immediately under exception isolation',
       async () => {
         const defects: Defect[] = []
         let strayFire!: () => void
@@ -853,7 +853,7 @@ await run(
           },
           states: {
             listening: {
-              listen(scope) {
+              setup(scope) {
                 strayFire = () => {
                   strictEqual(scope.signal.aborted, true)
                   scope.raise({ type: 'BUMP' })
@@ -915,11 +915,11 @@ await run(
         strictEqual(defects[0]!.error, lateReleaseBoom)
         ok(defects[0]!.message.includes('a release of parent/child threw: late release boom'), defects[0]!.message)
 
-        // Late onExit registered synchronously mid-listen after self-stop also runs immediately under exception isolation.
+        // Late onExit registered synchronously mid-setup after self-stop also runs immediately under exception isolation.
         let midListenReleaseRan = false
-        const midListenBoom = new Error('mid-listen late release boom')
+        const midListenBoom = new Error('mid-setup late release boom')
         const midListenLate = state<{}>()({
-          listen({ onExit }) {
+          setup({ onExit }) {
             backend.stop({ ref: 'midListenLate' } as never)
             onExit(() => {
               midListenReleaseRan = true
@@ -935,14 +935,14 @@ await run(
         strictEqual(defects[1]!.ref, 'midListenLate')
         strictEqual(defects[1]!.error, midListenBoom)
         ok(
-          defects[1]!.message.includes('a release of midListenLate threw: mid-listen late release boom'),
+          defects[1]!.message.includes('a release of midListenLate threw: mid-setup late release boom'),
           defects[1]!.message,
         )
       },
     ],
 
     [
-      'throwing synchronously inside listen rolls back transact, unsay, and partial onExit releases, skips run, and routes to failed',
+      'throwing synchronously inside setup rolls back transact, unsay, and partial onExit releases, skips run, and routes to failed',
       async () => {
         const defects: Defect[] = []
         const unwound: string[] = []
@@ -979,7 +979,7 @@ await run(
         // Without `failed`: rolls back DB/sayings/partial releases, skips run(), reports Defect.
         const flaky = netState<{ data: { count: number } }, { type: 'INC' }>()({
           data: { count: 0 },
-          listen({ raise, tell, onExit }) {
+          setup({ raise, tell, onExit }) {
             committedRows.push('uncommitted-row')
             raise({ type: 'INC' })
             tell('other', { type: 'PING' })
@@ -1011,7 +1011,7 @@ await run(
         const hFlaky = sys.start('flaky', flaky)
         await rest()
 
-        // Everything listen wrote/said before throwing was undone, partial onExit cleanups unwound LIFO with isolation,
+        // Everything setup wrote/said before throwing was undone, partial onExit cleanups unwound LIFO with isolation,
         // run() was skipped, and both defects (throwing partial release + unhandled failure) were reported.
         deepStrictEqual(committedRows, [])
         strictEqual(sys.read(hFlaky).data.count, 0)
@@ -1037,14 +1037,14 @@ await run(
         sys.stop(hFlaky)
         deepStrictEqual(unwound, ['partial-2', 'partial-1'])
 
-        // Throwing inside a substate's listen without `failed` skips run() and includes the substate path in the defect.
-        const subBoom = new Error('sub listen boom')
+        // Throwing inside a substate's setup without `failed` skips run() and includes the substate path in the defect.
+        const subBoom = new Error('sub setup boom')
         let subRunExecuted = false
         const subFlaky = state<{ states: { inner: {} } }>()({
           initial: 'inner',
           states: {
             inner: {
-              listen() {
+              setup() {
                 throw subBoom
               },
               run() {
@@ -1080,7 +1080,7 @@ await run(
           on: { BUMP: (_, { data }) => ({ data: { bumps: data.bumps + 1 } }) },
           states: {
             watching: {
-              listen({ raise, tell, onExit }) {
+              setup({ raise, tell, onExit }) {
                 committedRows.push('watching-uncommitted')
                 raise({ type: 'BUMP' })
                 tell('other', { type: 'PING' })
@@ -1120,19 +1120,19 @@ await run(
     ],
 
     [
-      'listen non-function return reports exact Defect for root and substate',
+      'setup non-function return reports exact Defect for root and substate',
       () => {
         const defects: Defect[] = []
         const sys = system({ side: 'backend', onDefect: (d) => defects.push(d) })
 
         const badRoot = state<{}>()({
-          listen: (() => Promise.resolve()) as unknown as () => void,
+          setup: (() => Promise.resolve()) as unknown as () => void,
         })
         const badSub = state<{ states: { inner: {} } }>()({
           initial: 'inner',
           states: {
             inner: {
-              listen: (() => ({ notAFunction: true })) as unknown as () => void,
+              setup: (() => ({ notAFunction: true })) as unknown as () => void,
             },
           },
         })
@@ -1142,14 +1142,14 @@ await run(
 
         strictEqual(defects.length, 2)
         strictEqual(defects[0]!.ref, 'badRoot')
-        strictEqual(defects[0]!.message, "badRoot's listen returned a non-function value")
+        strictEqual(defects[0]!.message, "badRoot's setup returned a non-function value")
         strictEqual(defects[1]!.ref, 'badSub')
-        strictEqual(defects[1]!.message, "badSub in inner's listen returned a non-function value")
+        strictEqual(defects[1]!.message, "badSub in inner's setup returned a non-function value")
       },
     ],
 
     [
-      'listen cleanup throwing on exit is isolated as a Defect, and stopping self inside listen handles cleanup, throw, and descend',
+      'setup cleanup throwing on exit is isolated as a Defect, and stopping self inside setup handles cleanup, throw, and descend',
       () => {
         const defects: Defect[] = []
         const traced: string[] = []
@@ -1157,7 +1157,7 @@ await run(
         const cleanupBoom = new Error('unsubscribe failed')
 
         const brokenUnsub = state<{}>()({
-          listen({ onExit }) {
+          setup({ onExit }) {
             onExit(() => {
               ran.push('before')
             })
@@ -1175,7 +1175,7 @@ await run(
         strictEqual(defects[0]!.ref, 'brokenUnsub')
         strictEqual(defects[0]!.error, cleanupBoom)
 
-        // Stopping self synchronously inside listen: returned cleanup runs immediately, run() does not execute,
+        // Stopping self synchronously inside setup: returned cleanup runs immediately, run() does not execute,
         // and descend() does not enter initial substates.
         let selfStoppedCleanup = false
         let runExecuted = false
@@ -1183,7 +1183,7 @@ await run(
         let initialRunExecuted = false
         const selfStop = state<{ states: { initialSub: {} } }>()({
           initial: 'initialSub',
-          listen() {
+          setup() {
             sys.stop({ ref: 'selfStop' } as never)
             return () => {
               selfStoppedCleanup = true
@@ -1194,7 +1194,7 @@ await run(
           },
           states: {
             initialSub: {
-              listen() {
+              setup() {
                 initialListenExecuted = true
               },
               run() {
@@ -1209,10 +1209,10 @@ await run(
         strictEqual(initialListenExecuted, false)
         strictEqual(initialRunExecuted, false)
 
-        // Returned cleanup throwing after synchronous self-stop inside listen is isolated with exact defect wording.
+        // Returned cleanup throwing after synchronous self-stop inside setup is isolated with exact defect wording.
         const selfStopCleanupBoom = new Error('cleanup after self-stop')
         const selfStopThrowCleanup = state<{}>()({
-          listen() {
+          setup() {
             sys.stop({ ref: 'selfStopThrowCleanup' } as never)
             return () => {
               throw selfStopCleanupBoom
@@ -1228,7 +1228,7 @@ await run(
           defects[1]!.message,
         )
 
-        // Multi-segment transition `at: 'outer.inner'` where `outer.listen` calls `sys.stop(self)` must NOT enter `inner`.
+        // Multi-segment transition `at: 'outer.inner'` where `outer.setup` calls `sys.stop(self)` must NOT enter `inner`.
         let innerListenRan = false
         let innerRunRan = false
         const multiSeg = state<
@@ -1243,12 +1243,12 @@ await run(
             idle: {},
             outer: {
               initial: 'inner',
-              listen() {
+              setup() {
                 sys.stop({ ref: 'multiSeg' } as never)
               },
               states: {
                 inner: {
-                  listen() {
+                  setup() {
                     innerListenRan = true
                   },
                   run() {
@@ -1265,12 +1265,12 @@ await run(
         strictEqual(innerListenRan, false)
         strictEqual(innerRunRan, false)
 
-        // Stopping self inside listen and then throwing must NOT execute registered onExit releases twice,
+        // Stopping self inside setup and then throwing must NOT execute registered onExit releases twice,
         // and routes through leftFailed (no failed() invocation, no extra defect).
         let releaseCount = 0
         let failedCalled = false
         const selfStopThenThrow = state<{}>()({
-          listen({ onExit }) {
+          setup({ onExit }) {
             onExit(() => {
               releaseCount++
             })
@@ -1307,7 +1307,7 @@ await run(
           const makePack = (tag: string) =>
             state<{ data: { tag: string; heard: string[] } }, { type: 'PUSH'; v: string }>()({
               data: { tag, heard: [] },
-              listen({ raise }) {
+              setup({ raise }) {
                 return emitter.subscribe((v) => raise({ type: 'PUSH', v }))
               },
               on: {

@@ -210,28 +210,6 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Panel, "", PanelEvent, App>'. | asking is for `run` and for an ask's handler |
 
-## `listen` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
-
-`type-tests/listen-and-stop.ts`
-
-| What was written | What TypeScript says | Why |
-|---|---|---|
-| `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, {}>' is not assignable to parameter of type 'Handle&lt;unknown, never, Asks, any> &amp; { readonly _s… | child handles belong to their starter; change the starter's data to stop them |
-| `listen: ({ ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | asking is for `run` and for an ask's handler, not `listen` |
-| `listen: ({ sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | sleeping is for `run` and for an ask's handler, not `listen` |
-| `listen: ({ outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | waiting for outside work is for `run` and for an ask's handler, not `listen` |
-| `listen: ({ defer }) => { void defer },` | TS2339: Property 'defer' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | work-scoped deferral is for `run` and for an ask's handler, not `listen` |
-| `listen: () => ({ at: 'b' }),` | TS2322: Type '() => { at: string; }' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `listen` returns a cleanup function or nothing, never a transition |
-| `async listen() {},` | TS2322: Type '(this: void) => Promise&lt;void>' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `listen` must be synchronous (a Promise is not a cleanup function) |
-| `initial(this: { a: number }) { void this.a; return 'a' as const },` | TS2322: Type '(this: { a: number; }) => "a"' is not assignable to type '"a" \| "b" \| ((this: void, data: { readonly count: number; }) => "a" \| "b")'. | `initial` is called unbound (`this: void`), so it cannot declare a `this` receiver |
-| `listen(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `listen` is called unbound (`this: void`), so it cannot declare a `this` receiver |
-| `run(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '((this: void, scope: Scope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">) \| ((this: void, scope: Scope&lt;Shape… | `run` is called unbound (`this: void`), so it cannot declare a `this` receiver |
-| `failed(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type 'Failed&lt;Shape, "", Event, Net>'. | `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver |
-| `GO(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: Event, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `TICK(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: { type: "TICK"; }, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => number \| Answ… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net>>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
-
 ## The reads a state loads: what can be asked, and what it is asked from.
 
 `type-tests/loads.ts`
@@ -312,6 +290,28 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `USER_MSG: async (_, { refuse }) => { throw refuse('attachment-missing', 'no') },` | TS2554: Expected 3 arguments, but got 2. | `attachment-missing` carries the document's id, so it cannot be refused without one |
 | `USER_MSG: async (_, { refuse }) => { throw refuse('no-such-thread', 'no', { documentId:…` | TS2554: Expected 2 arguments, but got 3. | `no-such-thread` carries nothing, so it takes no document id |
 | `void failure.documentId` | TS2339: Property 'documentId' does not exist on type 'AskFailure&lt;{ args: { threadId: string; text: string; documentId?: string \| undefined; }; answer: { accepted: true; }; refuses: { 'n… | the document's id exists only once the kind is known to be `attachment-missing` |
+
+## `setup` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
+
+`type-tests/setup-and-stop.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, {}>' is not assignable to parameter of type 'Handle&lt;unknown, never, Asks, any> &amp; { readonly _s… | child handles belong to their starter; change the starter's data to stop them |
+| `setup: ({ ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | asking is for `run` and for an ask's handler, not `setup` |
+| `setup: ({ sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | sleeping is for `run` and for an ask's handler, not `setup` |
+| `setup: ({ outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | waiting for outside work is for `run` and for an ask's handler, not `setup` |
+| `setup: ({ defer }) => { void defer },` | TS2339: Property 'defer' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | work-scoped deferral is for `run` and for an ask's handler, not `setup` |
+| `setup: () => ({ at: 'b' }),` | TS2322: Type '() => { at: string; }' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `setup` returns a cleanup function or nothing, never a transition |
+| `async setup() {},` | TS2322: Type '(this: void) => Promise&lt;void>' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `setup` must be synchronous (a Promise is not a cleanup function) |
+| `initial(this: { a: number }) { void this.a; return 'a' as const },` | TS2322: Type '(this: { a: number; }) => "a"' is not assignable to type '"a" \| "b" \| ((this: void, data: { readonly count: number; }) => "a" \| "b")'. | `initial` is called unbound (`this: void`), so it cannot declare a `this` receiver |
+| `setup(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, scope: EventScope&lt;Shape, "", Event, Net>) => void \| ((this: void) => void \| PromiseLike&lt;void>)'. | `setup` is called unbound (`this: void`), so it cannot declare a `this` receiver |
+| `run(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '((this: void, scope: Scope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">) \| ((this: void, scope: Scope&lt;Shape… | `run` is called unbound (`this: void`), so it cannot declare a `this` receiver |
+| `failed(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type 'Failed&lt;Shape, "", Event, Net>'. | `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver |
+| `GO(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: Event, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `TICK(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: { type: "TICK"; }, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => number \| Answ… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net>>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
 
 ## The states a state starts: what each is given, and from what.
 

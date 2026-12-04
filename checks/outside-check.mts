@@ -958,7 +958,7 @@ await run(
         bsys.send(hSvc, { type: 'SHUT' })
         deepStrictEqual(events, ['svc-defer', 'svc-onExit'])
 
-        // 4. Late `defer()` runs immediately whether state exited OR `run` already returned, and returns a no-op disarm; concise `listen: ({ onExit }) => onExit(...)` runs its release cleanly.
+        // 4. Late `defer()` runs immediately whether state exited OR `run` already returned, and returns a no-op disarm; concise `setup: ({ onExit }) => onExit(...)` runs its release cleanly.
         events.length = 0
         const detachedGate = held<void>()
         let savedDefer!: (fn: () => void) => () => void
@@ -967,9 +967,9 @@ await run(
           states: {
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
-              listen: ({ onExit }) =>
+              setup: ({ onExit }) =>
                 onExit(() => {
-                  note('concise-listen-onExit')
+                  note('concise-setup-onExit')
                 }),
               run({ defer }) {
                 savedDefer = defer
@@ -993,7 +993,7 @@ await run(
           note('direct-late-defer')
         })()
         sys.send(hld, { type: 'LEAVE' })
-        deepStrictEqual(events, ['after-return-defer', 'direct-late-defer', 'concise-listen-onExit'])
+        deepStrictEqual(events, ['after-return-defer', 'direct-late-defer', 'concise-setup-onExit'])
       },
     ],
 
@@ -1226,7 +1226,7 @@ await run(
     ],
 
     [
-      'sync throws and rejected promises from defer, onExit, listen cleanup, and outside onCancel on exit report structured defects',
+      'sync throws and rejected promises from defer, onExit, setup cleanup, and outside onCancel on exit report structured defects',
       async () => {
         const defects: string[] = []
         let onDefectSaw = (): void => {}
@@ -1253,7 +1253,7 @@ await run(
           states: {
             a: {
               on: { LEAVE: () => ({ at: 'left' }) },
-              listen: () => () => Promise.reject(new Error('async listen cleanup boom')),
+              setup: () => () => Promise.reject(new Error('async setup cleanup boom')),
               async run({ outside, defer, onExit }) {
                 onExit(() => Promise.reject(new Error('async onExit boom')))
                 defer(() => {
@@ -1270,11 +1270,11 @@ await run(
           },
         })
         const h4 = sys.start('bad', badState)
-        const sawAsyncExitDefects = waitDefect('async listen cleanup boom')
+        const sawAsyncExitDefects = waitDefect('async setup cleanup boom')
         sys.send(h4, { type: 'LEAVE' })
         await sawAsyncExitDefects
         await rest()
-        for (const msg of ['sync defer boom', 'async defer boom', 'async onExit boom', 'async listen cleanup boom']) {
+        for (const msg of ['sync defer boom', 'async defer boom', 'async onExit boom', 'async setup cleanup boom']) {
           ok(
             defects.some((m) => m.includes('a release of bad') && m.includes(msg)),
             defects.join('; '),

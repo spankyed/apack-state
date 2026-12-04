@@ -124,8 +124,8 @@ const UNREAD = {
     `answers: { GET: () => 1 }`,
     `run() {}`,
     `run: () => {}, failed() {}`,
-    `listen: () => {}`,
-    `listen() {}`,
+    `setup: () => {}`,
+    `setup() {}`,
     `loads: (load) => ({ got: load('svc', 'X', { from: [], done() {} }) })`,
     `follows: (follow) => ({ docs: follow('docs', 'all', { from: [], updated: () => {} }) })`,
   ],
@@ -140,8 +140,8 @@ const UNREAD = {
     `on: { GO: (_, { arm }) => { arm(anyName()) } }`,
     `on: { GO: (_, { tell, broadcast, onExit, ...rest }) => { rest.arm('side') } }`,
     `internal: { GO: quiet }`,
-    `listen: heard`,
-    `listen: flag ? heard : heard`,
+    `setup: heard`,
+    `setup: flag ? heard : heard`,
     `run: work`,
   ],
   moves: [
@@ -173,7 +173,7 @@ const UNREAD = {
     `loads: ({ ...helpers }: any) => ({ got: helpers('svc', 'X', { from: [], done: () => {} }) })`,
     `follows: (follow) => ({ docs: follow('docs', 'all', { from: [], updated: typedVoid }) })`,
   ],
-  held: [`...({} as {})`, `[anyName()]: 1`, `get listen() { return () => {} }`],
+  held: [`...({} as {})`, `[anyName()]: 1`, `get setup() { return () => {} }`],
 } as const
 
 await run([
@@ -375,13 +375,13 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
 const quiet = (): void => {}
 const heard = () => (): void => {}
 type Timed = { arms: { t: 'single' } }
-export const byListen = state<Timed, never>()({ arms: ({ single }) => ({ t: single({ after: 100 }) }), listen: heard })
+export const bySetup = state<Timed, never>()({ arms: ({ single }) => ({ t: single({ after: 100 }) }), setup: heard })
 type Net = { systems: { svc: { events: never; asks: { SAVE: { args: {}; answer: void } } } }; surfaces: {}; views: {} }
 export const byCallDone = forNet<Net>()<Timed & { calls: { save: 'single' } }, never>()({
   arms: ({ single }) => ({ t: single({ after: 100 }) }),
   calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: quiet }) }),
 })
-export const written = state<Timed, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }), listen: () => () => {} })
+export const written = state<Timed, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }), setup: () => () => {} })
 // The expired of a timer runs once the timer is armed: written elsewhere, it hides nothing until then.
 type Two = { arms: { t: 'single'; u: 'single' } }
 export const byExpired = state<Two, { type: 'GO' }>()({ arms: ({ single }) => ({ t: single(({ after: 100, expired: (quiet) })), u: single({ after: 100 }) }), on: { GO: (_, { arm }) => { arm('t') } } })
@@ -390,7 +390,7 @@ export const byExpiredUnarmed = state<Two, never>()({ arms: ({ single }) => ({ t
 export const byExpiredOptionUnarmed = state<Two, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: quiet }), u: single({ after: 100 }) }) })
 `),
         [
-          ['could not statically read which timers listen arms'],
+          ['could not statically read which timers setup arms'],
           ['could not statically read which timers save (done) arms'],
           ['nothing arms t'],
           ['could not statically read which timers t (expired) arms'],
@@ -729,8 +729,8 @@ export const half = forNet<Net>()<Shape, { type: 'GO' }, { GET: { args: {}; answ
         `follows: (follow) => ({ docs: follow('docs', 'all', { from: [], updated(): void; }) }),`,
       ])
         deepStrictEqual(half(top), [], top)
-      // What a `listen` returns is not where the state goes, written or not.
-      deepStrictEqual(half(`listen(): void;,`), [unentered])
+      // What a `setup` returns is not where the state goes, written or not.
+      deepStrictEqual(half(`setup(): void;,`), [unentered])
       // And the `expired` of a timer does so once the timer is armed, as one that is written does what it is written to.
       const armed = `on: { GO: (_, { arm }) => { arm('t') } }`
       deepStrictEqual(half(`arms: ({ single }) => ({ t: single({ after: 100, expired(): void; }) }),`), [
@@ -835,7 +835,7 @@ export const nothing = forNet<Net>()<Shape, { type: 'GO' } | { type: 'ARM' }, { 
         `run: undefined,`,
         `failed: undefined,`,
         `run: () => {}, failed: undefined,`,
-        `listen: undefined,`,
+        `setup: undefined,`,
         `calls: ({ single }) => ({ c: single('svc', 'X', { done: () => {}, progress: undefined }) }),`,
         `calls: ({ single }) => ({ c: single('svc', 'X', { done: undefined }) }),`,
         `loads: (load) => ({ got: load('svc', 'X', { from: [], done: () => {}, progress: undefined }) }),`,

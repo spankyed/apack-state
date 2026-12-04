@@ -463,7 +463,7 @@ const analyseState = (
     }
     return found
   }
-  /** What a state takes, hears and does while it is the case: its tables, `run`, `listen`, and what its calls, reads and views come back to. */
+  /** What a state takes, hears and does while it is the case: its tables, `run`, `setup`, and what its calls, reads and views come back to. */
   const handlersIn = (path: string): Site => siteAt(`in\n${path}`, { state: path })
   const failedIn = (path: string): Site => siteAt(`failed\n${path}`, { state: path, ofWork: true })
   const expiredOf = (key: string): Site =>
@@ -509,7 +509,7 @@ const analyseState = (
     at.armsAround = true
     unreadArms.push({ at, message: `could not statically read which timers ${label} arms`, node })
   }
-  /** The states with work that can fail: a `run` or a `listen`. */
+  /** The states with work that can fail: a `run` or a `setup`. */
   const working = new Set<string>()
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
@@ -841,7 +841,7 @@ const analyseState = (
         const failed = failedIn(path)
         const returned = returnedBy(type, failed)
         if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
-      } else if (property.name === 'listen') {
+      } else if (property.name === 'setup') {
         working.add(path)
       } else if (property.name === 'initial') {
         const readInitial = readInitialTypes(kinds)
@@ -1412,9 +1412,9 @@ const analyseState = (
         readHandlerTable(made, here, path, name, property)
         continue
       }
-      if (name === 'listen' || name === 'run' || name === 'failed') {
-        // What a `listen` returns is how it stops hearing, not where the state goes.
-        if (name === 'listen') unreadBy(property, here, false, where(path, 'listen'))
+      if (name === 'setup' || name === 'run' || name === 'failed') {
+        // What a `setup` returns is how it cleans up, not where the state goes.
+        if (name === 'setup') unreadBy(property, here, false, where(path, 'setup'))
         else if (name === 'run') handler(property, here, path, WORK)
         else handler(property, failedIn(path), path, '(its work fails)')
         scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
