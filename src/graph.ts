@@ -29,8 +29,8 @@ export interface GraphOptions {
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
-  /** `'defect'` for proven dead states/timers, unhandled events/asks, or `run` defects; `'uncertain'` for constructs the analyser could not read statically. */
-  readonly kind: 'defect' | 'uncertain'
+  /** `'defect'` for proven dead states/timers, unhandled events/asks, or `run` defects; `'uncertain'` for constructs the analyser could not read statically; `'advisory'` for non-blocking structural nudges. */
+  readonly kind: 'defect' | 'uncertain' | 'advisory'
   /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
   /** 1-based line number in `file`. */
@@ -372,8 +372,9 @@ export function runGraphCli(
       }
       for (const graph of graphs) {
         if (!strict) continue
-        if (graph.findings.length || !graph.complete) fileStrictFailed = true
-        strictFindings += graph.findings.length
+        const blocking = graph.findings.filter((finding) => finding.kind !== 'advisory').length
+        if (blocking || !graph.complete) fileStrictFailed = true
+        strictFindings += blocking
         if (!graph.complete) strictIncomplete++
         if (!graph.complete && !graph.findings.length) err(`Incomplete graph: ${graph.title} in ${file}\n`)
       }
