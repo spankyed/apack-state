@@ -169,8 +169,8 @@ export interface InspectorOptions {
    * (neither in `graph.moves` nor covered by `graph.unknown`), entered an initial state outside `graph.initials`
    * (reported with `from: ''` and `on: '(start)'`), or armed a timer that neither `graph.arms` nor `graph.unreadArms`
    * names as declared by the state it was armed in or one around it (reported with `from` the state it was in, `''` for
-   * a state with no states of its own and where that is not known, `on: '(arm)'` and `to` the timer's name), once for each, in the order the step made them: a placement where
-   * the log's `started[].after` puts it among the step's handled entries. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
+   * a state with no states of its own and where that is not known, `on: '(arm)'` and `to` the timer's name), once for each, in the order the step made them (starts, arms, and
+   * moves all appear in `log.handled` in exact chronological order). All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown
    * as-is, and multiple throws are rethrown as an `AggregateError`.
    *
    * To fail tests on what the graphs do not declare, pass a throwing `onUndeclared`:
