@@ -167,6 +167,14 @@ class Refusal extends Error {
     super(message)
   }
 }
+
+/**
+ * Whether `error` was constructed by `scope.refuse(...)`. Useful in an `answers` handler's `try/catch` wrapper to
+ * rethrow deliberate refusals intact instead of converting them into a generic error or defect.
+ */
+export function isRefusal(error: unknown): boolean {
+  return error instanceof Refusal
+}
 class Question {
   settled = false
   constructor(private readonly settle: (outcome: AnyOutcome, how?: PortSending) => void) {}

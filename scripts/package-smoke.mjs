@@ -52,7 +52,7 @@ try {
   const bareLoad = [
     "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
-    "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
+    "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'isRefusal', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
     "const testingCore = await import('@apackdev/state/testing/core')",
     "for (const name of ['defectGuard', 'manualClock', 'waitFor']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const syncCore = createRequire(import.meta.url)('./node_modules/@apackdev/state/dist/testing-core.js')",
@@ -143,7 +143,7 @@ try {
   const fullLoad = [
     "import { createRequire } from 'node:module'",
     "const index = await import('@apackdev/state')",
-    "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
+    "for (const name of ['system', 'forNet', 'state', 'given', 'answered', 'within', 'Cancelled', 'isRefusal', 'windowFrame']) if (!(name in index)) throw new Error(`@apackdev/state has no ${name}`)",
     "const vue = await import('@apackdev/state/vue')",
     "if (typeof vue.vueBinding !== 'function') throw new Error('@apackdev/state/vue has no vueBinding')",
     "const testingCore = await import('@apackdev/state/testing/core')",

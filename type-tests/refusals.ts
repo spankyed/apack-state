@@ -2,7 +2,7 @@
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
-import { type AskFailure } from '../src/index.ts'
+import { isRefusal, type AskFailure } from '../src/index.ts'
 import type * as from from '../examples/threads.mts'
 declare const state: typeof from.state
 declare const thread: typeof from.thread
@@ -41,5 +41,15 @@ function mustNotCompile(): void {
   // @ts-expect-error the document's id exists only once the kind is known to be `attachment-missing`
   void failure.documentId
   if (failure.kind === 'attachment-missing') void failure.documentId
+
+  // `isRefusal` accepts `unknown`, returns `boolean`, and preserves `Error` in the false branch.
+  const caught: unknown = undefined
+  const flag: boolean = isRefusal(caught)
+  void flag
+  if (caught instanceof Error) {
+    if (isRefusal(caught)) throw caught
+    const msg: string = caught.message
+    void msg
+  }
 }
 void mustNotCompile

@@ -436,6 +436,9 @@ export interface Handled {
 export type HandleOf<T> = T extends Each<infer X> ? HandleOf<X> : T extends State<infer S2, infer E2, infer A2, any> ? Started<Value<S2>, E2, A2, AllStarts<S2>> : never;
 
 // @public
+export function isRefusal(error: unknown): boolean;
+
+// @public
 export interface Lane {
     // (undocumented)
     readonly label: string;

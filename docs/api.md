@@ -30,7 +30,7 @@ Node `>=24.12.0`. All peer dependencies are optional (`peerDependenciesMeta`).
 
 | Entry point | Provides | Optional peer dependencies |
 |---|---|---|
-| `@apackdev/state` | State definition (`state`, `forNet`, `given`, `within`, `answered`, `Cancelled`), kernel (`system`), `windowFrame`, port/clock/log types | None |
+| `@apackdev/state` | State definition (`state`, `forNet`, `given`, `within`, `answered`, `Cancelled`, `isRefusal`), kernel (`system`), `windowFrame`, port/clock/log types | None |
 | `@apackdev/state/vue` | Vue 3 composable binding (`vueBinding`) over shared shallow mirrors | `@vue/reactivity` `^3.5.0`, `@vue/runtime-core` `^3.5.0` |
 | `@apackdev/state/inspect` | Headless multi-system causal inspector (`createInspector`, `formatCausalTrace`), live graph enforcement (`graphs` / `onUndeclared`), and static-vs-runtime coverage (Node & browser) | None |
 | `@apackdev/state/testing/core` | Zero-peer testing helpers (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) and `Defect` / `DefectGuard` / `ManualClock` / `WaitForOptions` / `ExploreStateOptions` / `ExploreStateResult` / `Random` | None |
@@ -222,6 +222,8 @@ class Cancelled extends Error {
   constructor(what: string) // this.name = 'Cancelled'
 }
 
+function isRefusal(error: unknown): boolean
+
 type AskEnd = 'failed' | 'abandoned' | 'unavailable' | 'disconnected'
 type AskFailure<A = {}> =
   | { [K in Refuses<A>]: { readonly kind: K; readonly message: string } & Readonly<Refusals<A>[K]> }[Refuses<A>]
@@ -235,7 +237,7 @@ type ProgressOf<A extends AskShape> = A extends { progress: infer P } ? P : neve
 
 - `answered(answer, next)`: returns a branded `Answered<V, X>` (`{ answer, next }`) that delivers the ask answer and applies `next` atomically in the same committing step; if `next` is refused, the ask settles as `failed`.
 - `AskEnd` (`'failed' | 'abandoned' | 'unavailable' | 'disconnected'`): kernel-level ask failure kinds (handler throw, responder left, no handler, or link closed). `AskFailure<A>` unions declared refusals (with any declared refusal fields) with `AskEnd`; `Outcome<V, F>` and `OutcomeOf<A>` wrap success/failure results, and `ProgressOf<A>` extracts an ask's progress payload type.
-- Refusals: throw `scope.refuse(kind, message, ...data)` inside an `answers` handler (or inside a draft updater after `await`), with `data` as the `refuse` row of the scopes table says.
+- Refusals: throw `scope.refuse(kind, message, ...data)` inside an `answers` handler (or inside a draft updater after `await`), with `data` as the `refuse` row of the scopes table says. Use `isRefusal(error)` in a shared `try/catch` wrapper inside `answers` to test whether a caught value was constructed by `scope.refuse(...)` and rethrow it intact (returns `false` for plain `Error`, `Cancelled`, primitives, and plain objects).
 - Cancellation: check with `err instanceof Cancelled` in `catch` blocks; uncaught `Cancelled` is silently discarded at the top of `run` (never routed to `failed`), whereas in `answers` it settles the ask with `{ ok: false, failure: { kind: 'abandoned', message } }`.
 
 ---

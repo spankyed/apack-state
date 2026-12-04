@@ -5,7 +5,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { explore, type Schedule } from '@apackdev/orderings'
 import { rest, run, system } from './checks.mts'
-import { answered, given, forNet } from '../src/index.ts'
+import { answered, Cancelled, given, forNet, isRefusal } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
 
 export type CounterAsks = {
@@ -265,6 +265,98 @@ const checks: Array<[string, () => Promise<void>]> = [
       strictEqual(!outcome.ok && outcome.failure.kind, 'abandoned')
       await rest()
       strictEqual(now().data.count, 0)
+      sys.stop()
+    },
+  ],
+  [
+    'isRefusal recognises refusal errors with and without data, and rejects plain errors, Cancelled, primitives, and spoofed objects',
+    async () => {
+      type ProbeAsks = {
+        CHECK: { args: {}; answer: 'ok'; refuses: { empty: {}; gone: { id: string } } }
+      }
+      const results: Record<string, boolean> = {}
+      const probe = state<{}, never, ProbeAsks>()({
+        answers: {
+          CHECK: (_, { refuse }) => {
+            results.bareRefusal = isRefusal(refuse('empty', 'nothing here'))
+            results.dataRefusal = isRefusal(refuse('gone', 'missing', { id: 'a' }))
+            return 'ok' as const
+          },
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const it = sys.start('probe', probe)
+      deepStrictEqual(await sys.ask(it, 'CHECK', {}), { ok: true, value: 'ok' })
+      deepStrictEqual(results, { bareRefusal: true, dataRefusal: true })
+      const nonRefusals: unknown[] = [
+        new Error('plain'),
+        new TypeError('type'),
+        new Cancelled('ask'),
+        Object.assign(new Error('spoof'), { kind: 'gone', data: { id: 'a' } }),
+        { kind: 'gone', message: 'spoof', data: { id: 'a' } },
+        { kind: 'empty', message: 'spoof' },
+        Object.create(null),
+        null,
+        undefined,
+        '',
+        'gone',
+        0,
+        42,
+        true,
+        false,
+        Symbol('refusal'),
+        () => {},
+      ]
+      for (const value of nonRefusals) strictEqual(isRefusal(value), false)
+      sys.stop()
+    },
+  ],
+  [
+    'isRefusal lets a shared try/catch wrapper in answers rethrow refusals intact with their original kind and data',
+    async () => {
+      type WrapAsks = {
+        RUN: {
+          args: { mode: 'refuse-sync' | 'refuse-async' | 'throw-error' }
+          answer: 'ok'
+          refuses: { gone: { id: string }; io: {} }
+        }
+      }
+      const traced: string[] = []
+      const wrapped = state<{}, never, WrapAsks>()({
+        answers: {
+          RUN: async ({ mode }, { refuse }) => {
+            try {
+              if (mode === 'refuse-sync') throw refuse('gone', 'missing sync', { id: 's-1' })
+              await turns(1)
+              if (mode === 'refuse-async') throw refuse('gone', 'missing async', { id: 'a-1' })
+              throw new Error('disk full')
+            } catch (err) {
+              if (isRefusal(err)) throw err
+              throw refuse('io', `wrapped: ${err instanceof Error ? err.message : String(err)}`)
+            }
+          },
+        },
+      })
+      const sys = system({
+        side: 'backend',
+        trace: (line) => {
+          if (line.startsWith('DEFECT')) traced.push(line)
+        },
+      })
+      const it = sys.start('wrapped', wrapped)
+      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'refuse-sync' }), {
+        ok: false,
+        failure: { kind: 'gone', message: 'missing sync', id: 's-1' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'refuse-async' }), {
+        ok: false,
+        failure: { kind: 'gone', message: 'missing async', id: 'a-1' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'throw-error' }), {
+        ok: false,
+        failure: { kind: 'io', message: 'wrapped: disk full' },
+      })
+      deepStrictEqual(traced, [])
       sys.stop()
     },
   ],

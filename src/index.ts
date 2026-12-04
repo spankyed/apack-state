@@ -67,6 +67,7 @@ export {
 // What runs it: a system, its steps, and what it is given.
 export {
   Cancelled,
+  isRefusal,
   system,
   type Changes,
   type Defect,
