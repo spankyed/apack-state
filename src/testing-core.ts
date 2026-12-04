@@ -449,7 +449,7 @@ export interface ExploreStateResult {
 type ExploreAction<E extends AnyEvent> =
   | { readonly event: E; readonly label: string }
   | { readonly ms: number; readonly label: string }
-  | { readonly settle: true; readonly label: 'settle' }
+  | { readonly label: 'settle' }
 
 interface ExplorePlan<S extends Shape, E extends AnyEvent, A extends Asks, G extends string> {
   readonly state: State<S, E, A, G>
@@ -702,7 +702,7 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
           labels.push(label)
           await clock.run(ms)
         } else {
-          recorded.push({ settle: true, label: 'settle' })
+          recorded.push({ label: 'settle' })
           labels.push('settle')
           await flush()
         }

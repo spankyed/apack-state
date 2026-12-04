@@ -1891,20 +1891,37 @@ await run([
       })
 
       let sawLoadingPing = false
-      let sawReady = false
+      let sawReadyWithSettleLabel = false
       await exploreState({
         state: loader,
         events: { PING: () => ({ type: 'PING' }) },
         runs: 10,
         steps: 10,
         seed: 7,
-        invariant: (v) => {
+        invariant: (v, trace) => {
           if (v.at === 'loading' && v.data.n > 0) sawLoadingPing = true
-          if (v.at === 'ready') sawReady = true
+          if (v.at === 'ready') {
+            ok(trace.includes('settle'), `expected 'settle' in trace: ${JSON.stringify(trace)}`)
+            sawReadyWithSettleLabel = true
+          }
         },
       })
       ok(sawLoadingPing, 'expected at least one mid-load PING before settle')
-      ok(sawReady, 'expected async load to settle into ready without tickMs')
+      ok(sawReadyWithSettleLabel, 'expected async load to settle into ready without tickMs')
+
+      // When both tickMs (canTick) and in-flight async work (canSettle) are eligible, both tick and settle are drawn.
+      let sawTickAndSettle = false
+      await exploreState({
+        state: loader,
+        tickMs: [10],
+        runs: 10,
+        steps: 4,
+        seed: 3,
+        invariant: (v, trace) => {
+          if (v.at === 'ready' && trace.includes('settle')) sawTickAndSettle = true
+        },
+      })
+      ok(sawTickAndSettle, 'expected settle branch to be selected even while canTick is true')
 
       // Failure reachable only after async load settles (`settle -> FAIL`) shrinks deterministically.
       await rejects(

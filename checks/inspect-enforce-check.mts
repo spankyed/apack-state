@@ -1296,6 +1296,14 @@ await run([
         inspector.coverage().map((c) => c.ref),
         ['version', 'files'],
       )
+      throws(
+        () => createInspector({ graphs: { version: 'bad', files: g } as never }),
+        (err: unknown) => err instanceof TypeError && err.message.startsWith('graphs.version is not a StateGraph'),
+      )
+      throws(
+        () => createInspector({ graphs: { version: g, files: 'bad' } as never }),
+        (err: unknown) => err instanceof TypeError && err.message.startsWith('graphs.files is not a StateGraph'),
+      )
     },
   ],
 ])
