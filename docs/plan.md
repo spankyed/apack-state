@@ -859,8 +859,12 @@ one inside it, and a repository's command, which is a `transact` of its own, joi
 8. **Rows that cannot be kept stop the system, all of it.** Nothing has left yet. Whoever asked in that step is
    told it failed, an ask that was waiting to be taken is told there is nothing to take it, every state ends, which
    ends the work it was doing and the asks it was answering, and an ask made after is told the same. Nothing is
-   left that somebody could be waiting on. With no check left for a commit to make, what fails one is the disk, and
-   the app restarts from the rows.
+   left that somebody could be waiting on. What fails a commit is the disk, a database replacement (`DATA_REPLACED`,
+   which the host adopts on restart), or a write conflict from another process (`WRITE_CONFLICT`, refused and
+   poisoned by the store under lazy writer acquisition). Under the premise that a system's rows are written only by
+   the running app's process (held in `apack` by routing live CLI writes through the app, owed in `monorepo`), a write
+   conflict is a broken invariant rather than a race to retry, so the kernel stays agnostic of database error codes
+   and stops as `lost` without replaying the step ([deferred](deferred/step-replay-on-write-conflict.md)).
 
 #### What it costs
 
@@ -1050,6 +1054,7 @@ thing declined here: one transaction over two stores.
 | A link is written to entities that are there, in a unit as outside one, so a handler that links to nothing fails alone. | elmdb left a relation's ends to the unit's commit, where one that failed took the whole step and stopped the system. Asking a unit inside another for the check as it ended (spankyed/elmdb#214, `checked`), dropped: a flag every caller has to pass, for an order nothing uses. |
 | Whether what was handled was made is what handling it returns, so a path that does not say does not compile. | A flag set where a handler threw or was refused, in ten places. A path that forgot it kept the rows and dropped the data, and nothing made the eleventh set it. |
 | Rows that cannot be kept stop every state and answer every ask: one in the step, one being answered, one waiting, one made after. | Taking no more steps, and telling only whoever asked in the step that failed. An ask whose handler was waiting on something was never answered. |
+| A write conflict from another process (`WRITE_CONFLICT`) stops the system as `lost` with no retry or step replay (2026-12-04); the kernel stays agnostic of DB error codes (`WRITE_CONFLICT` vs `DATA_REPLACED` is a host-level distinction). | Replaying a conflicted step by rolling back in-memory states, drafts, timers, pending/armed entries, and held output and re-running handlers against fresh rows. Deferred ([deferred/step-replay-on-write-conflict.md](deferred/step-replay-on-write-conflict.md)) under the premise that a system's rows are written only by the running app's process: the 2026-12-04 writer census across `monorepo` and `apack-state` found no non-CLI runtime process writing `ears-db`, and identified three live CLI row writers (`apack db exec`, `repl --write`, `script`) plus one dormant dev script (`packages/server/scripts/db/database.ts`) as owed a fix in `monorepo` to restore the single-writer-process invariant. Revisit trigger: a process other than the running app writing rows a system's steps read while the app runs. |
 | A window follows its backend's views over the link, and the backend holds what a step sends windows until the views have been sent what it kept. | Views and messages on two channels, released when the rows were kept: a window could be answered "created" before its list showed the thing. A commit number on every message and a window that waits for its views to reach it, dropped: a second queue in every window, and a watermark the views would have to send whether or not they changed. |
 | A handler that opens a `transact` after an `await` is refused by a pack rule. | Handing a handler its writer for the step, which closes it by construction and changes all 184 calls to a command. |
 
