@@ -4861,6 +4861,139 @@ const reloadChecks: Array<[string, () => void | Promise<void>]> = [
       sys.stop()
     },
   ],
+  [
+    'untyped reload with a stray key on a single load is a no-op, and handler throw or transact commit failure rolls back cleanly',
+    async () => {
+      let runs = 0
+      let delivered = 0
+      const signals: AbortSignal[] = []
+      let failTransact = false
+      let depth = 0
+      const defects: string[] = []
+      const box = forNet()<
+        { data: { n: number }; loads: { status: 'single' } },
+        { type: 'STRAY' } | { type: 'THROW' } | { type: 'FAIL_TX' } | { type: 'VALID' }
+      >()({
+        data: { n: 0 },
+        on: {
+          STRAY: (_, { reload }) => void (reload as (name: string, key?: string) => void)('status', 'bogus'),
+          THROW: (_, { reload }) => {
+            reload('status')
+            throw new Error('reload handler boom')
+          },
+          FAIL_TX: (_, { data, reload }) => {
+            reload('status')
+            return { data: { n: data.n + 1 } }
+          },
+          VALID: (_, { reload }) => void reload('status'),
+        },
+        loads: (load) => ({
+          status: load({
+            work: (_input, { signal }) => {
+              signals.push(signal)
+              return ++runs
+            },
+            done: () => {
+              delivered++
+            },
+          }),
+        }),
+      })
+      const sys = system({
+        side: 'backend',
+        transact: (fn) => {
+          depth++
+          try {
+            const out = fn()
+            if (depth === 1 && failTransact) throw new Error('disk full')
+            return out
+          } finally {
+            depth--
+          }
+        },
+        onDefect: (d) => defects.push(d.message),
+      })
+      const h = sys.start('box', box)
+      await rest()
+      strictEqual(runs, 1)
+      strictEqual(delivered, 1)
+
+      // Untyped JS passing a key to a single load is a no-op (symmetric with cancel/disarm).
+      sys.send(h, { type: 'STRAY' })
+      await rest()
+      strictEqual(runs, 1)
+
+      // Handler throwing after reload() rolls back the queued reload cleanly.
+      sys.send(h, { type: 'THROW' })
+      await rest()
+      strictEqual(runs, 1)
+      strictEqual(defects.length, 1)
+
+      // Valid reload still works before a fatal transact commit failure.
+      sys.send(h, { type: 'VALID' })
+      await rest()
+      strictEqual(runs, 2)
+      strictEqual(delivered, 2)
+
+      // When outer transact throws on commit, the system stops, aborts any in-flight reloaded work, and never delivers.
+      failTransact = true
+      sys.send(h, { type: 'FAIL_TX' })
+      await rest()
+      strictEqual(signals.at(-1)!.aborted, true)
+      strictEqual(delivered, 2)
+      strictEqual(defects.length, 2)
+      sys.stop()
+    },
+  ],
+  [
+    'a runaway step discards queued reloads past the limit and leaves no scratch reloads for the next step',
+    async () => {
+      let runs = 0
+      let spins = 0
+      const defects: string[] = []
+      const box = forNet()<{ data: { n: number }; loads: { status: 'single' } }, { type: 'SPIN' } | { type: 'BUMP' }>()(
+        {
+          data: { n: 0 },
+          on: {
+            SPIN: (_, { raise, reload }) => {
+              spins++
+              if (spins === 10_001) {
+                // The 10,001st SPIN (count === 9999) queues a 10,002nd SPIN plus a trailing reload past RUNAWAY (10,000).
+                raise({ type: 'SPIN' })
+                reload('status')
+                return
+              }
+              raise({ type: 'SPIN' })
+            },
+            BUMP: (_, { data }) => ({ data: { n: data.n + 1 } }),
+          },
+          loads: (load) => ({
+            status: load({
+              work: () => ++runs,
+              done: () => {},
+            }),
+          }),
+        },
+      )
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d.message) })
+      const h = sys.start('box', box)
+      await rest()
+      strictEqual(runs, 1)
+
+      sys.send(h, { type: 'SPIN' })
+      await rest()
+      strictEqual(runs, 1)
+      strictEqual(defects.length, 1)
+      ok(/halted/i.test(defects[0]!))
+
+      // A subsequent unrelated step on the same state must NOT execute any discarded reload from the halted step.
+      sys.send(h, { type: 'BUMP' })
+      await rest()
+      strictEqual(sys.read(h).data.n, 1)
+      strictEqual(runs, 1)
+      sys.stop()
+    },
+  ],
 ]
 
 const reloadingRace = (schedule: Schedule): (() => void) => {

@@ -273,6 +273,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `reload('item', 123)` | TS2345: Argument of type 'number' is not assignable to parameter of type 'string'. | an each load's key must be a string |
 | `reload('missing')` | TS2345: Argument of type '"missing"' is not assignable to parameter of type '"status" \| "item"'. | there is no such load declared here |
 | `reload('local')` | TS2345: Argument of type '"local"' is not assignable to parameter of type '"status" \| "item"'. | a load declared on a child state cannot be reloaded from its enclosing state |
+| `reload(mixed, 'k1')` | TS2554: Expected 1 arguments, but got 2. | a union including a single load cannot pass a key |
 | `reload('shared')` | TS2345: Argument of type '"shared"' is not assignable to parameter of type '"status" \| "item" \| "local"'. | a sibling state's load cannot be reloaded here |
 | `reload('shared', 'k1')` | TS2554: Expected 1 arguments, but got 2. | shared is a single load in siblingA |
 | `reload('status')` | TS2345: Argument of type '"status"' is not assignable to parameter of type 'never'. | `Shape` omits `loads`, so `reload` takes `never`; add `loads: { status: 'single' }` (or `'each'`) to `Shape` |

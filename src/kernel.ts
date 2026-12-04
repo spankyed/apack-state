@@ -2409,7 +2409,7 @@ export function system<N extends Net = Net>(host: {
               if (reloadFor === 'all' || reloadFor.has(key)) awaited(`${name}/${key}`, key, [key, ...read], true)
             continue
           }
-          if (reloadFor !== undefined) {
+          if (reloadFor === 'all') {
             awaited(name, undefined, read, true)
             continue
           }

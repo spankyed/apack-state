@@ -187,6 +187,10 @@ forNet<BatchNet>()<
       reload('missing')
       // @ts-expect-error a load declared on a child state cannot be reloaded from its enclosing state
       reload('local')
+      const mixed: 'status' | 'item' = Math.random() > 0.5 ? 'status' : 'item'
+      reload(mixed)
+      // @ts-expect-error a union including a single load cannot pass a key
+      reload(mixed, 'k1')
     },
   },
   loads: (load) => ({
