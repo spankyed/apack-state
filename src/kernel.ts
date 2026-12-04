@@ -2752,7 +2752,7 @@ export function system<N extends Net = Net>(host: {
     name: string,
     key: string | undefined,
   ): boolean => {
-    if (kind === 'many') {
+    if (kind === 'many' || (kind === 'each' && key === undefined)) {
       const prefix = `${name}/`
       let any = false
       for (const [entryId, live] of [...at.pending]) {

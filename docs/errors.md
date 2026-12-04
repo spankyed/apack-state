@@ -249,6 +249,21 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `pollBadFirst: load('svc', 'PING', { every: { ms: 1000, first: 'later' }, done: () => {}…` | TS2820: Type '"later"' is not assignable to type '"after" \| "immediately" \| undefined'. Did you mean '"after"'? | every.first must be `'immediately'` or `'after'` |
 | `pollMissingMs: load('svc', 'PING', { every: { first: 'after' }, done: () => {} }),` | TS2322: Type '{ first: "after"; }' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every object requires `ms` |
 
+## Contract matching (`Matches<T, C>`): bidirectional, tuple-wrapped event and ask checks for a `State`.
+
+`type-tests/matches.ts`
+
+| What was written | What TypeScript says | Why |
+|---|---|---|
+| `export type _missingEvent = Check<Matches<typeof fullState, { events: PingEvent \| { typ…` | TS2344: Type '"state events do not match the contract"' does not satisfy the constraint 'true'. | missing required incoming event in the state |
+| `export type _extraEvent = Check<Matches<typeof fullState, { events: PingEvent; asks: Co…` | TS2344: Type '"state events do not match the contract"' does not satisfy the constraint 'true'. | extra unallowed event accepted by the state |
+| `export type _extraAsk = Check<Matches<typeof fullState, { events: PingEvent; asks: { RE…` | TS2344: Type '"state asks do not match the contract"' does not satisfy the constraint 'true'. | asks mismatch (missing ask on contract) |
+| `export type _wrongAskAnswer = Check<Matches<typeof fullState, { events: PingEvent; asks…` | TS2344: Type '"state asks do not match the contract"' does not satisfy the constraint 'true'. | asks mismatch (wrong answer type) |
+| `export type _notAState = Check<Matches<{ not: 'state' }, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | non-State values, `never`, `any`, and `unknown` are all refused |
+| `export type _neverState = Check<Matches<never, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `never` is not a State (tuple-wrapped check does not collapse) |
+| `export type _anyState = Check<Matches<any, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `any` is not a State |
+| `export type _unknownState = Check<Matches<unknown, {}>>` | TS2344: Type '"value is not a State"' does not satisfy the constraint 'true'. | `unknown` is not a State |
+
 ## A read or a write of a state's own: work given where a system and an ask go, typed by what it takes and gives.
 
 `type-tests/own-work.ts`

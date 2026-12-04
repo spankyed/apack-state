@@ -154,7 +154,7 @@ type CallParams<C> =
     : [CallInput<C>] extends [never]
       ? []
       : [input: Read<CallInput<C>>]
-type CancelParams<C> = CallKind<C> extends 'each' ? [key: string] : []
+type CancelParams<C> = CallKind<C> extends 'each' ? [key?: string] : []
 type CallsOf<S> = S extends { calls: infer M extends object } ? M : {}
 type CallsBelow<S, P> = P extends `${infer H}.${infer T}`
   ? CallsOf<Sub<S, H>> & CallsBelow<Sub<S, H>, T>
@@ -440,7 +440,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * `many`, each call runs concurrently. How each finishes goes to its declared `done` handler.
    */
   call<K extends keyof CallsAt<R, H> & string>(name: K, ...rest: CallParams<CallsAt<R, H>[K]>): void
-  /** Cancels an in-flight call (`single`/`each`), or all in-flight instances (`many`): the responder is aborted and `done` is not called. */
+  /** Cancels an in-flight call (`single`, one key of `each`, or all active instances when `key` is omitted on `each` or on `many`): the responder is aborted and `done` is not called. */
   cancel<K extends keyof CallsAt<R, H> & string>(name: K, ...key: CancelParams<CallsAt<R, H>[K]>): void
 
   /**
@@ -718,6 +718,59 @@ export type ShapeOf<T> = T extends State<infer S, any, any, any> ? S : never
 export type EventsOf<T> = T extends State<any, infer E, any, any> ? E : never
 /** Extracts the asks `A` answered by a `State`. */
 export type AsksOf<T> = T extends State<any, any, infer A, any> ? A : never
+
+type ChildReportsOf<S> =
+  AllStarts<S> extends infer Starts
+    ? [keyof Starts] extends [never]
+      ? never
+      : {
+          [K in keyof Starts]: Starts[K] extends Each<infer Inner>
+            ? Inner extends AnyState
+              ? ReportsOf<ShapeOf<Inner>>
+              : never
+            : Starts[K] extends AnyState
+              ? ReportsOf<ShapeOf<Starts[K]>>
+              : never
+        }[keyof Starts]
+    : never
+
+type ContractEvents<C, K extends 'events' | 'allow'> =
+  K extends keyof C ? (Exclude<C[K], undefined> extends infer E extends AnyEvent ? E : never) : never
+
+type ContractAsks<C> = 'asks' extends keyof C
+  ? [Exclude<C['asks'], undefined>] extends [never]
+    ? {}
+    : Exclude<C['asks'], undefined> extends infer A extends Asks
+      ? A
+      : {}
+  : {}
+
+/**
+ * Bidirectional, tuple-wrapped contract check for a `State`: resolves to `true` when `T` is a `State` whose
+ * declared events and asks match `C`, or a human-readable string literal explaining the mismatch.
+ *
+ * - `C['events']` (defaults to `never`): every event in `events` must be accepted by `T`, and every event `T`
+ *   accepts outside `C['allow']` and its started children's `reports` must belong to `events`.
+ * - `C['asks']` (defaults to `{}`): must match `AsksOf<T>` in both directions.
+ * - `C['allow']` (defaults to `never`): optional extra events `T` may opt into accepting (such as host lifecycle
+ *   events or private child-report events). Reports declared by started children (`Shape['starts']` → child
+ *   `Shape['reports']`) are allowed automatically.
+ */
+export type Matches<T, C extends { readonly events?: AnyEvent; readonly asks?: Asks; readonly allow?: AnyEvent }> =
+  [0] extends [1 & T]
+    ? 'value is not a State'
+    : [T] extends [never]
+      ? 'value is not a State'
+      : [T] extends [AnyState]
+        ? [
+            ContractEvents<C, 'events'>,
+            Exclude<EventsOf<T>, ContractEvents<C, 'allow'> | ChildReportsOf<ShapeOf<T>>>,
+          ] extends [EventsOf<T>, ContractEvents<C, 'events'>]
+          ? [AsksOf<T>, ContractAsks<C>] extends [ContractAsks<C>, AsksOf<T>]
+            ? true
+            : 'state asks do not match the contract'
+          : 'state events do not match the contract'
+        : 'value is not a State'
 /** The fields a definition marks `given` in its own data. */
 type GivenIn<D> = D extends { data: infer X }
   ? { [K in keyof X]: X[K] extends Given ? K : never }[keyof X] & string

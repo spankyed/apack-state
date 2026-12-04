@@ -41,6 +41,7 @@ export {
   type HandleOf,
   type Load,
   type Loaded,
+  type Matches,
   type Net,
   type OneOf,
   type Outcome,

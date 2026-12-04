@@ -157,7 +157,7 @@ Handler return (`Next`): `{ data: Partial<D> | ((draft: D) => void) }`, `{ at: T
 #### Type extraction & narrowing utilities
 
 - `within(value, state): value is Extract<V, { readonly at: P | `${P}.${string}` }>` — narrows a state `Value` to a compound state or leaf path.
-- `State<S, E, A, G>` (`{ def, resolve? }`, frozen with its `def` as it is built), `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Value<S>`, `Read<T>`.
+- `State<S, E, A, G>` (`{ def, resolve? }`, frozen with its `def` as it is built), `AnyState`, `ShapeOf<T>`, `EventsOf<T>`, `AsksOf<T>`, `AllStarts<S>`, `Matches<T, C>`, `Value<S>`, `Read<T>`. `Matches<T, C>` performs a bidirectional, tuple-wrapped contract check on `T` against `{ events?, asks?, allow? }` (resolving to `true` or a mismatch string literal; started children's `reports` are allowed automatically, and non-`State` / `any` / `never` / `unknown` values are refused).
 - `Handle<V, E, A, C>` (`{ readonly ref: string }`), `Started<V, E, A, C>` (extends `Handle`, marks child handles that read as `V | undefined`), `HandleOf<T>`.
 - Builder/descriptor types: `Start`, `OneOf`, `EachOf`, `Follow`, `Followed`, `Load`, `Loaded`, `CallSingle`, `CallEach`, `CallMany`, `CalledSingle`, `CalledEach`, `CalledMany`, `ArmSingle`, `ArmEach`, `ArmedSingle`, `ArmedEach`, `OwnWork<A, T>`, `WorkScope` (`{ readonly signal: AbortSignal }`), `WorkFailure` (`{ readonly kind: 'failed'; readonly message: string; readonly error: unknown }`).
 
@@ -182,7 +182,7 @@ Three scope interfaces share one base:
 | `broadcast(to, event)` | All scopes | Backend-only: sends `event` to surface `to` in every attached window after commit and view hold. |
 | `report(event)` | All scopes | Child state only: delivers `ReportsOf<R>` event to the state that started it. |
 | `call(name, ...rest)` | All scopes | Fires a declared `calls` entry on commit (`(name, input?)` for `single`/`many`; `(name, key, input?)` for `each`). `single`/`each` dedupe while in flight. |
-| `cancel(name, key?)` | All scopes | Cancels an in-flight `call` (`key` required for `each`; cancels all in-flight instances for `many`). Aborts responder; `done` is not called. |
+| `cancel(name, key?)` | All scopes | Cancels an in-flight `call` (`single`, one key of `each`, or all active keys when `key` is omitted on `each` or all instances on `many`). Aborts responder; `done` is not called. |
 | `arm(name, ...rest)` | All scopes | Arms a declared `arms` timer (`(name, ms?)` for `single`; `(name, key, ms?)` for `each`; `ms` required for `'at arm'`). Default `whenArmed: 'restart'`. |
 | `disarm(name, key?)` | All scopes | Disarms a timer (omitting `key` on `each` disarms all keys). |
 | `child(name, key?)` | All scopes | Returns a `HandleOf` (`Started`) handle to a declared `starts` child (`key` required for `Each`). |
