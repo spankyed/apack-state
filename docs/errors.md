@@ -229,7 +229,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Panel, "", PanelEvent, App>'. | asking is for `run` and for an ask's handler |
 
-## The reads a state loads: what can be asked, and what it is asked from.
+## The reads a state loads: what can be asked, what it is asked from, and how they are reloaded.
 
 `type-tests/loads.ts`
 
@@ -269,6 +269,20 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `pollBadEvery: load('svc', 'PING', { every: '1000', done: () => {} }),` | TS2322: Type 'string' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every must be a number of milliseconds or `{ ms, first? }` |
 | `pollBadFirst: load('svc', 'PING', { every: { ms: 1000, first: 'later' }, done: () => {}…` | TS2820: Type '"later"' is not assignable to type '"after" \| "immediately" \| undefined'. Did you mean '"after"'? | every.first must be `'immediately'` or `'after'` |
 | `pollMissingMs: load('svc', 'PING', { every: { first: 'after' }, done: () => {} }),` | TS2322: Type '{ first: "after"; }' is not assignable to type 'number \| { readonly ms: number; readonly first?: "after" \| "immediately" \| undefined; } \| undefined'. | every object requires `ms` |
+| `reload('status', 'extra')` | TS2554: Expected 1 arguments, but got 2. | a single load takes no key when reloaded |
+| `reload('item', 123)` | TS2345: Argument of type 'number' is not assignable to parameter of type 'string'. | an each load's key must be a string |
+| `reload('missing')` | TS2345: Argument of type '"missing"' is not assignable to parameter of type '"status" \| "item"'. | there is no such load declared here |
+| `reload('local')` | TS2345: Argument of type '"local"' is not assignable to parameter of type '"status" \| "item"'. | a load declared on a child state cannot be reloaded from its enclosing state |
+| `reload(mixed, 'k1')` | TS2554: Expected 1 arguments, but got 2. | a union including a single load cannot pass a key |
+| `reload('shared')` | TS2345: Argument of type '"shared"' is not assignable to parameter of type '"status" \| "item" \| "local"'. | a sibling state's load cannot be reloaded here |
+| `reload('shared', 'k1')` | TS2554: Expected 1 arguments, but got 2. | shared is a single load in siblingA |
+| `reload('status')` | TS2345: Argument of type '"status"' is not assignable to parameter of type 'never'. | `Shape` omits `loads`, so `reload` takes `never`; add `loads: { status: 'single' }` (or `'each'`) to `Shape` |
+| `status: load('svc', 'PING', { each: 'ids', done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "each">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]; … | status is declared as 'single' in Shape, so it cannot use each |
+| `item: load('svc', 'PING', { done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "single">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]… | item is declared as 'each' in Shape, so it must declare each |
+| `status: load({ each: 'ids', work: () => 1, done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "each">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]; … | own-work load with each does not match 'single' in Shape |
+| `item: load({ work: () => 1, done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "single">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]… | own-work load without each does not match 'each' in Shape |
+| `forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }>()({` | TS2345: Argument of type '{ data: { ids: never[]; }; }' is not assignable to parameter of type 'Def&lt;{ data: { ids: string[]; }; loads: { status: "single"; }; }, { data: { ids: string[];… | loads is required when declared in Shape |
+| `loads: (load) => ({ status: load('svc', 'PING', { done: () => {} }) }),` | TS2322: Type '(this: void, load: Load&lt;{ loads: { status: "single"; }; states: { child: { loads: { status: "single"; }; }; }; }, "child", never, BatchNet>) => { status: Loaded&lt;{ loads: {… | load 'status' is already declared by an enclosing state |
 
 ## Contract matching (`Matches<T, C>`): sound bidirectional contract checks with pinpoint compiler diagnostics.
 
@@ -383,7 +397,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `GO(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: Event, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `TICK(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: { type: "TICK"; }, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => number \| Answ… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net>>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net, "single" \| "each">>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
 
 ## The states a state starts: what each is given, and from what.
 

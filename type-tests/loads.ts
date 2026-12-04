@@ -1,4 +1,4 @@
-// The reads a state loads: what can be asked, and what it is asked from.
+// The reads a state loads: what can be asked, what it is asked from, and how they are reloaded.
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
@@ -157,4 +157,252 @@ forNet<BatchNet>()<{ data: { ids: string[]; rev: number }; calls: { run: 'single
     run: single('svc', 'BATCH', { args: (data) => ({ ids: data.ids }), done: () => {} }),
     each: each('svc', 'BATCH', { args: (_key, data) => ({ ids: data.ids }), done: () => {} }),
   }),
+})
+
+// `reload(name, key?)` on standing loads declared in `Shape['loads']`.
+forNet<BatchNet>()<
+  {
+    data: { ids: string[]; rev: number }
+    loads: { status: 'single'; item: 'each' }
+    states: {
+      child: { loads: { local: 'single' } }
+      siblingA: { loads: { shared: 'single' } }
+      siblingB: { loads: { shared: 'each' } }
+    }
+  },
+  { type: 'GO' }
+>()({
+  data: { ids: [], rev: 0 },
+  initial: 'child',
+  on: {
+    GO: (_, { reload }) => {
+      reload('status')
+      reload('item', 'k1')
+      reload('item')
+      // @ts-expect-error a single load takes no key when reloaded
+      reload('status', 'extra')
+      // @ts-expect-error an each load's key must be a string
+      reload('item', 123)
+      // @ts-expect-error there is no such load declared here
+      reload('missing')
+      // @ts-expect-error a load declared on a child state cannot be reloaded from its enclosing state
+      reload('local')
+      const mixed: 'status' | 'item' = Math.random() > 0.5 ? 'status' : 'item'
+      reload(mixed)
+      // @ts-expect-error a union including a single load cannot pass a key
+      reload(mixed, 'k1')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { from: ['rev'], done: () => {} }),
+    item: load('svc', 'PING', { each: 'ids', done: () => {} }),
+  }),
+  states: {
+    child: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('status')
+          reload('item', 'k1')
+          reload('item')
+          reload('local')
+          // @ts-expect-error a sibling state's load cannot be reloaded here
+          reload('shared')
+        },
+      },
+      loads: (load) => ({
+        local: load({ work: () => 'ok', done: () => {} }),
+      }),
+    },
+    siblingA: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('shared')
+          // @ts-expect-error shared is a single load in siblingA
+          reload('shared', 'k1')
+        },
+      },
+      loads: (load) => ({
+        shared: load('svc', 'PING', { done: () => {} }),
+      }),
+    },
+    siblingB: {
+      on: {
+        GO: (_, { reload }) => {
+          reload('shared')
+          reload('shared', 'k1')
+        },
+      },
+      loads: (load) => ({
+        shared: load({ each: 'ids', args: (id) => id, work: (id) => id, done: () => {} }),
+      }),
+    },
+  },
+})
+
+// Calling `reload('status')` on a state whose `Shape` omits `loads` fails with `parameter of type 'never'`.
+forNet<BatchNet>()<{ data: { ids: string[] } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
+      // @ts-expect-error `Shape` omits `loads`, so `reload` takes `never`; add `loads: { status: 'single' }` (or `'each'`) to `Shape`
+      reload('status')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// Fix: declare `loads: { status: 'single' }` on `Shape` to enable `reload('status')`.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
+      reload('status')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// `Def.loads` must match the keys and cardinalities declared in `Shape['loads']`.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single'; item: 'each' } }>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    // @ts-expect-error status is declared as 'single' in Shape, so it cannot use each
+    status: load('svc', 'PING', { each: 'ids', done: () => {} }),
+    // @ts-expect-error item is declared as 'each' in Shape, so it must declare each
+    item: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// Own-work loads are also checked against `Shape['loads']` cardinality.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single'; item: 'each' } }>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    // @ts-expect-error own-work load with each does not match 'single' in Shape
+    status: load({ each: 'ids', work: () => 1, done: () => {} }),
+    // @ts-expect-error own-work load without each does not match 'each' in Shape
+    item: load({ work: () => 1, done: () => {} }),
+  }),
+})
+
+// Omitting `loads` when `Shape['loads']` is non-empty is refused.
+// @ts-expect-error loads is required when declared in Shape
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }>()({
+  data: { ids: [] },
+})
+
+// Own-work loads with `args`, `progress`, and `concurrency` preserve `Shape['loads']` cardinality.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { single: 'single'; keyed: 'each' } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
+      reload('single')
+      reload('keyed')
+      reload('keyed', 'k1')
+    },
+  },
+  loads: (load) => ({
+    single: load({
+      args: () => ({ n: 1 }),
+      progress: (_updates: readonly number[]) => {},
+      work: ({ n }, { progress }) => {
+        progress(n)
+        return n
+      },
+      done: () => {},
+    }),
+    keyed: load({
+      each: 'ids',
+      concurrency: 1,
+      args: (id) => ({ id }),
+      progress: (_updates: readonly string[], { key }) => {
+        const _k: string = key
+        void _k
+      },
+      work: ({ id }, { progress }) => {
+        progress(id)
+        return id
+      },
+      done: () => {},
+    }),
+  }),
+})
+
+// Union load names and `reload` across `setup`, `run`, `answers`, `done`, `progress`, and `expired`.
+forNet<BatchNet>()<
+  {
+    data: { ids: string[] }
+    loads: { status: 'single'; backup: 'single'; itemA: 'each'; itemB: 'each' }
+    arms: { retry: 'single' }
+  },
+  { type: 'UNION'; singleName: 'status' | 'backup'; eachName: 'itemA' | 'itemB' },
+  { REFRESH: { args: {}; answer: void } }
+>()({
+  data: { ids: [] },
+  setup: ({ reload }) => {
+    reload('status')
+    reload('itemA')
+    reload('itemA', 'k1')
+  },
+  run: ({ reload }) => {
+    reload('backup')
+    reload('itemB', 'k2')
+  },
+  on: {
+    UNION: ({ singleName, eachName }, { reload }) => {
+      reload(singleName)
+      reload(eachName)
+      reload(eachName, 'k1')
+    },
+  },
+  answers: {
+    REFRESH: (_, { reload }) => {
+      reload('status')
+      reload('itemA', 'k1')
+    },
+  },
+  arms: ({ single }) => ({
+    retry: single({
+      after: 100,
+      expired: ({ reload }) => {
+        reload('status')
+        reload('itemB')
+      },
+    }),
+  }),
+  loads: (load) => ({
+    status: load({
+      progress: (_updates: readonly string[], { reload }) => {
+        reload('backup')
+      },
+      work: (_, { progress }) => {
+        progress('p')
+        return 'ok'
+      },
+      done: (_, { reload }) => {
+        reload('itemA', 'k1')
+      },
+    }),
+    backup: load('svc', 'PING', { done: () => {} }),
+    itemA: load('svc', 'PING', { each: 'ids', done: () => {} }),
+    itemB: load('svc', 'PING', { each: 'ids', done: () => {} }),
+  }),
+})
+
+// A nested state cannot shadow a load declared in an enclosing state's `Shape['loads']`.
+forNet<BatchNet>()<{
+  loads: { status: 'single' }
+  states: { child: { loads: { status: 'single' } } }
+}>()({
+  initial: 'child',
+  loads: (load) => ({ status: load('svc', 'PING', { done: () => {} }) }),
+  states: {
+    child: {
+      // @ts-expect-error load 'status' is already declared by an enclosing state
+      loads: (load) => ({ status: load('svc', 'PING', { done: () => {} }) }),
+    },
+  },
 })

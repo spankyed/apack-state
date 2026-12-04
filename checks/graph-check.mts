@@ -3207,6 +3207,39 @@ export const s = state<S, { type: 'GO' }>()({
       deepStrictEqual(computedInArms!.unreadArms, [{ name: 't', in: 'a' }])
     },
   ],
+  [
+    'graph scans reload calls into reaches and treats reload as a scope-guarded action in run()',
+    () => {
+      const [g] = graphsIn(`
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }, { type: 'REFRESH' }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  on: { REFRESH: (_, { reload }) => { reload('status') } },
+  states: { a: {} },
+})`)
+      ok(g!.reaches.includes("reload 'status'"), JSON.stringify(g!.reaches))
+      deepStrictEqual(g!.findings, [])
+      // Calling reload after an unowned await in run() is guarded by the kernel (like raise/call/arm), so it is not flagged.
+      const [afterUnowned] = graphsIn(`
+declare const ext: () => Promise<void>
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  states: { a: { async run({ reload }) { await ext(); reload('status') }, failed: () => {} } },
+})`)
+      deepStrictEqual(afterUnowned!.findings, [])
+      // Passing reload as a callback argument after an unowned await also speaks through the scope (SCOPE_SPEAKS.reload).
+      const [passedThrough] = graphsIn(`
+declare const ext: () => Promise<void>
+declare const notify: (fn: (name: 'status') => void) => void
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  states: { a: { async run({ reload }) { await ext(); notify(reload) }, failed: () => {} } },
+})`)
+      deepStrictEqual(passedThrough!.findings, [])
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {

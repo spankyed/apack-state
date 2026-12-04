@@ -12,7 +12,7 @@ export interface CausalEdge {
     readonly fromStep: number;
     // (undocumented)
     readonly fromSystem: string;
-    readonly kind: 'ask' | 'answer' | 'progress' | 'done' | 'view' | 'tell' | 'broadcast' | 'event' | 'result' | 'failure' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll';
+    readonly kind: 'ask' | 'answer' | 'progress' | 'done' | 'view' | 'tell' | 'broadcast' | 'event' | 'result' | 'failure' | 'call' | 'cancel' | 'arm' | 'disarm' | 'reload' | 'expired' | 'poll';
     readonly name: string;
     // (undocumented)
     readonly opId?: number;
@@ -123,7 +123,7 @@ export interface Handled {
     readonly ignored?: 'unhandled' | 'internal';
     readonly key?: string;
     // (undocumented)
-    readonly kind: 'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
+    readonly kind: 'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'reload' | 'expired' | 'poll' | 'answer';
     readonly name?: string;
     readonly origin?: WireOrigin;
     readonly origins?: readonly WireOrigin[];

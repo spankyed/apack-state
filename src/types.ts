@@ -48,6 +48,14 @@ export type Shape = {
    * `'at arm'` says the timer declares no duration of its own: each `arm` gives one.
    */
   arms?: Record<string, 'single' | 'each' | { readonly single: 'at arm' } | { readonly each: 'at arm' }>
+  /**
+   * Optional standing loads declared in `Shape` so handlers can imperatively refresh them via `reload(name, key?)`:
+   * - `'single'`: a load without `each` (`reload(name)` takes no key)
+   * - `'each'`: a keyed load with `each` (`reload(name, key?)` refreshes one active key or all active keys)
+   *
+   * States that do not call `reload` need not declare `loads` in `Shape`.
+   */
+  loads?: Record<string, 'single' | 'each'>
 }
 
 /** Any state, as something another can start. */
@@ -132,6 +140,8 @@ type Given = typeof given
 // ── what a state's code is checked against ──────────────────────────────────────────────────────────────────────────
 
 type DataOf<S> = S extends { data: infer D extends object } ? D : {}
+type LoadsOf<S> = S extends { loads: infer M extends object } ? M : {}
+type FieldOf<S, F extends 'data' | 'loads'> = F extends 'data' ? DataOf<S> : LoadsOf<S>
 type StatesOf<S> = S extends { states: infer T extends Record<string, Shape> } ? T : {}
 type Names<S> = keyof StatesOf<S> & string
 type Sub<S, K> = K extends keyof StatesOf<S> ? StatesOf<S>[K] : never
@@ -227,8 +237,12 @@ type Paths<S> = [Names<S>] extends [never] ? never : { [K in Names<S>]: K | `${K
 type Leaves<S> = [Names<S>] extends [never]
   ? never
   : { [K in Names<S>]: [Names<StatesOf<S>[K]>] extends [never] ? K : `${K}.${Leaves<StatesOf<S>[K]>}` }[Names<S>]
-type Below<S, P> = P extends `${infer H}.${infer T}` ? DataOf<Sub<S, H>> & Below<Sub<S, H>, T> : DataOf<Sub<S, P>>
-type DataAt<S, P extends string> = P extends '' ? DataOf<S> : DataOf<S> & Below<S, P>
+type Below<S, P, F extends 'data' | 'loads' = 'data'> = P extends `${infer H}.${infer T}`
+  ? FieldOf<Sub<S, H>, F> & Below<Sub<S, H>, T, F>
+  : FieldOf<Sub<S, P>, F>
+type DataAt<S, P extends string, F extends 'data' | 'loads' = 'data'> = P extends ''
+  ? FieldOf<S, F>
+  : FieldOf<S, F> & Below<S, P, F>
 
 /**
  * A value as it is read. No field of it can be assigned, at any depth, and a field that is a list, a map or a set
@@ -467,6 +481,19 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
   /** Disarms an armed timer (`single`, or one key of `each`; omitting `key` on `each` disarms every active key). */
   disarm<K extends keyof ArmsAt<R, H> & string>(name: K, ...key: DisarmParams<ArmsAt<R, H>[K]>): void
 
+  /**
+   * Imperatively reloads a standing load declared under `loads` (on this state or an enclosing state): aborts any
+   * in-flight request or waiting `every` poll timer, re-evaluates `args` against current `data`, and starts a fresh
+   * load immediately (or stays idle if `args` returns nothing). For an `each` load, pass `key` to reload that active
+   * key alone, or omit `key` to reload every currently active key.
+   *
+   * Declare load names on `Shape['loads']` (`'single'` or `'each'`) to enable `reload()`.
+   */
+  reload<K extends keyof DataAt<R, H, 'loads'> & string>(
+    name: K,
+    ...key: DataAt<R, H, 'loads'>[K] extends 'each' ? [key?: string] : []
+  ): void
+
   /** A state this one started, as it is now: nothing while it is not running. */
   read<V2>(of: Started<V2, never, Asks, any>): V2 | undefined
   /** A state this one started, as it is now. */
@@ -682,12 +709,35 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
      * to a handler, which returns what happens next as any handler does.
      */
     follows?: (this: void, follow: Follow<R, H, E, N>) => Record<string, Followed<R, H, E, N>>
-    /**
-     * The standing asks it loads while it is the case: fetched and refreshed when a named `from` field changes, one
-     * for each key of an `each` field, or both. How each finishes goes to `done`.
-     */
-    loads?: (this: void, load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>
-  } & ([keyof CallsOf<S>] extends [never]
+  } & (S extends { loads: infer M extends Record<string, 'single' | 'each'> }
+    ? [keyof M] extends [never]
+      ? {
+          /**
+           * The standing asks it loads while it is the case: fetched and refreshed when a named `from` field changes, one
+           * for each key of an `each` field, or both. How each finishes goes to `done`.
+           */
+          loads?: (this: void, load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>
+        }
+      : {
+          /**
+           * The standing asks it loads while it is the case: fetched and refreshed when a named `from` field changes, one
+           * for each key of an `each` field, or both. How each finishes goes to `done`.
+           */
+          loads: (
+            this: void,
+            load: Load<R, H, E, N>,
+          ) => {
+            [K in keyof M]: Loaded<R, H, E, N, M[K]>
+          }
+        }
+    : {
+        /**
+         * The standing asks it loads while it is the case: fetched and refreshed when a named `from` field changes, one
+         * for each key of an `each` field, or both. How each finishes goes to `done`.
+         */
+        loads?: (this: void, load: Load<R, H, E, N>) => Record<string, Loaded<R, H, E, N>>
+      }) &
+  ([keyof CallsOf<S>] extends [never]
     ? { calls?: never }
     : {
         /**
@@ -1704,8 +1754,21 @@ export type ArmEach<R, H extends string, E extends AnyEvent, N extends Net> = {
   ): ArmedEach<R, H, E, N, ArmGivesNoDuration<O>>
 }
 
+type LoadKind<Many> = 0 extends 1 & Many
+  ? 'single' | 'each'
+  : [Many] extends [never]
+    ? 'single'
+    : [Many] extends [string]
+      ? 'each'
+      : 'single'
 /** A standing ask a state loads, as `load` makes it, its functions typed as the kernel calls them, as `Followed`'s are. */
-export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = StandingArgs & {
+export type Loaded<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  N extends Net,
+  Kind extends 'single' | 'each' = 'single' | 'each',
+> = StandingArgs & {
   readonly of?: string
   readonly ask?: string
   readonly work?: OwnWork<unknown, unknown, unknown>
@@ -1723,7 +1786,7 @@ export type Loaded<R, H extends string, E extends AnyEvent, N extends Net> = Sta
     scope: object,
   ) => unknown
   readonly progress?: (this: void, updates: readonly unknown[], scope: object) => unknown
-  readonly _?: { r: R; h: H; e: E; n: N }
+  readonly _?: { r: R; h: H; e: E; n: N; k: Kind }
 }
 type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
   S extends SystemsOf<N>,
@@ -1755,7 +1818,7 @@ type LoadAsk<R, H extends string, E extends AnyEvent, N extends Net> = <
         scope: EventScope<R, H, E, N> & Keyed<Many>,
       ) => Next<R, H> | void
     },
-) => Loaded<R, H, E, N>
+) => Loaded<R, H, E, N, LoadKind<Many>>
 type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
   <
     A,
@@ -1783,7 +1846,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
   <
     A,
     T,
@@ -1809,7 +1872,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
   <
     T,
     P,
@@ -1834,7 +1897,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
   <
     T,
     K extends keyof DataAt<R, H> & string = never,
@@ -1858,17 +1921,18 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
           scope: EventScope<R, H, E, N> & Keyed<Many>,
         ) => Next<R, H> | void
       },
-  ): Loaded<R, H, E, N>
+  ): Loaded<R, H, E, N, LoadKind<Many>>
 }
 /**
  * Declares a standing ask to load.
  *
  * It is a read: it runs because the data says so, for as long as it does. With `from`, it is asked for what `args`
  * makes of those fields, and asked again when one of them changes, cancelling the previous one. Where `args` returns
- * nothing, nothing is asked. To refresh with nothing else changed, name a counter field and increment it, or pass
- * `every` (finite milliseconds `>= 1`, or `{ ms, first?: 'immediately' | 'after' }`) to poll again after each read
- * settles without overlapping while still active; with `first: 'after'`, entering the state or adding a new `each` key
- * waits `ms` before the first poll (while any `from` change cancels the waiting timer and asks immediately).
+ * nothing, nothing is asked. To refresh with nothing else changed, declare the load on `Shape['loads']` and call
+ * `reload(name, key?)` from a handler, or pass `every` (finite milliseconds `>= 1`, or
+ * `{ ms, first?: 'immediately' | 'after' }`) to poll again after each read settles without overlapping while still
+ * active; with `first: 'after'`, entering the state or adding a new `each` key waits `ms` before the first poll (while
+ * any `from` change or `reload` cancels the waiting timer and asks immediately).
  * With `each` there is one for each key of that field: an added key asks, and a removed key cancels, and `args` is
  * given the key: alone where there is no `from`, and with the fields named in `from` after it where there is one,
  * which is an empty object for `from: []`. A `from` of `undefined` is no `from`, and where it may be `undefined` the
@@ -1933,9 +1997,10 @@ type NoInitialGiven<D> = D extends { initial: infer I; states: infer T extends R
     : unknown
 
 /**
- * Refuses any nested state whose `data`, `calls`, or `arms` redeclares a name already declared by an enclosing state:
- * exiting the inner state deletes its declared fields from the running state's data, and active ancestor and child
- * states share one `pending` / `armed` snapshot map so a shared `calls` or `arms` name would alias live entries.
+ * Refuses any nested state whose `data`, `calls`, `arms`, or `loads` redeclares a name already declared by an
+ * enclosing state: exiting the inner state deletes its declared fields from the running state's data, active ancestor
+ * and child states share one `pending` / `armed` snapshot map so a shared `calls` or `arms` name would alias live
+ * entries, and a shadowed `loads` name would make `reload(name)` ambiguous between ancestor and child.
  * Sibling states may share names because they are never active together.
  */
 type NoShadowed<
@@ -1943,6 +2008,7 @@ type NoShadowed<
   AboveData extends string = never,
   AboveCalls extends string = never,
   AboveArms extends string = never,
+  AboveLoads extends string = never,
 > = S extends { states: infer T extends Record<string, Shape> }
   ? {
       states: {
@@ -1961,11 +2027,17 @@ type NoShadowed<
             : {
                 arms: Refused<`timer '${Extract<keyof ArmsOf<T[P]> & string, AboveArms | (keyof ArmsOf<S> & string)>}' is already declared by an enclosing state`>
               }) &
+          ([Extract<keyof LoadsOf<T[P]> & string, AboveLoads | (keyof LoadsOf<S> & string)>] extends [never]
+            ? unknown
+            : {
+                loads: Refused<`load '${Extract<keyof LoadsOf<T[P]> & string, AboveLoads | (keyof LoadsOf<S> & string)>}' is already declared by an enclosing state`>
+              }) &
           NoShadowed<
             T[P],
             AboveData | (keyof DataOf<S> & string),
             AboveCalls | (keyof CallsOf<S> & string),
-            AboveArms | (keyof ArmsOf<S> & string)
+            AboveArms | (keyof ArmsOf<S> & string),
+            AboveLoads | (keyof LoadsOf<S> & string)
           >
       }
     }

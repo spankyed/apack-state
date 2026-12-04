@@ -47,7 +47,7 @@ import {
 } from './types.ts'
 import { waitsOf, type UnownedFinding } from './waits.ts'
 
-const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
+const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm', 'reload'])
 const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
