@@ -3,7 +3,7 @@
 // 2. Multi-call cancel lists (>= 3 distinct call names cancelled on one execution path of a handler).
 import type * as TS from 'typescript'
 import {
-  isAnswered,
+  bare,
   isDeclName,
   isUndefined,
   memberOf,
@@ -25,12 +25,16 @@ interface ChildForward {
   readonly call: TS.CallExpression
 }
 
-interface AskBinding {
-  readonly forward: ChildForward
-  readonly symbol: TS.Symbol
+interface CancelFlow {
+  /** Largest cancel set reaching normal fallthrough exit (`undefined` when unreachable). */
+  readonly fallthrough?: Set<string>
+  /** Largest cancel set exiting the handler via `return` or `throw` (`undefined` when none). */
+  readonly terminated?: Set<string>
+  /** Largest cancel set exiting an enclosing `switch` or loop via `break` / `continue` (`undefined` when none). */
+  readonly broke?: Set<string>
 }
 
-export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | undefined) => {
+export const createNudgeCollector = (env: GraphEnv) => {
   const { ts, checker } = env
   const NUDGE_THRESHOLD = 3
   const TELL_ONLY = new Set(['tell'])
@@ -39,46 +43,18 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
   const CHILD_ONLY = new Set(['child'])
   /** Scope state reads that show the parent is routing or enriching rather than purely forwarding. */
   const SCOPE_STATE = new Set(['data', 'snapshot', 'now', 'signal'])
-  /** Scope operations other than the forwarded call (and `refuse` / `child`) that rule out a pure pass-through handler. */
-  const EXTRA_SCOPE_OPS = new Set([
-    'tell',
-    'ask',
-    'broadcast',
-    'call',
-    'cancel',
-    'arm',
-    'disarm',
-    'raise',
-    'read',
-    'onExit',
-    'defer',
-    'sleep',
-    'outside',
-    'report',
-    'progress',
-  ])
+  /** Scope calls allowed inside a pure pass-through handler alongside the forwarded `tell`/`ask`. */
+  const ALLOWED_INNER_CALLS = new Set(['child', 'refuse'])
 
   const childSlotOf = (target: TS.Expression): string | undefined => {
-    const resolved = unwrapConst(env, target)
+    const resolved = bare(ts, unwrapConst(env, bare(ts, target)!))!
     if (!ts.isCallExpression(resolved) || !resolved.arguments.length) return undefined
     const callee = unwrapParens(ts, resolved.expression)!
     if (!memberOf(env, callee, CHILD_ONLY)) return undefined
     return writtenKey(env, resolved.arguments[0]!)
   }
 
-  /** Strips a leading `const target = child(...)` statement so `tell(target, ...)` and `ask(target, ...)` match. */
-  const stripChildBinding = (stmts: readonly TS.Statement[]): readonly TS.Statement[] => {
-    const first = stmts[0]
-    if (!first || !ts.isVariableStatement(first) || first.declarationList.declarations.length !== 1) return stmts
-    const decl = first.declarationList.declarations[0]!
-    return decl.initializer && childSlotOf(decl.initializer) !== undefined ? stmts.slice(1) : stmts
-  }
-
-  const directChildCall = (
-    raw: TS.Expression,
-    verbSet: ReadonlySet<string>,
-    allowAwait: boolean,
-  ): ChildForward | undefined => {
+  const unwrapForwardExpr = (raw: TS.Expression, allowAwait: boolean): TS.Node => {
     let cur: TS.Node = raw
     while (
       ts.isParenthesizedExpression(cur) ||
@@ -86,64 +62,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       (!allowAwait && ts.isVoidExpression(cur))
     )
       cur = cur.expression
-    if (!ts.isCallExpression(cur) || !cur.arguments.length) return undefined
-    const callee = unwrapParens(ts, cur.expression)!
-    if (!memberOf(env, callee, verbSet)) return undefined
-    return { slot: childSlotOf(cur.arguments[0]!), call: cur }
-  }
-
-  const tellChildCall = (raw: TS.Expression): ChildForward | undefined => directChildCall(raw, TELL_ONLY, false)
-  const askChildCall = (raw: TS.Expression): ChildForward | undefined => directChildCall(raw, ASK_ONLY, true)
-
-  const hasExtraOps = (root: TS.Node, allowedCall: TS.CallExpression): boolean => {
-    let found = false
-    const visit = (node: TS.Node): void => {
-      if (!isDeclName(ts, node) && memberOf(env, node, SCOPE_STATE)) found = true
-      if (ts.isCallExpression(node) && node !== allowedCall) {
-        const callee = unwrapParens(ts, node.expression)!
-        if (isAnswered(env, callee, library) || memberOf(env, callee, EXTRA_SCOPE_OPS)) found = true
-      }
-      ts.forEachChild(node, visit)
-    }
-    visit(root)
-    return found
-  }
-
-  const passThroughOn = (body: TS.ConciseBody): string | undefined => {
-    let found: ChildForward | undefined
-    if (!ts.isBlock(body)) {
-      found = tellChildCall(body)
-    } else {
-      const stmts = stripChildBinding(body.statements)
-      if (stmts.length === 1) {
-        const only = stmts[0]!
-        if (ts.isExpressionStatement(only)) found = tellChildCall(only.expression)
-        else if (ts.isReturnStatement(only) && only.expression) found = tellChildCall(only.expression)
-      } else if (stmts.length === 2) {
-        const [first, second] = stmts
-        if (
-          ts.isExpressionStatement(first!) &&
-          ts.isReturnStatement(second!) &&
-          (!second.expression || isUndefined(env, second.expression))
-        )
-          found = tellChildCall(first.expression)
-      }
-    }
-    return found && !hasExtraOps(body, found.call) ? found.slot : undefined
-  }
-
-  const askChildOutcomeOk = (raw: TS.Node): ChildForward | undefined => {
-    const inner = unwrapParens(ts, raw)!
-    return ts.isPropertyAccessExpression(inner) && inner.name.text === 'ok' ? askChildCall(inner.expression) : undefined
-  }
-
-  const askChildInExpr = (raw: TS.Expression): ChildForward | undefined => {
-    const direct = askChildCall(raw)
-    if (direct) return direct
-    const inner = unwrapParens(ts, raw)!
-    const okAccess = askChildOutcomeOk(inner)
-    if (okAccess) return okAccess
-    return ts.isConditionalExpression(inner) ? askChildOutcomeOk(inner.condition) : undefined
+    return cur
   }
 
   const isSameBinding = (expr: TS.Node, symbol: TS.Symbol): boolean => {
@@ -156,14 +75,25 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
     return ts.isPropertyAccessExpression(inner) && inner.name.text === prop && isSameBinding(inner.expression, symbol)
   }
 
-  const isDirectResult = (expr: TS.Expression, symbol: TS.Symbol): boolean =>
+  const isDirectResult = (expr: TS.Node, symbol: TS.Symbol): boolean =>
     isSameBinding(expr, symbol) || isBindingProp(expr, symbol, 'value') || isBindingProp(expr, symbol, 'ok')
 
-  const boolLiteral = (expr: TS.Expression): boolean | undefined => {
+  const boolLiteral = (expr: TS.Node): boolean | undefined => {
     const inner = unwrapParens(ts, expr)!
     if (inner.kind === ts.SyntaxKind.TrueKeyword) return true
     if (inner.kind === ts.SyntaxKind.FalseKeyword) return false
     return undefined
+  }
+
+  const isSimpleFallback = (expr: TS.Node): boolean => {
+    const inner = unwrapParens(ts, expr)!
+    return (
+      inner.kind === ts.SyntaxKind.NullKeyword ||
+      boolLiteral(inner) !== undefined ||
+      ts.isNumericLiteral(inner) ||
+      ts.isStringLiteralLike(inner) ||
+      isUndefined(env, inner)
+    )
   }
 
   const okConditionPolarity = (expr: TS.Expression, symbol: TS.Symbol): boolean | undefined => {
@@ -187,101 +117,145 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
     return undefined
   }
 
-  const isUnwrappedReturn = (expr: TS.Expression, symbol: TS.Symbol): boolean => {
-    if (isDirectResult(expr, symbol)) return true
-    const inner = unwrapParens(ts, expr)!
-    if (!ts.isConditionalExpression(inner)) return false
-    const polarity = okConditionPolarity(inner.condition, symbol)
-    if (polarity === true) return isDirectResult(inner.whenTrue, symbol)
-    if (polarity === false) return isDirectResult(inner.whenFalse, symbol)
-    return false
-  }
+  /**
+   * Semantic purity predicate for pass-through child trampolines (`on` via `tell`, `answers` via `ask`):
+   * requires exactly one `tell(child(slot), ...)` / `ask(child(slot), ...)`, zero parent scope state reads,
+   * zero disallowed calls, no state moves/edits or payload transforms, and only `res.ok` branching in `answers`.
+   */
+  const passThroughSlot = (body: TS.ConciseBody, table: 'on' | 'answers'): string | undefined => {
+    const isAnswers = table === 'answers'
+    let forward: ChildForward | undefined
+    let pure = true
 
-  const isExitStatement = (stmt: TS.Statement): boolean => {
-    if (ts.isThrowStatement(stmt) || ts.isReturnStatement(stmt)) return true
-    if (ts.isBlock(stmt) && stmt.statements.length === 1) {
-      const only = stmt.statements[0]!
-      return ts.isThrowStatement(only) || ts.isReturnStatement(only)
-    }
-    return false
-  }
-
-  const askChildInVarDecl = (stmt: TS.Statement): AskBinding | undefined => {
-    if (!ts.isVariableStatement(stmt) || stmt.declarationList.declarations.length !== 1) return undefined
-    const decl = stmt.declarationList.declarations[0]!
-    if (!ts.isIdentifier(decl.name) || !decl.initializer) return undefined
-    const forward = askChildCall(decl.initializer)
-    return forward ? { forward, symbol: checker.getSymbolAtLocation(decl.name)! } : undefined
-  }
-
-  const passThroughAnswer = (body: TS.ConciseBody): string | undefined => {
-    let found: ChildForward | undefined
-    if (!ts.isBlock(body)) {
-      found = askChildInExpr(body)
-    } else {
-      const stmts = stripChildBinding(body.statements)
-      if (stmts.length === 1) {
-        const only = stmts[0]!
-        if (ts.isReturnStatement(only) && only.expression) found = askChildInExpr(only.expression)
-      } else if (stmts.length === 2) {
-        const [first, second] = stmts
-        if (ts.isReturnStatement(second!) && second.expression) {
-          const bound = askChildInVarDecl(first!)
-          if (bound && isUnwrappedReturn(second.expression, bound.symbol)) found = bound.forward
-        }
-      } else if (stmts.length === 3) {
-        const [first, second, third] = stmts
-        if (
-          ts.isIfStatement(second!) &&
-          !second.elseStatement &&
-          isExitStatement(second.thenStatement) &&
-          ts.isReturnStatement(third!) &&
-          third.expression
-        ) {
-          const bound = askChildInVarDecl(first!)
-          if (
-            bound &&
-            okConditionPolarity(second.expression, bound.symbol) === false &&
-            isDirectResult(third.expression, bound.symbol)
-          )
-            found = bound.forward
+    const scanExpr = (node: TS.Node): void => {
+      if (ts.isFunctionLike(node)) pure = false
+      if (!isDeclName(ts, node) && memberOf(env, node, SCOPE_STATE)) pure = false
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapParens(ts, node.expression)!
+        if (memberOf(env, callee, isAnswers ? ASK_ONLY : TELL_ONLY)) {
+          if (forward || !node.arguments.length) pure = false
+          else forward = { slot: childSlotOf(node.arguments[0]!), call: node }
+        } else if (!memberOf(env, callee, ALLOWED_INNER_CALLS)) {
+          pure = false
         }
       }
+      ts.forEachChild(node, scanExpr)
     }
-    return found && !hasExtraOps(body, found.call) ? found.slot : undefined
+    scanExpr(body)
+    if (!pure || !forward?.slot) return undefined
+
+    const forwardCall = forward.call
+    let askBinding: { readonly symbol: TS.Symbol } | undefined
+    let returnsAsk = false
+
+    const matchesForward = (expr: TS.Expression): boolean => unwrapForwardExpr(expr, isAnswers) === forwardCall
+
+    const isAskReturnExpr = (expr: TS.Expression): boolean => {
+      if (matchesForward(expr)) return true
+      const inner = unwrapParens(ts, expr)!
+      if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'ok' && matchesForward(inner.expression))
+        return true
+      return Boolean(askBinding && isDirectResult(inner, askBinding.symbol))
+    }
+
+    const checkAnswerExpr = (expr: TS.Expression): boolean => {
+      if (isAskReturnExpr(expr)) {
+        returnsAsk = true
+        return true
+      }
+      const inner = unwrapParens(ts, expr)!
+      if (askBinding && ts.isConditionalExpression(inner)) {
+        const polarity = okConditionPolarity(inner.condition, askBinding.symbol)
+        if (polarity === undefined) return false
+        const [okBranch, failBranch] = polarity ? [inner.whenTrue, inner.whenFalse] : [inner.whenFalse, inner.whenTrue]
+        if (isAskReturnExpr(okBranch) && isSimpleFallback(failBranch)) {
+          returnsAsk = true
+          return true
+        }
+        return false
+      }
+      return isSimpleFallback(inner)
+    }
+
+    const checkVarDecl = (decl: TS.VariableDeclaration): boolean => {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) return false
+      if (childSlotOf(decl.initializer) !== undefined) return true
+      if (isAnswers && matchesForward(decl.initializer)) {
+        askBinding = { symbol: checker.getSymbolAtLocation(decl.name)! }
+        return true
+      }
+      return false
+    }
+
+    const checkStmt = (stmt: TS.Statement): boolean => {
+      if (ts.isBlock(stmt)) return stmt.statements.every(checkStmt)
+      if (ts.isVariableStatement(stmt)) return stmt.declarationList.declarations.every(checkVarDecl)
+      if (ts.isExpressionStatement(stmt)) return !isAnswers && matchesForward(stmt.expression)
+      if (ts.isReturnStatement(stmt)) {
+        if (!isAnswers) return !stmt.expression || isUndefined(env, stmt.expression) || matchesForward(stmt.expression)
+        return Boolean(stmt.expression && checkAnswerExpr(stmt.expression))
+      }
+      if (!isAnswers) return false
+      if (ts.isThrowStatement(stmt)) return true
+      if (ts.isIfStatement(stmt)) {
+        return Boolean(
+          askBinding &&
+          okConditionPolarity(stmt.expression, askBinding.symbol) !== undefined &&
+          checkStmt(stmt.thenStatement) &&
+          (!stmt.elseStatement || checkStmt(stmt.elseStatement)),
+        )
+      }
+      return false
+    }
+
+    if (!ts.isBlock(body)) {
+      if (!isAnswers) return matchesForward(body) ? forward.slot : undefined
+      return checkAnswerExpr(body) && returnsAsk ? forward.slot : undefined
+    }
+    if (!checkStmt(body)) return undefined
+    return !isAnswers || returnsAsk ? forward.slot : undefined
   }
 
-  const union = (a: Set<string>, b: Set<string>): Set<string> => {
-    for (const x of b) a.add(x)
-    return a
+  const joinSet = (a: Set<string> | undefined, b: Set<string> | undefined): Set<string> | undefined =>
+    !a ? b : !b ? a : b.size > a.size ? b : a
+
+  const concatSet = (a: Set<string> | undefined, b: Set<string> | undefined): Set<string> | undefined =>
+    a && b ? new Set([...a, ...b]) : undefined
+
+  const bestOf = (flow: CancelFlow): Set<string> => joinSet(joinSet(flow.fallthrough, flow.terminated), flow.broke)!
+
+  const prefixFlow = (prefix: Set<string>, flow: CancelFlow): CancelFlow => ({
+    fallthrough: concatSet(prefix, flow.fallthrough),
+    terminated: concatSet(prefix, flow.terminated),
+    broke: concatSet(prefix, flow.broke),
+  })
+
+  const joinFlow = (a: CancelFlow, b: CancelFlow): CancelFlow => ({
+    fallthrough: joinSet(a.fallthrough, b.fallthrough),
+    terminated: joinSet(a.terminated, b.terminated),
+    broke: joinSet(a.broke, b.broke),
+  })
+
+  const seqFlow = (first: CancelFlow, second: CancelFlow): CancelFlow => {
+    if (!first.fallthrough) return first
+    return {
+      fallthrough: concatSet(first.fallthrough, second.fallthrough),
+      terminated: joinSet(first.terminated, concatSet(first.fallthrough, second.terminated)),
+      broke: joinSet(first.broke, concatSet(first.fallthrough, second.broke)),
+    }
   }
 
-  const pickLarger = (a: Set<string>, b: Set<string>): Set<string> => (b.size > a.size ? b : a)
-
-  const collectCancelledCalls = (body: TS.Node): string[] => {
+  const collectCancelledCalls = (body: TS.ConciseBody): string[] => {
     let bestNested = new Set<string>()
-    const walk = (node: TS.Node): Set<string> => {
+
+    const walkExpr = (node: TS.Node): Set<string> => {
       if (ts.isFunctionLike(node)) {
         const fnBody = (node as TS.FunctionLikeDeclaration).body
-        if (fnBody) bestNested = pickLarger(bestNested, walk(fnBody))
+        if (fnBody) bestNested = joinSet(bestNested, walkBody(fnBody))!
         return new Set()
       }
-      if (ts.isIfStatement(node)) {
-        const thenSet = walk(node.thenStatement)
-        const elseSet = node.elseStatement ? walk(node.elseStatement) : new Set<string>()
-        return union(walk(node.expression), pickLarger(thenSet, elseSet))
-      }
-      if (ts.isSwitchStatement(node)) {
-        let best = new Set<string>()
-        for (const clause of node.caseBlock.clauses) {
-          const clauseSet = new Set<string>()
-          for (const stmt of clause.statements) union(clauseSet, walk(stmt))
-          best = pickLarger(best, clauseSet)
-        }
-        return union(walk(node.expression), best)
-      }
       if (ts.isConditionalExpression(node)) {
-        return union(walk(node.condition), pickLarger(walk(node.whenTrue), walk(node.whenFalse)))
+        return new Set([...walkExpr(node.condition), ...joinSet(walkExpr(node.whenTrue), walkExpr(node.whenFalse))!])
       }
       const out = new Set<string>()
       if (ts.isCallExpression(node) && node.arguments.length) {
@@ -292,11 +266,76 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
         }
       }
       ts.forEachChild(node, (child) => {
-        union(out, walk(child))
+        for (const x of walkExpr(child)) out.add(x)
       })
       return out
     }
-    return [...pickLarger(walk(body), bestNested)]
+
+    const walkStmts = (stmts: readonly TS.Statement[], start: CancelFlow = { fallthrough: new Set() }): CancelFlow => {
+      let flow = start
+      for (const stmt of stmts) flow = seqFlow(flow, walkStmt(stmt))
+      return flow
+    }
+
+    const walkStmt = (node: TS.Statement): CancelFlow => {
+      if (ts.isBlock(node)) return walkStmts(node.statements)
+      if (ts.isReturnStatement(node)) return { terminated: node.expression ? walkExpr(node.expression) : new Set() }
+      if (ts.isThrowStatement(node)) return { terminated: walkExpr(node.expression) }
+      if (ts.isBreakStatement(node) || ts.isContinueStatement(node)) return { broke: new Set() }
+      if (ts.isIfStatement(node)) {
+        const thenFlow = walkStmt(node.thenStatement)
+        const elseFlow = node.elseStatement ? walkStmt(node.elseStatement) : { fallthrough: new Set<string>() }
+        return prefixFlow(walkExpr(node.expression), joinFlow(thenFlow, elseFlow))
+      }
+      if (ts.isSwitchStatement(node)) {
+        let carry: Set<string> | undefined
+        let terminated: Set<string> | undefined
+        let broke: Set<string> | undefined
+        let hasDefault = false
+        for (const clause of node.caseBlock.clauses) {
+          if (ts.isDefaultClause(clause)) hasDefault = true
+          const clauseFlow = walkStmts(clause.statements, { fallthrough: carry ?? new Set() })
+          terminated = joinSet(terminated, clauseFlow.terminated)
+          broke = joinSet(broke, clauseFlow.broke)
+          carry = clauseFlow.fallthrough
+        }
+        const fallthrough = joinSet(joinSet(broke, carry), hasDefault ? undefined : new Set())
+        return prefixFlow(walkExpr(node.expression), { fallthrough, terminated })
+      }
+      if (ts.isIterationStatement(node, false)) {
+        const head = new Set<string>()
+        ts.forEachChild(node, (child) => {
+          if (child !== node.statement) for (const x of walkExpr(child)) head.add(x)
+        })
+        const inner = walkStmt(node.statement)
+        return prefixFlow(head, {
+          fallthrough: joinSet(joinSet(inner.fallthrough, inner.broke), new Set()),
+          terminated: inner.terminated,
+        })
+      }
+      if (ts.isTryStatement(node)) {
+        let base = walkStmt(node.tryBlock)
+        if (node.catchClause) {
+          base = joinFlow(base, prefixFlow(bestOf(base), walkStmt(node.catchClause.block)))
+        }
+        if (node.finallyBlock) {
+          const fin = walkStmt(node.finallyBlock)
+          const pre = bestOf(base)
+          base = {
+            fallthrough: concatSet(base.fallthrough, fin.fallthrough),
+            terminated: joinSet(concatSet(base.terminated, fin.fallthrough), concatSet(pre, fin.terminated)),
+            broke: joinSet(concatSet(base.broke, fin.fallthrough), concatSet(pre, fin.broke)),
+          }
+        }
+        return base
+      }
+      return { fallthrough: walkExpr(node) }
+    }
+
+    const walkBody = (fnBody: TS.ConciseBody): Set<string> =>
+      ts.isBlock(fnBody) ? bestOf(walkStmt(fnBody)) : walkExpr(fnBody)
+
+    return [...joinSet(walkBody(body), bestNested)!]
   }
 
   const advisories: AdvisoryFinding[] = []
@@ -317,7 +356,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
           message: `${where(path, label)} cancels ${cancelled.length} calls (${cancelled.join(', ')}): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically`,
         })
       }
-      const slot = table === 'on' ? passThroughOn(body) : table === 'answers' ? passThroughAnswer(body) : undefined
+      const slot = table === 'on' || table === 'answers' ? passThroughSlot(body, table) : undefined
       if (slot === undefined) return
       const key = `${path}\0${slot}`
       let group = trampolines.get(key)

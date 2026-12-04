@@ -77,16 +77,22 @@ export const host = state<HostShape, HostEvent>()({
         g.findings[0]!.message,
         "5 handlers forward directly to child 'editor' (A, B, C, D, E): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
-      ok(g.text.includes(`findings: ${g.findings[0]!.message}`), g.text)
+      ok(g.text.includes(`findings: [advisory] ${g.findings[0]!.message}`), g.text)
     },
   ],
   [
-    'concise arrow `() => tell(...)` and `return tell(...)` forms also count as pure `on` pass-throughs',
+    'concise arrow `() => tell(...)`, `return tell(...)`, and `as` / `satisfies` child assertions count as pure `on` pass-throughs',
     () => {
       const gs = graphsIn(`
 ${childDecl}
 type HostShape = { starts: { editor: typeof childState } }
-type HostEvent = { type: 'A' } | { type: 'B' } | { type: 'C' }
+type HostEvent =
+  | { type: 'A' }
+  | { type: 'B' }
+  | { type: 'C' }
+  | { type: 'D' }
+  | { type: 'E' }
+  | { type: 'F' }
 export const host = state<HostShape, HostEvent>()({
   starts: (start) => ({ editor: start(childState) }),
   on: {
@@ -95,7 +101,18 @@ export const host = state<HostShape, HostEvent>()({
       return tell(child('editor'), { type: 'B' })
     },
     C: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'C' })
+      tell(child('editor') as never, { type: 'C' })
+    },
+    D: (_, { tell, child }) => {
+      const ed = child('editor') as never
+      tell(ed, { type: 'D' })
+    },
+    E: (_, { tell, child }) => {
+      const ed = child('editor')
+      tell(ed as never, { type: 'E' })
+    },
+    F: (_, { tell, child }) => {
+      tell(child('editor') satisfies unknown, { type: 'F' })
     },
   },
 })`)
@@ -103,7 +120,7 @@ export const host = state<HostShape, HostEvent>()({
       strictEqual(advisories.length, 1)
       strictEqual(
         advisories[0]!.message,
-        "3 handlers forward directly to child 'editor' (A, B, C): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
+        "6 handlers forward directly to child 'editor' (A, B, C, D, E, F): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],
@@ -156,6 +173,7 @@ export const host = state<HostShape, HostEvent>()({
 ${childDecl}
 const fakeTell = (_t: unknown, _e: unknown) => {}
 const fakeChild = (_name: string): 'peer' => 'peer'
+const sanitizeAndLog = (_ev: unknown): { type: 'A' } => ({ type: 'A' })
 type HostShape = {
   data: { count: number; ok: boolean; activeTabId: string; userId: string; tabs: Record<string, true> }
   starts: { editor: Each<typeof childState> }
@@ -179,6 +197,11 @@ type HostEvent =
   | { type: 'PEER_TELL' }
   | { type: 'LOCAL_TELL' }
   | { type: 'LOCAL_CHILD' }
+  | { type: 'SANITIZE_CALL' }
+  | { type: 'WITH_UNINIT_BEFORE_TELL' }
+  | { type: 'WITH_CONST_TELL' }
+  | { type: 'WITH_NESTED_FN_ARG' }
+  | { type: 'WITH_CONCISE_COMMA_MOVE' }
   | { type: 'EMPTY_RETURN' }
   | { type: 'EMPTY_BLOCK' }
   | { type: 'PURE_ONE'; id: string }
@@ -246,6 +269,20 @@ export const host = state<HostShape, HostEvent>()({
     LOCAL_CHILD: (_, { tell }) => {
       tell(fakeChild('editor'), { type: 'A' })
     },
+    SANITIZE_CALL: (ev, { tell, child }) => {
+      tell(child('editor', 't1'), sanitizeAndLog(ev))
+    },
+    WITH_UNINIT_BEFORE_TELL: (_, { tell, child }) => {
+      let _u: number | undefined
+      tell(child('editor', 't1'), { type: 'A' })
+    },
+    WITH_CONST_TELL: (_, { tell, child }) => {
+      const _x = tell(child('editor', 't1'), { type: 'A' })
+    },
+    WITH_NESTED_FN_ARG: (_, { tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: () => 1 })
+    },
+    WITH_CONCISE_COMMA_MOVE: (_, { tell, child }) => (tell(child('editor', 't1'), { type: 'A' }), { at: 'done' }),
     EMPTY_RETURN: () => {
       return
     },
@@ -284,7 +321,7 @@ type HostShape = {
 type HostAsks = {
   A1: { args: { id: string }; answer: Outcome<number> }
   A2: { args: { id: string }; answer: boolean }
-  A3: { args: { id: string }; answer: number }
+  A3: { args: { id: string }; answer: boolean }
   A4: { args: { id: string }; answer: number | null }
   A5: { args: { id: string }; answer: number; refuses: 'unavailable' }
   A6: { args: { id: string }; answer: number | null }
@@ -296,6 +333,13 @@ type HostAsks = {
   A12: { args: { id: string }; answer: boolean }
   A13: { args: { id: string }; answer: number | null }
   A14: { args: { id: string }; answer: Outcome<number> }
+  A15: { args: { id: string }; answer: number; refuses: 'unavailable' }
+  A16: { args: { id: string }; answer: number | null }
+  A17: { args: { id: string }; answer: number | null }
+  A18: { args: { id: string }; answer: number | undefined }
+  A19: { args: { id: string }; answer: number | boolean }
+  A20: { args: { id: string }; answer: number }
+  A21: { args: { id: string }; answer: number | string }
 }
 export const host = state<HostShape, never, HostAsks>()({
   initial: 'active',
@@ -307,7 +351,7 @@ export const host = state<HostShape, never, HostAsks>()({
         A1: ({ id }, { ask, child }) => ask(child('card', id), 'Q2', {}),
         A2: async ({ id }, { ask, child }) => (await ask(child('card', id), 'Q2', {})).ok,
         A3: async ({ id }, { ask, child }) => {
-          return (await ask(child('card', id), 'Q3', {})).ok ? 1 : 0
+          return (await ask(child('card', id), 'Q3', {})).ok
         },
         A4: async ({ id }, { ask, child }) => {
           const res = await ask(child('card', id), 'Q4', {})
@@ -360,6 +404,42 @@ export const host = state<HostShape, never, HostAsks>()({
           const target = child('card', id)
           return ask(target, 'Q2', {})
         },
+        A15: async ({ id }, { ask, child, refuse }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          if (res.ok) return res.value
+          throw refuse('unavailable', res.failure.message)
+        },
+        A16: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          if (res.ok) {
+            return res.value
+          }
+          return null
+        },
+        A17: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          if (res.ok) {
+            return res.value
+          } else {
+            return null
+          }
+        },
+        A18: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok ? res.value : undefined
+        },
+        A19: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok ? res.value : false
+        },
+        A20: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok ? res.value : 0
+        },
+        A21: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok ? res.value : ''
+        },
       },
     },
   },
@@ -370,7 +450,7 @@ export const host = state<HostShape, never, HostAsks>()({
       strictEqual(g.findings[0]!.kind, 'advisory')
       strictEqual(
         g.findings[0]!.message,
-        "14 handlers in active forward directly to child 'card' (A1 (answering), A2 (answering), A3 (answering), A4 (answering), A5 (answering), A6 (answering), A7 (answering), A8 (answering), A9 (answering), A10 (answering), A11 (answering), A12 (answering), A13 (answering), A14 (answering)): address child 'card' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
+        "21 handlers in active forward directly to child 'card' (A1 (answering), A2 (answering), A3 (answering), A4 (answering), A5 (answering), A6 (answering), A7 (answering), A8 (answering), A9 (answering), A10 (answering), A11 (answering), A12 (answering), A13 (answering), A14 (answering), A15 (answering), A16 (answering), A17 (answering), A18 (answering), A19 (answering), A20 (answering), A21 (answering)): address child 'card' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],
@@ -382,6 +462,9 @@ ${childDecl}
 const helper = (x: number) => x
 const buildExport = (_header: string, _outcome: Outcome<number>): string => 'export'
 const unwrap = (outcome: Outcome<number>): number => (outcome.ok ? outcome.value : 0)
+const computeA = (): string => 'rich'
+const computeB = (): string => 'fallback'
+const computeFallback = (): number => -1
 type HostShape = {
   data: { count: number; ready: boolean; canRead: boolean; header: string; owner: string }
   starts: { editor: typeof childState }
@@ -428,6 +511,20 @@ type HostAsks = {
   WITH_NON_OK_PROP: { args: {}; answer: unknown }
   WITH_DESTRUCTURED_ASK: { args: {}; answer: boolean }
   WITH_SIGNAL_USE: { args: {}; answer: Outcome<number> }
+  WITH_INLINE_TERNARY: { args: {}; answer: string }
+  WITH_INLINE_NUM_TERNARY: { args: {}; answer: number }
+  WITH_FALLBACK_CALL: { args: {}; answer: number }
+  WITH_POS_NON_EXIT_THIRD: { args: {}; answer: number | undefined }
+  WITH_POS_EMPTY_RET: { args: {}; answer: undefined }
+  WITH_NEG_EMPTY_RET: { args: {}; answer: undefined }
+  WITH_POS_MULTI_BLOCK: { args: {}; answer: number | null }
+  WITH_POS_THROW_RES: { args: {}; answer: null }
+  WITH_POS_UNRELATED_IF: { args: { flag: boolean }; answer: Outcome<number> | null }
+  WITH_NEG_UNRELATED_IF: { args: { flag: boolean }; answer: Outcome<number> | null }
+  WITH_THREE_NON_IF: { args: {}; answer: Outcome<number> }
+  WITH_FALLBACK_PARAM: { args: { fallback: number }; answer: number }
+  WITH_CONCISE_COMMA_NULL: { args: {}; answer: null }
+  WITH_IF_BEFORE_ASK: { args: { flag: boolean }; answer: Outcome<number> | null }
 }
 export const host = state<HostShape, HostEvent, HostAsks>()({
   initial: 'idle',
@@ -593,6 +690,66 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
     WITH_SIGNAL_USE: async (_, { ask, child, signal }) => {
       return ask(child('editor'), 'Q2', (void signal, {}))
     },
+    WITH_INLINE_TERNARY: async (_, { ask, child }) =>
+      (await ask(child('editor'), 'Q2', {})).ok ? computeA() : computeB(),
+    WITH_INLINE_NUM_TERNARY: async (_, { ask, child }) => ((await ask(child('editor'), 'Q2', {})).ok ? 1 : 0),
+    WITH_FALLBACK_CALL: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) return computeFallback()
+      return res.value
+    },
+    WITH_POS_NON_EXIT_THIRD: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) return res.value
+      void res
+    },
+    WITH_POS_EMPTY_RET: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) return
+      return undefined
+    },
+    WITH_NEG_EMPTY_RET: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) return undefined
+      return
+    },
+    WITH_POS_MULTI_BLOCK: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+        void res
+      }
+      return null
+    },
+    WITH_POS_THROW_RES: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) throw res
+      return null
+    },
+    WITH_POS_UNRELATED_IF: async ({ flag }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (flag) return res
+      return null
+    },
+    WITH_NEG_UNRELATED_IF: async ({ flag }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (flag) return null
+      return res
+    },
+    WITH_THREE_NON_IF: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      const _x = 1
+      return res
+    },
+    WITH_FALLBACK_PARAM: async ({ fallback }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.ok ? res.value : fallback
+    },
+    WITH_CONCISE_COMMA_NULL: async (_, { ask, child }) => (void ask(child('editor'), 'Q2', {}), null),
+    WITH_IF_BEFORE_ASK: async ({ flag }, { ask, child }) => {
+      if (flag) return null
+      return ask(child('editor'), 'Q2', {})
+    },
   },
   states: { idle: {}, done: {} },
 })`)
@@ -742,7 +899,7 @@ export const s = state<S, E>()({
         g.findings[0]!.message,
         'RESET in viewing cancels 3 calls (details, comments, threads): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
       )
-      ok(g.text.includes(`findings: ${g.findings[0]!.message}`), g.text)
+      ok(g.text.includes(`findings: [advisory] ${g.findings[0]!.message}`), g.text)
     },
   ],
   [
@@ -849,12 +1006,49 @@ type E =
   | { type: 'IF_ELSE_ONE'; job: 'a' | 'b' | 'c' }
   | { type: 'TERNARY_ONE'; job: 'a' | 'b' | 'c' }
   | { type: 'SEPARATE_CBS' }
+  | { type: 'EARLY_RETURN_GUARDS'; job: 'a' | 'b' | 'c' }
+  | { type: 'PREFIX_PLUS_GUARD_TWO'; flag: boolean }
+  | { type: 'ASYM_IF_RET_TWO'; flag: boolean }
+  | { type: 'EARLY_THROW_GUARDS'; job: 'a' | 'b' | 'c' }
+  | { type: 'LOOP_BREAK_GUARDS'; jobs: readonly ('a' | 'b' | 'c')[] }
+  | { type: 'LOOP_CONTINUE_GUARDS'; jobs: readonly ('a' | 'b' | 'c')[] }
+  | { type: 'UNREACHABLE_AFTER_RETURN' }
+  | { type: 'UNREACHABLE_AFTER_IF_ELSE'; flag: boolean }
+  | { type: 'UNREACHABLE_AFTER_SWITCH_DEFAULT'; job: 'a' | 'b' }
+  | { type: 'TRY_CATCH_TWO' }
+  | { type: 'TRY_FINALLY_RETURN_TWO' }
+  | { type: 'LOOP_TRY_FINALLY_BREAK_TWO'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'PREFIX_PLUS_GUARD_THREE'; flag: boolean }
+  | { type: 'SWITCH_BREAK_PLUS_OUTER'; job: 'a' | 'b' }
+  | { type: 'SWITCH_FALLTHROUGH'; job: 'a' | 'b' | 'c' }
+  | { type: 'SWITCH_LAST_CLAUSE_NO_BREAK'; job: 'a' | 'b' }
+  | { type: 'SWITCH_NO_DEFAULT_PLUS_OUTER'; job: 'a' | 'b' }
+  | { type: 'SWITCH_EXPR_PLUS_CASE'; job: 'a' | 'b' }
+  | { type: 'WHILE_COND_PLUS_BODY'; flag: boolean }
+  | { type: 'LOOP_ZERO_ITER_PLUS_OUTER'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'LOOP_RETURN_THREE'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'LOOP_BREAK_PLUS_OUTER'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'LOOP_IF_COND_BREAK'; flag: boolean; jobs: readonly ('a' | 'b')[] }
+  | { type: 'LOOP_IF_ELSE_BREAK'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'LOOP_SEQ_BREAK'; jobs: readonly ('a' | 'b')[] }
+  | { type: 'RETURN_EXPR_THREE' }
+  | { type: 'THROW_EXPR_THREE' }
+  | { type: 'TRY_FINALLY_THREE' }
+  | { type: 'TRY_RETURN_FINALLY_THREE' }
+  | { type: 'TRY_CATCH_THREE' }
+  | { type: 'TRY_FINALLY_RETURN_THREE' }
+  | { type: 'LOOP_TRY_BREAK_FINALLY_THREE'; jobs: readonly ('a' | 'b')[] }
   | { type: 'IF_SINGLE_BRANCH'; flag: boolean }
   | { type: 'ELSE_SINGLE_BRANCH'; flag: boolean }
   | { type: 'EQUAL_BRANCHES'; flag: boolean }
   | { type: 'SWITCH_SINGLE_CASE'; job: 'one' | 'all' }
   | { type: 'TERNARY_BRANCH'; flag: boolean }
   | { type: 'COND_PLUS_BRANCH'; flag: boolean }
+  | { type: 'EARLY_RET_ELSE_BRANCH'; flag: boolean }
+  | { type: 'EARLY_RET_COND_PLUS_REST'; flag: boolean }
+  | { type: 'IF_RET_ELSE_FALLTHROUGH'; flag: boolean }
+  | { type: 'IF_FALLTHROUGH_ELSE_RET'; flag: boolean }
+  | { type: 'NON_TERM_IF_PLUS_REST'; flag: boolean }
   | { type: 'OVERLOAD_CB' }
 export const s = state<S, E>()({
   calls: ({ single }) => ({
@@ -899,6 +1093,310 @@ export const s = state<S, E>()({
         cancel('c')
         cancel('d')
       })
+    },
+    EARLY_RETURN_GUARDS: ({ job }, { cancel }) => {
+      if (job === 'a') {
+        cancel('a')
+        return
+      }
+      if (job === 'b') {
+        cancel('b')
+        return
+      }
+      cancel('c')
+    },
+    PREFIX_PLUS_GUARD_TWO: ({ flag }, { cancel }) => {
+      cancel('a')
+      if (flag) {
+        cancel('b')
+        return
+      }
+      cancel('c')
+    },
+    ASYM_IF_RET_TWO: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('b')
+        return
+      } else {
+        cancel('c')
+      }
+      cancel('d')
+    },
+    EARLY_THROW_GUARDS: ({ job }, { cancel }) => {
+      if (job === 'a') {
+        cancel('a')
+        throw new Error('a')
+      }
+      if (job === 'b') {
+        cancel('b')
+        throw new Error('b')
+      }
+      cancel('c')
+    },
+    LOOP_BREAK_GUARDS: ({ jobs }, { cancel }) => {
+      for (const job of jobs) {
+        if (job === 'a') {
+          cancel('a')
+          break
+        }
+        if (job === 'b') {
+          cancel('b')
+          break
+        }
+        cancel('c')
+      }
+    },
+    LOOP_CONTINUE_GUARDS: ({ jobs }, { cancel }) => {
+      for (const job of jobs) {
+        if (job === 'a') {
+          cancel('a')
+          continue
+        }
+        if (job === 'b') {
+          cancel('b')
+          continue
+        }
+        cancel('c')
+      }
+    },
+    UNREACHABLE_AFTER_RETURN: (_, { cancel }) => {
+      cancel('a')
+      return
+      cancel('b')
+      cancel('c')
+    },
+    UNREACHABLE_AFTER_IF_ELSE: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        return
+      } else {
+        cancel('b')
+        return
+      }
+      cancel('c')
+      cancel('d')
+    },
+    UNREACHABLE_AFTER_SWITCH_DEFAULT: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+          return
+        default:
+          cancel('b')
+          return
+      }
+      cancel('c')
+      cancel('d')
+    },
+    TRY_CATCH_TWO: (_, { cancel }) => {
+      try {
+        cancel('a')
+      } catch {
+        cancel('b')
+      }
+    },
+    TRY_FINALLY_RETURN_TWO: (_, { cancel }) => {
+      try {
+        cancel('a')
+        return
+      } finally {
+        cancel('b')
+        return
+      }
+      cancel('c')
+      cancel('d')
+    },
+    LOOP_TRY_FINALLY_BREAK_TWO: ({ jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        try {
+          cancel('a')
+        } finally {
+          cancel('b')
+          break
+        }
+        cancel('c')
+        cancel('d')
+      }
+    },
+    PREFIX_PLUS_GUARD_THREE: ({ flag }, { cancel }) => {
+      cancel('a')
+      cancel('b')
+      if (flag) {
+        cancel('c')
+        return
+      }
+      cancel('d')
+    },
+    SWITCH_BREAK_PLUS_OUTER: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+          break
+        case 'b':
+          cancel('b')
+          break
+      }
+      cancel('c')
+      cancel('d')
+    },
+    SWITCH_FALLTHROUGH: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+        // falls through
+        case 'b':
+          cancel('b')
+        // falls through
+        case 'c':
+          cancel('c')
+          break
+      }
+    },
+    SWITCH_LAST_CLAUSE_NO_BREAK: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+          break
+        default:
+          cancel('b')
+          cancel('c')
+          cancel('d')
+      }
+    },
+    SWITCH_NO_DEFAULT_PLUS_OUTER: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+          return
+      }
+      cancel('b')
+      cancel('c')
+      cancel('d')
+    },
+    SWITCH_EXPR_PLUS_CASE: ({ job }, { cancel }) => {
+      switch ((cancel('a'), job)) {
+        case 'b':
+          cancel('b')
+          cancel('c')
+          break
+      }
+    },
+    WHILE_COND_PLUS_BODY: ({ flag }, { cancel }) => {
+      while ((cancel('a'), flag)) {
+        cancel('b')
+        cancel('c')
+        break
+      }
+    },
+    LOOP_ZERO_ITER_PLUS_OUTER: ({ jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        cancel('a')
+        return
+      }
+      cancel('b')
+      cancel('c')
+      cancel('d')
+    },
+    LOOP_RETURN_THREE: ({ jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        cancel('a')
+        cancel('b')
+        cancel('c')
+        return
+      }
+    },
+    LOOP_BREAK_PLUS_OUTER: ({ jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        cancel('a')
+        break
+      }
+      cancel('b')
+      cancel('c')
+    },
+    LOOP_IF_COND_BREAK: ({ flag, jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        if ((cancel('a'), flag)) {
+          cancel('b')
+          cancel('c')
+          break
+        }
+      }
+    },
+    LOOP_IF_ELSE_BREAK: ({ jobs }, { cancel }) => {
+      for (const job of jobs) {
+        if (job === 'a') {
+          cancel('a')
+          break
+        } else {
+          cancel('b')
+          cancel('c')
+          cancel('d')
+          break
+        }
+      }
+    },
+    LOOP_SEQ_BREAK: ({ jobs }, { cancel }) => {
+      for (const job of jobs) {
+        cancel('a')
+        if (job === 'b') {
+          cancel('b')
+          cancel('c')
+          break
+        }
+      }
+    },
+    RETURN_EXPR_THREE: (_, { cancel }) => {
+      return (cancel('a'), cancel('b'), cancel('c'), undefined)
+    },
+    THROW_EXPR_THREE: (_, { cancel }) => {
+      throw (cancel('a'), cancel('b'), cancel('c'), new Error('boom'))
+    },
+    TRY_FINALLY_THREE: (_, { cancel }) => {
+      try {
+        cancel('a')
+        cancel('b')
+      } finally {
+        cancel('c')
+      }
+    },
+    TRY_RETURN_FINALLY_THREE: (_, { cancel }) => {
+      try {
+        cancel('a')
+        return
+      } finally {
+        cancel('b')
+        cancel('c')
+      }
+    },
+    TRY_CATCH_THREE: (_, { cancel }) => {
+      try {
+        cancel('a')
+        cancel('b')
+      } catch {
+        cancel('c')
+      }
+    },
+    TRY_FINALLY_RETURN_THREE: (_, { cancel }) => {
+      try {
+        cancel('a')
+      } finally {
+        cancel('b')
+        cancel('c')
+        return
+      }
+      cancel('d')
+    },
+    LOOP_TRY_BREAK_FINALLY_THREE: ({ jobs }, { cancel }) => {
+      for (const _job of jobs) {
+        try {
+          cancel('a')
+          break
+        } finally {
+          cancel('b')
+          cancel('c')
+        }
+      }
     },
     IF_SINGLE_BRANCH: ({ flag }, { cancel }) => {
       if (flag) {
@@ -948,6 +1446,51 @@ export const s = state<S, E>()({
         cancel('c')
       }
     },
+    EARLY_RET_ELSE_BRANCH: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        return
+      } else {
+        cancel('b')
+        cancel('c')
+        cancel('d')
+      }
+    },
+    EARLY_RET_COND_PLUS_REST: ({ flag }, { cancel }) => {
+      if ((cancel('a'), flag)) {
+        cancel('b')
+        return
+      }
+      cancel('c')
+      cancel('d')
+    },
+    IF_RET_ELSE_FALLTHROUGH: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        return
+      } else {
+        cancel('b')
+      }
+      cancel('c')
+      cancel('d')
+    },
+    IF_FALLTHROUGH_ELSE_RET: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+      } else {
+        cancel('b')
+        return
+      }
+      cancel('c')
+      cancel('d')
+    },
+    NON_TERM_IF_PLUS_REST: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+      }
+      cancel('b')
+      cancel('c')
+    },
     OVERLOAD_CB: (_, { cancel }) => {
       function helper(x: string): void
       function helper(x: number): void
@@ -961,12 +1504,37 @@ export const s = state<S, E>()({
   },
 })`)
       deepStrictEqual(found[0], [
+        'PREFIX_PLUS_GUARD_THREE cancels 3 calls (a, b, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_BREAK_PLUS_OUTER cancels 3 calls (a, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_FALLTHROUGH cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_LAST_CLAUSE_NO_BREAK cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_NO_DEFAULT_PLUS_OUTER cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_EXPR_PLUS_CASE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'WHILE_COND_PLUS_BODY cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_ZERO_ITER_PLUS_OUTER cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_RETURN_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_BREAK_PLUS_OUTER cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_IF_COND_BREAK cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_IF_ELSE_BREAK cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_SEQ_BREAK cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'RETURN_EXPR_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'THROW_EXPR_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TRY_FINALLY_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TRY_RETURN_FINALLY_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TRY_CATCH_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TRY_FINALLY_RETURN_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LOOP_TRY_BREAK_FINALLY_THREE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'IF_SINGLE_BRANCH cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'ELSE_SINGLE_BRANCH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'EQUAL_BRANCHES cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'SWITCH_SINGLE_CASE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'TERNARY_BRANCH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'COND_PLUS_BRANCH cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'EARLY_RET_ELSE_BRANCH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'EARLY_RET_COND_PLUS_REST cancels 3 calls (a, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'IF_RET_ELSE_FALLTHROUGH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'IF_FALLTHROUGH_ELSE_RET cancels 3 calls (a, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'NON_TERM_IF_PLUS_REST cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'OVERLOAD_CB cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
       ])
     },
@@ -1053,7 +1621,10 @@ export const s = state<S, E>()({
         strictJson: runCli('--tsconfig', tsconfig, '--strict', '--json', file),
       }))
       strictEqual(ran.plain.status, 0, ran.plain.err)
-      ok(ran.plain.out.includes('RESET cancels 3 calls (details, comments, threads)'), ran.plain.out)
+      ok(
+        ran.plain.out.includes('findings: [advisory] RESET cancels 3 calls (details, comments, threads)'),
+        ran.plain.out,
+      )
       strictEqual(ran.check.status, 0, ran.check.err)
       strictEqual(ran.strict.status, 0, ran.strict.err)
       strictEqual(ran.strictJson.status, 0, ran.strictJson.err)
@@ -1099,11 +1670,17 @@ export const s = state<S, E>()({
       strictEqual(res.status, 1)
       strictEqual(res.err, 'apack-state-graph --strict failed: 1 finding(s) in 1 file(s)\n')
       const parsed = JSON.parse(res.out) as {
-        files: Array<{ graphs: Array<{ findings: Array<{ kind: string }> }> }>
+        files: Array<{ graphs: Array<{ text: string; findings: Array<{ kind: string }> }> }>
       }
       deepStrictEqual(
         parsed.files[0]!.graphs[0]!.findings.map((f) => f.kind),
         ['defect', 'advisory'],
+      )
+      ok(
+        parsed.files[0]!.graphs[0]!.text.includes(
+          'findings: dead is never entered; [advisory] RESET cancels 3 calls (details, comments, threads)',
+        ),
+        parsed.files[0]!.graphs[0]!.text,
       )
     },
   ],
@@ -1111,6 +1688,12 @@ export const s = state<S, E>()({
     'CLI `--compose --strict`, `--check --compose --json`, and `--strict --compose --json` keep advisory findings non-blocking and preserve composed output',
     () => {
       const advisorySrc = `
+type Target = { data: { n: number } }
+type TargetEvent = { type: 'PING' }
+export const target = state<Target, TargetEvent>()({
+  data: { n: 0 },
+  on: { PING: () => {} },
+})
 type S = { calls: { details: 'single'; comments: 'single'; threads: 'single' } }
 type E = { type: 'RESET' }
 export const s = state<S, E>()({
@@ -1120,10 +1703,11 @@ export const s = state<S, E>()({
     threads: single({ work: async () => 3 }),
   }),
   on: {
-    RESET: (_, { cancel }) => {
+    RESET: (_, { cancel, tell }) => {
       cancel('details')
       cancel('comments')
       cancel('threads')
+      tell('Target', { type: 'PING' })
     },
   },
 })`
@@ -1131,9 +1715,15 @@ export const s = state<S, E>()({
         composeStrict: runCli('--tsconfig', tsconfig, '--compose', '--strict', file),
         checkComposeJson: runCli('--tsconfig', tsconfig, '--check', '--compose', '--json', file),
         strictComposeJson: runCli('--tsconfig', tsconfig, '--strict', '--compose', '--json', file),
+        unusedStrictJson: runCli('--tsconfig', tsconfig, '--unused', '--strict', '--json', file),
       }))
       strictEqual(ran.composeStrict.status, 0, ran.composeStrict.err)
       strictEqual(ran.composeStrict.err, '')
+      ok(ran.composeStrict.out.includes('S -> Target (tell PING)'), ran.composeStrict.out)
+      ok(
+        ran.composeStrict.out.includes('findings: [advisory] RESET cancels 3 calls (details, comments, threads)'),
+        ran.composeStrict.out,
+      )
       strictEqual(ran.checkComposeJson.status, 0, ran.checkComposeJson.err)
       strictEqual(ran.checkComposeJson.err, '')
       strictEqual(ran.strictComposeJson.status, 0, ran.strictComposeJson.err)
@@ -1147,15 +1737,19 @@ export const s = state<S, E>()({
           composed?: { states: string[]; links: unknown[]; findings: unknown[] }
         }
         strictEqual(parsed.version, 1)
-        strictEqual(parsed.files[0]!.graphs[0]!.complete, true)
+        strictEqual(parsed.files[0]!.graphs[1]!.complete, true)
         deepStrictEqual(
-          parsed.files[0]!.graphs[0]!.findings.map((f) => f.kind),
+          parsed.files[0]!.graphs[1]!.findings.map((f) => f.kind),
           ['advisory'],
         )
         ok(parsed.composed, 'expected composed block in JSON envelope')
-        deepStrictEqual(parsed.composed.states, ['S'])
+        deepStrictEqual(parsed.composed.states, ['Target', 'S'])
+        strictEqual(parsed.composed.links.length, 1)
         deepStrictEqual(parsed.composed.findings, [])
       }
+      // `--unused --strict` still fails on blocking composed `'uncertain'` findings (ignoring non-blocking per-file advisories).
+      strictEqual(ran.unusedStrictJson.status, 1)
+      strictEqual(ran.unusedStrictJson.err, 'apack-state-graph --strict failed: 1 composed finding(s)\n')
     },
   ],
 ])

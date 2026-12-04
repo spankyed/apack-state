@@ -404,7 +404,7 @@ const analyseState = (
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
   const unowned: UnownedFinding[] = []
-  const nudges = createNudgeCollector(env, library)
+  const nudges = createNudgeCollector(env)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
 
@@ -2049,7 +2049,7 @@ const analyseState = (
       placed,
       arms: armed,
       reaches,
-      findings: findings.map((entry) => entry.message),
+      findings: findings.map((entry) => (entry.kind === 'advisory' ? `[advisory] ${entry.message}` : entry.message)),
     }),
   }
 }

@@ -343,6 +343,7 @@ export function runGraphCli(
         skippedByFile.set(entry.file, list)
       },
     })
+    const isBlockingFinding = (finding: GraphFinding): boolean => finding.kind !== 'advisory'
     let failed = false
     let checkFailingFiles = 0
     let checkDefects = 0
@@ -372,7 +373,7 @@ export function runGraphCli(
       }
       for (const graph of graphs) {
         if (!strict) continue
-        const blocking = graph.findings.filter((finding) => finding.kind !== 'advisory').length
+        const blocking = graph.findings.filter(isBlockingFinding).length
         if (blocking || !graph.complete) fileStrictFailed = true
         strictFindings += blocking
         if (!graph.complete) strictIncomplete++
@@ -386,9 +387,11 @@ export function runGraphCli(
       else out(formatGraphs(graphs))
     }
     const composed = compose || closed || unused ? composeGraphs(all, { closed, unused }) : undefined
+    let composeBlocking = 0
     if (composed) {
       const composeDefects = composed.findings.filter((f) => f.kind === 'defect').length
-      if (composeDefects || (strict && composed.findings.length)) {
+      composeBlocking = composed.findings.filter(isBlockingFinding).length
+      if (composeDefects || (strict && composeBlocking)) {
         failed = true
       }
       if (!json) out(`${composed.text}\n`)
@@ -403,7 +406,7 @@ export function runGraphCli(
       if (strictEmpty) fileReasons.push(`${strictEmpty} empty file(s)`)
       const parts: string[] = []
       if (fileReasons.length) parts.push(`${fileReasons.join(', ')} in ${strictFailingFiles} file(s)`)
-      if (composed?.findings.length) parts.push(`${composed.findings.length} composed finding(s)`)
+      if (composeBlocking) parts.push(`${composeBlocking} composed finding(s)`)
       err(`apack-state-graph --strict failed: ${parts.join('; ')}\n`)
     } else if (json && failed) {
       if (checkDefects) {
