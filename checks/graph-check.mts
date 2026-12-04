@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatGraphs } from '../src/graph.ts'
+import { graphText } from '../src/graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
 import { run } from './checks.mts'
 import { dead, findingsIn, graphsIn, messages, root, runCli } from './graph-helpers.mts'
@@ -2632,6 +2633,239 @@ export const leaf = state<{}>()({ initial: 'a' })`)
       ok(!crlf!.text.includes('\r'), crlf!.text)
       ok(crlfState!.text.includes('  a\nb\n'), crlfState!.text)
       ok(!crlfState!.text.includes('\r'), crlfState!.text)
+    },
+  ],
+  [
+    'on and internal handlers with the same event keep separate dynamic-note ownership',
+    () => {
+      const [g] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+declare const ext: () => { at: string }
+export const s = state<S, { type: 'TICK' }>()({
+  initial: 'a',
+  on: { TICK: () => ({ at: 'b' as string }) },
+  internal: { TICK: ext },
+  states: { a: {}, b: {} },
+})`)
+      strictEqual(g!.complete, false)
+      ok(
+        g!.findings.some((f) => f.message.includes('dynamic move target in TICK (at is string)')),
+        JSON.stringify(g!.findings),
+      )
+      const dyn = g!.findings.find((f) => f.message.includes('dynamic move target in TICK (at is string)'))!
+      // Points to the surviving internal.TICK handler (line 7) rather than the overwritten on.TICK (line 6).
+      strictEqual(dyn.line, 7)
+    },
+  ],
+  [
+    'answers recognizes wrapped, intersected, and extended Answered types while ignoring plain objects and fake Answered',
+    () => {
+      const [g] = graphsIn(`
+import { answered, type Answered } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+type S = { states: { a: {}; b: {}; c: {}; d: {} } }
+type Asks = {
+  RO: { args: {}; answer: number }
+  INTER: { args: {}; answer: number }
+  SUB: { args: {}; answer: number }
+  PLAIN: { args: {}; answer: { answer: number; next: { at: 'b' } } }
+  FAKE: { args: {}; answer: FakeAnswered<number, { at: 'b' }> }
+}
+interface SubAnswered extends Answered<number, { at: 'd' }> {}
+interface FakeAnswered<V, X> { answer: V; next: X }
+declare function mkRo(): Readonly<Answered<number, { at: 'b' }>>
+declare function mkInter(): Answered<number, { at: 'c' }> & { tag: true }
+declare function mkSub(): SubAnswered
+export const s = state<S, never, Asks>()({
+  initial: 'a',
+  answers: {
+    RO: () => mkRo(),
+    INTER: () => mkInter(),
+    SUB: () => mkSub(),
+    PLAIN: () => ({ answer: 1, next: { at: 'b' } as const }),
+    FAKE: () => ({ answer: 1, next: { at: 'b' } as const }),
+  },
+  states: { a: {}, b: {}, c: {}, d: {} },
+})
+void answered`)
+      deepStrictEqual(g!.moves, [
+        { from: 'anywhere', on: 'RO (answering)', to: ['b'] },
+        { from: 'anywhere', on: 'INTER (answering)', to: ['c'] },
+        { from: 'anywhere', on: 'SUB (answering)', to: ['d'] },
+      ])
+    },
+  ],
+  [
+    'arms table uses right-wins deduplication and drops overwritten entries into unreadArms on unreadable overwrite or spread',
+    () => {
+      const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline] = graphsIn(`
+type S = { arms: { t: 'single' }; states: { a: {} } }
+declare const bad: () => unknown
+declare const more: Record<string, unknown>
+declare const k: string
+declare const cond: boolean
+export const dedup = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    ['t']: single({ after: 200, whenArmed: 'ignore' }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {} },
+})
+export const unreadOverwrite = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    ['t']: bad() as ReturnType<typeof single>,
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {} },
+})
+export const unreadSpread = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    ...(more as Record<string, ReturnType<typeof single>>),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {} },
+})
+export const unreadComputed = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({ after: 100 }),
+    [k]: single({ after: 200 }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {} },
+})
+export const multiline = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({
+    t: single({
+      after: cond
+        ? 100
+        : 200,
+    }),
+  }),
+  on: { GO: (_e, { arm }) => { arm('t') } },
+  states: { a: {} },
+})`)
+      deepStrictEqual(dedup!.arms, [{ name: 't', in: '', kind: 'single', after: '200ms', whenArmed: 'ignore' }])
+      deepStrictEqual(dedup!.unreadArms, [])
+      deepStrictEqual(unreadOverwrite!.arms, [])
+      deepStrictEqual(unreadOverwrite!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadSpread!.arms, [])
+      deepStrictEqual(unreadSpread!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadComputed!.arms, [])
+      deepStrictEqual(unreadComputed!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(multiline!.arms, [
+        { name: 't', in: '', kind: 'single', after: 'cond ? 100 : 200', whenArmed: 'restart' },
+      ])
+      ok(!multiline!.arms[0]!.after.includes('\n'))
+    },
+  ],
+  [
+    'text formatter keeps same-named loads/calls distinct, literal work-named events separate, and guards malformed/duplicate strays',
+    () => {
+      const [g] = graphsIn(`
+type Net = {
+  systems: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
+  surfaces: {}
+  views: {}
+}
+const net = forNet<Net>()
+type S = { calls: { ping: { args: {} } }; states: { a: {}; b: {}; c: {} } }
+export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)' }>()({
+  initial: 'a',
+  on: {
+    '(its work ends)': () => ({ at: 'b' }),
+    '(its work fails)': () => ({ at: 'c' }),
+  },
+  loads: (load) => ({
+    ping: load('svc', 'PING', { args: () => ({}), done: () => ({ at: 'b' }) }),
+  }),
+  calls: ({ single }) => ({
+    ping: single('svc', 'PING', { done: () => ({ at: 'c' }) }),
+  }),
+  states: { a: {}, b: {}, c: {} },
+})`)
+      strictEqual(
+        g!.text,
+        [
+          'S',
+          '  initial → a',
+          '  on (its work ends) → b',
+          '  on (its work fails) → c',
+          '  loads ping: svc PING, from nothing: once',
+          '    done → b',
+          '  calls ping: svc PING, one at a time',
+          '    done → c',
+          '  a',
+          '  b',
+          '  c',
+          '  findings: none',
+        ].join('\n'),
+      )
+      // Direct graphText guard checks: malformed table handler label without "(heard)" and parent+child strays.
+      const direct = graphText({
+        title: 'Direct',
+        childrenOf: new Map([
+          ['', new Set(['a'])],
+          ['orphan', new Set(['child'])],
+        ]),
+        initialOf: new Map([['', ['a']]]),
+        handled: [
+          { path: '', on: 'bare', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: '', on: 'bare (open', table: 'loads', to: new Set(['a']), unknown: false },
+          { path: 'orphan', on: 'GO', table: 'on', to: new Set(['a']), unknown: false },
+          { path: 'orphan.child', on: 'BACK', table: 'on', to: new Set(['a']), unknown: false },
+        ],
+        placed: [{ path: '', kind: 'loads', name: 'bare', detail: 'its own work, from nothing: once' }],
+        arms: [],
+        reaches: [],
+        findings: [],
+      })
+      strictEqual(
+        direct,
+        [
+          'Direct',
+          '  initial → a',
+          '  bare → a',
+          '  bare (open → a',
+          '  loads bare: its own work, from nothing: once',
+          '  a',
+          '  orphan',
+          '    on GO → a',
+          '    child',
+          '      on BACK → a',
+          '  findings: none',
+        ].join('\n'),
+      )
+    },
+  ],
+  [
+    'property-access spread at the flattening depth cap does not poison the leaf literal cache for later shallow reads',
+    () => {
+      const chain = Array.from({ length: 19 }, (_, i) => `const c${i} = { ...${i === 0 ? 'leaf' : `c${i - 1}`} }`).join(
+        '\n',
+      )
+      const [g] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+const box = { inner: { GO: () => ({ at: 'b' as const }) } }
+const leaf = { ...box.inner }
+${chain}
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    a: { on: { ...c18 } },
+    b: { on: { ...leaf } },
+  },
+})`)
+      ok(
+        g!.moves.some((m) => m.from === 'b' && m.on === 'GO' && m.to.includes('b')),
+        JSON.stringify(g!.moves),
+      )
     },
   ],
 ])

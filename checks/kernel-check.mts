@@ -5,7 +5,17 @@
 import source from './kernel-check.mts?raw'
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run as runChecks, system } from './checks.mts'
-import { answered, Cancelled, given, forNet, type Defect, type Each, type StepLog } from '../src/index.ts'
+import {
+  answered,
+  Cancelled,
+  given,
+  forNet,
+  type Defect,
+  type Each,
+  type Handle,
+  type StepLog,
+  type System,
+} from '../src/index.ts'
 import { isOwnFrame, OWN_DIR, ownDirOf, said, WROTE_TO_WHAT_WAS_READ } from '../src/kernel.ts'
 import { connect } from '../src/testing.ts'
 
@@ -3092,6 +3102,73 @@ const moves: Array<[string, () => void]> = [
       strictEqual(Object.hasOwn(data, '__proto__'), true)
       deepStrictEqual(Object.getOwnPropertyDescriptor(data, '__proto__')?.value, { tag: 'second' })
       sys.stop()
+    },
+  ],
+  [
+    'frozenCopy array loop handles getters that delete their own or later indices without throwing',
+    () => {
+      const deleting: unknown[] = Array.from({ length: 2 })
+      Object.defineProperty(deleting, '0', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          delete deleting[0]
+          delete deleting[1]
+          return { x: 1 }
+        },
+      })
+      Object.defineProperty(deleting, '1', {
+        configurable: true,
+        enumerable: true,
+        value: { x: 2 },
+      })
+      const withGiven = forNet()<{
+        data: { items: unknown[] }
+        states: { a: {}; b: {} }
+      }>()({
+        data: { items: given },
+        initial: (data) => {
+          deepStrictEqual(data.items[0], { x: 1 })
+          strictEqual(1 in data.items, false)
+          return 'a'
+        },
+        states: { a: {}, b: {} },
+      })
+      const defects: Defect[] = []
+      const sys2 = system({ side: 'backend', onDefect: (d) => defects.push(d) })
+      const h2 = sys2.start('g', withGiven, { items: deleting })
+      strictEqual(sys2.read(h2).at, 'a')
+      strictEqual(defects.length, 0)
+      sys2.stop()
+    },
+  ],
+  [
+    'sync run returning a move after defer() stops its state logs no spurious result entry',
+    () => {
+      const logs: StepLog[] = []
+      let sysRef!: System
+      let handleRef!: Handle<unknown, never, {}>
+      const m = forNet()<{ states: { a: {}; b: {} } }>()({
+        initial: 'a',
+        states: {
+          a: {
+            run: ({ defer }) => {
+              defer(() => {
+                sysRef.stop(handleRef)
+              })
+              return { at: 'b' }
+            },
+          },
+          b: {},
+        },
+      })
+      sysRef = system({ side: 'backend', log: (s) => logs.push(s) })
+      handleRef = sysRef.start('m', m)
+      sysRef.stop()
+      deepStrictEqual(
+        logs.flatMap((s) => s.handled.filter((h) => h.kind === 'result')),
+        [],
+      )
     },
   ],
 ]

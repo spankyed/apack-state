@@ -342,7 +342,17 @@ await run([
     'primitive and null graphs inputs are refused by both createInspector and coverage',
     () => {
       const expected = { name: 'TypeError', message: /graphs must be a Record<string, StateGraph>/ }
-      for (const bad of [42, true, null, 'abc', new Map([['mover', moverGraph]]), new Set([moverGraph])] as const) {
+      for (const bad of [
+        42,
+        true,
+        null,
+        'abc',
+        new Map([['mover', moverGraph]]),
+        new Set([moverGraph]),
+        new Date(),
+        /re/,
+        Promise.resolve(),
+      ] as const) {
         throws(() => createInspector({ graphs: bad as never }), expected, String(bad))
         throws(() => createInspector().coverage(bad as never), expected, String(bad))
       }
@@ -416,6 +426,19 @@ await run([
       }
       throws(() => createInspector({ graphs: { bad: null } as never }), { message: /graphs\.bad .*not an object/ })
       throws(() => createInspector({ graphs: { bad: 'Mover' } as never }), { message: /graphs\.bad .*not an object/ })
+      // Sparse array holes in states/moves/arms/unreadArms/unknown are refused (not skipped by .every).
+      const sparseMoves: unknown[] = []
+      sparseMoves.length = 1
+      throws(() => createInspector({ graphs: { bad: { ...moverGraph, moves: sparseMoves } } as never }), {
+        name: 'TypeError',
+        message: /graphs\.bad .*moves/,
+      })
+      const sparseStates: unknown[] = []
+      sparseStates.length = 1
+      throws(() => createInspector({ graphs: { bad: { ...moverGraph, states: sparseStates } } as never }), {
+        name: 'TypeError',
+        message: /graphs\.bad .*states/,
+      })
       // What it does not read is not asked of it; valid `each` + `ignore` arm entries are accepted.
       createInspector({
         graphs: {
@@ -430,7 +453,7 @@ await run([
     },
   ],
   [
-    "the graph tool's --json output is accepted directly, matching exact, case-insensitive, and child-ref titles",
+    "the graph tool's --json output is accepted directly, matching exact and unique case-insensitive titles without child-segment guessing",
     () => {
       const kidGraph = graphOf({
         title: 'Kid',
@@ -438,11 +461,21 @@ await run([
         initials: { '': ['a'] },
         moves: [{ from: 'anywhere', on: 'GO', to: ['b'] }],
       })
+      const flatGraph = graphOf({
+        title: 'Flat',
+        states: [],
+        initials: {},
+        moves: [],
+      })
+      const flat = state<{ data: { n: number } }, { type: 'INC' }>()({
+        data: { n: 0 },
+        on: { INC: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+      })
       const multiEnvelope = {
         version: 1 as const,
         files: [
           { file: '/mover.mts', graphs: [moverGraph] },
-          { file: '/kid.mts', graphs: [kidGraph, graphOf({ ...moverGraph, title: ':k1' })] },
+          { file: '/kid.mts', graphs: [kidGraph, flatGraph] },
         ],
       }
       const said: string[] = []
@@ -458,46 +491,31 @@ await run([
       // Exact title match ('Mover' -> 'Mover') works alongside case-insensitive matching.
       const hExact = sys.start('Mover', mover)
       sys.send(hExact, { type: 'GO' })
-      // Unmatched ref and root ref containing ':' without '/' are left unchecked (zero false positives).
+      // Root-only state (states: []) is recorded in seen and reported by coverage().
+      const hFlat = sys.start('flat', flat)
+      sys.send(hFlat, { type: 'INC' })
+      // Unmatched refs and nested/keyed child refs ('parent/kid', 'threads/thread/kid') are left unchecked (no false positives).
       const hOther = sys.start('unrelated', mover)
       sys.send(hOther, { type: 'GO' })
       sys.send(hOther, { type: 'GO' })
-      const hRootColon = sys.start('mover:k1', mover)
-      sys.send(hRootColon, { type: 'GO' })
-      sys.send(hRootColon, { type: 'GO' })
-      // Leading slash ('/mover') matches 'Mover' via child-ref segment, while 'parent/:k1' leaves empty segment unmatched.
-      const hLeadSlash = sys.start('/mover', mover)
-      sys.send(hLeadSlash, { type: 'GO' })
-      sys.send(hLeadSlash, { type: 'GO' })
-      const hEmptyKey = sys.start('parent/:k1', mover)
-      sys.send(hEmptyKey, { type: 'GO' })
-      sys.send(hEmptyKey, { type: 'GO' })
-      // Child ref segments ('parent/kid' and 'parent/kid:k1') match 'Kid' after stripping path and :key.
-      const hKidPath = sys.start('parent/kid', kid)
-      sys.send(hKidPath, { type: 'GO2' })
-      const hKidKeyed = sys.start('parent/kid:k1', kid)
-      sys.send(hKidKeyed, { type: 'GO2' })
+      const hNested = sys.start('threads/thread/kid', mover)
+      sys.send(hNested, { type: 'GO' })
+      sys.send(hNested, { type: 'GO' })
       sys.stop()
 
-      deepStrictEqual(said, [
-        'mover: busy -> busy on GO',
-        '/mover: busy -> busy on GO',
-        'parent/kid: a -> c on GO2',
-        'parent/kid:k1: a -> c on GO2',
-      ])
+      deepStrictEqual(said, ['mover: busy -> busy on GO'])
       deepStrictEqual(
         inspector.steps.flatMap((step) => step.defects.map((defect) => [step.log.number, defect.message])),
-        [
-          [3, 'Undeclared move on mover (Mover): busy -> busy on GO'],
-          [14, 'Undeclared move on /mover (Mover): busy -> busy on GO'],
-          [19, 'Undeclared move on parent/kid (Kid): a -> c on GO2'],
-          [21, 'Undeclared move on parent/kid:k1 (Kid): a -> c on GO2'],
-        ],
+        [[3, 'Undeclared move on mover (Mover): busy -> busy on GO']],
       )
       const cov = inspector.coverage()
       deepStrictEqual(
-        cov.map((c) => c.ref),
-        ['mover', 'Mover', '/mover', 'parent/kid', 'parent/kid:k1'],
+        cov.map((c) => [c.ref, c.system]),
+        [
+          ['flat', 'one'],
+          ['Mover', 'one'],
+          ['mover', 'one'],
+        ],
       )
       // coverage(envelope) also accepts --json envelopes directly without configured graphs.
       const plain = createInspector()
@@ -516,6 +534,10 @@ await run([
       throws(() => createInspector({ graphs: { version: 2, files: [] } as never }), {
         name: 'TypeError',
         message: /unsupported --json version 2: expected 1/,
+      })
+      throws(() => createInspector({ graphs: { version: Object.create(null), files: [] } as never }), {
+        name: 'TypeError',
+        message: /unsupported --json version \[object Object\]: expected 1/,
       })
       throws(() => createInspector({ graphs: { version: 1, files: [null] } as never }), {
         name: 'TypeError',

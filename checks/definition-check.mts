@@ -736,4 +736,61 @@ await run([
       }
     },
   ],
+  [
+    'forNet(resolve), scope.ask progress, and sys.ask progress are invoked unbound (this === undefined)',
+    async () => {
+      type Net = {
+        systems: { svc: { events: never; asks: { WORK: { args: {}; answer: string; progress: number } } } }
+        surfaces: {}
+        views: {}
+      }
+      const seen = new Map<string, unknown>()
+      const record = (name: string) =>
+        function (this: unknown, arg: unknown) {
+          seen.set(name, this)
+          return arg
+        }
+      const resolvedNet = forNet<Net>(function (this: unknown, name: string) {
+        seen.set('forNet.resolve', this)
+        return `resolved/${name}`
+      })
+      const svc = state<{}, never, Net['systems']['svc']['asks']>()({
+        answers: {
+          WORK: async (_, { progress }) => {
+            progress(1)
+            await new Promise<void>((r) => setTimeout(r, 0))
+            return 'ok'
+          },
+        },
+      })
+      const caller = resolvedNet<{ states: { idle: {}; asking: {}; done: {} } }, { type: 'GO' }>()({
+        initial: 'idle',
+        on: { GO: () => ({ at: 'asking' }) },
+        states: {
+          idle: {},
+          asking: {
+            async run({ ask }) {
+              await ask('svc', 'WORK', {}, record('scope.ask.progress') as (updates: readonly number[]) => void)
+              return { at: 'done' }
+            },
+            failed: () => ({ at: 'idle' }),
+          },
+          done: {},
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const svcH = sys.start('resolved/svc', svc)
+      const callerH = sys.start('caller', caller)
+      sys.send(callerH, { type: 'GO' })
+      await sys.ask(svcH, 'WORK', {}, record('sys.ask.progress') as (updates: readonly number[]) => void)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      await new Promise<void>((r) => setTimeout(r, 0))
+      sys.stop()
+
+      for (const name of ['forNet.resolve', 'scope.ask.progress', 'sys.ask.progress']) {
+        ok(seen.has(name), `expected ${name} to run`)
+        strictEqual(seen.get(name), undefined, `expected ${name} to receive undefined as this`)
+      }
+    },
+  ],
 ])

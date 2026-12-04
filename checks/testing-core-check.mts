@@ -1271,7 +1271,49 @@ await run([
       strictEqual(autoJsonRes.coverage[0]!.ref, 'TwoPath')
       deepStrictEqual(autoJsonRes.coverage[0]!.visitedStates, ['a', 'b'])
 
-      // Multi-graph GraphJson or Record without a matching ref throws clearly instead of silently skipping enforcement.
+      // Root-only state (states: []) with single-graph GraphJson auto-matches and reports coverage cleanly.
+      const counterGraph: StateGraph = {
+        ...fullGraph,
+        title: 'Counter',
+        states: [],
+        initials: {},
+        moves: [],
+      }
+      const counterRes = await exploreState({
+        state: counter,
+        events: { INC: () => ({ type: 'INC' }) },
+        graphs: { version: 1, files: [{ file: '/counter.ts', graphs: [counterGraph] }] },
+        steps: 3,
+        runs: 2,
+        seed: 1,
+      })
+      strictEqual(counterRes.coverage.length, 1)
+      strictEqual(counterRes.coverage[0]!.ref, 'Counter')
+      strictEqual(counterRes.coverage[0]!.system, 'backend')
+
+      // Inherited `files` on prototype of a graphs Record is ignored by soleGraphTitle, and empty title falls back to 'under test'.
+      const inheritedGraphs = Object.assign(Object.create({ files: [null] }), { 'under test': fullGraph })
+      const inheritedRes = await exploreState({
+        state: twoPath,
+        events: { TO_B: () => ({ type: 'TO_B' }) },
+        graphs: inheritedGraphs,
+        steps: 1,
+        runs: 1,
+      })
+      strictEqual(inheritedRes.coverage[0]!.ref, 'under test')
+      await rejects(
+        exploreState({
+          state: twoPath,
+          events: { TO_B: () => ({ type: 'TO_B' }) },
+          graphs: { version: 1, files: [{ file: '/empty.ts', graphs: [{ ...fullGraph, title: '' }] }] },
+          steps: 1,
+          runs: 1,
+        }),
+        /exploreState graphs matched no graph for ref 'under test'/,
+      )
+
+      // Multi-graph GraphJson or Record without a matching ref throws before run 1 (setup never runs).
+      let unmatchedSetupCalls = 0
       const twoGraphsJson: GraphJson = {
         version: 1,
         files: [{ file: '/two.ts', graphs: [fullGraph, { ...fullGraph, title: 'Other' }] }],
@@ -1279,6 +1321,9 @@ await run([
       await rejects(
         exploreState({
           state: twoPath,
+          setup: () => {
+            unmatchedSetupCalls++
+          },
           events: { TO_B: () => ({ type: 'TO_B' }) },
           graphs: twoGraphsJson,
           steps: 1,
@@ -1286,6 +1331,7 @@ await run([
         }),
         /exploreState graphs matched no graph for ref 'under test'/,
       )
+      strictEqual(unmatchedSetupCalls, 0)
       await rejects(
         exploreState({
           state: twoPath,
@@ -1309,6 +1355,42 @@ await run([
         }),
         /exploreState graphs matched no graph for ref 'under test'/,
       )
+
+      // Resolver returning graphs with differing declaredMoves lengths across runs merges cleanly by exact (from, on, to).
+      const richGraph: StateGraph = {
+        ...fullGraph,
+        moves: [
+          { from: 'anywhere', on: 'TO_B', to: ['b', 'c'] },
+          { from: 'b', on: 'TO_B', to: ['b'] },
+          { from: 'anywhere', on: 'TO_C', to: ['b', 'c'] },
+        ],
+      }
+      const altGraph: StateGraph = {
+        ...fullGraph,
+        moves: [{ from: 'anywhere', on: 'TO_B', to: ['b'] }],
+      }
+      let runIdx = 0
+      let varySend = 0
+      const varyRes = await exploreState({
+        state: twoPath,
+        ref: 'vary',
+        setup: () => {
+          runIdx++
+        },
+        events: {
+          TO_B: () => ({ type: ++varySend === 1 ? 'TO_C' : 'TO_B' }) as { type: 'TO_B' },
+        },
+        graphs: (r) => (r === 'vary' ? (runIdx <= 1 ? richGraph : altGraph) : undefined),
+        steps: 1,
+        runs: 2,
+      })
+      deepStrictEqual(varyRes.coverage[0]!.declaredMoves, [
+        { from: 'anywhere', on: 'TO_B', to: 'b', hit: true },
+        { from: 'anywhere', on: 'TO_B', to: 'c', hit: false },
+        { from: 'b', on: 'TO_B', to: 'b', hit: false },
+        { from: 'anywhere', on: 'TO_C', to: 'b', hit: false },
+        { from: 'anywhere', on: 'TO_C', to: 'c', hit: true },
+      ])
 
       // Resolver function and Record with 'title'/'states' keys are accepted without being mistaken for a single StateGraph.
       const fnRes = await exploreState({
@@ -1508,14 +1590,10 @@ await run([
           err.message.includes('Trace: ARM -> tick 10ms'),
       )
 
-      // 1-step failure does not run extra shrink replays, and run 2 reports run 2 with seed baseSeed + 1.
-      let oneStepSetups = 0
+      // Run 2 reports run 2 with seed baseSeed + 1, and 1-step failure captures causal trace before teardown.
       await rejects(
         exploreState({
           state: buggy,
-          setup: () => {
-            oneStepSetups++
-          },
           events: { NOOP: () => ({ type: 'NOOP' }) },
           invariant: (_, trace) => {
             if (trace.length === 1) throw new Error('one-step fail')
@@ -1530,7 +1608,36 @@ await run([
           err.message.includes('backend#2 [committed') &&
           !err.message.includes('backend#3 ['),
       )
-      strictEqual(oneStepSetups, 1)
+
+      // Long trace (100 NOOPs + 1 fail) shrinks fast via ddmin chunk halving (far fewer than 100 replays).
+      let ddminSetups = 0
+      let ddminStep = 0
+      await rejects(
+        exploreState({
+          state: counter,
+          setup: () => {
+            ddminSetups++
+          },
+          events: {
+            INC: () => ({ type: 'INC' }),
+          },
+          invariant: (value) => {
+            if (ddminStep === 0 && value.data.count === 60) {
+              ddminStep = 1
+              throw new Error('fail-at-60')
+            }
+            if (ddminStep > 0 && value.data.count === 1) throw new Error('fail-at-1')
+          },
+          steps: 60,
+          runs: 1,
+          seed: 1,
+        }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('after 1 step(s) (shrunk from 60)') &&
+          err.message.includes('Trace: INC\n'),
+      )
+      ok(ddminSetups < 20, `expected ddmin chunk halving (<20 setups), got ${ddminSetups}`)
 
       let runTwoSeen = 0
       await rejects(
@@ -1573,10 +1680,14 @@ await run([
           !err.message.includes('backend#1 ['),
       )
 
-      // Startup invariant failure reports (startup) trace and handles non-Error throws.
+      // Startup invariant failure reports (startup) trace, handles non-Error throws, and does not replay an empty trace.
+      let startupSetups = 0
       await rejects(
         exploreState({
           state: buggy,
+          setup: () => {
+            startupSetups++
+          },
           events: { NOOP: () => ({ type: 'NOOP' }) },
           invariant: () => {
             throw 'bad-start'
@@ -1591,8 +1702,9 @@ await run([
           ) &&
           err.cause === 'bad-start',
       )
+      strictEqual(startupSetups, 1)
 
-      // Teardown defect (throwing in onExit) is caught at sys.stop().
+      // Teardown defect (throwing in onExit) is caught at sys.stop() and shrinks a 1-step run to 0 steps ((startup)).
       const badExit = state<{ states: { a: {} } }, { type: 'NOOP' }>()({
         initial: 'a',
         listen: ({ onExit }) => {
@@ -1610,7 +1722,11 @@ await run([
           steps: 1,
           runs: 1,
         }),
-        /exit boom/,
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('exit boom') &&
+          err.message.includes('after 0 step(s) (shrunk from 1)') &&
+          err.message.includes('Trace: (startup)'),
       )
 
       // Non-reproducible failure (external state flips once) keeps the original failing trace bounded to last 20 steps.
@@ -1647,6 +1763,9 @@ await run([
       }
       for (const bad of [-1, 1.5, Number.NaN]) {
         await rejects(exploreState({ ...base, steps: bad }), { name: 'RangeError', message: /exploreState steps/ })
+      }
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        await rejects(exploreState({ ...base, seed: bad }), { name: 'RangeError', message: /exploreState seed/ })
       }
       for (const bad of [0, -5, Number.POSITIVE_INFINITY, [], [10, 0]] as const) {
         await rejects(exploreState({ ...base, tickMs: bad }), { name: 'RangeError', message: /exploreState tickMs/ })

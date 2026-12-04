@@ -348,7 +348,7 @@ interface Running {
   /** Every imperative timer it can arm, whichever of its states declares it, and which kind each is. */
   arms: Map<string, 'single' | 'each'>
   /** Optional name resolver attached by `forNet(resolve)` for bare-to-qualified target resolution. */
-  readonly resolve?: (name: string) => string
+  readonly resolve?: (this: void, name: string) => string
   /** Memoized bare-to-qualified name mappings for this running state's lifetime. */
   readonly resolved: Map<string, string>
   /** Fields of this running state already traced as `LARGE`, freed when the state stops. */
@@ -594,7 +594,7 @@ export interface Defect {
 
 /** A typed named-peer handler: either a direct event callback or a `PeerPort`-shaped object. */
 export type TypedPeer<E = unknown> =
-  | ((event: [AnyEvent] extends [E] ? unknown : Read<E>) => void)
+  | ((this: void, event: [AnyEvent] extends [E] ? unknown : Read<E>) => void)
   | { tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>): void }
 
 export interface System<N extends Net = Net> {
@@ -617,7 +617,7 @@ export interface System<N extends Net = Net> {
     of: Handle<unknown, never, A>,
     name: Q,
     args: Read<A[Q]['args']>,
-    progress?: (updates: ReadonlyArray<ProgressOf<A[Q]>>) => void,
+    progress?: (this: void, updates: ReadonlyArray<ProgressOf<A[Q]>>) => void,
   ): Promise<OutcomeOf<A[Q]>>
   read<V>(of: Started<V, never, Asks, any>): V | undefined
   read<V>(of: Handle<V, never, Asks>): V
@@ -626,6 +626,7 @@ export interface System<N extends Net = Net> {
   /** Called once per step that changed anything, after it has committed, until what it returns is called. */
   subscribe(
     listener: (
+      this: void,
       changed: readonly string[],
       fields: Readonly<Record<string, readonly string[]>>,
       changes: Readonly<Record<string, Changes>>,
@@ -783,8 +784,11 @@ export function system<N extends Net = Net>(host: {
    * anything: whatever else arrives here hands over what was gathered first (`handOver`), so progress is merged only
    * with progress that came straight after it, and its order against every other message is the order it was sent in.
    */
-  const gathered: Array<{ hears: (updates: unknown[]) => void; signal: AbortSignal | undefined; updates: unknown[] }> =
-    []
+  const gathered: Array<{
+    hears: (this: void, updates: unknown[]) => void
+    signal: AbortSignal | undefined
+    updates: unknown[]
+  }> = []
   let due = false
 
   // ── Step scratch (cleared at commit, rollback, or step exit) ─────────────────
@@ -1092,11 +1096,11 @@ export function system<N extends Net = Net>(host: {
 
   const handOver = (): void => {
     due = false
-    for (const each of gathered.splice(0))
-      if (!each.signal?.aborted) safely('what hears progress', () => each.hears(each.updates))
+    for (const { hears, signal, updates } of gathered.splice(0))
+      if (!signal?.aborted) safely('what hears progress', () => hears(updates))
   }
   const gather =
-    (hears: (updates: unknown[]) => void, signal: AbortSignal | undefined) =>
+    (hears: (this: void, updates: unknown[]) => void, signal: AbortSignal | undefined) =>
     (update: unknown): void => {
       const last = gathered[gathered.length - 1]
       if (last?.hears === hears) last.updates.push(update)
@@ -1296,12 +1300,13 @@ export function system<N extends Net = Net>(host: {
   }
 
   const resolveFor = (top: Running, name: string): string | undefined => {
-    if (!top.resolve) return name
+    const { resolve } = top
+    if (!resolve) return name
     const cached = top.resolved.get(name)
     if (cached !== undefined) return cached
     let target: unknown
     try {
-      target = top.resolve(name)
+      target = resolve(name)
     } catch (error) {
       defect(`${top.ref} could not resolve ${name}: ${said(error)}`, top.ref, error)
       return undefined
@@ -1654,7 +1659,7 @@ export function system<N extends Net = Net>(host: {
         )
       } else {
         own.abort()
-        if (made !== undefined && made !== null) {
+        if (!active.controller.signal.aborted && made !== undefined && made !== null) {
           if ((made as { at?: string }).at === undefined) apply(active, made)
           else inside.push({ kind: 'result', of: active, value: made })
         }
@@ -2254,9 +2259,11 @@ export function system<N extends Net = Net>(host: {
       let at = 0
       for (; keys[at] !== 'length'; at++) {
         const key = keys[at]!
+        const desc = Reflect.getOwnPropertyDescriptor(from, key)
+        if (!desc) continue
         Object.defineProperty(out, key, {
           value: copy(from[key as never]),
-          enumerable: Reflect.getOwnPropertyDescriptor(from, key)!.enumerable,
+          enumerable: desc.enumerable,
         })
       }
       for (at++; at < keys.length; at++)

@@ -72,12 +72,16 @@ export function graphText(input: GraphTextInput): string {
     const children = childrenOf.get(path)
     const entries = KINDS.flatMap((kind) => placed.filter((each) => each.path === path && each.kind === kind))
     const mine = handled.filter((each) => each.path === path)
+    const isWork = (each: HandledEntry, label: string): boolean => each.table === '' && each.on === label
     const owner = (each: HandledEntry): { entry: PlacedEntry; heard: string } | undefined => {
-      if (each.table === 'on' || each.table === 'internal') return undefined
+      if (each.table === '' || each.table === 'on' || each.table === 'internal') return undefined
       const split = each.on.lastIndexOf(' (')
+      if (split < 0 || !each.on.endsWith(')')) return undefined
       const name = each.on.slice(0, split)
       const heard = each.on.slice(split + 2, -1)
-      const entry = entries.find((one) => one.name === name && HEARS[one.kind]?.includes(heard))
+      const entry = entries.find(
+        (one) => one.kind === each.table && one.name === name && HEARS[one.kind]?.includes(heard),
+      )
       return entry ? { entry, heard } : undefined
     }
 
@@ -87,12 +91,12 @@ export function graphText(input: GraphTextInput): string {
       lines.push(`${pad}initial → ${targets.join(' | ')}`)
     }
     for (const each of mine) {
-      if (each.on === WORK_ENDS || each.on === WORK_FAILS || owner(each)) continue
+      if (isWork(each, WORK_ENDS) || isWork(each, WORK_FAILS) || owner(each)) continue
       const label = each.table === 'on' || each.table === 'internal' ? `${each.table} ${each.on}` : each.on
       lines.push(`${pad}${outcome(label, each)}`)
     }
-    for (const each of mine) if (each.on === WORK_ENDS) lines.push(`${pad}${outcome('run ends', each)}`)
-    for (const each of mine) if (each.on === WORK_FAILS) lines.push(`${pad}${outcome('run fails', each)}`)
+    for (const each of mine) if (isWork(each, WORK_ENDS)) lines.push(`${pad}${outcome('run ends', each)}`)
+    for (const each of mine) if (isWork(each, WORK_FAILS)) lines.push(`${pad}${outcome('run fails', each)}`)
     for (const entry of entries) {
       lines.push(`${pad}${entry.kind} ${entry.name}${entry.detail ? `: ${entry.detail}` : ''}`)
       for (const each of mine) {
@@ -112,6 +116,7 @@ export function graphText(input: GraphTextInput): string {
   // written, under the path it was read at.
   const stray = [...new Set([...handled, ...placed].map((each) => each.path))].filter((path) => !visited.has(path))
   for (const path of stray) {
+    if (visited.has(path)) continue
     lines.push(`  ${path}`)
     visit(path, 2)
   }

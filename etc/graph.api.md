@@ -20,6 +20,15 @@ export interface GraphFinding {
 }
 
 // @public
+export interface GraphJson {
+    readonly files: ReadonlyArray<{
+        readonly file: string;
+        readonly graphs: readonly StateGraph[];
+    }>;
+    readonly version: 1;
+}
+
+// @public
 export interface GraphOptions {
     readonly onSkipped?: (skipped: GraphFinding) => void;
     readonly strict?: boolean;

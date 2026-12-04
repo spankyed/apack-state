@@ -478,6 +478,23 @@ export const s = state<Shape>()({
     },
   ],
   [
+    'a field literally ending in ? still gets trailing , ? when an unread spread is present',
+    () => {
+      const [g] = graphsIn(`
+declare const extra: Record<string, unknown>
+type Shape = { data: { 'ready?': number }; states: { a: {} } }
+export const s = state<Shape>()({
+  data: { 'ready?': 0 },
+  initial: 'a',
+  loads: (load) => ({
+    q: load({ ...extra, from: ['ready?'], work: async () => 1, done: () => {} }),
+  }),
+  states: { a: {} },
+})`)
+      deepStrictEqual(g!.loads, ['q: its own work, from ready?, ?'])
+    },
+  ],
+  [
     'a mapped or indexed shape is titled by its type rather than its binding name',
     () => {
       deepStrictEqual(

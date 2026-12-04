@@ -2638,7 +2638,7 @@ await run([
       deepStrictEqual(inspector.coverage({ deep: deepGraph })[0]!.observedMoves.slice(2), [
         { from: 'in.far', on: 'LEAVE', to: 'out' },
       ])
-      // Asked by a function, it is asked of every state that was somewhere or broke, and of nothing else.
+      // Asked by a function, it is asked of every state that ran or broke, and of nothing else.
       const asked: string[] = []
       deepStrictEqual(
         inspector
@@ -2649,7 +2649,7 @@ await run([
           .map((each) => [each.ref, each.defects, each.visitedStates]),
         [['flat', 1, []]],
       )
-      deepStrictEqual(asked, ['deep', 'flat'])
+      deepStrictEqual(asked, ['sender', 'flat', 'deep'])
       // A defect of no state asks of none.
       oneHooks.onDefect({ message: 'of no state' })
       asked.length = 0
@@ -2657,7 +2657,7 @@ await run([
         asked.push(ref)
         return undefined
       })
-      deepStrictEqual(asked, ['deep', 'flat'])
+      deepStrictEqual(asked, ['sender', 'flat', 'deep'])
     },
   ],
   [

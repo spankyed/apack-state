@@ -1,7 +1,7 @@
 // Graph CLI (--check, --strict, --, tools/graph.mts), @ts-expect-error directive scoping, and skipped/empty files.
 //
 //   npx vitest run checks/graph-cli-check.mts
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -67,6 +67,25 @@ await run([
         const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
         ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
 
+        const arrayRoot = join(work, 'array.json')
+        writeFileSync(arrayRoot, '[]')
+        const arrayTsconfig = runCli('--tsconfig', arrayRoot, 'checks/graphs/entered.mts')
+        ok(arrayTsconfig.status !== 0 && arrayTsconfig.err.includes('Invalid tsconfig'), arrayTsconfig.err)
+
+        const badBase = join(work, 'bad-base.json')
+        const extBad = join(work, 'ext-bad.json')
+        writeFileSync(badBase, '{ broken')
+        writeFileSync(extBad, JSON.stringify({ extends: './bad-base.json' }))
+        const extBadRes = runCli('--tsconfig', extBad, 'checks/graphs/entered.mts')
+        ok(extBadRes.status !== 0 && extBadRes.err.includes('Invalid tsconfig'), extBadRes.err)
+
+        const circA = join(work, 'circ-a.json')
+        const circB = join(work, 'circ-b.json')
+        writeFileSync(circA, JSON.stringify({ extends: './circ-b.json' }))
+        writeFileSync(circB, JSON.stringify({ extends: './circ-a.json' }))
+        const circRes = runCli('--tsconfig', circA, 'checks/graphs/entered.mts')
+        ok(circRes.status !== 0 && circRes.err.includes('Invalid tsconfig'), circRes.err)
+
         // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly,
         // and calling analyseGraphs without options works both with an invalid auto-discovered tsconfig and with none.
         const autoDir = join(work, 'auto')
@@ -78,7 +97,8 @@ await run([
         const autoRes = runCli(autoFile)
         strictEqual(autoRes.status, 0, autoRes.err)
         deepStrictEqual(analyseGraphs([autoFile]).get(autoFile), [])
-        // Explicitly passing that same bad tsconfig still throws after auto-discovery.
+        // Explicitly passing that same bad tsconfig still throws after in-process auto-discovery caching.
+        throws(() => analyseGraphs([autoFile], { tsconfig: autoTsconfig }), /Invalid tsconfig/)
         const autoExplicit = runCli('--tsconfig', autoTsconfig, autoFile)
         ok(autoExplicit.status !== 0 && autoExplicit.err.includes('Invalid tsconfig'), autoExplicit.err)
         // Without options and with no tsconfig above the file, analyseGraphs does not validate an absent tsconfig.

@@ -98,6 +98,17 @@ export interface StateGraph {
   readonly text: string
 }
 
+/** Versioned JSON envelope emitted by `apack-state-graph --json`. */
+export interface GraphJson {
+  /** Envelope schema version (always `1`). */
+  readonly version: 1
+  /** Analysed source files and the static `StateGraph`s discovered in each. */
+  readonly files: ReadonlyArray<{
+    readonly file: string
+    readonly graphs: readonly StateGraph[]
+  }>
+}
+
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
 export function formatGraphs(graphs: readonly StateGraph[]): string {
   const joined = graphs.map((graph) => graph.text).join('\n\n')
@@ -114,7 +125,7 @@ const checkReadableFile = (file: string, kind: 'file' | 'tsconfig' = 'file'): st
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return `No such ${kind}: ${file}`
-    return `${file} cannot be read: ${code}`
+    return `${file} cannot be read: ${code ?? String(error)}`
   }
 }
 

@@ -349,6 +349,14 @@ const analyseState = (
   const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
+  const dropArms = (path: string, key?: string): void => {
+    for (let i = armKeys.length - 1; i >= 0; i--) {
+      if (key !== undefined ? armKeys[i] === key : arms[i]!.in === path) {
+        armKeys.splice(i, 1)
+        arms.splice(i, 1)
+      }
+    }
+  }
   /** Each non-arm entry by name, with the state it is written in, for the outline. */
   const placed: PlacedEntry[] = []
   const reachesSet = new Set<string>()
@@ -359,17 +367,19 @@ const analyseState = (
   const noteUncertain = (message: string, node: TS.Node | undefined): void => {
     if (!uncertain.has(message)) uncertain.set(message, node)
   }
-  const hasDynamicNote = (path: string, on: string): boolean => {
-    const prefix = `dynamic move target in ${where(path, on)} `
-    for (const msg of uncertain.keys()) if (msg.startsWith(prefix)) return true
-    return false
-  }
   /**
    * The handlers whose returns were read one by one and could not all be: what was said of each return says what to
    * fix, and what its type says (`read`) is not said again.
    */
   const readerNoted = new Set<string>()
-  const typeNotes = new Map<string, Set<string>>()
+  const typeNotes = new Map<string, Map<string, TS.Node | undefined>>()
+  const hasDynamicNote = (path: string, on: string, table: string): boolean => {
+    const owned = typeNotes.get(`${path}\0${table}\0${on}`)
+    if (!owned) return false
+    const prefix = `dynamic move target in ${where(path, on)} `
+    for (const msg of owned.keys()) if (msg.startsWith(prefix)) return true
+    return false
+  }
   const noteTypeUncertain = (
     path: string,
     on: string,
@@ -378,8 +388,8 @@ const analyseState = (
     node: TS.Node | undefined,
   ): void => {
     const key = `${path}\0${table}\0${on}`
-    const owned = typeNotes.get(key) ?? new Set<string>()
-    owned.add(message)
+    const owned = typeNotes.get(key) ?? new Map<string, TS.Node | undefined>()
+    if (!owned.has(message)) owned.set(message, node)
     typeNotes.set(key, owned)
     noteUncertain(message, node)
   }
@@ -389,8 +399,10 @@ const analyseState = (
     const owned = typeNotes.get(key)
     if (!owned) return
     typeNotes.delete(key)
-    for (const msg of owned) {
-      if (![...typeNotes.values()].some((other) => other.has(msg))) uncertain.delete(msg)
+    for (const msg of owned.keys()) {
+      const surviving = [...typeNotes.values()].find((other) => other.has(msg))
+      if (surviving) uncertain.set(msg, surviving.get(msg))
+      else uncertain.delete(msg)
     }
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
@@ -712,7 +724,7 @@ const analyseState = (
       }
     }
     if (dynamicAt !== undefined) {
-      if (!saidByReader && !hasDynamicNote(path, on))
+      if (!saidByReader && !hasDynamicNote(path, on, table))
         noteTypeUncertain(
           path,
           on,
@@ -779,7 +791,7 @@ const analyseState = (
       if (property.name === 'calls' || property.name === 'loads' || property.name === 'follows') {
         const hears = property.name === 'follows' ? ['updated'] : ['done', 'progress']
         for (const entry of entriesOf(type))
-          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: '' })
+          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
       }
       if (property.name === 'on' || property.name === 'internal') {
         for (const h of type.getProperties()) {
@@ -810,7 +822,15 @@ const analyseState = (
             )
           }
           const changes = returned.filter(
-            (value) => value.symbol?.name === 'Answered' && value.symbol.declarations![0]!.getSourceFile() === library,
+            (value) =>
+              Boolean(value.getProperty('next')) &&
+              value
+                .getProperties()
+                .some(
+                  (prop) =>
+                    prop.name.startsWith('__@ANSWERED@') &&
+                    prop.declarations?.some((decl) => decl.getSourceFile() === library),
+                ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
           if (nexts.some((next) => Boolean(next.flags & ts.TypeFlags.Any))) here.anywhere = true
@@ -919,7 +939,7 @@ const analyseState = (
       })
       // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
       // it goes on to do then is its own to do.
-      if (on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
+      if (table === '' && on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
     }
   }
 
@@ -1141,7 +1161,7 @@ const analyseState = (
       const after = afterOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(afterOption?.node))
       if (afterOption === '?' || (!afterOption && anyUnread(entries))) msLabel = 'after ?'
       else if (after && !isNothing(after))
-        msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after)
+        msLabel = ts.isNumericLiteral(after) ? `${after.text}ms` : nodeText(ts, after).replace(/\s+/g, ' ')
       // Ignored while armed only where that is all it can be.
       const whenArmedOption = optionOf(entries, 'whenArmed')
       const whenArmed =
@@ -1154,17 +1174,17 @@ const analyseState = (
       const expiredFound = findFlattenedOption(entries, 'expired')
       const expiredProp = expiredFound?.entry.node
       if (expiredFound?.entry.kind === 'accessor' || (!expiredFound && hasAccessor)) {
-        handlerAt(path, `${entryName} (expired)`, '').unknown = true
+        handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
       } else if (expiredProp) {
-        handler(expiredProp, expired, path, `${entryName} (expired)`)
+        handler(expiredProp, expired, path, `${entryName} (expired)`, 'arms')
       }
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
       const returned = expiredNode
         ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each, expired) ?? [])
         : []
-      if (returned.length) read(returned, path, `${entryName} (expired)`, expired, '', expiredProp)
-      if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+      if (returned.length) read(returned, path, `${entryName} (expired)`, expired, 'arms', expiredProp)
+      if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
     } else {
       scan(entry.initializer, expired)
       if (armOpts) {
@@ -1175,18 +1195,24 @@ const analyseState = (
         if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts)}.after`
         const expiredProp = optionsType.getProperty('expired')
         const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
-        if (returned) read(returned, path, `${entryName} (expired)`, expired, '', armOpts)
-        if (expiredProp) handlerAt(path, `${entryName} (expired)`, '').unknown = true
+        if (returned) read(returned, path, `${entryName} (expired)`, expired, 'arms', armOpts)
+        if (expiredProp) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
       }
     }
-    armKeys.push(timerKey(path, entryName))
-    arms.push({
+    const key = timerKey(path, entryName)
+    const arm: StateGraph['arms'][number] = {
       name: entryName,
       in: path,
       kind: helper === 'each' ? 'each' : 'single',
       after: msLabel,
       whenArmed: ignoredWhileArmed ? 'ignore' : 'restart',
-    })
+    }
+    const existing = armKeys.indexOf(key)
+    if (existing >= 0) arms[existing] = arm
+    else {
+      armKeys.push(key)
+      arms.push(arm)
+    }
   }
 
   const readSubstateEntry = (item: FlattenedEntry, path: string, here: Site): void => {
@@ -1239,6 +1265,7 @@ const analyseState = (
         `spread in ${where(path, name)} could not be statically read: write each of its entries out, made by what ${name} is handed`,
         entry,
       )
+      if (name === 'arms') dropArms(path)
       unreadEntries()
       scan(entry, unplaced)
       return
@@ -1256,6 +1283,7 @@ const analyseState = (
         `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
         entry,
       )
+      if (name === 'arms') dropArms(path, entryName === undefined ? undefined : timerKey(path, entryName))
       // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
       const expired =
         name === 'arms' && entryName !== undefined && byTimerKey.has(timerKey(path, entryName))
@@ -1306,12 +1334,13 @@ const analyseState = (
     const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
     const eachKey = each && !isNothing(each) ? each : undefined
     const helper = helperOf(entry.initializer.expression)
+    const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
+    const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const named =
-      name === 'calls'
-        ? undefined
-        : readFromLabel(optionOf(entries, 'from'), where(path, `${name}.${entryName}`), hasAccessor)
-    const interval = name === 'loads' ? readEveryLabel(optionOf(entries, 'every'), hasAccessor) : undefined
+      name === 'calls' ? undefined : readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
+    const interval = name === 'loads' ? readEveryLabel(everyOption, hasAccessor) : undefined
+    const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
     const parts = [
       eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
       named && eachKey ? `each ${named}` : named,
@@ -1325,7 +1354,7 @@ const analyseState = (
             ? 'many at once'
             : 'one at a time'
         : parts.length
-          ? anyUnread(entries) && !parts.some((p) => p.endsWith('?'))
+          ? anyUnread(entries) && !hasUnknownOption
             ? `${parts.join(', ')}, ?`
             : parts.join(', ')
           : anyUnread(entries)
@@ -1340,9 +1369,9 @@ const analyseState = (
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
       if (found?.entry.kind === 'accessor' || (!found && hasAccessor)) {
-        handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+        handlerAt(path, `${entryName} (${hears})`, name).unknown = true
       } else if (heard) {
-        handler(heard, here, path, `${entryName} (${hears})`)
+        handler(heard, here, path, `${entryName} (${hears})`, name)
       }
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
@@ -1352,8 +1381,8 @@ const analyseState = (
             return by ? [by] : []
           })
         : []
-      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, '', heard)
-      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, '').unknown = true
+      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, name, heard)
+      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, name).unknown = true
     }
   }
 
@@ -1531,7 +1560,7 @@ const analyseState = (
   for (const h of hiddenPaths) {
     for (const each of heardByType) if (around(h, each.path)) handlerAt(each.path, each.on, each.table).unknown = true
     for (const timer of declaredTimers)
-      if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, '').unknown = true
+      if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
   const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, working, sites)

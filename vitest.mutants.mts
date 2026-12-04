@@ -9,8 +9,8 @@
 // - Where anything else is, the graph checks are left out: what they hold is the analyser, which is not mutated there.
 // - `checks/inspect-graph-check.mts` is run in both: it reads graphs with the analyser on its own thread, and holds
 //   them, and `checks/graphs/soundness.mts`, to what `src/kernel.ts` and `src/inspect.ts` do.
-// - `mutants-check.mts`, `mutants-graph-check.mts` and `master-status-check.mts` are left out of both: they test
-//   scripts/ and .github/scripts/ rather than src/ (and inspect uninstrumented source on disk).
+// - `mutants-check.mts`, `mutants-graph-check.mts`, `master-status-check.mts` and `api-doc-check.mts` are left out of
+//   both: they test scripts/ and .github/scripts/ rather than src/ (and inspect uninstrumented source on disk).
 import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { node, shared } from './vitest.config.mts'

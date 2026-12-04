@@ -294,6 +294,111 @@ await run([
       })
       strictEqual(nonWord.status, 1)
       ok(nonWord.err.includes('a regex that could match a `-`'), nonWord.err)
+
+      const safeRanges = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          '  const files: string[] = []',
+          '  const files: string[] = []\n  const okRe = /[a-z0-9]/\n  void okRe',
+        )
+      })
+      strictEqual(safeRanges.status, 0, safeRanges.err)
+
+      for (const badRe of ['/[-a]/', '/[a-]/', '/[,-.]/', '/[+-/]/']) {
+        const res = withFixture((dir) => {
+          editFile(
+            join(dir, 'src', 'graph.ts'),
+            '  const files: string[] = []',
+            `  const files: string[] = []\n  const bad = ${badRe}\n  void bad`,
+          )
+        })
+        strictEqual(res.status, 1, `expected ${badRe} to fail`)
+        ok(res.err.includes('a regex that could match a `-`'), `${badRe}: ${res.err}`)
+      }
+    },
+  ],
+  [
+    'refuses nested-function arg reads, bad for-of forms, exiting-if unreachable flags, mismatched =, untracked push sinks, and union Pick misses',
+    () => {
+      const nestedArg = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--json') {\n      json = true",
+          "    } else if (arg === '--json') {\n      json = true\n      const sneaky = () => {\n        if (arg === '--secret') check = true\n      }\n      sneaky()",
+        )
+      })
+      strictEqual(nestedArg.status, 1)
+      ok(nestedArg.err.includes('uses an argument in a way this check cannot read'), nestedArg.err)
+      ok(nestedArg.err.includes('"--secret"'), nestedArg.err)
+
+      const badForOf = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          '  const files: string[] = []',
+          '  const files: string[] = []\n  let x: string\n  for (x of argv) void x',
+        )
+      })
+      strictEqual(badForOf.status, 1)
+      ok(badForOf.err.includes('reads argv in a way this check cannot'), badForOf.err)
+
+      const exitingIf = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      }\n      if (arg === '--late') {\n        check = true\n      }\n      files.push(arg)\n    }",
+        )
+      })
+      strictEqual(exitingIf.status, 1)
+      ok(exitingIf.err.includes('is never reached'), exitingIf.err)
+
+      const prefixNoEq = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--json') {",
+          "    } else if (arg.startsWith('--json')) {",
+        )
+      })
+      strictEqual(prefixNoEq.status, 1)
+      ok(prefixNoEq.err.includes('tests a prefix flag without a trailing `=`'), prefixNoEq.err)
+
+      const exactWithEq = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg.startsWith('--tsconfig=')) {",
+          "    } else if (arg === '--tsconfig=') {",
+        )
+      })
+      strictEqual(exactWithEq.status, 1)
+      ok(exactWithEq.err.includes('tests an exact flag ending in `=`'), exactWithEq.err)
+
+      const untrackedPush = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    if (arg === '--') {\n      files.push(...argv.slice(i + 1))\n      break",
+          "    if (arg === '--') {\n      const copy: string[] = []\n      copy.push(...argv.slice(i + 1))\n      if (copy.includes('--hidden')) check = true\n      files.push(...argv.slice(i + 1))\n      break",
+        )
+      })
+      strictEqual(untrackedPush.status, 1)
+      ok(untrackedPush.err.includes('reads pushed arguments `copy` in a way this check cannot'), untrackedPush.err)
+
+      const switchBreakAfterBlock = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n        }\n        break\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
+        )
+      })
+      strictEqual(switchBreakAfterBlock.status, 0, switchBreakAfterBlock.err)
+
+      const unionPickMiss = withFixture((dir) => {
+        editFile(
+          join(dir, 'docs', 'api.md'),
+          WAIT_FOR_DOC,
+          "```ts\ntype WaitForOptions = Pick<{ timeout?: number; clock?: unknown; signal?: AbortSignal } | { clock?: unknown; signal?: AbortSignal }, 'timeout' | 'clock' | 'signal'>\n```",
+        )
+      })
+      strictEqual(unionPickMiss.status, 1)
+      ok(unionPickMiss.err.includes('part(s) whose members cannot be read on the page'), unionPickMiss.err)
     },
   ],
 ])

@@ -390,7 +390,7 @@ export interface Following {
 // Warning: (ae-forgotten-export) The symbol "GivenIn" needs to be exported by the entry point index.d.ts
 //
 // @public
-export function forNet<N extends Net = Nothing>(resolve?: (name: string) => string): <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, N>>(def: NoShadowed<S> & NoConflictingKinds<S> & NoInitialGiven<NoInfer<D>> & D) => State<S, E, A, GivenIn<D>>;
+export function forNet<N extends Net = Nothing>(resolve?: (this: void, name: string) => string): <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, N>>(def: NoShadowed<S> & NoConflictingKinds<S> & NoInitialGiven<NoInfer<D>> & D) => State<S, E, A, GivenIn<D>>;
 
 // @public
 export const given: unique symbol;
@@ -663,7 +663,7 @@ export interface State<S extends Shape, E extends AnyEvent, A extends Asks, G ex
     };
     // (undocumented)
     readonly def: unknown;
-    readonly resolve?: (name: string) => string;
+    readonly resolve?: (this: void, name: string) => string;
 }
 
 // @public
@@ -694,7 +694,7 @@ export interface System<N extends Net = Net> {
     // (undocumented)
     [Symbol.dispose](): void;
     // (undocumented)
-    ask<A extends Asks, Q extends keyof A & string>(of: Handle<unknown, never, A>, name: Q, args: Read<A[Q]['args']>, progress?: (updates: ReadonlyArray<ProgressOf<A[Q]>>) => void): Promise<OutcomeOf<A[Q]>>;
+    ask<A extends Asks, Q extends keyof A & string>(of: Handle<unknown, never, A>, name: Q, args: Read<A[Q]['args']>, progress?: (this: void, updates: ReadonlyArray<ProgressOf<A[Q]>>) => void): Promise<OutcomeOf<A[Q]>>;
     attach(port: Port): () => void;
     child<C, K extends keyof C & string>(of: Handle<unknown, any, any, C>, name: K, ...key: C[K] extends Each<any> ? [key: string] : []): HandleOf<C[K]>;
     idle(): boolean;
@@ -716,7 +716,7 @@ export interface System<N extends Net = Net> {
     stop(of?: Handle<unknown, never, Asks, any> & {
         readonly _started?: never;
     }): void;
-    subscribe(listener: (changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void): () => void;
+    subscribe(listener: (this: void, changed: readonly string[], fields: Readonly<Record<string, readonly string[]>>, changes: Readonly<Record<string, Changes>>) => void): () => void;
 }
 
 // @public (undocumented)
@@ -738,7 +738,7 @@ export function system<N extends Net = Net>(host: {
 export type Transact = <T>(run: () => T) => T;
 
 // @public
-export type TypedPeer<E = unknown> = ((event: [AnyEvent] extends [E] ? unknown : Read<E>) => void) | {
+export type TypedPeer<E = unknown> = ((this: void, event: [AnyEvent] extends [E] ? unknown : Read<E>) => void) | {
     tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>): void;
 };
 

@@ -709,7 +709,7 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
 export interface State<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> {
   readonly def: unknown
   /** Optional name resolver attached by `forNet(resolve)` for bare-to-qualified target resolution. */
-  readonly resolve?: (name: string) => string
+  readonly resolve?: (this: void, name: string) => string
   readonly _?: { s: S; e: E; a: A; g: G }
 }
 /** Extracts the shape `S` declared by a `State`. */
@@ -1476,7 +1476,7 @@ type NoConflictingKinds<S> = [ConflictingNames<CallEntries<S>> | ConflictingName
  * they are. So a definition cannot be changed once built, and what runs is what was written.
  */
 export function forNet<N extends Net = Nothing>(
-  resolve?: (name: string) => string,
+  resolve?: (this: void, name: string) => string,
 ): <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, N>>(
   def: NoShadowed<S> & NoConflictingKinds<S> & NoInitialGiven<NoInfer<D>> & D,
 ) => State<S, E, A, GivenIn<D>> {

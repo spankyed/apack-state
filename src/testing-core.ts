@@ -464,11 +464,16 @@ const isSingleGraph = (value: unknown): value is StateGraph =>
   Array.isArray((value as Record<string, unknown>).states)
 
 const soleGraphTitle = (graphs: InspectorOptions['graphs']): string | undefined => {
-  if (typeof graphs !== 'object' || !Array.isArray((graphs as { readonly files?: unknown }).files)) return undefined
+  if (
+    typeof graphs !== 'object' ||
+    !Object.hasOwn(graphs, 'files') ||
+    !Array.isArray((graphs as { readonly files?: unknown }).files)
+  )
+    return undefined
   const all = (graphs as { readonly files: ReadonlyArray<{ readonly graphs: readonly StateGraph[] }> }).files.flatMap(
     (entry) => entry.graphs,
   )
-  return all.length === 1 ? all[0]!.title : undefined
+  return all.length === 1 && all[0]!.title ? all[0]!.title : undefined
 }
 
 const checkWhole = (name: string, value: number, min: number): void => {
@@ -516,9 +521,13 @@ const mergeCoverage = (into: Map<string, StateCoverage>, items: readonly StateCo
       declaredStates: prev.declaredStates,
       visitedStates: prev.declaredStates.filter((s) => visited.has(s)),
       unvisitedStates: prev.declaredStates.filter((s) => !visited.has(s)),
-      declaredMoves: prev.declaredMoves.map((move, index) => ({
+      declaredMoves: prev.declaredMoves.map((move) => ({
         ...move,
-        hit: move.hit || item.declaredMoves[index]!.hit,
+        hit:
+          move.hit ||
+          item.declaredMoves.some(
+            (other) => other.hit && other.from === move.from && other.on === move.on && other.to === move.to,
+          ),
       })),
       observedMoves: mergeMoveList(prev.observedMoves, item.observedMoves),
       undeclaredMoves: mergeMoveList(prev.undeclaredMoves, item.undeclaredMoves),
@@ -584,26 +593,26 @@ const shrinkFailure = async <S extends Shape, E extends AnyEvent, A extends Asks
   readonly error: unknown
   readonly trace: string
 }> => {
-  if (recorded.length <= 1) return { actions: recorded, error, trace }
+  if (!recorded.length) return { actions: recorded, error, trace }
   const base = await replayActions(plan, recorded)
   if (base.ok) return { actions: recorded, error, trace }
   let best = recorded
   let bestError = base.error
   let bestTrace = base.trace
-  for (let shrunk = true; shrunk;) {
-    shrunk = false
-    for (let i = 0; i < best.length;) {
-      const candidate = [...best.slice(0, i), ...best.slice(i + 1)]
+  for (let chunk = best.length; chunk >= 1;) {
+    let reduced = false
+    for (let i = 0; i < best.length; i += chunk) {
+      const candidate = [...best.slice(0, i), ...best.slice(i + chunk)]
       const attempt = await replayActions(plan, candidate)
       if (!attempt.ok) {
         best = candidate
         bestError = attempt.error
         bestTrace = attempt.trace
-        shrunk = true
-      } else {
-        i++
+        reduced = true
+        break
       }
     }
+    if (!reduced) chunk = Math.floor(chunk / 2)
   }
   return { actions: best, error: bestError, trace: bestTrace }
 }
@@ -623,6 +632,7 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
   const baseSeed = options.seed ?? 1
   checkWhole('runs', runCount, 1)
   checkWhole('steps', stepCount, 0)
+  if (!Number.isFinite(baseSeed)) throw new RangeError(`exploreState seed must be finite, got ${String(baseSeed)}`)
   const ticks = normalizeTicks(options.tickMs)
   const makers = (options.events ?? {}) as Record<string, ((random: Random, value: Value<S>) => E) | undefined>
   const eventKeys = Object.keys(makers)
@@ -632,8 +642,14 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
     throw new Error('exploreState requires at least one event maker in events or tickMs')
 
   const graphs = isSingleGraph(options.graphs) ? { [options.ref ?? 'under test']: options.graphs } : options.graphs
-  createInspector({ graphs })
+  const probe = createInspector({ graphs })
   const ref = options.ref ?? soleGraphTitle(graphs) ?? 'under test'
+  if (graphs !== undefined) {
+    probe.hooks(side).onDefect({ message: ref, ref })
+    if (!probe.coverage().some((c) => c.ref === ref)) {
+      throw new Error(`exploreState graphs matched no graph for ref '${ref}': pass ref matching a graph title or key`)
+    }
+  }
 
   const plan: ExplorePlan<S, E, A, G> = {
     state: options.state,
@@ -654,7 +670,6 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
     const { clock, inspector, guard, sys, start } = startExplored(plan)
     const recorded: ExploreAction<E>[] = []
     const labels: string[] = []
-    let runCoverage: readonly StateCoverage[]
     try {
       const handle = start()
       guard.assertNone()
@@ -681,7 +696,7 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
       }
       sys.stop()
       guard.assertNone()
-      runCoverage = inspector.coverage()
+      mergeCoverage(coverageByRef, inspector.coverage())
     } catch (error) {
       const causalTrace = inspector.format({ last: 20 })
       sys.stop()
@@ -694,10 +709,6 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
         { cause: minimal.error },
       )
     }
-    if (graphs !== undefined && !runCoverage.some((c) => c.ref === ref)) {
-      throw new Error(`exploreState graphs matched no graph for ref '${ref}': pass ref matching a graph title or key`)
-    }
-    mergeCoverage(coverageByRef, runCoverage)
   }
 
   return { runs: runCount, steps: totalSteps, seed: baseSeed, coverage: [...coverageByRef.values()] }

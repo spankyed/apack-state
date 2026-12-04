@@ -1,7 +1,7 @@
 // Cached TypeScript compiler loading, tsconfig option parsing, and SourceFile reuse for `@apackdev/state/graph`.
 import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type * as TS from 'typescript'
 
 export type TsModule = typeof TS
@@ -45,6 +45,7 @@ interface CachedConfig {
   readonly files: ReadonlyArray<readonly [string, string | undefined]>
   readonly exists: ReadonlyArray<readonly [string, boolean]>
   readonly options: TS.CompilerOptions | undefined
+  readonly error: number | undefined
 }
 
 type CachedFile =
@@ -109,27 +110,30 @@ export const loadTs = (fromDir: string): TsModule => {
   }
 }
 
+// Expected when parsing a tsconfig solely for compiler options: no matched inputs (readDirectory returns []) or a
+// not-yet-present extended config file.
+const IGNORED_CONFIG_ERRORS = new Set([18003, 5083, 6053])
+
 /** Parses compiler options from `configPath`, caching across calls until any read or probed config file changes. */
 export const readConfigOptions = (
   ts: TsModule,
   configPath: string,
   explicit: boolean,
 ): TS.CompilerOptions | undefined => {
-  if (explicit) {
-    const raw = ts.parseConfigFileTextToJson(basename(configPath), ts.sys.readFile(configPath)!)
-    if (raw.error) throw new Error(`Invalid tsconfig: ${configPath} (TS${raw.error.code})`)
-  }
   const cache = cacheFor(ts)
   const hit = cache.configs.get(configPath)
   if (
     hit &&
     hit.files.every(([path, text]) => ts.sys.readFile(path) === text) &&
     hit.exists.every(([path, present]) => ts.sys.fileExists(path) === present)
-  )
+  ) {
+    if (explicit && hit.error !== undefined) throw new Error(`Invalid tsconfig: ${configPath} (TS${hit.error})`)
     return hit.options
+  }
 
   const files: Array<readonly [string, string | undefined]> = []
   const exists: Array<readonly [string, boolean]> = []
+  let unrecoverable: number | undefined
   const host: TS.ParseConfigFileHost = {
     ...ts.sys,
     readDirectory: () => [],
@@ -143,10 +147,15 @@ export const readConfigOptions = (
       files.push([path, text])
       return text
     },
-    onUnRecoverableConfigFileDiagnostic: () => {},
+    onUnRecoverableConfigFileDiagnostic: (diag) => {
+      unrecoverable ??= diag.code
+    },
   }
-  const options = ts.getParsedCommandLineOfConfigFile(configPath, {}, host)?.options
-  if (files.length) cache.configs.set(configPath, { files, exists, options })
+  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host)
+  const error = unrecoverable ?? parsed?.errors.find((diag) => !IGNORED_CONFIG_ERRORS.has(diag.code))?.code
+  const options = parsed?.options
+  if (files.length) cache.configs.set(configPath, { files, exists, options, error })
+  if (explicit && error !== undefined) throw new Error(`Invalid tsconfig: ${configPath} (TS${error})`)
   return options
 }
 

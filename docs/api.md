@@ -15,7 +15,7 @@ failure contracts see [guarantees.md](guarantees.md).
 - Each members table the script lists (`System`, `system`'s host options, the scopes, `Inspector`, `GraphOptions`,
   `ManualClock`, `DefectGuard`) has exactly the members its report gives, and each row of the scopes table says
   exactly which scopes have that member: `All scopes`, or the scopes named once each, in any order.
-- The `Def` keys and `load` options are those of `Def` and `Load`.
+- The `Def` keys, `Def` signature shapes, `load` options, and `load` option shapes are those of `Def` and `Load`.
 - The CLI table names every flag spelling `runGraphCli` accepts, and every long flag written in the graph section is
   one it accepts. What it accepts is read from its `if` chains and `switch` on each argument; its unknown-option
   branch must refuse, a test an earlier one already takes is refused as never reached, and so is any other use of its
@@ -33,9 +33,9 @@ Node `>=24.12.0`. All peer dependencies are optional (`peerDependenciesMeta`).
 | `@apackdev/state` | State definition (`state`, `forNet`, `given`, `within`, `answered`, `Cancelled`), kernel (`system`), `windowFrame`, port/clock/log types | None |
 | `@apackdev/state/vue` | Vue 3 composable binding (`vueBinding`) over shared shallow mirrors | `@vue/reactivity` `^3.5.0`, `@vue/runtime-core` `^3.5.0` |
 | `@apackdev/state/inspect` | Headless multi-system causal inspector (`createInspector`, `formatCausalTrace`), live graph enforcement (`graphs` / `onUndeclared`), and static-vs-runtime coverage (Node & browser) | None |
-| `@apackdev/state/testing/core` | Zero-peer testing helpers (`waitFor`, `manualClock`, `defectGuard`) and `Defect` / `DefectGuard` / `ManualClock` / `WaitForOptions` | None |
-| `@apackdev/state/testing` | Deterministic interleaving harness (`onSchedule`, `connect`, `fromEvents`, `inspectOrder`), `@apackdev/orderings` re-exports, and all `@apackdev/state/testing/core` re-exports (`waitFor`, `manualClock`, `defectGuard`) | `@apackdev/orderings` `*`, `@apackdev/link` `*` |
-| `@apackdev/state/graph` | Static TypeScript state-graph analyser (`analyseGraphs`, `formatGraphs`, `runGraphCli`) (Node only) | `typescript` `>=5.7.0` |
+| `@apackdev/state/testing/core` | Zero-peer testing helpers (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) and `Defect` / `DefectGuard` / `ManualClock` / `WaitForOptions` / `ExploreStateOptions` / `ExploreStateResult` / `Random` | None |
+| `@apackdev/state/testing` | Deterministic interleaving harness (`onSchedule`, `connect`, `fromEvents`, `inspectOrder`), `@apackdev/orderings` re-exports, and all `@apackdev/state/testing/core` re-exports (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) | `@apackdev/orderings` `*`, `@apackdev/link` `*` |
+| `@apackdev/state/graph` | Static TypeScript state-graph analyser (`analyseGraphs`, `formatGraphs`, `runGraphCli`, `GraphJson`, `StateGraph`, `GraphFinding`, `GraphOptions`) (Node only) | `typescript` `>=5.7.0` |
 | `apack-state-graph` (CLI) | Packaged binary (`bin/apack-state-graph.mjs`) calling `runGraphCli(process.argv.slice(2))` | `typescript` `>=5.7.0` |
 
 ---
@@ -376,7 +376,7 @@ interface InspectorOptions {
 }
 ```
 
-- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by `apack-state-graph --json` (`{ version: 1, files: [{ file, graphs }] }`, matched to running refs by exact title, unique case-insensitive title, or child-ref last segment before `:key`), or a `(ref, system) => StateGraph | undefined` resolver. Arrays, `Map`, `Set`, primitives, records with a non-graph value (naming the key), malformed `--json` envelopes (unsupported `version`, invalid `files[]` entries, or non-graph elements), and ambiguous title matches inside a `--json` envelope are rejected with `TypeError`. `coverage(graphs)` validates the same. A record's values are each read once, as it is given, so the graph checked is the graph kept. A resolver is asked once for each ref a step checks; a value from it that is not a graph (other than `undefined`) is one `TypeError` naming `graphs(ref, system)` and why, thrown by the step's `log` hook after the step is recorded. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement, or armed timer) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
+- `graphs`: static `StateGraph`s enforced live on every committed step and used as the default for `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by `apack-state-graph --json` (`{ version: 1, files: [{ file, graphs }] }`, matched to running refs by exact title or unique case-insensitive title), or a `(ref, system) => StateGraph | undefined` resolver. Non-plain objects (arrays, `Map`, `Set`, `Date`, `RegExp`, `Promise`, etc.), primitives, records with a non-graph value (naming the key), malformed `--json` envelopes (unsupported `version`, invalid `files[]` entries, sparse arrays, or non-graph elements), and ambiguous title matches inside a `--json` envelope are rejected with `TypeError`. `coverage(graphs)` validates the same. A record's values are each read once, as it is given, so the graph checked is the graph kept. A resolver is asked once for each ref a step checks; a value from it that is not a graph (other than `undefined`) is one `TypeError` naming `graphs(ref, system)` and why, thrown by the step's `log` hook after the step is recorded. Running refs with no matching graph are left unchecked. Each undeclared move (or initial placement, or armed timer) is recorded as an `InspectedDefect` of its step, listed by `whyIgnored()` and emitted as a `{ kind: 'defect' }` update, so `defectGuard(inspector)` fails on it with or without `onUndeclared`; `coverage()` does not count these in `defects`.
 - `onUndeclared`: called synchronously after recording each committed step that makes a move outside its configured `graphs` (neither in `graph.moves` nor `graph.unknown`), enters an initial state outside `graph.initials` (reported with `from: ''` and `on: '(start)'`), or arms a timer that neither `graph.arms` nor `graph.unreadArms` names as declared by the state it was armed in or one around it (reported with `from` the state it was in, `''` for a state with no states of its own and where that is not known, `on: '(arm)'` and `to` the timer's name; a graph lists only the timers it says can be armed, and an arm is held to the timer the kernel armed, so a timer of that name another state declares is not it; an arm the kernel did not make, of a name neither the state it was made in nor one around it declares, by a state the step has since left, refused, or ignored while its timer is armed, is not logged and so is not checked), once for each, in the order the step made them: a placement where the log's `started[].after` puts it among the step's handled entries, so a state's placement comes before a move it made from there and after one it made before it was started again. All undeclared moves in the step and any forwarded `log` callback run first; a single throw is rethrown as-is, and multiple throws are aggregated and rethrown via `AggregateError`. When wired into `system()`, the kernel's `safely` guard routes throws from `log` to `onDefect` (wire `defectGuard(inspector)` or forward `{ onDefect: guard.onDefect }` to fail tests).
 
 ```ts
@@ -442,7 +442,7 @@ Zero-dependency testing helpers with no optional peer dependencies (`@apackdev/o
 | `manualClock` | `manualClock(start = 0): ManualClock` | Creates a deterministic `ManualClock` whose time is `start` until it is advanced. Throws `RangeError` for a non-finite `start`. |
 | `waitFor` | `waitFor(sys, handle, predicate, options?: WaitForOptions): Promise<V>` | Resolves when `predicate(value)` returns true (supports type-guard narrowing). Rejects at once with a `RangeError` if `timeout` is given and is not a finite number 0 or more, whichever clock would schedule it; then with `signal.reason` if `options.signal` has already aborted; then reads the current value, rejecting if the state is not running and resolving if it matches. After that it rejects if the state stops before matching, `predicate` throws, `options.signal` aborts, `timeout` elapses, or `clock.after` throws (with what it threw). `timeout` is scheduled with `options.clock.after`, or without a clock with `setTimeout`, which waits out a timeout longer than a timer holds (2^31 - 1 ms) in parts rather than firing at once. Once it settles it holds no subscription, abort listener or timer: it cancels its timer, including when it settled while the timer was being set. |
 | `defectGuard` | `defectGuard(forward?: ((defect: Defect) => void) \| Pick<Inspector, 'subscribe'>): DefectGuard` | Makes a `DefectGuard`. Given a function, it also passes each defect it records to that function; given an inspector, it watches it, as `guard.watch(inspector)` does. |
-| `exploreState` | `exploreState(options: ExploreStateOptions<S, E, A, G>): Promise<ExploreStateResult>` | Zero-peer seeded state explorer: runs `runs` (default `20`) deterministic runs of up to `steps` (default `50`) actions from `seed` (default `1`), driving `manualClock`, `createInspector({ graphs })`, and `defectGuard`. Sends random events from `events` and advances `manualClock.run(ms)` by `tickMs` when timers are pending (or when no events are given), checking `invariant` and kernel/graph defects after startup and every step. Accepts a single `StateGraph` (bound to `ref`), `Record<string, StateGraph>`, `GraphJson` (`--json` envelope; automatically defaults `ref` to the sole graph's `title` when `ref` is omitted and the envelope holds one graph), or resolver in `graphs`, throwing if `graphs` is provided and matches no graph for `ref`, and returning aggregated `coverage`. On the first failure, shrinks the failing prefix to a 1-minimal action trace and rejects with an `Error` naming the seed, minimal trace, and causal trace captured before teardown (with the failure as `cause`). |
+| `exploreState` | `exploreState(options: ExploreStateOptions<S, E, A, G>): Promise<ExploreStateResult>` | Zero-peer seeded state explorer: runs `runs` (default `20`) deterministic runs of up to `steps` (default `50`) actions from finite `seed` (default `1`), driving `manualClock`, `createInspector({ graphs })`, and `defectGuard`. Sends random events from `events` and advances `manualClock.run(ms)` by `tickMs` when timers are pending (or when no events are given), checking `invariant` and kernel/graph defects after startup and every step. Accepts a single `StateGraph` (bound to `ref`), `Record<string, StateGraph>`, `GraphJson` (`--json` envelope; automatically defaults `ref` to the sole graph's non-empty `title` when `ref` is omitted and the envelope holds one graph), or resolver in `graphs`, validating up front before run 1 that `graphs` resolves a graph for `ref` and returning aggregated `coverage` (including root-only states with no substates). On the first failure, shrinks the failing prefix via delta debugging (`ddmin`) to a 1-minimal action trace (including 0-step startup/teardown failures) and rejects with an `Error` naming the seed, minimal trace, and causal trace captured before teardown (with the failure as `cause`). |
 
 Exported types: `Defect`, `DefectGuard`, `ExploreStateOptions`, `ExploreStateResult`, `ManualClock`, `Random`, `WaitForOptions`.
 
@@ -485,6 +485,25 @@ interface WaitForOptions {
 | `allow` | `allow(pattern: string \| RegExp \| ((defect: Defect) => boolean)): void` | Allows defects matching `pattern`: a string as a substring of `message`, a `RegExp` searched in `message`, a function given the whole `Defect`. |
 | `assertNone` | `assertNone(): void` | Throws an `Error` listing every recorded defect no `allow` matches. Its `cause` is the `error` of the first of those defects that has one, and it has none when none of them does. |
 | `[Symbol.dispose]` | `[Symbol.dispose](): void` | Runs `assertNone()`, then stops watching every inspector, whether or not it threw. |
+
+#### `ExploreStateOptions`
+
+```ts
+type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> = {
+  readonly state: State<S, E, A, G>
+  readonly ref?: string
+  readonly side?: 'backend' | 'window'
+  readonly events?: { readonly [K in E['type']]?: (random: Random, value: Value<S>) => Extract<E, { type: K }> }
+  readonly graphs?: StateGraph | InspectorOptions['graphs']
+  readonly setup?: (sys: System, clock: ManualClock) => void
+  readonly invariant?: (value: Value<S>, trace: readonly string[]) => void
+  readonly tickMs?: number | readonly number[]
+  readonly steps?: number
+  readonly runs?: number
+  readonly seed?: number
+  readonly allowDefects?: ReadonlyArray<string | RegExp | ((defect: Defect) => boolean)>
+} & ([G] extends [never] ? { readonly given?: never } : { readonly given: RootGiven<State<S, E, A, G>> })
+```
 
 #### `ExploreStateResult`
 
@@ -545,7 +564,7 @@ function runGraphCli(argv: readonly string[], io?: { readonly out?: (text: strin
 
 | Option | Type | Semantics |
 |---|---|---|
-| `tsconfig` | `string` | Path to `tsconfig.json` for compiler options and path aliases (defaults to nearest `tsconfig.json`). Throws if explicitly passed and missing. |
+| `tsconfig` | `string` | Path to `tsconfig.json` for compiler options and path aliases (defaults to nearest `tsconfig.json`). Throws if explicitly passed and missing, a directory, not a readable file, or invalid JSON / config. |
 | `onSkipped` | `(skipped: GraphFinding) => void` | Invoked for each state definition skipped during analysis (e.g. suppressed by `@ts-expect-error` or `@ts-ignore`). |
 | `strict` | `boolean` | Static types are relied on without it. `strict: true` does not rely on a type no value was checked against: a value read for a move, an `initial` or an `arm` that is made, where it is written, from one declared without a value TypeScript checked (`declare`, a declaration file outside the default library and this package), is unknown, with an `uncertain` finding naming that declaration (in `answers`, only an answer of a type `answered(...)` is assignable to). What it is made from is what it is read off or called on, each operand, what a call whose code is not read is handed, what a name is given where it is declared, and what a helper's code returns. A value assigned later, written under a property, held by data or passed as an argument is read by its type. |
 
@@ -585,6 +604,11 @@ interface StateGraph {
   readonly complete: boolean
   readonly text: string
 }
+
+interface GraphJson {
+  readonly version: 1
+  readonly files: ReadonlyArray<{ readonly file: string; readonly graphs: readonly StateGraph[] }>
+}
 ```
 
 - `title`: the shape type argument as written (`state<Counter>()` is `Counter`), or else the shape type as the checker prints it. A shape that is an inline type literal takes instead the name of what the definition is bound to, where it is bound: a variable, a property, `export default` (`default`), or the function whose body or `return` it is. An inline one whose title another definition in the file shares is qualified by the names enclosing it (`outer.inner`), and inline ones still sharing a title, bound to something or not, are numbered in source order, `title (1)`, `title (2)`, skipping any title a state already has. A shape that is named is titled by its name wherever it is used, so two `state<Shape>()` definitions are both `Shape`.
@@ -612,7 +636,7 @@ When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [
 
 What each kind of input does, with or without `--json`:
 
-- No file named, an unknown option, `--tsconfig` with no path, or a `--tsconfig` that is not there: stderr says so, nothing on stdout, exit `1`.
+- No file named, an unknown option, `--tsconfig` with no path, or a `--tsconfig` that is missing, a directory, not a readable file, or invalid JSON / config: stderr says so, nothing on stdout, exit `1`.
 - A path that is not there (`No such file: <path>`), a directory (`<path> is a directory`), a file that cannot be read (`<path> cannot be read: <code>`, such as `EACCES`), or a file the TypeScript program does not read as source under its compiler options (`<path> is not a file TypeScript reads as source under its compiler options`: an extension it does not take, such as `.txt`, or `.js` without `allowJs`): stderr names each such path and why, nothing on stdout, exit `1`. Whether a path is a file that can be read is asked of every path first, and whether TypeScript reads it as source only once all of them are, so a run with both kinds names the first kind. Nothing is printed for the other paths either. `analyseGraphs` throws the same message.
 - A source file that declares no states: no graphs for it (`graphs: []` under `--json`) and `No state definitions found in <file>` on stderr, exit `0`, or `1` under `--strict`.
 - A source file that declares states: its graphs, exit `0` unless `--check` or `--strict` fails it.
@@ -620,4 +644,4 @@ What each kind of input does, with or without `--json`:
 | Exit code | Meaning |
 |---|---|
 | `0` | Analysis succeeded with no failure condition triggered. |
-| `1` | Invalid/missing CLI arguments, a path that is missing, a directory, unreadable or not read as source, missing `--tsconfig`, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |
+| `1` | Invalid/missing CLI arguments, a path that is missing, a directory, unreadable or not read as source, a `--tsconfig` that is missing, a directory, unreadable, or invalid JSON / config, `--check` found a `defect`, `--strict` found any finding / incomplete graph / skipped definition / empty file, or an analysis error was thrown. |

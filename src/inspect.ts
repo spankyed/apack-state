@@ -12,10 +12,10 @@
 // is hooked, under a name of its own; a message is taken after the step that sent it was logged, which is so of a link,
 // which delivers on a later turn; and what was sent across a link arrives. An arrival that nothing sent explains turns
 // its name off, which holds the first two. A tell or a broadcast that a link dropped as it closed is not known of.
-import type { StateGraph } from './graph.ts'
+import type { GraphJson, StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
-export type { GraphFinding, StateGraph } from './graph.ts'
+export type { GraphFinding, GraphJson, StateGraph } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 
 /** A structured defect captured by the inspector (serializable, with error reduced to text). */
@@ -142,17 +142,6 @@ export interface ExportedTrace {
   readonly ignored: readonly IgnoredEntry[]
 }
 
-/** Versioned JSON envelope emitted by `apack-state-graph --json`. */
-export interface GraphJson {
-  /** Envelope schema version (always `1`). */
-  readonly version: 1
-  /** Analysed source files and the static `StateGraph`s discovered in each. */
-  readonly files: ReadonlyArray<{
-    readonly file: string
-    readonly graphs: readonly StateGraph[]
-  }>
-}
-
 /** Options for `createInspector`. */
 export interface InspectorOptions {
   /**
@@ -166,9 +155,9 @@ export interface InspectorOptions {
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
    * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by
-   * `apack-state-graph --json` (matched to running refs by exact title, unique case-insensitive title, or child-ref
-   * segment), or a `(ref, system) => StateGraph | undefined` resolver; running refs with no matching graph are left
-   * unchecked. Malformed records, malformed `--json` envelopes, or ambiguous title matches are refused with a `TypeError`.
+   * `apack-state-graph --json` (matched to running refs by exact title or unique case-insensitive title), or a
+   * `(ref, system) => StateGraph | undefined` resolver; running refs with no matching graph are left unchecked.
+   * Malformed records, malformed `--json` envelopes, or ambiguous title matches are refused with a `TypeError`.
    */
   readonly graphs?:
     | Readonly<Record<string, StateGraph>>
@@ -450,7 +439,12 @@ interface ResolvedGraphs {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-const isNames = (value: unknown): boolean => Array.isArray(value) && value.every((name) => typeof name === 'string')
+const everyDense = (value: unknown, check: (item: unknown) => boolean): boolean => {
+  if (!Array.isArray(value)) return false
+  for (let i = 0; i < value.length; i++) if (!check(value[i])) return false
+  return true
+}
+const isNames = (value: unknown): boolean => everyDense(value, (name) => typeof name === 'string')
 
 const isArmEntry = (value: unknown): boolean =>
   isObject(value) &&
@@ -478,19 +472,16 @@ const notAGraph = (value: unknown): string | undefined => {
   if (!isObject(value.initials) || !Object.values(value.initials).every((each) => each === 'any' || isNames(each)))
     return "its initials are not each a list of names or 'any'"
   if (
-    !Array.isArray(value.moves) ||
-    !value.moves.every(
+    !everyDense(
+      value.moves,
       (move) => isObject(move) && typeof move.from === 'string' && typeof move.on === 'string' && isNames(move.to),
     )
   )
     return 'its moves are not each { from, on, to: [names] }'
-  if (!Array.isArray(value.arms) || !value.arms.every(isArmEntry))
-    return 'its arms are not each { name, in, kind, after, whenArmed }'
-  if (!Array.isArray(value.unreadArms) || !value.unreadArms.every(isUnreadArmEntry))
-    return 'its unreadArms are not each { name, in }'
+  if (!everyDense(value.arms, isArmEntry)) return 'its arms are not each { name, in, kind, after, whenArmed }'
+  if (!everyDense(value.unreadArms, isUnreadArmEntry)) return 'its unreadArms are not each { name, in }'
   if (
-    !Array.isArray(value.unknown) ||
-    !value.unknown.every((each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
+    !everyDense(value.unknown, (each) => isObject(each) && typeof each.from === 'string' && typeof each.on === 'string')
   )
     return 'its unknown are not each { from, on }'
   return undefined
@@ -503,7 +494,7 @@ const indexGraph = (map: Map<string, StateGraph[]>, key: string, graph: StateGra
 }
 
 const parseGraphJson = (version: unknown, files: readonly unknown[]): ResolvedGraphs => {
-  if (version !== 1) throw new TypeError(`graphs has unsupported --json version ${String(version)}: expected 1`)
+  if (version !== 1) throw new TypeError(`graphs has unsupported --json version ${errorText(version)}: expected 1`)
   const byTitle = new Map<string, StateGraph[]>()
   const byLower = new Map<string, StateGraph[]>()
   for (let i = 0; i < files.length; i++) {
@@ -518,36 +509,28 @@ const parseGraphJson = (version: unknown, files: readonly unknown[]): ResolvedGr
       const why = notAGraph(graph)
       if (why) throw new TypeError(`graphs.files[${i}].graphs[${j}] is not a StateGraph: ${why}`)
       const valid = graph as StateGraph
-      indexGraph(byTitle, valid.title, valid)
-      indexGraph(byLower, valid.title.toLowerCase(), valid)
+      const { title } = valid
+      indexGraph(byTitle, title, valid)
+      indexGraph(byLower, title.toLowerCase(), valid)
     }
-  }
-  const pick = (name: string, ref: string): StateGraph | undefined => {
-    const exact = byTitle.get(name)
-    if (exact) {
-      if (exact.length === 1) return exact[0]
-      throw new TypeError(
-        `graphs matches ${exact.length} graphs titled '${name}' for ref '${ref}': pass a Record<string, StateGraph> or resolver to disambiguate`,
-      )
-    }
-    const lower = byLower.get(name.toLowerCase())
-    if (lower) {
-      if (lower.length === 1) return lower[0]
-      throw new TypeError(
-        `graphs matches ${lower.length} graphs for ref '${ref}' (case-insensitive '${name}'): pass a Record<string, StateGraph> or resolver to disambiguate`,
-      )
-    }
-    return undefined
   }
   return {
     resolve: (ref) => {
-      const direct = pick(ref, ref)
-      if (direct) return direct
-      const slash = ref.lastIndexOf('/')
-      if (slash < 0) return undefined
-      const tail = ref.slice(slash + 1)
-      const colon = tail.indexOf(':')
-      return pick(colon < 0 ? tail : tail.slice(0, colon), ref)
+      const exact = byTitle.get(ref)
+      if (exact) {
+        if (exact.length === 1) return exact[0]
+        throw new TypeError(
+          `graphs matches ${exact.length} graphs titled '${ref}' for ref '${ref}': pass a Record<string, StateGraph> or resolver to disambiguate`,
+        )
+      }
+      const lower = byLower.get(ref.toLowerCase())
+      if (lower) {
+        if (lower.length === 1) return lower[0]
+        throw new TypeError(
+          `graphs matches ${lower.length} graphs for ref '${ref}' (case-insensitive '${ref}'): pass a Record<string, StateGraph> or resolver to disambiguate`,
+        )
+      }
+      return undefined
     },
     entries: [],
   }
@@ -566,7 +549,7 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
       entries: [],
     }
   }
-  if (!isObject(graphs) || graphs instanceof Map || graphs instanceof Set) {
+  if (!isObject(graphs) || Object.prototype.toString.call(graphs) !== '[object Object]') {
     throw new TypeError(
       'graphs must be a Record<string, StateGraph>, a GraphJson envelope, or a (ref, system) => StateGraph | undefined resolver, not an array, Map, Set, or primitive',
     )
@@ -1102,7 +1085,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         // left it; the log says only where it is once the step is over, which a later move in the step changes.
         if (h.kind === 'arm') {
           const graph = resolveGraph(h.ref)
-          const at = lastAt.get(`${systemName}\0${h.ref}`)
+          const at = lastAt.get(`${systemName}\0${h.ref}`) || undefined
           const { arms } = seenOf(h.ref)
           if (!arms.some((a) => a.from === at && a.to === h.name!)) pushBounded(arms, { from: at, to: h.name! })
           if (graph && !armsTimer(graph, h.name!, at)) {
@@ -1138,6 +1121,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       placeBefore(Infinity)
       for (const [ref, change] of Object.entries(log.changed)) {
         const stateKey = `${systemName}\0${ref}`
+        seenOf(ref)
         lastAt.delete(stateKey)
         if (!change.at) {
           knownRunning.delete(stateKey)

@@ -74,6 +74,7 @@ const SHAPE_LABELS = {
 const MEMBER_CHECKS = [
   { report: 'graph.api.md', type: ['GraphOptions'], heading: /^####\s+`GraphOptions`(?:\s|$)/, table: 'Option' },
   { report: 'graph.api.md', type: ['StateGraph'], heading: /^####\s+`StateGraph`(?:\s|$)/ },
+  { report: 'graph.api.md', type: ['GraphJson'], heading: /^####\s+`StateGraph`(?:\s|$)/ },
   { report: 'inspect.api.md', type: ['InspectorOptions'], heading: /^##\s+`@apackdev\/state\/inspect`(?:\s|$)/ },
   { report: 'inspect.api.md', type: ['Inspector'], heading: /^####\s+`Inspector`\s+members(?:\s|$)/, table: 'Member' },
   { report: 'inspect.api.md', type: ['StateCoverage'], heading: /^####\s+`StateCoverage`(?:\s|$)/ },
@@ -89,6 +90,8 @@ const MEMBER_CHECKS = [
   { report: 'testing-core.api.md', type: ['ManualClock'], heading: /^####\s+`ManualClock`(?:\s|$)/, table: 'Member' },
   { report: 'testing-core.api.md', type: ['WaitForOptions'], heading: /^####\s+`WaitForOptions`(?:\s|$)/ },
   { report: 'testing-core.api.md', type: ['DefectGuard'], heading: /^####\s+`DefectGuard`(?:\s|$)/, table: 'Member' },
+  { report: 'testing-core.api.md', type: ['ExploreStateOptions'], heading: /^####\s+`ExploreStateOptions`(?:\s|$)/ },
+  { report: 'testing-core.api.md', type: ['ExploreStateResult'], heading: /^####\s+`ExploreStateResult`(?:\s|$)/ },
 ]
 
 /** Recursively collect every `*.api.md` report under `dir`, sorted by relative path. */
@@ -317,6 +320,56 @@ function collectObjectMembers(typeNode, typeDecls, out, unreadable, visited = ne
 }
 
 /**
+ * Collect members visible to `keyof` on `typeNode` for `Pick`/`Omit`: for a union `A | B`, only keys present in every
+ * branch are kept (matching TypeScript's `keyof (A | B) = (keyof A) & (keyof B)`). Returns `false` if any part is unreadable.
+ */
+function collectPickOmitSource(typeNode, typeDecls, out, visited, tested) {
+  const node = unwrapParens(typeNode)
+  if (!node) return false
+  if (ts.isUnionTypeNode(node)) {
+    const branches = []
+    for (const part of node.types) {
+      const branch = new Map()
+      if (!collectPickOmitSource(part, typeDecls, branch, visited, tested)) return false
+      branches.push(branch)
+    }
+    if (!branches.length) return false
+    for (const [key, entries] of branches[0]) {
+      if (!branches.every((b) => b.has(key))) continue
+      for (const entry of entries) addMemberEntry(out, key, entry)
+      for (let i = 1; i < branches.length; i++) {
+        for (const entry of branches[i].get(key)) addMemberEntry(out, key, entry)
+      }
+    }
+    return true
+  }
+  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+    const name = node.typeName.text
+    if (SAME_KEYS.has(name) && node.typeArguments?.[0]) {
+      return collectPickOmitSource(node.typeArguments[0], typeDecls, out, visited, tested)
+    }
+    const decls = typeDecls.get(name)
+    if (decls && decls.length === 1 && ts.isTypeAliasDeclaration(decls[0]) && !visited.has(name)) {
+      const nextVisited = new Set(visited)
+      nextVisited.add(name)
+      return collectPickOmitSource(decls[0].type, typeDecls, out, nextVisited, tested)
+    }
+  }
+  let hadUnreadable = false
+  collectObjectMembers(
+    node,
+    typeDecls,
+    out,
+    () => {
+      hadUnreadable = true
+    },
+    visited,
+    tested,
+  )
+  return !hadUnreadable
+}
+
+/**
  * The members of a reference to `name` with `typeArguments`, written as a type (`Pick<A, 'x'>`) or as what an
  * interface extends: a wrapper that keeps its first argument's keys, `Pick` or `Omit` of named keys (refusing
  * unreadable inner types and `Pick` keys absent from the inner type), or a declaration `typeDecls` holds.
@@ -332,18 +385,7 @@ function collectReferenceMembers(node, name, typeArguments, recur, typeDecls, ou
     if (!named) return false
     const inner = new Map()
     const innerTested = []
-    let hadUnreadable = false
-    collectObjectMembers(
-      first,
-      typeDecls,
-      inner,
-      () => {
-        hadUnreadable = true
-      },
-      visited,
-      (part) => innerTested.push(part),
-    )
-    if (hadUnreadable) return false
+    if (!collectPickOmitSource(first, typeDecls, inner, visited, (part) => innerTested.push(part))) return false
     if (name === 'Pick' && named.some((key) => !inner.has(key))) return false
     for (const part of innerTested) tested(part)
     for (const [key, entries] of inner) {
@@ -666,6 +708,17 @@ function collectNestedObjectKeys(typeNode, typeDecls, out, visited = new Set()) 
       collectNestedObjectKeys(node.typeArguments[0], typeDecls, out, visited)
       return
     }
+    if ((name === 'Pick' || name === 'Omit') && node.typeArguments?.[0] && node.typeArguments?.[1]) {
+      const named = literalKeys(node.typeArguments[1])
+      if (!named) return
+      const inner = new Map()
+      if (!collectPickOmitSource(node.typeArguments[0], typeDecls, inner, visited, () => {})) return
+      if (name === 'Pick' && named.some((key) => !inner.has(key))) return
+      for (const key of inner.keys()) {
+        if (named.includes(key) === (name === 'Pick')) out.add(key)
+      }
+      return
+    }
     if (NON_OBJECT_BUILTINS.has(name) || OBJECT_BUILTINS.has(name)) return
     const decls = typeDecls.get(name)
     if (decls) collectDeclsNestedKeys(name, decls, typeDecls, out, visited)
@@ -732,8 +785,15 @@ function refuses(statement) {
   return refusesWith(ts.isBlock(statement) ? statement.statements : [statement])
 }
 function refusesWith(statements) {
-  let list = statements
-  while (list.length === 1 && ts.isBlock(list[0])) list = list[0].statements
+  let list = [...statements]
+  while (
+    list.length > 1 &&
+    ts.isBreakStatement(list.at(-1)) &&
+    (ts.isBlock(list.at(-2)) || ts.isReturnStatement(list.at(-2)))
+  ) {
+    list.pop()
+  }
+  while (list.length === 1 && ts.isBlock(list[0])) list = [...list[0].statements]
   const last = list.at(-1)
   if (!last || !ts.isReturnStatement(last) || !last.expression) return false
   const code = unwrapExpression(last.expression)
@@ -798,14 +858,14 @@ function readRunGraphCli(sf, importedFiles) {
     return cur
   }
   const read = new Set()
-  const stringOf = (node) => {
+  const stringOf = (node, record = true) => {
     const cur = resolve(node)
     if (!ts.isStringLiteral(cur) && !ts.isNoSubstitutionTemplateLiteral(cur)) return undefined
-    read.add(cur)
+    if (record) read.add(cur)
     return cur.text
   }
   /** The strings an array literal or `new Set([...])` holds, or `undefined` where it holds anything else. */
-  const stringsOf = (node) => {
+  const stringsOf = (node, record = true) => {
     const cur = resolve(node)
     if (
       ts.isNewExpression(cur) &&
@@ -813,16 +873,26 @@ function readRunGraphCli(sf, importedFiles) {
       cur.expression.text === 'Set' &&
       cur.arguments?.length === 1
     )
-      return stringsOf(cur.arguments[0])
+      return stringsOf(cur.arguments[0], record)
     if (!ts.isArrayLiteralExpression(cur)) return undefined
-    const texts = cur.elements.map((el) => stringOf(el))
+    const texts = cur.elements.map((el) => stringOf(el, record))
     return texts.every((t) => t !== undefined) ? texts : undefined
   }
 
   // The names an argument is held under: `const arg = argv[i]` and `for (const arg of argv)`.
   const args = new Set()
   const isArgv = (node) => ts.isIdentifier(node) && node.text === argvName
+  const isConstSingleArgForOf = (node) => {
+    const decl = node.initializer
+    return (
+      ts.isVariableDeclarationList(decl) &&
+      Boolean(decl.flags & ts.NodeFlags.Const) &&
+      decl.declarations.length === 1 &&
+      ts.isIdentifier(decl.declarations[0].name)
+    )
+  }
   const findArgs = (node) => {
+    if (ts.isFunctionLike(node) && node !== fn) return
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrapExpression(node.initializer)
       if (
@@ -832,14 +902,8 @@ function readRunGraphCli(sf, importedFiles) {
       )
         args.add(node.name.text)
     }
-    if (ts.isForOfStatement(node) && isArgv(unwrapExpression(node.expression))) {
-      const decl = node.initializer
-      if (
-        ts.isVariableDeclarationList(decl) &&
-        decl.declarations.length === 1 &&
-        ts.isIdentifier(decl.declarations[0].name)
-      )
-        args.add(decl.declarations[0].name.text)
+    if (ts.isForOfStatement(node) && isArgv(unwrapExpression(node.expression)) && isConstSingleArgForOf(node)) {
+      args.add(node.initializer.declarations[0].name.text)
     }
     ts.forEachChild(node, findArgs)
   }
@@ -847,34 +911,34 @@ function readRunGraphCli(sf, importedFiles) {
   const isArg = (node) => ts.isIdentifier(unwrapExpression(node)) && args.has(unwrapExpression(node).text)
 
   /** The tests of an `if` condition: `null` where it is not a `||` of tests of an argument, `[]` where it tests none. */
-  const testsOf = (cond) => {
+  const testsOf = (cond, record = true) => {
     const cur = unwrapExpression(cond)
     if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
-      const left = testsOf(cur.left)
-      const right = testsOf(cur.right)
+      const left = testsOf(cur.left, record)
+      const right = testsOf(cur.right, record)
       // A `||` of tests of the argument and of something else takes the branch for more than the tests say.
       if (!left || !right || (left.length === 0) !== (right.length === 0)) return null
       return [...left, ...right]
     }
-    const test = testOf(cur)
+    const test = testOf(cur, record)
     if (test) return test
     return mentionsArg(cur) ? null : []
   }
   /** One test of an argument, as the flags it takes (`exact` or `prefix`), or `undefined` if it is none. */
-  const testOf = (node) => {
+  const testOf = (node, record = true) => {
     if (ts.isBinaryExpression(node) && EQUALS.has(node.operatorToken.kind)) {
       const [subject, other] = isArg(node.left) ? [node.left, node.right] : [node.right, node.left]
-      const text = isArg(subject) ? stringOf(other) : undefined
+      const text = isArg(subject) ? stringOf(other, record) : undefined
       return text === undefined ? undefined : [{ kind: 'exact', text, node }]
     }
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.arguments.length === 1) {
       const method = node.expression.name.text
       if (method === 'startsWith' && isArg(node.expression.expression)) {
-        const text = stringOf(node.arguments[0])
+        const text = stringOf(node.arguments[0], record)
         return text === undefined ? undefined : [{ kind: 'prefix', text, node }]
       }
       if ((method === 'has' || method === 'includes') && isArg(node.arguments[0])) {
-        const texts = stringsOf(node.expression.expression)
+        const texts = stringsOf(node.expression.expression, record)
         return texts?.map((text) => ({ kind: 'exact', text, node }))
       }
     }
@@ -909,6 +973,14 @@ function readRunGraphCli(sf, importedFiles) {
       problems.push(`${at(test.node)} tests the argument for something that is not a flag`)
       return
     }
+    if (!catchAll && test.kind === 'prefix' && !test.text.endsWith('=')) {
+      problems.push(`${at(test.node)} tests a prefix flag without a trailing \`=\``)
+      return
+    }
+    if (!catchAll && test.kind === 'exact' && test.text.endsWith('=')) {
+      problems.push(`${at(test.node)} tests an exact flag ending in \`=\``)
+      return
+    }
     if (catchAll) {
       if (refused) refusesUnknown = true
       else
@@ -919,9 +991,31 @@ function readRunGraphCli(sf, importedFiles) {
       flags.add(test.text)
     }
   }
+  const exits = (stmt) => {
+    if (!stmt) return false
+    if (
+      ts.isReturnStatement(stmt) ||
+      ts.isBreakStatement(stmt) ||
+      ts.isContinueStatement(stmt) ||
+      ts.isThrowStatement(stmt)
+    )
+      return true
+    if (ts.isBlock(stmt)) return stmt.statements.length > 0 && exits(stmt.statements.at(-1))
+    if (ts.isIfStatement(stmt)) return exits(stmt.thenStatement) && exits(stmt.elseStatement)
+    return false
+  }
+  const walkStatements = (statements, inherited) => {
+    let current = [...inherited]
+    for (const stmt of statements) {
+      if (ts.isIfStatement(stmt)) current = walkIfChain(stmt, current)
+      else walkChains(stmt, current)
+    }
+  }
   const walkIfChain = (node, inherited) => {
     const before = [...inherited]
     let link = node
+    let allExit = true
+    let hasElse = false
     while (link) {
       const prior = [...before]
       const tests = testsOf(link.expression)
@@ -931,14 +1025,19 @@ function readRunGraphCli(sf, importedFiles) {
       } else {
         for (const test of tests) takeTest(test, refuses(link.thenStatement), before)
       }
+      if (!exits(link.thenStatement)) allExit = false
       walkChains(link.thenStatement, prior)
       if (link.elseStatement && ts.isIfStatement(link.elseStatement)) {
         link = link.elseStatement
       } else {
-        if (link.elseStatement) walkChains(link.elseStatement, [...before])
+        if (link.elseStatement) {
+          hasElse = true
+          walkChains(link.elseStatement, [...before])
+        }
         break
       }
     }
+    return !hasElse && allExit ? before : inherited
   }
   const walkSwitch = (node, inherited) => {
     const before = [...inherited]
@@ -957,11 +1056,15 @@ function readRunGraphCli(sf, importedFiles) {
         }
       }
       const nextInherited = ts.isDefaultClause(clause) ? [...before] : prior
-      for (const stmt of clause.statements) walkChains(stmt, nextInherited)
+      walkStatements(clause.statements, nextInherited)
     })
   }
   const walkChains = (node, inherited = []) => {
     if (ts.isFunctionLike(node) && node !== fn) return
+    if (ts.isBlock(node)) {
+      walkStatements(node.statements, inherited)
+      return
+    }
     if (ts.isIfStatement(node)) {
       walkIfChain(node, inherited)
       return
@@ -988,15 +1091,21 @@ function readRunGraphCli(sf, importedFiles) {
       cur = cur.parent
     return ts.isIfStatement(cur.parent) && cur.parent.expression === cur
   }
+  const pushedTargets = new Set()
   const pushedOnto = (node) => {
     const call = node.parent
-    return (
+    if (
       ts.isCallExpression(call) &&
       call.arguments.length === 1 &&
       call.arguments[0] === node &&
       ts.isPropertyAccessExpression(call.expression) &&
-      call.expression.name.text === 'push'
-    )
+      call.expression.name.text === 'push' &&
+      ts.isIdentifier(call.expression.expression)
+    ) {
+      pushedTargets.add(call.expression.expression.text)
+      return true
+    }
+    return false
   }
   const declaresConst = (node) => {
     const decl = outerOf(node).parent
@@ -1013,7 +1122,7 @@ function readRunGraphCli(sf, importedFiles) {
     ts.isCaseBlock(clause.parent) &&
     ts.isSwitchStatement(clause.parent.parent) &&
     isArg(clause.parent.parent.expression) &&
-    stringOf(clause.expression) !== undefined
+    stringOf(clause.expression, false) !== undefined
   const isInsideExactFlagBranch = (node) => {
     const stmt = outerOf(node).parent?.parent?.parent
     if (!stmt || !ts.isVariableStatement(stmt)) return false
@@ -1023,7 +1132,7 @@ function readRunGraphCli(sf, importedFiles) {
     if (isArgSwitchCase(container.parent)) return true
     const branch = container.parent
     if (!ts.isIfStatement(branch) || branch.thenStatement !== container) return false
-    const tests = testsOf(branch.expression)
+    const tests = testsOf(branch.expression, false)
     return Boolean(tests && tests.length > 0 && tests.every((t) => t.kind === 'exact'))
   }
   const isPreIncrementId = (node) =>
@@ -1039,7 +1148,7 @@ function readRunGraphCli(sf, importedFiles) {
       if (ts.isIdentifier(idx)) return true
       return isPreIncrementId(idx) && isInsideExactFlagBranch(p)
     }
-    if (ts.isForOfStatement(p) && p.expression === ref) return true
+    if (ts.isForOfStatement(p) && p.expression === ref) return isConstSingleArgForOf(p)
     if (ts.isPropertyAccessExpression(p) && p.expression === ref && p.name.text === 'slice') {
       const call = p.parent
       return (
@@ -1055,7 +1164,7 @@ function readRunGraphCli(sf, importedFiles) {
     if (pushedOnto(ref)) return true
     if (ts.isSwitchStatement(p) && p.expression === ref) return true
     if (ts.isCaseClause(p)) return false
-    if (ts.isBinaryExpression(p) && EQUALS.has(p.operatorToken.kind)) return Boolean(testOf(p)) && isCondition(p)
+    if (ts.isBinaryExpression(p) && EQUALS.has(p.operatorToken.kind)) return Boolean(testOf(p, false)) && isCondition(p)
     if (
       ts.isPropertyAccessExpression(p) &&
       p.expression === ref &&
@@ -1063,14 +1172,14 @@ function readRunGraphCli(sf, importedFiles) {
       p.parent.expression === p
     ) {
       const call = p.parent
-      if (p.name.text === 'startsWith') return Boolean(testOf(call)) && isCondition(call)
+      if (p.name.text === 'startsWith') return Boolean(testOf(call, false)) && isCondition(call)
       if (p.name.text === 'slice') {
         // The value after a `--x=` the branch it is in has just tested for.
         if (!declaresConst(call)) return false
         const block = outerOf(call).parent.parent.parent.parent
         const branch = block?.parent
         if (!ts.isBlock(block) || !ts.isIfStatement(branch) || branch.thenStatement !== block) return false
-        const tests = testOf(unwrapExpression(branch.expression))
+        const tests = testOf(unwrapExpression(branch.expression), false)
         return Boolean(tests?.length === 1 && tests[0].kind === 'prefix' && tests[0].text.endsWith('='))
       }
       return false
@@ -1078,8 +1187,33 @@ function readRunGraphCli(sf, importedFiles) {
     const call = p
     if (ts.isCallExpression(call) && call.arguments[0] === ref && ts.isPropertyAccessExpression(call.expression)) {
       const method = call.expression.name.text
-      if (method === 'has' || method === 'includes') return Boolean(testOf(call)) && isCondition(call)
+      if (method === 'has' || method === 'includes') return Boolean(testOf(call, false)) && isCondition(call)
     }
+    return false
+  }
+  const allowedPushedTargetUse = (ref) => {
+    const p = ref.parent
+    if (
+      ts.isVariableDeclaration(p) &&
+      p.name === ref &&
+      p.initializer &&
+      ts.isArrayLiteralExpression(unwrapExpression(p.initializer)) &&
+      unwrapExpression(p.initializer).elements.length === 0 &&
+      ts.isVariableDeclarationList(p.parent) &&
+      Boolean(p.parent.flags & ts.NodeFlags.Const)
+    )
+      return true
+    if (ts.isPropertyAccessExpression(p) && p.expression === ref) {
+      if (p.name.text === 'length') return true
+      if (p.name.text === 'push' && ts.isCallExpression(p.parent) && p.parent.expression === p) return true
+    }
+    if (
+      ts.isCallExpression(p) &&
+      p.arguments[0] === ref &&
+      ts.isIdentifier(p.expression) &&
+      p.expression.text === 'analyseGraphs'
+    )
+      return true
     return false
   }
   /** A name that is not a reference: a property's, after a `.` or before a `:`. */
@@ -1101,18 +1235,32 @@ function readRunGraphCli(sf, importedFiles) {
       cur = cur.parent
     return ts.isVariableDeclaration(cur.parent) ? cur.parent : cur
   }
-  const checkUses = (node) => {
+  const checkUses = (node, inNested = false) => {
     // A condition already named as unreadable is not named again for each use inside it.
     if (unreadConditions.has(node)) return
+    const nextNested = inNested || (ts.isFunctionLike(node) && node !== fn)
     if (ts.isIdentifier(node) && !isPropertyName(node)) {
-      if (node.text === argvName && !allowedArgvUse(node))
+      if (node.text === argvName && (nextNested || !allowedArgvUse(node)))
         problems.push(`${at(useOf(node))} reads argv in a way this check cannot`)
-      else if (args.has(node.text) && !allowedArgUse(node))
+      else if (args.has(node.text) && (nextNested || !allowedArgUse(node)))
         problems.push(`${at(useOf(node))} uses an argument in a way this check cannot read`)
     }
-    ts.forEachChild(node, checkUses)
+    ts.forEachChild(node, (child) => checkUses(child, nextNested))
   }
   checkUses(fn.body)
+  if (pushedTargets.size) {
+    const checkPushedTargets = (node) => {
+      if (
+        ts.isIdentifier(node) &&
+        !isPropertyName(node) &&
+        pushedTargets.has(node.text) &&
+        !allowedPushedTargetUse(node)
+      )
+        problems.push(`${at(useOf(node))} reads pushed arguments \`${node.text}\` in a way this check cannot`)
+      ts.forEachChild(node, checkPushedTargets)
+    }
+    checkPushedTargets(fn.body)
+  }
 
   // Every literal that could name a flag is one of the tests read above, or only measured (`'--x='.length`).
   const isLengthOf = (node) => {
@@ -1168,31 +1316,55 @@ function outerOf(node) {
   return cur
 }
 
+/** Read one character-class atom starting at `i` inside `[...]`, reporting whether it is a literal char or matches `-`. */
+function readClassChar(source, i) {
+  const ch = source[i]
+  if (ch !== '\\') return { code: ch.charCodeAt(0), next: i + 1, matchesDash: ch === '-', literal: true }
+  const esc = source[i + 1]
+  if (esc === undefined) return { code: -1, next: i + 1, matchesDash: false, literal: false }
+  if (esc === '-' || /[WDSPpxu0-7]/.test(esc)) return { code: -1, next: i + 2, matchesDash: true, literal: false }
+  if (/[wds]/.test(esc)) return { code: -1, next: i + 2, matchesDash: false, literal: false }
+  return { code: esc.charCodeAt(0), next: i + 2, matchesDash: false, literal: true }
+}
+
 /**
  * Whether a regex literal's source could match a `-`: a literal or escaped `-`, an unescaped `.` outside a character
- * class, a negated character class `[^...]`, `\W`, `\D`, `\S`, a code point (`\x`, `\u`), a property (`\p`, `\P`) or
- * an octal escape (`\0`-`\7`), without falsely flagging escaped literals such as `\.` or `\\W`.
+ * class, a negated character class `[^...]`, a character-class range spanning ASCII 45 (`[,-.]`, `[+-/]`), a literal
+ * leading/trailing `-` in a class (`[-a]`, `[a-]`), `\W`, `\D`, `\S`, a code point (`\x`, `\u`), a property (`\p`, `\P`)
+ * or an octal escape (`\0`-`\7`), without falsely flagging escaped literals (`\.`, `\\W`) or non-dash ranges (`[a-z]`).
  */
 function regexCouldMatchDash(source) {
-  let inClass = false
-  for (let i = 0; i < source.length; i++) {
+  let i = 0
+  while (i < source.length) {
     const ch = source[i]
     if (ch === '\\') {
-      const next = source[++i]
+      const next = source[i + 1]
       if (next === '-' || (next !== undefined && /[WDSPpxu0-7]/.test(next))) return true
-      continue
-    }
-    if (inClass) {
-      if (ch === ']') inClass = false
-      else if (ch === '-') return true
+      i += 2
       continue
     }
     if (ch === '[') {
-      if (source[i + 1] === '^') return true
-      inClass = true
+      i++
+      if (source[i] === '^') return true
+      let prev = null
+      while (i < source.length && source[i] !== ']') {
+        if (source[i] === '-' && prev !== null && i + 1 < source.length && source[i + 1] !== ']') {
+          const end = readClassChar(source, i + 1)
+          if (end.matchesDash || !end.literal || (prev <= 45 && 45 <= end.code)) return true
+          prev = null
+          i = end.next
+          continue
+        }
+        const cur = readClassChar(source, i)
+        if (cur.matchesDash) return true
+        prev = cur.literal ? cur.code : null
+        i = cur.next
+      }
+      i++
       continue
     }
     if (ch === '.' || ch === '-') return true
+    i++
   }
   return false
 }
@@ -1433,7 +1605,9 @@ function normalizeDocTypeText(text) {
 function parseDocTypeNode(text, fileName = 'doc-type.ts') {
   const normalized = normalizeDocTypeText(text.trim())
   if (!normalized) return null
-  const stmt = parseTs(fileName, `type __T = ${normalized}`).statements[0]
+  const sf = parseTs(fileName, `type __T = ${normalized}`)
+  if (sf.parseDiagnostics?.length) return null
+  const stmt = sf.statements[0]
   return stmt && ts.isTypeAliasDeclaration(stmt) ? stmt.type : null
 }
 
