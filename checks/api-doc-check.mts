@@ -161,8 +161,8 @@ await run([
       const res = withFixture((dir) => {
         editFile(
           join(dir, 'src', 'graph.ts'),
-          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n        }\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
+          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg === '--compose') {\n      compose = true\n    } else if (arg === '--closed') {\n      closed = true\n    } else if (arg === '--unused') {\n      unused = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--compose':\n          compose = true\n          break\n        case '--closed':\n          closed = true\n          break\n        case '--unused':\n          unused = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n        }\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
         )
       })
       strictEqual(res.status, 0, res.err)
@@ -384,8 +384,8 @@ await run([
       const switchBreakAfterBlock = withFixture((dir) => {
         editFile(
           join(dir, 'src', 'graph.ts'),
-          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n        }\n        break\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
+          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg === '--compose') {\n      compose = true\n    } else if (arg === '--closed') {\n      closed = true\n    } else if (arg === '--unused') {\n      unused = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--compose':\n          compose = true\n          break\n        case '--closed':\n          closed = true\n          break\n        case '--unused':\n          unused = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n        }\n        break\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
         )
       })
       strictEqual(switchBreakAfterBlock.status, 0, switchBreakAfterBlock.err)
@@ -430,8 +430,8 @@ await run([
       const mixedExitingIf = withFixture((dir) => {
         editFile(
           join(dir, 'src', 'graph.ts'),
-          "    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      if (arg === '--json') {\n        json = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--late') {\n        check = true\n      }\n    }",
+          "    } else if (arg === '--unused') {\n      unused = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      if (arg === '--unused') {\n        unused = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--late') {\n        check = true\n      }\n    }",
         )
       })
       strictEqual(mixedExitingIf.status, 1)
@@ -440,8 +440,8 @@ await run([
       const switchBreakInsideBlock = withFixture((dir) => {
         editFile(
           join(dir, 'src', 'graph.ts'),
-          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n          break\n        }\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
+          "    } else if (arg === '--check') {\n      check = true\n    } else if (arg === '--strict') {\n      strict = true\n    } else if (arg === '--json') {\n      json = true\n    } else if (arg === '--compose') {\n      compose = true\n    } else if (arg === '--closed') {\n      closed = true\n    } else if (arg === '--unused') {\n      unused = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      switch (arg) {\n        case '--check':\n          check = true\n          break\n        case '--strict':\n          strict = true\n          break\n        case '--json':\n          json = true\n          break\n        case '--compose':\n          compose = true\n          break\n        case '--closed':\n          closed = true\n          break\n        case '--unused':\n          unused = true\n          break\n        case '--blocked': {\n          err('Blocked\\n')\n          return 1\n          break\n        }\n        default:\n          if (arg.startsWith('--')) {\n            err(`Unknown option: ${arg}\\n`)\n            return 1\n          }\n          files.push(arg)\n      }\n    }",
         )
       })
       strictEqual(switchBreakInsideBlock.status, 0, switchBreakInsideBlock.err)
@@ -449,8 +449,8 @@ await run([
       const nonArgNonExitingBranch = withFixture((dir) => {
         editFile(
           join(dir, 'src', 'graph.ts'),
-          "    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
-          "    } else {\n      if (check) {\n        strict = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--json') {\n        json = true\n      }\n    }",
+          "    } else if (arg === '--unused') {\n      unused = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      if (check) {\n        strict = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--unused') {\n        unused = true\n      }\n    }",
         )
       })
       strictEqual(nonArgNonExitingBranch.status, 0, nonArgNonExitingBranch.err)

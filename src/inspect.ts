@@ -15,7 +15,7 @@ import type { GraphJson, StateGraph } from './graph.ts'
 import type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 import type { WireOrigin } from './port.ts'
 
-export type { GraphFinding, GraphJson, StateGraph } from './graph.ts'
+export type { GraphEdge, GraphFinding, GraphJson, StateGraph, SystemLink } from './graph.ts'
 export type { Defect, Handled, Sent, StepLog } from './kernel.ts'
 export type { WireOrigin } from './port.ts'
 

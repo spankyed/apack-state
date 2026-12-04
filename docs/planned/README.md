@@ -8,7 +8,7 @@ end-to-end verified, observable, fault-isolated platform for desktop apps and th
 speculative framework bloat: each item directly closes a concrete gap visible in `apack-state`, `apack-link`, or
 `monorepo`, while preserving the kernel's core invariants (single mutation model, affordances, and pure `async/await`).
 
-*(Built on `master`: `outside((signal) => …, options?)` and `defer(release)` in `#105`, frame-batched `progress` on local `work`, per-state `invariants`, exact wire `origin` correlation IDs across `@apackdev/link`, and `whenPending`/`concurrency` policies on `calls`/`loads` — see [design.md](../design.md) and [guarantees.md](../guarantees.md).)*
+*(Built on `master`: `outside((signal) => …, options?)` and `defer(release)` in `#105`, frame-batched `progress` on local `work`, per-state `invariants`, exact wire `origin` correlation IDs across `@apackdev/link`, `whenPending`/`concurrency` policies on `calls`/`loads`, and whole-app `composeGraphs()` static verification — see [design.md](../design.md) and [guarantees.md](../guarantees.md).)*
 
 ## Index & Recommended Order
 
@@ -17,7 +17,7 @@ speculative framework bloat: each item directly closes a concrete gap visible in
 | **Done** | [local-work-streaming-and-policies.md](local-work-streaming-and-policies.md) | Frame-batched `progress` on local `work`, `whenPending: 'ignore' \| 'restart'` on `calls`, and `concurrency` caps on `loads.each`/`calls.each`/`calls.many` | `#99` (landed) |
 | **Done** | [state-invariants.md](state-invariants.md) | Per-state safety properties checked after every committed step in dev builds and across every DPOR interleaving in `explore()` / `exploreState()` | `#69` (landed) |
 | **Done** | [wire-correlation-ids.md](wire-correlation-ids.md) | Exact cross-system causal edges across `@apackdev/link`, deleting ~150 lines of conservative blinding heuristics in `src/inspect.ts` | `#69` (landed), coordinated `apack-link` wire bump |
-| **P2** | [whole-app-graph-verification.md](whole-app-graph-verification.md) | Cross-system `composeGraphs()` static pass: cross-system ask-cycle detection, refusal exhaustiveness, substate-reachability mismatches, and unused backend endpoints | `#98`, `#101` (landed) |
+| **Done** | [whole-app-graph-verification.md](whole-app-graph-verification.md) | Cross-system `composeGraphs()` static pass: cross-system ask-cycle detection, refusal exhaustiveness, substate-reachability mismatches, and unused backend endpoints | `#98`, `#101` (landed) |
 | **P3** | [pack-fault-containment-and-drain.md](pack-fault-containment-and-drain.md) | Per-root-handle step budgets and fault isolation so a runaway third-party pack cannot halt the backend, plus `drain(handle)` for clean pack hot-reload/uninstall | Current kernel |
 | **P3** | [deterministic-flight-recorder.md](deterministic-flight-recorder.md) | Opt-in boundary input recorder that turns any live bug report or DevTools session into a deterministic replayable test and time-travel trace | `#69`, `#105`, `Clock` (landed) |
 | Waits on call sites | [run-combinators.md](run-combinators.md) | `race`, `all({ concurrency })`, `timeout`, `retry` and `stream` over branches that each get a scope of their own, so a branch given up has its asks and sleeps ended at once | Three call sites in apack (`#105` landed) |
