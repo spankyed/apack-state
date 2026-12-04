@@ -1767,7 +1767,8 @@ type HostEvent =
   | { type: 'NESTED_SNAPSHOT' }
   | { type: 'REST_SCOPE' }
   | { type: 'NESTED_TWO_TELLS' }
-  | { type: 'EVENT_IF'; ok: boolean }
+  | { type: 'NESTED_TWO_TELLS_OUTER' }
+  | { type: 'EVENT_TRY' }
   | { type: 'ALIAS_1'; id: string }
   | { type: 'ALIAS_2'; id: string }
   | { type: 'ALIAS_3'; id: string }
@@ -1791,8 +1792,14 @@ export const host = state<HostShape, HostEvent>()({
       const ed = child('editor', (tell(child('editor', 't1'), { type: 'B' }), 't1'))
       tell(ed, { type: 'A' })
     },
-    EVENT_IF: ({ ok }, { tell, child }) => {
-      if (ok) tell(child('editor', 't1'), { type: 'A' })
+    NESTED_TWO_TELLS_OUTER: (_, { tell, child }) => {
+      const ed = child('editor', 't1')
+      tell(ed, { type: 'A', payload: tell(ed, { type: 'B' }) })
+    },
+    EVENT_TRY: (_, { tell, child }) => {
+      try {
+        tell(child('editor', 't1'), { type: 'A' })
+      } catch {}
     },
     ALIAS_1: ({ id }, { tell: sendTo, child: getChild }) => {
       sendTo(getChild('editor', id), { type: 'A' })
@@ -1965,7 +1972,8 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) {
       }
-      return res.ok ? res.value : null
+      if (res.ok) return res.value
+      return null
     },
     TWO_STMT_OK_BLOCK_PURE: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})

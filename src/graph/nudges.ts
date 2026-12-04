@@ -302,10 +302,7 @@ export const createNudgeCollector = (env: GraphEnv) => {
         }
         if (ts.isReturnStatement(stmt)) {
           if (!stmt.expression) return false
-          if (curMode === 'ok') {
-            if (!isAskReturnExpr(stmt.expression)) return false
-            returnsAsk = true
-          } else if (curMode === 'fail') {
+          if (curMode === 'fail') {
             if (!isSimpleFallback(stmt.expression)) return false
           } else if (!checkAnswerExpr(stmt.expression)) {
             return false
