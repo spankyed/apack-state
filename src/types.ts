@@ -1153,8 +1153,14 @@ type FromOpt<From> = undefined extends From
       from: From
     }
 type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
-  ? { args?: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }
-  : { args: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false }) &
+  ? {
+      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). */
+      args?: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false
+    }
+  : {
+      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). */
+      args: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false
+    }) &
   FromOpt<From>
 
 /**
@@ -1594,6 +1600,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     options: FromOpt<From> &
       EachOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
+        /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
         work: OwnWork<Exclude<A, null | undefined | false>, T>
         done: (

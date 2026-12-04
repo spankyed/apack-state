@@ -229,10 +229,14 @@ starts: (start) => ({
 
 // Views it follows: the detail of the open thread (or nothing when `id` is null), and one for each open tab.
 follows: (follow) => ({
-  detail: follow('threads', 'detail', { from: ['id'], args: ({ id }) => (id ? { id } : null), updated: (update) => … }),
+  detail: follow('threads', 'detail', { from: ['id'], args: ({ id }) => { if (id) return { id } }, updated: (update) => … }),
   tab:    follow('threads', 'tab',    { each: 'openTabs', args: (threadId) => ({ threadId }), updated: (update, { key }) => … }),
 }),
 ```
+
+In both `loads` and `follows`, `args` doubles as the conditional gate: returning `null`, `undefined`, or `false` (or
+simply `if (!id) return`) aborts any in-flight load or stops the view without calling `done`/`updated`, while narrowing
+the guarded value in TypeScript automatically.
 
 ## When to use which
 
