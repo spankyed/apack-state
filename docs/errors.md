@@ -229,7 +229,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 |---|---|---|
 | `START: (_, { ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Panel, "", PanelEvent, App>'. | asking is for `run` and for an ask's handler |
 
-## The reads a state loads: what can be asked, and what it is asked from.
+## The reads a state loads: what can be asked, what it is asked from, and how they are reloaded.
 
 `type-tests/loads.ts`
 
@@ -275,7 +275,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `reload('local')` | TS2345: Argument of type '"local"' is not assignable to parameter of type '"status" \| "item"'. | a load declared on a child state cannot be reloaded from its enclosing state |
 | `reload('shared')` | TS2345: Argument of type '"shared"' is not assignable to parameter of type '"status" \| "item" \| "local"'. | a sibling state's load cannot be reloaded here |
 | `reload('shared', 'k1')` | TS2554: Expected 1 arguments, but got 2. | shared is a single load in siblingA |
-| `reload('status')` | TS2345: Argument of type '"status"' is not assignable to parameter of type 'never'. | no reloadable loads are declared in this state's shape |
+| `reload('status')` | TS2345: Argument of type '"status"' is not assignable to parameter of type 'never'. | `Shape` omits `loads`, so `reload` takes `never`; add `loads: { status: 'single' }` (or `'each'`) to `Shape` |
 | `status: load('svc', 'PING', { each: 'ids', done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "each">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]; … | status is declared as 'single' in Shape, so it cannot use each |
 | `item: load('svc', 'PING', { done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "single">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]… | item is declared as 'each' in Shape, so it must declare each |
 | `status: load({ each: 'ids', work: () => 1, done: () => {} }),` | TS2322: Type 'Loaded&lt;{ data: { ids: string[]; }; loads: { status: "single"; item: "each"; }; }, "", never, BatchNet, "each">' is not assignable to type 'Loaded&lt;{ data: { ids: string[]; … | own-work load with each does not match 'single' in Shape |

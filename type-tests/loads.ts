@@ -1,4 +1,4 @@
-// The reads a state loads: what can be asked, and what it is asked from.
+// The reads a state loads: what can be asked, what it is asked from, and how they are reloaded.
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
@@ -235,12 +235,25 @@ forNet<BatchNet>()<
   },
 })
 
-// A state that omits `loads` from `Shape` cannot call `reload` at compile time.
+// Calling `reload('status')` on a state whose `Shape` omits `loads` fails with `parameter of type 'never'`.
 forNet<BatchNet>()<{ data: { ids: string[] } }, { type: 'GO' }>()({
   data: { ids: [] },
   on: {
     GO: (_, { reload }) => {
-      // @ts-expect-error no reloadable loads are declared in this state's shape
+      // @ts-expect-error `Shape` omits `loads`, so `reload` takes `never`; add `loads: { status: 'single' }` (or `'each'`) to `Shape`
+      reload('status')
+    },
+  },
+  loads: (load) => ({
+    status: load('svc', 'PING', { done: () => {} }),
+  }),
+})
+
+// Fix: declare `loads: { status: 'single' }` on `Shape` to enable `reload('status')`.
+forNet<BatchNet>()<{ data: { ids: string[] }; loads: { status: 'single' } }, { type: 'GO' }>()({
+  data: { ids: [] },
+  on: {
+    GO: (_, { reload }) => {
       reload('status')
     },
   },

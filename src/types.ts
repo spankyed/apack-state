@@ -486,6 +486,8 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * in-flight request or waiting `every` poll timer, re-evaluates `args` against current `data`, and starts a fresh
    * load immediately (or stays idle if `args` returns nothing). For an `each` load, pass `key` to reload that active
    * key alone, or omit `key` to reload every currently active key.
+   *
+   * Declare load names on `Shape['loads']` (`'single'` or `'each'`) to enable `reload()`.
    */
   reload<K extends keyof DataAt<R, H, 'loads'> & string>(
     name: K,
