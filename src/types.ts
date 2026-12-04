@@ -447,7 +447,11 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * `many`, each call runs concurrently. How each finishes goes to its declared `done` handler.
    */
   call<K extends keyof CallsAt<R, H> & string>(name: K, ...rest: CallParams<CallsAt<R, H>[K]>): void
-  /** Cancels an in-flight call (`single`, one key of `each`, or all active instances when `key` is omitted on `each` or on `many`): the responder is aborted and `done` is not called. */
+  /**
+   * Cancels an in-flight call (`single`, one key of `each`, or all active instances when `key` is omitted on `each` or
+   * on `many`): the responder is aborted and `done` is not called. To cancel a group of calls together on navigation or
+   * selection change, declare them in `calls` on a child substate instead of cancelling them one by one.
+   */
   cancel<K extends keyof CallsAt<R, H> & string>(name: K, ...key: CancelParams<CallsAt<R, H>[K]>): void
 
   /**
@@ -1154,11 +1158,11 @@ type FromOpt<From> = undefined extends From
     }
 type StandingArgsOpt<R, H extends string, From, Many, A> = ({} extends Read<A>
   ? {
-      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). */
+      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). To gate a `{}`-arg read on a mode or lifecycle rather than a field, place it on that substate. */
       args?: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false
     }
   : {
-      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). */
+      /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work / stop following and run nothing (`done`/`updated` is not called). To gate a `{}`-arg read on a mode or lifecycle rather than a field, place it on that substate. */
       args: (this: void, ...given: Given_<R, H, From, Many>) => Read<A> | null | undefined | false
     }) &
   FromOpt<From>
@@ -1600,7 +1604,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     options: FromOpt<From> &
       EachOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
-        /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). */
+        /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). To gate a read on a mode or lifecycle rather than a field, place it on that substate. */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
         work: OwnWork<Exclude<A, null | undefined | false>, T>
         done: (
