@@ -393,7 +393,10 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
 export type ExploreStateOptions<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never> = {
   /** The state definition under test. */
   readonly state: State<S, E, A, G>
-  /** Runtime ref to start `state` under (defaults to `'under test'`). */
+  /**
+   * Runtime ref to start `state` under (defaults to the sole graph's non-empty `title` when `graphs` is a
+   * single-graph `GraphJson`, or `'under test'`).
+   */
   readonly ref?: string
   /** System side to run on (defaults to `'backend'`). */
   readonly side?: 'backend' | 'window'
@@ -701,7 +704,6 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
       }
       sys.stop()
       guard.assertNone()
-      mergeCoverage(coverageByRef, inspector.coverage())
     } catch (error) {
       const causalTrace = inspector.format({ last: 20 })
       sys.stop()
@@ -714,6 +716,7 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
         { cause: minimal.error },
       )
     }
+    mergeCoverage(coverageByRef, inspector.coverage())
   }
 
   return { runs: runCount, steps: totalSteps, seed: baseSeed, coverage: [...coverageByRef.values()] }

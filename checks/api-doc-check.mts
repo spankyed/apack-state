@@ -445,6 +445,15 @@ await run([
         )
       })
       strictEqual(switchBreakInsideBlock.status, 0, switchBreakInsideBlock.err)
+
+      const nonArgNonExitingBranch = withFixture((dir) => {
+        editFile(
+          join(dir, 'src', 'graph.ts'),
+          "    } else if (arg === '--json') {\n      json = true\n    } else if (arg.startsWith('--')) {\n      err(`Unknown option: ${arg}\\n`)\n      return 1\n    } else {\n      files.push(arg)\n    }",
+          "    } else {\n      if (check) {\n        strict = true\n      } else if (arg.startsWith('--')) {\n        err(`Unknown option: ${arg}\\n`)\n        return 1\n      } else {\n        files.push(arg)\n      }\n      if (arg === '--json') {\n        json = true\n      }\n    }",
+        )
+      })
+      strictEqual(nonArgNonExitingBranch.status, 0, nonArgNonExitingBranch.err)
     },
   ],
 ])

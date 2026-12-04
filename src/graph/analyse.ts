@@ -349,9 +349,9 @@ const analyseState = (
   const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
-  const dropArms = (path: string, key?: string): void => {
+  const dropArms = (matches: (arm: StateGraph['arms'][number], key: string) => boolean): void => {
     for (let i = armKeys.length - 1; i >= 0; i--) {
-      if (key !== undefined ? armKeys[i] === key : arms[i]!.in === path) {
+      if (matches(arms[i]!, armKeys[i]!)) {
         armKeys.splice(i, 1)
         arms.splice(i, 1)
       }
@@ -1214,6 +1214,7 @@ const analyseState = (
     if (item.kind === 'unread') {
       if (ts.isSpreadAssignment(inner)) noteUncertain(spreadNote(inner, where(path, 'states')), inner)
       else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
+      if (!isNonComputedProtoProp(env, inner)) dropArms((arm) => arm.in !== path && around(path, arm.in))
       hideTable(path)
       scan(inner, here)
       return
@@ -1259,7 +1260,7 @@ const analyseState = (
         `spread in ${where(path, name)} could not be statically read: write each of its entries out, made by what ${name} is handed`,
         entry,
       )
-      if (name === 'arms') dropArms(path)
+      if (name === 'arms') dropArms((arm) => arm.in === path)
       unreadEntries()
       scan(entry, unplaced)
       return
@@ -1277,7 +1278,8 @@ const analyseState = (
         `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
         entry,
       )
-      if (name === 'arms') dropArms(path, entryName === undefined ? undefined : timerKey(path, entryName))
+      if (name === 'arms')
+        dropArms((arm, key) => (entryName === undefined ? arm.in === path : key === timerKey(path, entryName)))
       // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
       const expired =
         name === 'arms' && entryName !== undefined && byTimerKey.has(timerKey(path, entryName))
@@ -1383,6 +1385,7 @@ const analyseState = (
     const here = handlersIn(path)
     for (const item of flattenObjectLiteral(env, object, spreadCache)) {
       if (item.kind === 'unread') {
+        if (!isNonComputedProtoProp(env, item.node)) dropArms((arm) => around(path, arm.in))
         if (ts.isSpreadAssignment(item.node)) {
           noteUncertain(spreadNote(item.node, path || 'definition'), item.node)
           hideTable(path)

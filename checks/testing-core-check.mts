@@ -1796,6 +1796,56 @@ await run([
         name: 'TypeError',
         message: /graphs\.states is not a StateGraph/,
       })
+
+      // Graph-resolution TypeErrors raised during post-run coverage() propagate directly rather than shrinking as a state failure.
+      const flatPeer = state<{ data: { n: number } }>()({ data: { n: 0 } })
+      const emptyGraph = (title: string): StateGraph => ({
+        title,
+        states: [],
+        initials: {},
+        moves: [],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        unreadArms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: title,
+      })
+      const ambiguousPeerEnvelope: GraphJson = {
+        version: 1,
+        files: [
+          {
+            file: 'a.mts',
+            graphs: [emptyGraph('Counter'), emptyGraph('Peer'), emptyGraph('peer')],
+          },
+        ],
+      }
+      let peerSetups = 0
+      await rejects(
+        exploreState({
+          ...base,
+          ref: 'Counter',
+          graphs: ambiguousPeerEnvelope,
+          setup: (sys) => {
+            peerSetups++
+            sys.start('PEER', flatPeer)
+          },
+          steps: 3,
+          runs: 1,
+        }),
+        (err: unknown) =>
+          err instanceof TypeError &&
+          err.message.includes("matches 2 graphs for ref 'PEER'") &&
+          !err.message.includes('exploreState failed on run'),
+      )
+      strictEqual(peerSetups, 1)
     },
   ],
 ])

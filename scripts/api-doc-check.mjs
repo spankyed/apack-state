@@ -1035,6 +1035,7 @@ function readRunGraphCli(sf, importedFiles) {
     const before = [...inherited]
     const nonExiting = []
     const exited = []
+    let opaqueNonExiting = false
     let link = node
     while (link) {
       const prior = [...before]
@@ -1043,13 +1044,15 @@ function readRunGraphCli(sf, importedFiles) {
       if (tests === null) {
         unreadConditions.add(link.expression)
         problems.push(`${at(link.expression)} is a condition on the argument this check cannot read`)
+        if (!branchExits) opaqueNonExiting = true
       } else {
         for (const test of tests) takeTest(test, refuses(link.thenStatement), before)
-        if (branchExits) {
+        if (!branchExits) {
+          if (tests.length) nonExiting.push(...tests)
+          else opaqueNonExiting = true
+        } else if (!opaqueNonExiting) {
           const except = nonExiting.length ? [...nonExiting] : undefined
           for (const test of tests) exited.push(except ? { ...test, except } : test)
-        } else {
-          nonExiting.push(...tests)
         }
       }
       walkChains(link.thenStatement, prior)

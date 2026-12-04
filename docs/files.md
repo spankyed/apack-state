@@ -72,7 +72,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `checks/rows-check.mts` | A step as one unit of the database: a handler's rows, data and what it sent kept together, on both stores. Runs, for about 12 seconds |
 | `checks/rows-property.mts` | The same rule as a property: runs of handlers made from a seed, held against a model of a few lines, one after another and under way together. Runs, for about 25 seconds, and names the seed of a run that differs |
 | `checks/views-check.mts` | A window hears of a step after its views show it: views over the link, and what a step sends windows held until they have been sent its rows. Under every ordering in memory, and on elmdb. Runs, for about 10 seconds |
-| `src/graph.ts` | `@apackdev/state/graph`: public types (`GraphOptions`, `GraphFinding`, `StateGraph`), facade, and CLI (`analyseGraphs`, `formatGraphs`, `runGraphCli`) |
+| `src/graph.ts` | `@apackdev/state/graph`: public types (`GraphOptions`, `GraphFinding`, `GraphJson`, `StateGraph`), facade, and CLI (`analyseGraphs`, `formatGraphs`, `runGraphCli`) |
 | `src/graph/program.ts` | Internal `LruCache`, peer `typescript` loader, cached `tsconfig` option reader, and per-options `SourceFile` cache backing `analyseGraphs` |
 | `src/graph/types.ts` | Internal `GraphEnv` and shared TypeScript AST/type-inspection helpers |
 | `src/graph/directives.ts` | `tsc`-parity `@ts-expect-error` / `@ts-ignore` suppression directive scanner |

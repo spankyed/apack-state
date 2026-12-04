@@ -3069,6 +3069,144 @@ export const s = state<S, { type: 'GO' }>()({
       strictEqual(dagGraph!.complete, true)
     },
   ],
+  [
+    'trailing unread spreads and computed keys after arms or states drop overwritten timers into unreadArms without touching unaffected scopes',
+    () => {
+      const [spreadAfter] = graphsIn(`
+type S = {
+  states: {
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' }; states: { sub: { arms: { inner: 'single' } } } }
+  }
+}
+declare const override: Record<string, unknown>
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    b: {
+      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('kept') } },
+    },
+    a: {
+      initial: 'sub',
+      arms: ({ single }) => ({ t: single({ after: 100 }) }),
+      on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
+      states: {
+        sub: {
+          arms: ({ single }) => ({ inner: single({ after: 50 }) }),
+          on: { GO: (_, { arm }) => { arm('inner') } },
+        },
+      },
+      ...(override as {}),
+    },
+  },
+})`)
+      strictEqual(spreadAfter!.complete, false)
+      deepStrictEqual(spreadAfter!.arms, [
+        { name: 'kept', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(spreadAfter!.unreadArms, [
+        { name: 't', in: 'a' },
+        { name: 'inner', in: 'a.sub' },
+      ])
+
+      const [spreadInStates] = graphsIn(`
+type S = {
+  arms: { rootT: 'single' }
+  states: {
+    b: { arms: { bT: 'single' } }
+    a: { arms: { aT: 'single' }; states: { sub: { arms: { subT: 'single' } } } }
+  }
+}
+declare const override: Record<string, unknown>
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  on: { GO: (_, { arm }) => { arm('rootT') } },
+  states: {
+    b: {
+      arms: ({ single }) => ({ bT: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('bT') } },
+    },
+    a: {
+      initial: 'sub',
+      arms: ({ single }) => ({ aT: single({ after: 100 }) }),
+      on: { GO: (_, { arm }) => { arm('aT'); return { at: 'b' as const } } },
+      states: {
+        sub: {
+          arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+          on: { GO: (_, { arm }) => { arm('subT') } },
+        },
+        ...(override as {}),
+      },
+    },
+  },
+})`)
+      strictEqual(spreadInStates!.complete, false)
+      deepStrictEqual(spreadInStates!.arms, [
+        { name: 'rootT', in: '', kind: 'single', after: '200ms', whenArmed: 'restart' },
+        { name: 'bT', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+        { name: 'aT', in: 'a', kind: 'single', after: '100ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(spreadInStates!.unreadArms, [{ name: 'subT', in: 'a.sub' }])
+
+      const [protoTrailing] = graphsIn(`
+type S = {
+  arms: { rootT: 'single' }
+  states: { a: { arms: { subT: 'single' } } }
+}
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  on: { GO: (_, { arm }) => { arm('rootT') } },
+  states: {
+    a: {
+      arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+      on: { GO: (_, { arm }) => { arm('subT') } },
+    },
+    ...({}),
+    __proto__: Object.prototype,
+  },
+  __proto__: Object.prototype,
+})`)
+      strictEqual(protoTrailing!.complete, false)
+      deepStrictEqual(protoTrailing!.arms, [
+        { name: 'rootT', in: '', kind: 'single', after: '200ms', whenArmed: 'restart' },
+        { name: 'subT', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(protoTrailing!.unreadArms, [])
+
+      const [computedInArms] = graphsIn(`
+type S = {
+  states: {
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' } }
+  }
+}
+declare const dynKey: string
+export const s = state<S, { type: 'GO' }>()({
+  initial: 'a',
+  states: {
+    b: {
+      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      on: { GO: (_, { arm }) => { arm('kept') } },
+    },
+    a: {
+      arms: ({ single }) => ({
+        t: single({ after: 100 }),
+        [dynKey]: single({ after: 50 }),
+      }),
+      on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
+    },
+  },
+})`)
+      strictEqual(computedInArms!.complete, false)
+      deepStrictEqual(computedInArms!.arms, [
+        { name: 'kept', in: 'b', kind: 'single', after: '25ms', whenArmed: 'restart' },
+      ])
+      deepStrictEqual(computedInArms!.unreadArms, [{ name: 't', in: 'a' }])
+    },
+  ],
 ])
 
 function inWork(body: string): string[] {
