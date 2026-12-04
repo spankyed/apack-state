@@ -327,7 +327,11 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   its state raises and it was sent from outside, `unhandled` otherwise. What moved its state says where to (`at`), so
   a step that handled several things says which moved what. An event or an ask that came through the
   system's port says where from (`across: 'window'` on a backend, `across: 'backend'` in a window); one sent, raised
-  or asked here says nothing. An ask, its progress, its answer and what is done with it carry one `id`, the system's
+  or asked here says nothing. When the sender system is inspected (`log` is attached), outbound port calls also carry a
+  payload-free `WireOrigin` (`{ from: systemId, step, opId?, ref? }`) inside `PortSending`, stamped onto `StepLog.systemId`
+  on the sender and onto `Handled.origin` (or `Handled.origins` for multi-step coalesced `progress`) on the receiver so
+  cross-system causal edges are exact under arbitrary concurrency, drops, and `clear()`. When uninspected, `origin` is
+  omitted for zero wire overhead. An ask, its progress, its answer and what is done with it carry one `id`, the system's
   own, as do a state's own work and what is done with it, and a view's updates, so that what one step began is found
   in the steps it led to. Everything else an earlier
   step led to says which (`since`): a timer's expiry the step that armed it, a load's poll tick the step that

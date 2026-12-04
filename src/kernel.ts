@@ -58,7 +58,15 @@ import {
   startsOf,
   tablesOf,
 } from './types.ts'
-import type { Clock, Following, Lane, PeerPort, Port, PortOutcome } from './port.ts'
+import type { Clock, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
+
+/** Per-process CSPRNG nonce + monotonic counter giving each `system()` a unique opaque id across realms and processes. */
+const PROCESS_NONCE = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(6)), (b) =>
+  (b | 256).toString(16).slice(1),
+).join('')
+let systemSeq = 0
+const utf8Bytes = new TextEncoder()
+const ORIGIN_MAX_BYTES = 256
 
 /** A null-prototype record for runtime-keyed maps, so keys like `toString` or `__proto__` never collide with `Object.prototype`. */
 const dict = <V = unknown>(entries?: Iterable<readonly [string, V]>): Record<string, V> => {
@@ -161,11 +169,11 @@ class Refusal extends Error {
 }
 class Question {
   settled = false
-  constructor(private readonly settle: (outcome: AnyOutcome) => void) {}
-  end(outcome: AnyOutcome): void {
+  constructor(private readonly settle: (outcome: AnyOutcome, how?: PortSending) => void) {}
+  end(outcome: AnyOutcome, how?: PortSending): void {
     if (!this.settled) {
       this.settled = true
-      this.settle(outcome)
+      this.settle(outcome, how)
     }
   }
 }
@@ -383,6 +391,7 @@ type Item = Led &
         event: AnyEvent
         /** Sent by the state to itself. */ own?: true
         /** Came through this system's port. */ across?: true
+        /** Sender origin carried across the port, when the sender attached one. */ origin?: WireOrigin
       }
     | {
         kind: 'ask'
@@ -390,10 +399,11 @@ type Item = Led &
         name: string
         args: object
         question: Question
-        progress?: (update: unknown) => void
+        progress?: (update: unknown, how?: PortSending) => void
         gone?: AbortSignal
         chain?: readonly string[]
         /** Came through this system's port. */ across?: true
+        /** Sender origin carried across the port, when the sender attached one. */ origin?: WireOrigin
       }
     | {
         kind: 'result'
@@ -410,6 +420,7 @@ type Item = Led &
         live: Live
         update: ViewUpdate<unknown>
         opId: number
+        origin?: WireOrigin
       }
     | {
         kind: 'done'
@@ -436,6 +447,7 @@ type Item = Led &
         live: Live
         updates: unknown[]
         opId: number
+        origins?: readonly WireOrigin[]
       }
     | { kind: 'call'; of: Active; name: string; key: string | undefined; hasInput: boolean; input: unknown }
     | { kind: 'cancel'; of: Active; name: string; key: string | undefined }
@@ -443,7 +455,13 @@ type Item = Led &
     | { kind: 'disarm'; of: Active; name: string; key: string | undefined }
     | { kind: 'expired'; of: Active; name: string; id: string; key: string | undefined; live: Armed }
     | { kind: 'poll'; made?: false; of: Active; name: string; id: string; key: string | undefined; live: Live }
-    | { kind: 'answer'; question: Question; outcome: AnyOutcome; change?: { of: Active; next: unknown } }
+    | {
+        kind: 'answer'
+        question: Question
+        outcome: AnyOutcome
+        change?: { of: Active; next: unknown }
+        origin?: WireOrigin
+      }
     | { kind: 'out'; leave: () => void; said?: Said }
   )
 
@@ -513,6 +531,10 @@ export interface Handled {
   readonly since?: number
   /** Where an event or ask came from, when it came through this system's port: a window, on a backend, or the backend, in a window. One sent, raised or asked here says nothing. */
   readonly across?: 'window' | 'backend'
+  /** Payload-free sender origin carried across the port, when the sender attached one. */
+  readonly origin?: WireOrigin
+  /** All distinct sender origins coalesced into a frame-batched `progress` delivery, when more than one sender step contributed. */
+  readonly origins?: readonly WireOrigin[]
 }
 /** One thing that was sent at a step's commit, or that began or ended in it (a view followed or unfollowed, an ask `cancelled` by whoever made it): what kind, to whom, and its name. Never what it carried. */
 export interface Sent {
@@ -543,6 +565,8 @@ type Said = Sent | (() => Sent | undefined)
 export interface StepLog {
   /** This system's steps, counted from 1. A step the kernel threw out of is not logged and keeps its number, so there is a gap for it. */
   readonly number: number
+  /** Opaque per-system id matching `WireOrigin.from` on outbound messages from this system. */
+  readonly systemId?: string
   /** When this step began, in milliseconds since 1970, if the system was given a clock. */
   readonly now?: number
   /** `committed`; `lost`, when its rows could not be kept and the system stopped; `halted`, when it ran away. */
@@ -593,7 +617,7 @@ export interface Defect {
 /** A typed named-peer handler: either a direct event callback or a `PeerPort`-shaped object. */
 export type TypedPeer<E = unknown> =
   | ((this: void, event: [AnyEvent] extends [E] ? unknown : Read<E>) => void)
-  | { tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>): void }
+  | { tell(peer: string, event: [AnyEvent] extends [E] ? unknown : Read<E>, how?: PortSending): void }
 
 export interface System<N extends Net = Net> {
   start<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(
@@ -723,6 +747,7 @@ export function system<N extends Net = Net>(host: {
   invariants?: boolean
 }): System<N> {
   const called = host.name ?? host.side
+  const systemId = `${PROCESS_NONCE}-${++systemSeq}`
   const putOff =
     host.later ??
     ((_: Lane, run: () => void): void => {
@@ -788,9 +813,10 @@ export function system<N extends Net = Net>(host: {
    * with progress that came straight after it, and its order against every other message is the order it was sent in.
    */
   const gathered: Array<{
-    hears: (this: void, updates: unknown[]) => void
+    hears: (this: void, updates: unknown[], origins?: readonly WireOrigin[]) => void
     signal: AbortSignal | undefined
     updates: unknown[]
+    origins?: WireOrigin[]
   }> = []
   let due = false
 
@@ -925,17 +951,40 @@ export function system<N extends Net = Net>(host: {
       else leave.unsaid?.()
     }
   }
+  /**
+   * Payload-free sender origin for outbound port calls, bounded to 256 UTF-8 JSON bytes (matching `@apackdev/link`'s
+   * `ORIGIN` limit); omits `ref` if including it would exceed the cap, and omitted altogether when uninspected (`!host.log`).
+   */
+  const wireHow = (opId?: number, ref?: string): PortSending | undefined => {
+    if (!host.log) return undefined
+    const base: WireOrigin = {
+      from: systemId,
+      step: activeStep!,
+      ...(opId === undefined ? {} : { opId }),
+    }
+    if (ref) {
+      const withRef: WireOrigin = { ...base, ref }
+      if (utf8Bytes.encode(JSON.stringify(withRef)).byteLength <= ORIGIN_MAX_BYTES) return { origin: withRef }
+    }
+    return { origin: base }
+  }
   /** An answer leaves when the step's rows are kept. If they cannot be, whoever asked is told that it failed. */
   const answer = (question: Question, outcome: AnyOutcome): void => {
-    const asked = askedOf.get(question)
+    const asked = askedOf.get(question)!
     const said: Sent = {
       kind: 'answer',
-      ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}),
+      to: asked.ref,
+      name: asked.name,
+      id: asked.id,
       outcome: outcome.ok ? 'ok' : outcome.failure.kind,
     }
     leaving.push(
-      Object.assign(() => question.end(outcome), {
-        lost: () => question.end(refusal('failed', 'What this step wrote could not be kept, so nothing was changed')),
+      Object.assign(() => question.end(outcome, wireHow(asked.id, asked.ref)), {
+        lost: () =>
+          question.end(
+            refusal('failed', 'What this step wrote could not be kept, so nothing was changed'),
+            wireHow(asked.id, asked.ref),
+          ),
         said,
         anyway: true as const,
       }),
@@ -1073,7 +1122,7 @@ export function system<N extends Net = Net>(host: {
             return
           }
           try {
-            target.tell(to.peer, event)
+            target.tell(to.peer, event, wireHow(undefined, to.peer))
           } catch (error) {
             outcome = 'failed'
             throw error
@@ -1093,20 +1142,29 @@ export function system<N extends Net = Net>(host: {
       trace(`nothing to tell ${ref}: not connected`)
       return
     }
-    out(() => mine.tell(ref, event), { kind: 'tell', to: ref, name: event.type })
+    out(() => mine.tell(ref, event, wireHow(undefined, ref)), { kind: 'tell', to: ref, name: event.type })
   }
 
+  const sameOrigin = (a: WireOrigin, b: WireOrigin): boolean => a.from === b.from && a.step === b.step
   const handOver = (): void => {
     due = false
-    for (const { hears, signal, updates } of gathered.splice(0))
-      if (!signal?.aborted) safely('what hears progress', () => hears(updates))
+    for (const { hears, signal, updates, origins } of gathered.splice(0))
+      if (!signal?.aborted) safely('what hears progress', () => hears(updates, origins))
   }
   const gather =
-    (hears: (this: void, updates: unknown[]) => void, signal: AbortSignal | undefined) =>
-    (update: unknown): void => {
+    (
+      hears: (this: void, updates: unknown[], origins?: readonly WireOrigin[]) => void,
+      signal: AbortSignal | undefined,
+    ) =>
+    (update: unknown, origin?: WireOrigin): void => {
       const last = gathered[gathered.length - 1]
-      if (last?.hears === hears) last.updates.push(update)
-      else gathered.push({ hears, signal, updates: [update] })
+      if (last?.hears === hears) {
+        last.updates.push(update)
+        if (origin) {
+          if (!last.origins) last.origins = [origin]
+          else if (!last.origins.some((seen) => sameOrigin(seen, origin))) last.origins.push(origin)
+        }
+      } else gathered.push({ hears, signal, updates: [update], ...(origin ? { origins: [origin] } : {}) })
       if (!due) {
         due = true
         frame(handOver)
@@ -1127,7 +1185,7 @@ export function system<N extends Net = Net>(host: {
     name: string,
     args: object,
     signal: AbortSignal | undefined,
-    onProgress: ((updates: unknown[]) => void) | undefined,
+    onProgress: ((updates: unknown[], origins?: readonly WireOrigin[]) => void) | undefined,
     opId = ++causalSeq,
     chain?: readonly string[],
     since?: number,
@@ -1162,7 +1220,19 @@ export function system<N extends Net = Net>(host: {
         signal?.addEventListener('abort', givenUp, { once: true })
         // In the same system the asker's own signal tells the answerer; across a link, the port does.
         if (!isAcross(to)) {
-          enqueue({ kind: 'ask', ref, name, args, question, progress, gone: signal, chain }, since)
+          enqueue(
+            {
+              kind: 'ask',
+              ref,
+              name,
+              args,
+              question,
+              progress: progress ? (update) => progress(update) : undefined,
+              gone: signal,
+              chain,
+            },
+            since,
+          )
           return
         }
         const peer = up
@@ -1188,12 +1258,18 @@ export function system<N extends Net = Net>(host: {
                 ref,
                 name,
                 args,
-                (update) => progress?.(update),
-                (outcome) => {
+                (update, how) => progress?.(update, how?.origin),
+                (outcome, how) => {
                   settled = true
                   abort.removeEventListener('abort', gone)
-                  arrive({ kind: 'answer', question, outcome: outcome as AnyOutcome })
+                  arrive({
+                    kind: 'answer',
+                    question,
+                    outcome: outcome as AnyOutcome,
+                    ...(how?.origin ? { origin: how.origin } : {}),
+                  })
                 },
+                wireHow(opId, ref),
               )
             } catch (error) {
               if (!settled) arrive({ kind: 'answer', question, outcome: refusal('failed', said(error)) })
@@ -1377,7 +1453,8 @@ export function system<N extends Net = Net>(host: {
         if (target === undefined) return
         out(
           () => {
-            for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event))
+            const how = wireHow(undefined, target)
+            for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event, how))
           },
           { kind: 'broadcast', to: target, name: event.type },
         )
@@ -1710,15 +1787,18 @@ export function system<N extends Net = Net>(host: {
     for (const question of active.questions) {
       // Ended as abandoned: an answer its handler gives later has nobody to go to, and is not one.
       abandoned.add(question)
-      const asked = askedOf.get(question)
-      const endAbandoned = (): void => question.end(refusal('abandoned', 'It stopped before answering'))
+      const asked = askedOf.get(question)!
+      const endAbandoned = (): void =>
+        question.end(refusal('abandoned', 'It stopped before answering'), wireHow(asked.id, asked.ref))
       leaving.push(
         Object.assign(endAbandoned, {
           lost: endAbandoned,
           anyway: true as const,
           said: {
             kind: 'abandoned',
-            ...(asked ? { to: asked.ref, name: asked.name, id: asked.id } : {}),
+            to: asked.ref,
+            name: asked.name,
+            id: asked.id,
           } satisfies Sent,
         }),
       )
@@ -1943,8 +2023,20 @@ export function system<N extends Net = Net>(host: {
     const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
     const hears =
       declared.progress &&
-      ((updates: unknown[]): void => {
-        if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId })
+      ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
+        if (mine())
+          arrive({
+            kind: 'progress',
+            made: false,
+            of: at,
+            name,
+            id,
+            key,
+            live,
+            updates,
+            opId,
+            ...(origins?.length ? { origins } : {}),
+          })
       })
     const made = declared.work
       ? doing(declared.work, what, signal, at.top.ref, name, opId, live, hears)
@@ -2080,10 +2172,10 @@ export function system<N extends Net = Net>(host: {
             feature: string,
             view: string,
             args: object,
-            updated: (update: ViewUpdate<unknown>) => void,
+            updated: (update: ViewUpdate<unknown>, origin?: WireOrigin) => void,
             opId: number,
           ) => {
-            const running = serves(feature, view, args, updated)
+            const running = serves(feature, view, args, (update) => updated(update))
             say({ kind: 'follow', to: feature, name: view, id: opId })
             return () => {
               say({ kind: 'unfollow', to: feature, name: view, id: opId })
@@ -2096,7 +2188,7 @@ export function system<N extends Net = Net>(host: {
             feature: string,
             view: string,
             args: object,
-            updated: (update: ViewUpdate<unknown>) => void,
+            updated: (update: ViewUpdate<unknown>, origin?: WireOrigin) => void,
             opId: number,
           ) => {
             let following: Following | undefined
@@ -2108,11 +2200,12 @@ export function system<N extends Net = Net>(host: {
                   feature,
                   view,
                   args,
-                  (update) => updated(update as ViewUpdate<unknown>),
-                  (failure) => {
+                  (update, how) => updated(update as ViewUpdate<unknown>, how?.origin),
+                  (failure, how) => {
                     following = undefined
-                    updated({ ok: false, failure })
+                    updated({ ok: false, failure }, how?.origin)
                   },
+                  wireHow(opId, feature),
                 )
               },
               { kind: 'follow', to: feature, name: view, id: opId },
@@ -2152,9 +2245,19 @@ export function system<N extends Net = Net>(host: {
                   feature,
                   declared.view,
                   what as object,
-                  (update) => {
+                  (update, origin) => {
                     if (!at.controller.signal.aborted && at.following.get(id) === live)
-                      arrive({ kind: 'view', of: at, name, id, key, live, update, opId })
+                      arrive({
+                        kind: 'view',
+                        of: at,
+                        name,
+                        id,
+                        key,
+                        live,
+                        update,
+                        opId,
+                        ...(origin ? { origin } : {}),
+                      })
                   },
                   opId,
                 )
@@ -2712,6 +2815,7 @@ export function system<N extends Net = Net>(host: {
           name: item.event.type,
           ...(item.own ? { own: true as const } : {}),
           ...(item.across ? { across: acrossFrom } : {}),
+          ...(item.origin ? { origin: item.origin } : {}),
         }
       case 'ask':
         return {
@@ -2720,19 +2824,38 @@ export function system<N extends Net = Net>(host: {
           name: item.name,
           id: askedOf.get(item.question)!.id,
           ...(item.across ? { across: acrossFrom } : {}),
+          ...(item.origin ? { origin: item.origin } : {}),
         }
       case 'result':
       case 'failure':
         return { kind: item.kind, ref: item.of.top.ref, name: item.of.path || item.of.name }
       case 'view':
-      case 'done':
-      case 'progress':
         return {
-          kind: item.kind,
+          kind: 'view',
           ref: item.of.top.ref,
           name: item.name,
           ...(item.key === undefined ? {} : { key: item.key }),
           id: item.opId,
+          ...(item.origin ? { origin: item.origin } : {}),
+        }
+      case 'done':
+        return {
+          kind: 'done',
+          ref: item.of.top.ref,
+          name: item.name,
+          ...(item.key === undefined ? {} : { key: item.key }),
+          id: item.opId,
+        }
+      case 'progress':
+        return {
+          kind: 'progress',
+          ref: item.of.top.ref,
+          name: item.name,
+          ...(item.key === undefined ? {} : { key: item.key }),
+          id: item.opId,
+          ...(item.origins?.length
+            ? { origin: item.origins[0]!, ...(item.origins.length > 1 ? { origins: item.origins } : {}) }
+            : {}),
         }
       case 'call':
       case 'cancel':
@@ -2749,7 +2872,13 @@ export function system<N extends Net = Net>(host: {
       // Every ask an answer comes back to was noted where it was made, or where it arrived to be answered.
       case 'answer': {
         const asked = askedOf.get(item.question)!
-        return { kind: 'answer', ref: asked.ref, name: asked.name, id: asked.id }
+        return {
+          kind: 'answer',
+          ref: asked.ref,
+          name: asked.name,
+          id: asked.id,
+          ...(item.origin ? { origin: item.origin } : {}),
+        }
       }
     }
   }
@@ -2870,7 +2999,13 @@ export function system<N extends Net = Net>(host: {
         Object.assign(workScopeOf(found.of, signal, own.signal, workSignal, nextChain), {
           refuse: (kind: string, message: string, data?: object) => new Refusal(kind, message, data),
           progress: (update: unknown) => {
-            if (!workSignal.aborted) out(() => progress?.(update), { kind: 'progress', to: item.ref, name, id: askId })
+            if (!workSignal.aborted)
+              out(() => progress?.(update, wireHow(askId, item.ref)), {
+                kind: 'progress',
+                to: item.ref,
+                name,
+                id: askId,
+              })
           },
         }),
       )
@@ -2995,9 +3130,22 @@ export function system<N extends Net = Net>(host: {
         const { hasInput, input } = item
         const hears =
           declared.progress &&
-          ((updates: unknown[]): void => {
+          ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
             if (mine())
-              arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId })
+              arrive({
+                kind: 'progress',
+                made: true,
+                of: at,
+                name,
+                id,
+                key,
+                hasInput,
+                input,
+                live,
+                updates,
+                opId,
+                ...(origins?.length ? { origins } : {}),
+              })
           })
         const made = declared.work
           ? doing(declared.work, asked, signal, top.ref, name, opId, live, hears)
@@ -3453,7 +3601,7 @@ export function system<N extends Net = Net>(host: {
       flush()
     } finally {
       const number = ++logged
-      if (log && told) safely('the step log', () => log({ number, ...told }))
+      if (log && told) safely('the step log', () => log({ number, systemId, ...told }))
       activeStep = undefined
       flushing = false
     }
@@ -3534,18 +3682,26 @@ export function system<N extends Net = Net>(host: {
   }
 
   const port: Port = {
-    tell: (to, event) => arrive({ kind: 'event', ref: to, event: event as AnyEvent, across: true }),
-    ask: (to, name, args, progress, done) => {
+    tell: (to, event, how) =>
+      arrive({
+        kind: 'event',
+        ref: to,
+        event: event as AnyEvent,
+        across: true,
+        ...(how?.origin ? { origin: how.origin } : {}),
+      }),
+    ask: (to, name, args, progress, done, how) => {
       const gone = new AbortController()
       arrive({
         kind: 'ask',
         ref: to,
         name,
         args: args as object,
-        question: new Question((outcome) => done(outcome as PortOutcome)),
-        progress,
+        question: new Question((outcome, replyHow) => done(outcome as PortOutcome, replyHow)),
+        progress: (update, progressHow) => progress(update, progressHow),
         gone: gone.signal,
         across: true,
+        ...(how?.origin ? { origin: how.origin } : {}),
       })
       return () => gone.abort(new Error('Whoever asked has gone'))
     },

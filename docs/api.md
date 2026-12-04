@@ -269,7 +269,7 @@ function system<N extends Net = Net>(host: {
 | `frame` | Schedules per-frame progress batches; defaults to scheduling through `host.later` on a frame lane (falling back to the next event-loop turn when `host.later` is also omitted). In browsers pass `windowFrame(...)`. |
 | `trace` | Receives diagnostic lines and `DEFECT: ...` strings. Exceptions are ignored. |
 | `onDefect` | Receives structured `Defect` (`{ message, ref?, error?, step? }`) for handler throws, refused edits, cycles, runaway steps, or lost transactions. Exceptions are ignored. |
-| `log` | Receives payload-free `StepLog` after every finished step (`number`, `now?`, `status`, `handled`, `changed`, `sent`). `handled` records every state placement (`kind: 'start'`, with `ref` and initial `at`) and every handled item in exact chronological order across all refs. Each `changed[ref]` entry records `{ fields, moved, at, pending, armed }`. |
+| `log` | Receives payload-free `StepLog` after every finished step (`number`, `systemId?`, `now?`, `status`, `handled`, `changed`, `sent`). `handled` records every state placement (`kind: 'start'`, with `ref` and initial `at`) and every handled item in exact chronological order across all refs (with optional `origin` / `origins` for cross-system port arrivals). Each `changed[ref]` entry records `{ fields, moved, at, pending, armed }`. |
 | `clock` | `Clock` (`{ now(): number; after(ms: number, run: () => void): () => void }`). Required for `scope.now`, `scope.sleep`, `arms`, and `loads` with `every`. |
 | `limit` | How many steps the system takes. Once it has taken that many, every later step but a stop's is refused: the first refusal reports a `Defect`, asks waiting to be taken are answered `unavailable`, and `start` throws. `stop()` and `stop(handle)` still end their states, running their `onExit` cleanups, in a step that is logged (and counted), whether called then or queued behind a step that is refused: a refusal turns away work and never a stop. For checks; the app gives none. |
 | `invariants` | Enables checking per-state `Def.invariants` after every committed step that touched a running state (defaults to `false` for zero production overhead; enabled automatically by `onSchedule()` and `exploreState()`). |
@@ -305,9 +305,9 @@ interface WindowFrames {
 ```
 
 - `windowFrame(env: WindowFrames)`: takes a `WindowFrames` adapter (`hidden`, `frame`, `later`, `onHidden`), schedules via `env.frame` (`requestAnimationFrame`) while visible and falls back to `env.later` while hidden; when `env.onHidden` fires, queued callbacks are rescheduled via `env.later(once)` (not invoked synchronously inside `visibilitychange`), each running at most once.
-- Port & view contracts: `Port` (`tell`, `ask`, `follow`), `PeerPort` (`Pick<Port, 'tell'>`), `Following` (`stop()`, `caughtUp?(then, soon)`), `Failure` (`{ kind, message }`), `PortOutcome`, `ViewUpdate<T>`, `ViewHost`, `TypedPeer<E>`, `Transact`, `Clock`, `Lane`.
+- Port & view contracts: `Port` (`tell`, `ask`, `follow` — each accepting optional trailing `how?: PortSending`), `PeerPort` (`Pick<Port, 'tell'>`), `PortSending` (`{ cause?, private?, origin? }`), `WireOrigin` (`{ from, step?, opId?, ref? }`), `Following` (`stop()`, `caughtUp?(then, soon)`), `Failure` (`{ kind, message }`), `PortOutcome`, `ViewUpdate<T>`, `ViewHost`, `TypedPeer<E>`, `Transact`, `Clock`, `Lane`.
 - Log & defect types: `StepLog`, `Handled`, `Sent`, `Changes`, `Defect`.
-  - `Handled`: `kind` is `'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer'`; a `'start'` entry records a state's initial placement in exact chronological order among all other entries in `handled` (with `ref` and initial `at`); an `'arm'` entry means the timer was armed: an arm that took no effect, such as one of a timer no state declares, is not logged; `from?: string` records the state path immediately before a move and `at?: string` records the state path after a move (or the initial state path for `kind: 'start'`); `since?: number` points to the earlier step that triggered it (timer arm, load `every` poll scheduling, state work start, or post-step sends).
+  - `Handled`: `kind` is `'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer'`; a `'start'` entry records a state's initial placement in exact chronological order among all other entries in `handled` (with `ref` and initial `at`); an `'arm'` entry means the timer was armed: an arm that took no effect, such as one of a timer no state declares, is not logged; `from?: string` records the state path immediately before a move and `at?: string` records the state path after a move (or the initial state path for `kind: 'start'`); `since?: number` points to the earlier step that triggered it (timer arm, load `every` poll scheduling, state work start, or post-step sends); `origin?: WireOrigin` (and `origins?: readonly WireOrigin[]` for multi-step frame-batched `progress`) records payload-free cross-system sender metadata carried across `Port`.
   - `StepLog['changed'][string]`: `{ fields, moved, at, pending, armed }` — the data fields that changed, whether the state moved and where it ended the step, and whether its pending calls or armed timers changed.
 
 ---
@@ -352,7 +352,7 @@ const { state: thread } = useState(() => child('thread', props.threadId))
 
 ## `@apackdev/state/inspect`
 
-Zero-dependency causal inspector over `StepLog`, `Defect`, and `StateGraph` (browser and Node). Within one system, causal edges are exact (correlated via `id` and `since`); across systems, an edge is emitted only when a single message uniquely matches (ambiguous concurrent messages produce no edge rather than a wrong one).
+Zero-dependency causal inspector over `StepLog`, `Defect`, and `StateGraph` (browser and Node). Both within one system (via `id` and `since`) and across systems (via `StepLog.systemId` and payload-free `WireOrigin` carried over `Port` / `@apackdev/link`), causal edges are exact under arbitrary concurrency, drops, and `clear()`. Messages arriving without a known `systemId` emit no edge; custom `Port` / `PeerPort` transports must deliver asynchronously (after the sender's step logs, as `@apackdev/link` and IPC transports do) so the sender's `StepLog` is recorded before the receiver's.
 
 ```ts
 function createInspector(options?: InspectorOptions): Inspector
@@ -432,7 +432,7 @@ interface StateCoverage {
 - `undeclaredMoves`: runtime moves in neither `moves` nor `unknown`, plus initial placements outside `initials` (with `from: ''` and `on: '(start)'`) and armed timers outside `arms` / `unreadArms` (with `on: '(arm)'` and `to` the timer's name). `unknownMoves`: runtime moves through a handler in `graph.unknown`.
 - `defects`: how many kernel defects were reported of this ref in this system (undeclared moves are not counted). `currentAt`: the last `at` recorded for it in this system, when there is one.
 
-Exported types: `GraphJson`, `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `StateGraph`, `GraphFinding`.
+Exported types: `GraphJson`, `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `WireOrigin`, `StateGraph`, `GraphFinding`.
 
 ---
 

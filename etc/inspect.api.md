@@ -105,6 +105,8 @@ export interface Handled {
     // (undocumented)
     readonly kind: 'start' | 'event' | 'ask' | 'result' | 'failure' | 'view' | 'done' | 'progress' | 'call' | 'cancel' | 'arm' | 'disarm' | 'expired' | 'poll' | 'answer';
     readonly name?: string;
+    readonly origin?: WireOrigin;
+    readonly origins?: readonly WireOrigin[];
     readonly own?: true;
     // (undocumented)
     readonly ref: string;
@@ -355,6 +357,15 @@ export interface StepLog {
     readonly number: number;
     readonly sent: readonly Sent[];
     readonly status: 'committed' | 'lost' | 'halted';
+    readonly systemId?: string;
+}
+
+// @public
+export interface WireOrigin {
+    readonly from: string;
+    readonly opId?: number;
+    readonly ref?: string;
+    readonly step?: number;
 }
 
 // (No @packageDocumentation comment for this package)

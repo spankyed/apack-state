@@ -1,9 +1,30 @@
 // What joins two systems: the port one offers another across a link, and the lane a schedule orders.
 //
-// `Port`, `Following`, `Failure` and `PortOutcome` match `@apackdev/link` structurally with no runtime dependency
-// between the two packages: a system's `port` passes straight to `join(link, system.port)`, and the port `join`
-// returns passes straight to `system.attach(port)`, with no adapter and a single hold owned by the link.
+// `Port`, `Following`, `Failure`, `PortOutcome`, `WireOrigin`, and `PortSending` match `@apackdev/link` structurally
+// with no runtime dependency between the two packages: a system's `port` passes straight to `join(link, system.port)`,
+// and the port `join` returns passes straight to `system.attach(port)`, with no adapter and a single hold owned by the
+// link.
 
+/** Causal sender identity carried across a link alongside a frame: which system sent it, which step, and optionally which opId or state ref. Never carries user payload. */
+export interface WireOrigin {
+  /** Opaque per-system sender token (unique across systems and processes). */
+  readonly from: string
+  /** Step number in the sender system that emitted this message (`StepLog.number`). */
+  readonly step?: number
+  /** Sender's local operation id, when this message starts, updates, or finishes an ask or follow. */
+  readonly opId?: number
+  /** Target or source state ref associated with this message, when known. */
+  readonly ref?: string
+}
+/** Per-message metadata carried across a port. Matches `@apackdev/link`'s `Sending` structurally. */
+export interface PortSending {
+  /** Short trace tag for why this message was sent. */
+  readonly cause?: string
+  /** When true, marks the frame as sensitive (redacted from `@apackdev/link` `onTraffic` taps while still delivered to `onFrame`). */
+  readonly private?: boolean
+  /** Payload-free causal origin metadata for exact cross-system tracing. */
+  readonly origin?: WireOrigin
+}
 /** Why an ask or a view ended without a result. */
 export interface Failure {
   readonly kind: string
@@ -25,22 +46,24 @@ export interface Following {
 /** What one system offers another across a link. */
 export interface Port {
   /** Something happened. Nobody waits. */
-  tell(to: string, event: unknown): void
+  tell(to: string, event: unknown, how?: PortSending): void
   /** Asks. `progress` takes what is said before the answer, `done` how it finished. Returns what to call when whoever asked has gone. */
   ask(
     to: string,
     name: string,
     args: unknown,
-    progress: (update: unknown) => void,
-    done: (outcome: PortOutcome) => void,
+    progress: (update: unknown, how?: PortSending) => void,
+    done: (outcome: PortOutcome, how?: PortSending) => void,
+    how?: PortSending,
   ): () => void
   /** Follows a view. `updated` takes its result and each changed result after it, `failed` that it has failed and why. */
   follow(
     feature: string,
     view: string,
     args: unknown,
-    updated: (update: unknown) => void,
-    failed: (failure: Failure) => void,
+    updated: (update: unknown, how?: PortSending) => void,
+    failed: (failure: Failure, how?: PortSending) => void,
+    how?: PortSending,
   ): Following
 }
 /** A tell-only port for a named non-window peer: matches a full `@apackdev/link` `Port` or a one-method sink. */
