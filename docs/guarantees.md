@@ -28,6 +28,10 @@ network) that already ran.
 - **Commit-time ordering.** Nothing leaves until the step commits. Commit flush runs with reentrancy deferred (`flushing`):
   if a subscriber or named peer synchronously calls `send()` or `ask()`, that call queues behind the current flush and runs
   as a separate subsequent step.
+- **Local `work` progress ordering.** Own-work `loads` and `calls` with a `progress` handler batch `scope.progress(update)`
+  updates once per frame through the same `gather`/`handOver` queue used for system asks, flush any buffered updates
+  before `done` is delivered (whether `work` returns, resolves, throws, or rejects), and silently ignore updates emitted
+  after `work` settles or after cancellation.
 - **A stale delivery takes no step.** A view's update, how a load or a call ended, a batch of its progress, a
   timer's expiry, and a load's poll tick each belong to one thing a state holds: the view it follows, the ask it awaits
   or has pending, the timer it armed. One is stale when, as its turn comes, the state no longer holds that thing: it left, stopped

@@ -303,6 +303,13 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `calls: ({ single }) => ({ save: single({ work: (input) => { input.text = 'x' }, done: (…` | TS2540: Cannot assign to 'text' because it is a read-only property. | readonly input property cannot be assigned |
 | `calls: ({ single }) => ({ batch: single({ work: (ids) => ids.push('x'), done: () => {} …` | TS2339: Property 'push' does not exist on type '{ readonly [x: number]: string; readonly length: number; readonly toString: () => string; readonly toLocaleString: { (): string; (locales… | readonly string[] input does not allow push |
 | `loads: (load) => ({ bad: load({ every: '500', work: () => 1, done: () => {} }) }),` | TS2769: No overload matches this call. | every must be a number of milliseconds on own-work loads |
+| `progress(1)` | TS2722: Cannot invoke an object which is possibly 'undefined'. | progress is `undefined` when no `progress` handler is declared |
+| `const leaked: string = progress` | TS2322: Type 'undefined' is not assignable to type 'string'. | progress is `undefined`, not bottom-type `never` |
+| `progress(1)` | TS2722: Cannot invoke an object which is possibly 'undefined'. | progress is `undefined` when no `progress` handler is declared |
+| `const leaked: string = progress` | TS2322: Type 'undefined' is not assignable to type 'string'. | progress is `undefined`, not bottom-type `never` |
+| `progress(1)` | TS2722: Cannot invoke an object which is possibly 'undefined'. | progress is `undefined` when no `progress` handler is declared |
+| `progress(1)` | TS2722: Cannot invoke an object which is possibly 'undefined'. | progress is `undefined` when no `progress` handler is declared |
+| `progress('bad')` | TS2345: Argument of type 'string' is not assignable to parameter of type 'number'. | progress expects a number, not a string |
 
 ## Telling a named peer is checked against the peers and events declared on Net.
 

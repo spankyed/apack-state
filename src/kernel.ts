@@ -44,6 +44,7 @@ import {
   type Net,
   type OutcomeOf,
   type OwnWork,
+  type WorkScope,
   type ProgressOf,
   type Read,
   type RootGiven,
@@ -1213,17 +1214,28 @@ export function system<N extends Net = Net>(host: {
    * ends with then is taken and goes nowhere.
    */
   const doing = (
-    work: OwnWork<unknown, unknown>,
+    work: OwnWork<unknown, unknown, unknown>,
     args: unknown,
     signal: AbortSignal,
     ref: string,
     name: string,
     opId: number,
     live: Live,
+    onProgress?: (updates: unknown[]) => void,
   ): Promise<AnyOutcome> =>
     asked(
       new Promise<AnyOutcome>((resolve, reject) => {
         let started = false
+        let settled = false
+        const push = onProgress && gather(onProgress, signal)
+        const scope: WorkScope<unknown> = push
+          ? {
+              signal,
+              progress: (update: unknown): void => {
+                if (!settled && !signal.aborted) push(update)
+              },
+            }
+          : ({ signal } as WorkScope<unknown>)
         const aborted = (): void => {
           if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
           reject(new Cancelled(name))
@@ -1235,9 +1247,15 @@ export function system<N extends Net = Net>(host: {
         live.done = () => {
           signal.removeEventListener('abort', aborted)
         }
+        const finish = (outcome: AnyOutcome): void => {
+          settled = true
+          if (signal.aborted) return
+          handOver()
+          resolve(outcome)
+        }
         const failed = (error: unknown): void => {
           const failure = { kind: 'failed', message: said(error), error }
-          resolve({ ok: false, failure })
+          finish({ ok: false, failure })
         }
         out(
           () => {
@@ -1245,8 +1263,8 @@ export function system<N extends Net = Net>(host: {
             if (signal.aborted) return
             started = true
             try {
-              Promise.resolve(work(args, { signal })).then((value) => {
-                resolve({ ok: true, value })
+              Promise.resolve(work(args, scope)).then((value) => {
+                finish({ ok: true, value })
               }, failed)
             } catch (error) {
               failed(error)
@@ -1920,7 +1938,7 @@ export function system<N extends Net = Net>(host: {
         if (mine()) arrive({ kind: 'progress', made: false, of: at, name, id, key, live, updates, opId })
       })
     const made = declared.work
-      ? doing(declared.work, what, signal, at.top.ref, name, opId, live)
+      ? doing(declared.work, what, signal, at.top.ref, name, opId, live, hears)
       : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
     // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
     made.then(
@@ -2970,7 +2988,7 @@ export function system<N extends Net = Net>(host: {
               arrive({ kind: 'progress', made: true, of: at, name, id, key, hasInput, input, live, updates, opId })
           })
         const made = declared.work
-          ? doing(declared.work, asked, signal, top.ref, name, opId, live)
+          ? doing(declared.work, asked, signal, top.ref, name, opId, live, hears)
           : (ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>)
         // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
         made.then(

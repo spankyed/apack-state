@@ -8,6 +8,8 @@ type Net = { systems: { finder: { events: never; asks: Asks } }; surfaces: {}; v
 const state = forNet<Net>()
 declare const client: { exists(id: string, signal: AbortSignal): Promise<boolean>; packs(): Promise<{ id: string }[]> }
 const pingWork: OwnWork<string, number> = (id: string, scope: WorkScope) => { void scope.signal; return id.length }
+// Calling an `OwnWork<A, T>` (default `P = never`) with `{ signal }` compiles without requiring `progress`.
+void pingWork('u1', { signal: new AbortController().signal })
 // Work sits inside options after `args`: its parameter is inferred from `args` (or `input` when `args` is omitted), preserving `readonly`.
 export const own = state<{ data: { id: string; ids: string[]; box: { n: number }; exists: boolean | null; packs: Record<string, true>; error: WorkFailure | null }; calls: { save: { single: { text: string } }; ping: { single: string }; batch: { many: string[] }; open: 'each' } }>()({
   data: { id: 'x', ids: [], box: { n: 0 }, exists: null, packs: {}, error: null },
@@ -95,4 +97,156 @@ export const badWorkEvery = state<{ data: { n: number } }>()({
   data: { n: 0 },
   // @ts-expect-error every must be a number of milliseconds on own-work loads
   loads: (load) => ({ bad: load({ every: '500', work: () => 1, done: () => {} }) }),
+})
+
+// Local `work` with `progress`: infers `P` from `WorkScope<P>` or from `progress`'s annotated `updates` parameter.
+const streamWork: OwnWork<string, number, number> = async (url, { signal, progress }) => {
+  void signal
+  progress(url.length)
+  return url.length
+}
+export const streamedOwn = state<{
+  data: { url: string; ids: string[]; bytes: number }
+  calls: {
+    download: { single: { url: string } }
+    fetchEach: { each: { url: string } }
+    uploadMany: { many: string }
+  }
+}>()({
+  data: { url: 'https://example.test', ids: [], bytes: 0 },
+  loads: (load) => ({
+    withArgs: load({
+      from: ['url'],
+      args: ({ url }) => url,
+      work: streamWork,
+      progress: (chunks, { data }) => ({ data: { bytes: data.bytes + chunks.reduce((a, b) => a + b, 0) } }),
+      done: () => {},
+    }),
+    fromProgressParam: load({
+      from: ['ids'],
+      args: ({ ids }) => ids.length,
+      progress: (chunks: readonly number[], { data }) => ({ data: { bytes: data.bytes + chunks.length } }),
+      work: async (count, { signal, progress }) => {
+        const n: number = count
+        void [signal, n]
+        progress(1)
+        return 'ok' as const
+      },
+      done: (outcome) => {
+        if (outcome.ok) {
+          const v: 'ok' = outcome.value
+          void v
+        }
+      },
+    }),
+    eachStream: load({
+      each: 'ids',
+      work: async (_args, { progress }: WorkScope<string>) => {
+        progress('step')
+        return 1
+      },
+      progress: (updates, { key }) => {
+        const s: string = `${key}:${updates[0] ?? ''}`
+        void s
+      },
+      done: () => {},
+    }),
+  }),
+  calls: ({ single, each, many }) => ({
+    download: single({
+      work: async ({ url }, { progress }: WorkScope<number>) => {
+        progress(url.length)
+        return 'done'
+      },
+      progress: (chunks, { data, input }) => ({
+        data: { bytes: data.bytes + chunks.length + input.url.length },
+      }),
+      done: () => {},
+    }),
+    fetchEach: each({
+      args: (key, input) => `${key}:${input.url}`,
+      work: async (tag, { progress }: WorkScope<string>) => {
+        progress(tag)
+        return tag.length
+      },
+      progress: (updates, { key, input }) => {
+        const s: string = `${key}:${input.url}:${updates.length}`
+        void s
+      },
+      done: () => {},
+    }),
+    uploadMany: many({
+      progress: (pcts: readonly number[], { data }) => ({ data: { bytes: data.bytes + (pcts[0] ?? 0) } }),
+      work: async (file, { progress }) => {
+        progress(file.length)
+        return true
+      },
+      done: () => {},
+    }),
+  }),
+})
+
+export const noProgressCall = state<{
+  data: { n: number; ids: string[] }
+  calls: { run: 'single'; runEach: 'each'; runMany: 'many' }
+}>()({
+  data: { n: 0, ids: [] },
+  loads: (load) => ({
+    plain: load({
+      from: [],
+      work: async (_args, { progress }) => {
+        // @ts-expect-error progress is `undefined` when no `progress` handler is declared
+        progress(1)
+        // @ts-expect-error progress is `undefined`, not bottom-type `never`
+        const leaked: string = progress
+        void leaked
+        return 1
+      },
+      done: () => {},
+    }),
+  }),
+  calls: ({ single, each, many }) => ({
+    run: single({
+      work: async (_args, { progress }) => {
+        // @ts-expect-error progress is `undefined` when no `progress` handler is declared
+        progress(1)
+        // @ts-expect-error progress is `undefined`, not bottom-type `never`
+        const leaked: string = progress
+        void leaked
+        return 1
+      },
+      done: () => {},
+    }),
+    runEach: each({
+      work: async (_args, { progress }) => {
+        // @ts-expect-error progress is `undefined` when no `progress` handler is declared
+        progress(1)
+        return 1
+      },
+      done: () => {},
+    }),
+    runMany: many({
+      work: async (_args, { progress }) => {
+        // @ts-expect-error progress is `undefined` when no `progress` handler is declared
+        progress(1)
+        return 1
+      },
+      done: () => {},
+    }),
+  }),
+})
+
+export const badProgressPayload = state<{ data: { n: number }; calls: { run: 'single' } }>()({
+  data: { n: 0 },
+  calls: ({ single }) => ({
+    run: single({
+      progress: (updates: readonly number[]) => ({ data: { n: updates.length } }),
+      work: async (_args, { progress }) => {
+        // @ts-expect-error progress expects a number, not a string
+        progress('bad')
+        return 1
+      },
+      done: () => {},
+    }),
+  }),
 })
