@@ -659,6 +659,39 @@ const checks: Array<[string, () => void]> = [
     },
   ],
   [
+    'stopping a running state clears box.now while preserving box.last until restarted or released',
+    () => {
+      const sys = system({ side: 'window' })
+      const h = sys.start('threads', threads)
+      sys.send(h, { type: 'COUNT' })
+      sys.send(h, { type: 'OPEN', id: 'a' })
+      const all = mirrors(sys)
+      const shared = all.acquire('threads')
+      const held = mirror<Value<Shape>>(sys, h)
+      const readHeld = () => held.value as Value<Shape> | undefined
+
+      strictEqual(shared.box.now?.at, 'thread')
+      strictEqual(shared.box.last?.at, 'thread')
+      strictEqual(shared.box.last?.data.count, 1)
+
+      sys.stop(h)
+      strictEqual(readHeld(), undefined)
+      strictEqual(shared.box.now, undefined)
+      strictEqual(shared.box.last?.at, 'thread')
+      strictEqual(shared.box.last?.data.count, 1)
+
+      const next = sys.start('threads', threads)
+      strictEqual(readHeld()?.at, 'list')
+      strictEqual(shared.box.last?.at, 'list')
+      strictEqual(shared.box.last?.data.count, 0)
+
+      held.stop()
+      all.release(shared)
+      strictEqual(all.size, 0)
+      sys.stop(next)
+    },
+  ],
+  [
     'a showing window waits for its next paint',
     () => {
       const page = fakePage()

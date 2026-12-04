@@ -76,7 +76,11 @@ const tracked = <V>(proto: object | null, shallow: boolean): Tracked<V> => {
 /** One running state, mirrored once for everything that reads it. @internal */
 export interface Shared {
   readonly ref: string
-  readonly box: { now: Shown | undefined }
+  /**
+   * `now` tracks live presence (`undefined` when not running, for `Started` child handles).
+   * `last` retains the last committed snapshot across a synchronous stop until all readers release or the ref starts again.
+   */
+  readonly box: { now?: Shown; last?: Shown }
   readers: number
 }
 
@@ -151,7 +155,9 @@ export function mirrors(sys: System): Mirrors {
       ...(armed ? { armed: armed.outer.view } : {}),
     })
     written.set(shared, { whole, data, pending, armed })
-    shared.box.now = shallowReadonly(whole) as Shown
+    const shown = shallowReadonly(whole) as Shown
+    shared.box.now = shown
+    shared.box.last = shown
   }
 
   const onStep = (
@@ -184,7 +190,7 @@ export function mirrors(sys: System): Mirrors {
     acquire(ref) {
       let shared = byRef.get(ref)
       if (!shared) {
-        shared = { ref, box: shallowReactive<{ now: Shown | undefined }>({ now: undefined }), readers: 0 }
+        shared = { ref, box: shallowReactive<{ now?: Shown; last?: Shown }>({}), readers: 0 }
         show(shared, read(ref))
         byRef.set(ref, shared)
         unsubscribe ??= sys.subscribe(onStep)

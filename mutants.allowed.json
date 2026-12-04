@@ -80,11 +80,6 @@
     "why": "With no fields replaced, the loop is over a field that is not in the data, so it deletes a key the mirror does not have, which writes nothing"
   },
   {
-    "key": "src/mirror.ts | ObjectLiteral | shared = { ref, box: shallowReactive<{ now: Shown | undefined }>({ now: undefined }), readers: 0 } | {}",
-    "original": "{ now: undefined }",
-    "why": "A shallowReactive object tracks a key read before it exists, and triggers when it is first written, so the box starting without now is read the same"
-  },
-  {
     "key": "src/mirror.ts | ConditionalExpression | if (--shared.readers > 0 || byRef.get(shared.ref) !== shared) return | false",
     "original": "byRef.get(shared.ref) !== shared",
     "why": "Each reader is let go once (a mirror's stop and useState's dispose each forget what they held), so a release never finds its ref held by another mirror; the second half of the guard is never what decides"

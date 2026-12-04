@@ -664,7 +664,10 @@ What it is built to get right is where bindings to a renderer usually go wrong:
 - **A component whose state has gone does not render with nothing.** A list renders from its starter's field, and
   Vue renders a parent before its children, so a card that was removed is taken off the page by the list and its own
   component is not run again. One that can be shown alone has to say what it shows when its state is not running:
-  the type of what it reads includes nothing.
+  the type of what it reads includes nothing. A top-level state read by name (`useState(name)`) is typed as never
+  nothing, so when the host stops it synchronously before Vue unmounts its components, `state.value` retains the last
+  committed snapshot until the component's scope disposes (or a new state starts under the same ref) — synchronous
+  watchers, computeds, renders, and unmount hooks never crash on `undefined`.
 - **A handle may follow a prop.** Given as a function, it is read again when what it reads changes, and the mirror
   is swapped before anything reads through it, the new one taken before the old one is let go.
 - **Nothing is left behind.** A component that goes takes its reading with it, and the last reader of a state takes

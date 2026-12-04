@@ -74,7 +74,10 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     resolved.set(name, target)
     return target
   }
-  /** Reads a state the window runs, by name. */
+  /**
+   * Reads a state the window runs, by name. Retains its last committed snapshot across a synchronous stop until the
+   * component's effect scope disposes (or the state starts again under the same ref).
+   */
   function useState<K extends keyof Top & string>(name: K): BoundTo<Top[K]>
   /**
    * Reads a state another started. Given as a function, it is followed: when the handle it returns changes, as when
@@ -90,7 +93,8 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
     if (!system)
       throw new Error('No system was provided to this app. Call `provide(app, system)` where the app is made')
     const all = mirrors(system)
-    const ref = computed(() => (typeof source === 'string' ? resolveName(source) : toValue(source).ref))
+    const top = typeof source === 'string'
+    const ref = computed(() => (top ? resolveName(source) : toValue(source).ref))
 
     // One mirror is held at a time, taken before the one before is let go, so that a state both name is not dropped
     // and made again. It is swapped as the handle changes, before anything reads through it.
@@ -113,7 +117,7 @@ export function vueBinding<Top extends Record<string, AnyState>>(resolve?: (name
       })
 
     return {
-      state: computed(() => current.value!.box.now),
+      state: computed(() => (top ? current.value!.box.last : current.value!.box.now)),
       send: (event) => system.send({ ref: ref.value } as never, event as never),
       child: ((name: string, key?: string) =>
         (system.child as (of: { ref: string }, name: string, key?: string) => unknown)(
