@@ -1,6 +1,6 @@
 # Per-State Runtime Invariants
 
-Status: landed. Priority: P1.
+Status: archived (landed 2026-12-04 in `#156`). Priority: P1.
 
 ## Problem
 

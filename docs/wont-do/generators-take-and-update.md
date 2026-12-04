@@ -64,8 +64,7 @@ Where the events a state takes change, the state changes: waiting for a confirma
 Changing `data` or rows partway through `run` would be a second way to change a state, one no event names. Every
 change now has a name in the step log, the graph and `explore`.
 
-- A linear pipeline that shows its phases is local `work` with `progress`
-  ([local-work-streaming-and-policies.md](../planned/local-work-streaming-and-policies.md)): written top to bottom,
+- A linear pipeline that shows its phases is local `work` with `progress` ([api.md](../api.md)): written top to bottom,
   its intermediate values local, one signal, and what it ends with given to `done`.
 - Where `run` has to change the state partway, it raises an `internal` event it declares, and a handler makes the
   change, in a step of its own.

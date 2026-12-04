@@ -1,6 +1,6 @@
 # Exact Wire Correlation IDs Across `@apackdev/link`
 
-Status: landed. Priority: P1. Depends on: PR `#69` (`@apackdev/state/inspect`) and a coordinated wire
+Status: archived (landed 2026-12-04 in `spankyed/apack-link#42` and `#161`). Priority: P1. Depends on: PR `#69` (`@apackdev/state/inspect`) and a coordinated wire
 extension in `@apackdev/link` (`spankyed/apack-link#42`).
 
 ## Problem

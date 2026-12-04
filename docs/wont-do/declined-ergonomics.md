@@ -44,8 +44,7 @@ loops.
 
 ### What to use instead
 - **All active keys of one `each` call:** `cancel(name)` without `key` (symmetric with `disarm(name)`).
-- **Superseding a call on the same state:** `whenPending: 'restart'` on `calls` (see
-  [local-work-streaming-and-policies.md](../planned/local-work-streaming-and-policies.md)).
+- **Superseding a call on the same state:** `whenPending: 'restart'` on `calls` (see [api.md](../api.md)).
 - **Cancelling a group of calls together on navigation/selection change:** Declare those `calls` on a child substate
   (e.g. `selected`); leaving or re-entering that substate cancels the group atomically without touching ancestor calls.
 
