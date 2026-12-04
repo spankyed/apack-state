@@ -167,6 +167,17 @@ class Refusal extends Error {
     super(message)
   }
 }
+
+/**
+ * Whether `error` is a thrown refusal constructed by `scope.refuse(...)`. Prefer keeping `try/catch` tightly around
+ * the foreign I/O call rather than wrapping cancellable `scope.ask`/`scope.sleep`/`scope.outside` calls; when a shared
+ * helper or broader `try/catch` must catch across `answers`, rethrow both `isRefusal(err)` and
+ * `err instanceof Cancelled` intact instead of converting them into a generic error or defect. Tests thrown refusal
+ * errors only — not delivered `outcome.failure` (`AskFailure`) objects, for which it returns `false`.
+ */
+export function isRefusal(error: unknown): boolean {
+  return error instanceof Refusal
+}
 class Question {
   settled = false
   constructor(private readonly settle: (outcome: AnyOutcome, how?: PortSending) => void) {}
