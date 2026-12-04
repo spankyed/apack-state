@@ -13,6 +13,15 @@ export type Table = 'thread' | 'link' | 'import'
 export const WROTE_OUTSIDE_A_STEP =
   'A row is written in a step. After an await a handler is outside one: return the write as part of the change, `{ data: (draft) => { … } }`, which is made in a step.'
 
+/** What a unit throws at its first write (and on every later write and commit) when a tracked read changed elsewhere. */
+export const WRITE_CONFLICT = 'WRITE_CONFLICT: a row read by this unit changed in another process'
+
+export interface KeyRange {
+  readonly table: Table
+  readonly from: string
+  readonly to?: string
+}
+
 export interface Rows {
   /** What the kernel is given. */
   transact<T>(run: () => T): T
@@ -42,26 +51,82 @@ export interface Rows {
   close(): void
 }
 
+export interface MemoryRows extends Rows {
+  /** Reads rows whose ids fall in `[from, to]` (inclusive; omitted bounds are open) and records that range as read. */
+  scan(table: Table, from?: string, to?: string): ReadonlyArray<readonly [string, Row]>
+  /** Commits changes made by another process, recording the ranges it changed against any open read snapshot. */
+  otherProcess(run: (writer: Pick<Rows, 'put' | 'remove'>) => void): void
+}
+
+const EMPTY_TABLE: ReadonlyMap<string, Row> = new Map()
+
+const overlaps = (a: KeyRange, b: KeyRange): boolean =>
+  a.table === b.table && (b.to === undefined || a.from <= b.to) && (a.to === undefined || b.from <= a.to)
+
+const cloneTables = (tables: ReadonlyMap<string, Map<string, Row>>): Map<string, Map<string, Row>> => {
+  const copy = new Map<string, Map<string, Row>>()
+  for (const [name, rows] of tables) copy.set(name, new Map(rows))
+  return copy
+}
+
 /** `later` runs something after what it was given before: a check gives a lane of its schedule, to choose when. */
 export function memory(
   later: (run: () => void) => void = (run) => {
     nextTurn(run)
   },
-): Rows {
+): MemoryRows {
   const watches = new Set<{ again(): void }>()
   const tables = new Map<string, Map<string, Row>>()
   const table = (name: string): Map<string, Row> => tables.get(name) ?? tables.set(name, new Map()).get(name)!
   const joins = new Set<string>()
+  const externalCommits: Array<{ seq: number; ranges: KeyRange[] }> = []
   /** How deep in units the code running is. */
   let depth = 0
   /** How to take back each write of the open unit, in the order they were made: there once the unit has written. */
   let undo: Array<() => void> | undefined
+  /** Snapshot and tracked read ranges for the open unit, opened on entering `transact()` (depth 0 → 1). */
+  let snapshot: Map<string, Map<string, Row>> | undefined
+  let unitSeq: number | undefined
+  let unitReads: KeyRange[] | undefined
+  /** Set once the open unit is refused on a write conflict; every later write and its commit also refuse. */
+  let poisoned: Error | undefined
+  let seq = 0
   let opened = 0
   let commits = 0
   let failing: string | undefined
+  const resetUnit = (): void => {
+    undo = undefined
+    snapshot = undefined
+    unitSeq = undefined
+    unitReads = undefined
+    poisoned = undefined
+  }
+  const readTable = (range: KeyRange): ReadonlyMap<string, Row> => {
+    if (depth > 0 && !undo) {
+      unitReads!.push(range)
+      return snapshot!.get(range.table) ?? EMPTY_TABLE
+    }
+    return table(range.table)
+  }
+  const hasConflict = (): boolean => {
+    if (unitSeq === undefined || !unitReads?.length) return false
+    for (const commit of externalCommits) {
+      if (commit.seq <= unitSeq) continue
+      for (const read of unitReads) {
+        for (const wrote of commit.ranges) if (overlaps(read, wrote)) return true
+      }
+    }
+    return false
+  }
   const writes = (): Array<() => void> => {
     if (depth === 0) throw new Error(WROTE_OUTSIDE_A_STEP)
+    if (poisoned) throw poisoned
     if (!undo) {
+      if (hasConflict()) {
+        poisoned = new Error(WRITE_CONFLICT)
+        throw poisoned
+      }
+      snapshot = undefined
       undo = []
       opened++
     }
@@ -73,6 +138,11 @@ export function memory(
   return {
     transact: (run) => {
       const mark = undo?.length ?? 0
+      if (depth === 0) {
+        unitSeq = seq
+        unitReads = []
+        snapshot = cloneTables(tables)
+      }
       depth++
       let value: ReturnType<typeof run>
       try {
@@ -80,21 +150,32 @@ export function memory(
       } catch (error) {
         depth--
         back(mark)
-        if (depth === 0) undo = undefined
+        if (depth === 0) resetUnit()
         throw error
       }
       depth--
-      if (depth > 0 || !undo) return value
+      if (depth > 0) return value
+      if (poisoned) {
+        const error = poisoned
+        back(0)
+        resetUnit()
+        throw error
+      }
+      if (!undo) {
+        resetUnit()
+        return value
+      }
       const wrote = undo.length > 0
       const why = failing
       if (wrote && why !== undefined) {
         failing = undefined
         back(0)
-        undo = undefined
+        resetUnit()
         throw new Error(why)
       }
-      undo = undefined
+      resetUnit()
       if (wrote) {
+        seq++
         commits++
         for (const watch of watches) later(watch.again)
       }
@@ -132,8 +213,36 @@ export function memory(
       })
     },
     joined: (from, to) => joins.has(`${from}>${to}`),
-    get: (name, id) => table(name).get(id),
-    count: (name) => table(name).size,
+    get: (name, id) => readTable({ table: name, from: id, to: id }).get(id),
+    count: (name) => readTable({ table: name, from: '' }).size,
+    scan: (name, from = '', to) => {
+      const rows = readTable({ table: name, from, ...(to === undefined ? {} : { to }) })
+      const entries: Array<readonly [string, Row]> = []
+      for (const [id, row] of rows) {
+        if (id >= from && (to === undefined || id <= to)) entries.push([id, row])
+      }
+      entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      return entries
+    },
+    otherProcess: (run) => {
+      if (undo !== undefined) throw new Error('otherProcess cannot commit while this process holds the writer')
+      const ranges: KeyRange[] = []
+      run({
+        put: (name, id, row) => {
+          table(name).set(id, Object.freeze({ ...row }))
+          ranges.push({ table: name, from: id, to: id })
+        },
+        remove: (name, id) => {
+          if (!table(name).has(id)) return
+          table(name).delete(id)
+          ranges.push({ table: name, from: id, to: id })
+        },
+      })
+      if (ranges.length === 0) return
+      seq++
+      externalCommits.push({ seq, ranges })
+      for (const watch of watches) later(watch.again)
+    },
     get opened() {
       return opened
     },
