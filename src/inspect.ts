@@ -155,9 +155,10 @@ export interface InspectorOptions {
   /**
    * Static `@apackdev/state/graph` `StateGraph`s to enforce live on every committed step and use as the default for
    * `coverage()`. Pass a `Record<string, StateGraph>` keyed by runtime ref, a `GraphJson` envelope emitted by
-   * `apack-state-graph --json` (matched to running refs by exact title or unique case-insensitive title), or a
-   * `(ref, system) => StateGraph | undefined` resolver; running refs with no matching graph are left unchecked.
-   * Malformed records, malformed `--json` envelopes, or ambiguous title matches are refused with a `TypeError`.
+   * `apack-state-graph --json` (matched to running refs by exact title or unique case-insensitive title; `coverage()`
+   * reports only refs that ran or had a defect), or a `(ref, system) => StateGraph | undefined` resolver; running refs
+   * with no matching graph are left unchecked. Malformed records, malformed `--json` envelopes, or ambiguous title
+   * matches are refused with a `TypeError`.
    */
   readonly graphs?:
     | Readonly<Record<string, StateGraph>>
@@ -493,8 +494,9 @@ const indexGraph = (map: Map<string, StateGraph[]>, key: string, graph: StateGra
   else map.set(key, [graph])
 }
 
-const parseGraphJson = (version: unknown, files: readonly unknown[]): ResolvedGraphs => {
+const parseGraphJson = (version: unknown, files: unknown): ResolvedGraphs => {
   if (version !== 1) throw new TypeError(`graphs has unsupported --json version ${errorText(version)}: expected 1`)
+  if (!Array.isArray(files)) throw new TypeError('graphs.files is not a list')
   const byTitle = new Map<string, StateGraph[]>()
   const byLower = new Map<string, StateGraph[]>()
   for (let i = 0; i < files.length; i++) {
@@ -559,8 +561,13 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   const given: Readonly<Record<string, unknown>> = graphs as Readonly<Record<string, unknown>>
   const read = Object.entries(given)
   const byRef = new Map<string, unknown>(read)
-  if (byRef.has('version') && Array.isArray(byRef.get('files'))) {
-    return parseGraphJson(byRef.get('version'), byRef.get('files') as readonly unknown[])
+  if (
+    byRef.has('version') &&
+    byRef.has('files') &&
+    notAGraph(byRef.get('version')) !== undefined &&
+    notAGraph(byRef.get('files')) !== undefined
+  ) {
+    return parseGraphJson(byRef.get('version'), byRef.get('files'))
   }
   for (const [key, value] of byRef) {
     const why = notAGraph(value)
