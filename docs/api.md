@@ -35,7 +35,7 @@ Node `>=24.12.0`. All peer dependencies are optional (`peerDependenciesMeta`).
 | `@apackdev/state/inspect` | Headless multi-system causal inspector (`createInspector`, `formatCausalTrace`), live graph enforcement (`graphs` / `onUndeclared`), and static-vs-runtime coverage (Node & browser) | None |
 | `@apackdev/state/testing/core` | Zero-peer testing helpers (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) and `Defect` / `DefectGuard` / `ManualClock` / `WaitForOptions` / `ExploreStateOptions` / `ExploreStateResult` / `Random` | None |
 | `@apackdev/state/testing` | Deterministic interleaving harness (`onSchedule`, `connect`, `fromEvents`, `inspectOrder`), `@apackdev/orderings` re-exports, and all `@apackdev/state/testing/core` re-exports (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) | `@apackdev/orderings` `*`, `@apackdev/link` `*` |
-| `@apackdev/state/graph` | Static TypeScript state-graph analyser (`analyseGraphs`, `formatGraphs`, `runGraphCli`, `GraphJson`, `StateGraph`, `GraphFinding`, `GraphOptions`) (Node only) | `typescript` `>=5.7.0` |
+| `@apackdev/state/graph` | Static TypeScript state-graph analyser (`analyseGraphs`, `composeGraphs`, `formatGraphs`, `runGraphCli`, `GraphJson`, `StateGraph`, `SystemGraph`, `SystemLink`, `ComposeOptions`, `GraphEdge`, `GraphFinding`, `GraphOptions`) (Node only) | `typescript` `>=5.7.0` |
 | `apack-state-graph` (CLI) | Packaged binary (`bin/apack-state-graph.mjs`) calling `runGraphCli(process.argv.slice(2))` | `typescript` `>=5.7.0` |
 
 ---
@@ -361,6 +361,11 @@ function formatCausalTrace(steps: readonly InspectedStep[], defects?: readonly I
 interface GraphJson {
   readonly version: 1
   readonly files: ReadonlyArray<{ readonly file: string; readonly graphs: readonly StateGraph[] }>
+  readonly composed?: {
+    readonly states: readonly string[]
+    readonly links: readonly SystemLink[]
+    readonly findings: readonly GraphFinding[]
+  }
 }
 
 interface InspectorOptions {
@@ -432,7 +437,7 @@ interface StateCoverage {
 - `undeclaredMoves`: runtime moves in neither `moves` nor `unknown`, plus initial placements outside `initials` (with `from: ''` and `on: '(start)'`) and armed timers outside `arms` / `unreadArms` (with `on: '(arm)'` and `to` the timer's name). `unknownMoves`: runtime moves through a handler in `graph.unknown`.
 - `defects`: how many kernel defects were reported of this ref in this system (undeclared moves are not counted). `currentAt`: the last `at` recorded for it in this system, when there is one.
 
-Exported types: `GraphJson`, `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `WireOrigin`, `StateGraph`, `GraphFinding`.
+Exported types: `GraphJson`, `Inspector`, `InspectorOptions`, `HookForward`, `InspectorHooks`, `InspectorUpdate`, `FormatOptions`, `InspectedStep`, `InspectedDefect`, `CausalEdge`, `CausalExplanation`, `InFlightOp`, `IgnoredEntry`, `StateCoverage`, `ExportedTrace`; re-exports `StepLog`, `Handled`, `Sent`, `Defect`, `WireOrigin`, `StateGraph`, `GraphEdge`, `GraphFinding`, `SystemLink`.
 
 ---
 
@@ -559,6 +564,10 @@ Static TypeScript analysis of state definitions (detected by resolved `State<S, 
 
 ```ts
 function analyseGraphs(files: readonly string[], options?: GraphOptions): ReadonlyMap<string, readonly StateGraph[]>
+function composeGraphs(
+  graphs: ReadonlyMap<string, readonly StateGraph[]> | readonly StateGraph[],
+  options?: ComposeOptions,
+): SystemGraph
 function formatGraphs(graphs: readonly StateGraph[]): string
 function runGraphCli(argv: readonly string[], io?: { readonly out?: (text: string) => void; readonly err?: (text: string) => void }): number
 ```
@@ -582,6 +591,40 @@ interface GraphFinding {
   readonly message: string
 }
 
+interface GraphEdge {
+  readonly kind: 'tell' | 'ask' | 'broadcast' | 'follow' | 'load' | 'call'
+  readonly target?: string
+  readonly targetKind?: 'system' | 'surface'
+  readonly name?: string
+  readonly fromState: string
+  readonly reachable?: boolean
+  readonly fromAsk?: string
+  readonly handledRefusals?: readonly string[] | 'exhaustive'
+  readonly file: string
+  readonly line: number
+  readonly column: number
+}
+
+interface SystemLink {
+  readonly from: string
+  readonly to: string
+  readonly edge: GraphEdge
+}
+
+interface ComposeOptions {
+  readonly wiring?: Readonly<Record<string, string>>
+  readonly closed?: boolean
+  readonly unused?: boolean
+  readonly publicRefs?: readonly string[]
+}
+
+interface SystemGraph {
+  readonly states: ReadonlyMap<string, StateGraph>
+  readonly links: readonly SystemLink[]
+  readonly findings: readonly GraphFinding[]
+  readonly text: string
+}
+
 interface StateGraph {
   readonly title: string
   readonly states: readonly string[]
@@ -603,6 +646,14 @@ interface StateGraph {
   }>
   readonly unreadArms: ReadonlyArray<{ readonly name: string; readonly in: string }>
   readonly reaches: readonly string[]
+  readonly edges?: readonly GraphEdge[]
+  readonly events?: ReadonlyArray<{ readonly name: string; readonly in: string; readonly reachable: boolean }>
+  readonly answerHandlers?: ReadonlyArray<{ readonly name: string; readonly in: string; readonly reachable: boolean }>
+  readonly askRefuses?: Readonly<Record<string, readonly string[]>>
+  readonly startedChildren?: readonly string[]
+  readonly selfEvents?: readonly string[]
+  readonly reportedEvents?: readonly string[]
+  readonly location?: { readonly file: string; readonly line: number; readonly column: number }
   readonly findings: readonly GraphFinding[]
   readonly complete: boolean
   readonly text: string
@@ -611,6 +662,11 @@ interface StateGraph {
 interface GraphJson {
   readonly version: 1
   readonly files: ReadonlyArray<{ readonly file: string; readonly graphs: readonly StateGraph[] }>
+  readonly composed?: {
+    readonly states: readonly string[]
+    readonly links: readonly SystemLink[]
+    readonly findings: readonly GraphFinding[]
+  }
 }
 ```
 
@@ -624,7 +680,7 @@ interface GraphJson {
 #### `apack-state-graph` CLI
 
 ```bash
-apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--] <file...>
+apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--compose] [--closed] [--unused] [--] <file...>
 ```
 
 | Flag | Semantics |
@@ -632,7 +688,10 @@ apack-state-graph [--tsconfig <path>] [--check] [--strict] [--json] [--] <file..
 | `--tsconfig <path>` / `--tsconfig=<path>` | Compiler config to load (defaults to nearest `tsconfig.json`). |
 | `--check` | Exit `1` if any analysed state has a `finding.kind === 'defect'`. |
 | `--strict` | Enable strict analysis and exit `1` on any finding (`defect` or `uncertain`), incomplete graph (`!graph.complete`), skipped state definition, or file with no state definitions. |
-| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` on stdout while keeping warnings and errors on stderr. When `--check` or `--strict` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout (see below). |
+| `--json` | Emit versioned JSON envelope `{ version: 1, files: [{ file, graphs }] }` (plus `composed` when `--compose`, `--closed`, or `--unused` is set) on stdout while keeping warnings and errors on stderr. When `--check`, `--strict`, or `--compose` fails a run that read its files, stdout is still the JSON and stderr ends with a one-line failure summary. A run that cannot read its files writes nothing to stdout (see below). |
+| `--compose` | Compose all analysed `StateGraph`s via `composeGraphs()` to detect cross-system ask cycles, substate-reachability mismatches, and non-exhaustive refusal handling. Exits `1` on any composed `defect` (or any composed finding under `--strict`). |
+| `--closed` | Implies `--compose` with `closed: true`, additionally flagging `tell`/`ask`/`broadcast`/`load`/`call` targets and endpoints missing from the composed set. |
+| `--unused` | Implies `--compose` with `unused: true`, additionally flagging reachable `answers` and `on` events never targeted by any state in the composed set as advisory `uncertain` findings (suppressed whenever any dynamic target or incomplete graph exists; skips `starts` child graphs and `publicRefs`; exits `1` under `--strict`). |
 | `--` | End of flags; remaining arguments are treated as file paths. |
 
 When analysis runs, writes formatted graphs per file (or `{ version: 1, files: [{ file, graphs }] }` under `--json`) to stdout (`io.out`) and writes diagnostics (`Skipped ...`, `No state definitions found ...`, under `--strict` `Incomplete graph: ...` when `!graph.complete && !graph.findings.length`, and under `--check --json` or `--strict --json` a one-line failure summary on exit `1`) to stderr (`io.err`). On argument/option errors or thrown analysis errors, writes only the error to stderr (`io.err`) and does not call `io.out`.

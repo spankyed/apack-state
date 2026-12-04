@@ -8,7 +8,33 @@
 export function analyseGraphs(files: readonly string[], options?: GraphOptions): ReadonlyMap<string, readonly StateGraph[]>;
 
 // @public
+export function composeGraphs(graphs: ReadonlyMap<string, readonly StateGraph[]> | readonly StateGraph[], options?: ComposeOptions): SystemGraph;
+
+// @public
+export interface ComposeOptions {
+    readonly closed?: boolean;
+    readonly publicRefs?: readonly string[];
+    readonly unused?: boolean;
+    readonly wiring?: Readonly<Record<string, string>>;
+}
+
+// @public
 export function formatGraphs(graphs: readonly StateGraph[]): string;
+
+// @public
+export interface GraphEdge {
+    readonly column: number;
+    readonly file: string;
+    readonly fromAsk?: string;
+    readonly fromState: string;
+    readonly handledRefusals?: readonly string[] | 'exhaustive';
+    readonly kind: 'tell' | 'ask' | 'broadcast' | 'follow' | 'load' | 'call';
+    readonly line: number;
+    readonly name?: string;
+    readonly reachable?: boolean;
+    readonly target?: string;
+    readonly targetKind?: 'system' | 'surface';
+}
 
 // @public
 export interface GraphFinding {
@@ -21,6 +47,11 @@ export interface GraphFinding {
 
 // @public
 export interface GraphJson {
+    readonly composed?: {
+        readonly states: readonly string[];
+        readonly links: readonly SystemLink[];
+        readonly findings: readonly GraphFinding[];
+    };
     readonly files: ReadonlyArray<{
         readonly file: string;
         readonly graphs: readonly StateGraph[];
@@ -43,6 +74,11 @@ export function runGraphCli(argv: readonly string[], io?: {
 
 // @public
 export interface StateGraph {
+    readonly answerHandlers?: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+        readonly reachable: boolean;
+    }>;
     // (undocumented)
     readonly answers: readonly string[];
     readonly arms: ReadonlyArray<{
@@ -52,15 +88,27 @@ export interface StateGraph {
         readonly after: string;
         readonly whenArmed: 'restart' | 'ignore';
     }>;
+    readonly askRefuses?: Readonly<Record<string, readonly string[]>>;
     // (undocumented)
     readonly calls: readonly string[];
     readonly complete: boolean;
+    readonly edges?: readonly GraphEdge[];
+    readonly events?: ReadonlyArray<{
+        readonly name: string;
+        readonly in: string;
+        readonly reachable: boolean;
+    }>;
     readonly findings: readonly GraphFinding[];
     // (undocumented)
     readonly follows: readonly string[];
     readonly initials: Readonly<Record<string, readonly string[] | 'any'>>;
     // (undocumented)
     readonly loads: readonly string[];
+    readonly location?: {
+        readonly file: string;
+        readonly line: number;
+        readonly column: number;
+    };
     // (undocumented)
     readonly moves: ReadonlyArray<{
         readonly from: string;
@@ -69,6 +117,9 @@ export interface StateGraph {
     }>;
     // (undocumented)
     readonly reaches: readonly string[];
+    readonly reportedEvents?: readonly string[];
+    readonly selfEvents?: readonly string[];
+    readonly startedChildren?: readonly string[];
     // (undocumented)
     readonly starts: readonly string[];
     // (undocumented)
@@ -87,6 +138,21 @@ export interface StateGraph {
         readonly name: string;
         readonly in: string;
     }>;
+}
+
+// @public
+export interface SystemGraph {
+    readonly findings: readonly GraphFinding[];
+    readonly links: readonly SystemLink[];
+    readonly states: ReadonlyMap<string, StateGraph>;
+    readonly text: string;
+}
+
+// @public
+export interface SystemLink {
+    readonly edge: GraphEdge;
+    readonly from: string;
+    readonly to: string;
 }
 
 // (No @packageDocumentation comment for this package)

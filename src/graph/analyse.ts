@@ -1,7 +1,7 @@
 // State discovery, declaration scanning, reachability, and dead-state causes for `@apackdev/state/graph`.
 import { resolve } from 'node:path'
 import type * as TS from 'typescript'
-import type { GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
+import type { GraphEdge, GraphFinding, GraphOptions, StateGraph } from '../graph.ts'
 import { leadingSuppressDirective } from './directives.ts'
 import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
 import {
@@ -48,6 +48,7 @@ import {
 import { waitsOf, type UnownedFinding } from './waits.ts'
 
 const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm'])
+const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
 /** What a state's work is listed under, where it goes by what it returns. */
@@ -258,6 +259,7 @@ const analyseState = (
   shape: TS.Type,
   events: string[],
   asks: string[],
+  askRefuses: Readonly<Record<string, readonly string[]>>,
   def: TS.Type,
   literal: TS.Expression | undefined,
   library: TS.SourceFile | undefined,
@@ -282,8 +284,8 @@ const analyseState = (
     }
     return false
   }
-  const verbOf = (expr: TS.Node, scopeCtx?: ScopeContext): string | undefined => {
-    const byType = memberOf(env, expr, VERBS)
+  const verbOf = (expr: TS.Node, scopeCtx?: ScopeContext, verbs: ReadonlySet<string> = VERBS): string | undefined => {
+    const byType = memberOf(env, expr, verbs)
     if (byType) return byType
     if (!scopeCtx) return undefined
     if (ts.isIdentifier(expr)) {
@@ -295,10 +297,10 @@ const analyseState = (
         scopeCtx.patterns.has(decl.parent)
       ) {
         const key = decl.propertyName ? propName(env, decl.propertyName) : expr.text
-        if (key !== undefined && VERBS.has(key)) return key
+        if (key !== undefined && verbs.has(key)) return key
       }
     }
-    if (ts.isPropertyAccessExpression(expr) && VERBS.has(expr.name.text)) {
+    if (ts.isPropertyAccessExpression(expr) && verbs.has(expr.name.text)) {
       const recv = unwrapParens(ts, expr.expression)
       if (recv && isScopeNode(recv, scopeCtx)) return expr.name.text
     }
@@ -360,6 +362,7 @@ const analyseState = (
   /** Each non-arm entry by name, with the state it is written in, for the outline. */
   const placed: PlacedEntry[] = []
   const reachesSet = new Set<string>()
+  const edges: GraphEdge[] = []
   const uncertain = new Map<string, TS.Node | undefined>()
   let unreadEvents = false
   let unreadAsks = false
@@ -406,6 +409,9 @@ const analyseState = (
   const declared: string[] = []
   const childrenOf = new Map<string, Set<string>>()
   const startsStates: string[] = []
+  const startedChildrenSet = new Set<string>()
+  const selfEventsSet = new Set<string>()
+  const reportedEventsSet = new Set<string>()
   const declaredTimers: TimerEntry[] = []
   const byTimerKey = new Map<string, TimerEntry>()
   const hasTimerAround = (path: string): boolean => declaredTimers.some((t) => around(t.within, path))
@@ -594,7 +600,331 @@ const analyseState = (
     }
   }
 
-  const scan = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext): void => {
+  /** Returns the sole string literal value when every non-`never` member of `type` is that exact literal. */
+  const singleStringLiteral = (type: TS.Type): string | undefined => {
+    const all = type.isUnion() ? type.types : [type]
+    const nonNever = all.filter((m) => !(m.flags & ts.TypeFlags.Never))
+    return nonNever.length === 1 && nonNever[0]!.isStringLiteral() ? nonNever[0]!.value : undefined
+  }
+  /** Reads a static string literal value from an expression (literal, const, or held single string-literal type). */
+  const staticString = (node: TS.Node | undefined): string | undefined => {
+    if (!node) return undefined
+    const lit = literalOf(env, node, spreadCache)
+    if (typeof lit === 'string') return lit
+    const held = heldTypes(node)
+    if (held.length) {
+      const nonNever = held.filter((m) => !(m.flags & ts.TypeFlags.Never))
+      return nonNever.length === 1 && nonNever[0]!.isStringLiteral() ? nonNever[0]!.value : undefined
+    }
+    return singleStringLiteral(checker.getTypeAtLocation(node))
+  }
+  /**
+   * Reads a static target ref and target kind from a `tell`/`ask`/`broadcast` target argument (`'ref'` or `{ surface: 'ref' }`),
+   * returning `'peer'` for `{ peer }` targets. Respects `overwrittenByUnread` on object literals.
+   */
+  const staticTargetOf = (
+    node: TS.Node,
+  ): { readonly target: string; readonly kind: 'system' | 'surface' } | 'peer' | undefined => {
+    const str = staticString(node)
+    if (str !== undefined) return { target: str, kind: 'system' }
+    const unwrapped = unwrapTransparentOrFreeze(env, node)
+    if (unwrapped && ts.isObjectLiteralExpression(unwrapped)) {
+      const flat = flattenObjectLiteral(env, unwrapped, spreadCache)
+      const peerProp = findFlattenedOption(flat, 'peer')
+      if (peerProp) return peerProp.overwrittenByUnread ? undefined : 'peer'
+      const surfaceProp = findFlattenedOption(flat, 'surface')
+      if (surfaceProp) {
+        if (surfaceProp.overwrittenByUnread || surfaceProp.entry.kind !== 'prop') return undefined
+        const surface = staticString(propValue(surfaceProp.entry.node))
+        return surface !== undefined ? { target: surface, kind: 'surface' } : undefined
+      }
+    }
+    const t = checker.getTypeAtLocation(node)
+    if (t.getProperty('peer')) return 'peer'
+    const surfaceProp = t.getProperty('surface')
+    if (surfaceProp) {
+      const surface = singleStringLiteral(typeOf(env, surfaceProp))
+      return surface !== undefined ? { target: surface, kind: 'surface' } : undefined
+    }
+    return undefined
+  }
+  /** Reads the single event `type` literal from an event argument expression, when statically known. */
+  const staticEventType = (node: TS.Node | undefined): string | undefined => {
+    if (!node) return undefined
+    const unwrapped = unwrapTransparentOrFreeze(env, node)
+    if (unwrapped && ts.isObjectLiteralExpression(unwrapped)) {
+      const flat = flattenObjectLiteral(env, unwrapped, spreadCache)
+      const typeProp = findFlattenedOption(flat, 'type')
+      if (typeProp) {
+        if (typeProp.overwrittenByUnread) return undefined
+        if (typeProp.entry.kind === 'prop') {
+          const val = staticString(propValue(typeProp.entry.node))
+          if (val !== undefined) return val
+        }
+      }
+    }
+    const prop = checker.getTypeAtLocation(node).getProperty('type')
+    if (!prop) return undefined
+    return singleStringLiteral(typeOf(env, prop))
+  }
+  /** Extracts child state titles/bindings referenced inside a `starts` builder or object literal. */
+  const readStartedChildren = (made: TS.Node | undefined): void => {
+    if (!made) return
+    const recordChildExpr = (expr: TS.Node | undefined): void => {
+      if (!expr) return
+      const u = unwrapTransparentOrFreeze(env, expr) ?? expr
+      if (ts.isIdentifier(u)) startedChildrenSet.add(u.text)
+      else if (ts.isPropertyAccessExpression(u)) startedChildrenSet.add(u.name.text)
+      const t = checker.getTypeAtLocation(u)
+      const [shapeType] = getTypeArguments(env, t)
+      const aliasName = shapeType?.aliasSymbol?.name
+      if (aliasName) startedChildrenSet.add(aliasName)
+    }
+    const readObj = (obj: TS.ObjectLiteralExpression): void => {
+      for (const item of flattenObjectLiteral(env, obj, spreadCache)) {
+        if (item.kind !== 'prop') continue
+        const val = propValue(item.node)
+        if (!val) continue
+        const u = unwrapTransparentOrFreeze(env, val) ?? val
+        if (ts.isCallExpression(u) && u.arguments[0]) recordChildExpr(u.arguments[0])
+        else recordChildExpr(u)
+      }
+    }
+    const u = unwrapTransparentOrFreeze(env, made) ?? made
+    if (ts.isObjectLiteralExpression(u)) {
+      readObj(u)
+      return
+    }
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) {
+      const body = unwrapParens(ts, u.body) ?? u.body
+      if (ts.isObjectLiteralExpression(body)) {
+        readObj(body)
+      } else if (ts.isBlock(body)) {
+        for (const stmt of body.statements) {
+          if (!ts.isReturnStatement(stmt) || !stmt.expression) continue
+          const ret = unwrapTransparentOrFreeze(env, stmt.expression) ?? stmt.expression
+          if (ts.isObjectLiteralExpression(ret)) readObj(ret)
+        }
+      }
+    }
+  }
+  /**
+   * Inspects a `load`/`call` `done` handler for explicit `outcome.failure.kind` branching without a fallback/default.
+   * Returns `'exhaustive'` whenever generic error handling or a `default`/`else`/trailing fallback is present (zero false positives).
+   */
+  const readHandledRefusals = (
+    doneNode: TS.ObjectLiteralElementLike | undefined,
+  ): readonly string[] | 'exhaustive' | undefined => {
+    if (!doneNode) return undefined
+    const fn = inlineHandlerFn(doneNode)
+    if (!fn?.body) return 'exhaustive'
+    const firstParam = fn.parameters[0]
+    const outcomeParam =
+      firstParam && ts.isIdentifier(firstParam.name) && firstParam.name.text === 'this' ? fn.parameters[1] : firstParam
+    if (!outcomeParam || !ts.isIdentifier(outcomeParam.name)) return 'exhaustive'
+    const outcomeName = outcomeParam.name.text
+    const isOutcomeOk = (expr: TS.Node): boolean => {
+      const u = unwrapParens(ts, expr) ?? expr
+      if (!ts.isPropertyAccessExpression(u) || u.name.text !== 'ok') return false
+      const base = unwrapParens(ts, u.expression) ?? u.expression
+      return ts.isIdentifier(base) && base.text === outcomeName
+    }
+    const isOutcomeFailure = (expr: TS.Node, failureAliases: ReadonlySet<string>): boolean => {
+      const u = unwrapParens(ts, expr) ?? expr
+      if (ts.isIdentifier(u) && failureAliases.has(u.text)) return true
+      if (!ts.isPropertyAccessExpression(u) || u.name.text !== 'failure') return false
+      const base = unwrapParens(ts, u.expression) ?? u.expression
+      return ts.isIdentifier(base) && base.text === outcomeName
+    }
+    const isFailureKind = (
+      expr: TS.Node,
+      failureAliases: ReadonlySet<string>,
+      kindAliases: ReadonlySet<string>,
+    ): boolean => {
+      const u = unwrapParens(ts, expr) ?? expr
+      if (ts.isIdentifier(u) && kindAliases.has(u.text)) return true
+      if (!ts.isPropertyAccessExpression(u) || u.name.text !== 'kind') return false
+      return isOutcomeFailure(u.expression, failureAliases)
+    }
+    const failureKindMatches = (
+      expr: TS.Node,
+      failureAliases: ReadonlySet<string>,
+      kindAliases: ReadonlySet<string>,
+    ): readonly string[] | undefined => {
+      const u = unwrapParens(ts, expr) ?? expr
+      if (!ts.isBinaryExpression(u)) return undefined
+      const op = u.operatorToken.kind
+      if (op === ts.SyntaxKind.BarBarToken) {
+        const left = failureKindMatches(u.left, failureAliases, kindAliases)
+        const right = failureKindMatches(u.right, failureAliases, kindAliases)
+        return left && right ? [...left, ...right] : undefined
+      }
+      if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.EqualsEqualsToken) return undefined
+      const lit = isFailureKind(u.left, failureAliases, kindAliases)
+        ? staticString(u.right)
+        : isFailureKind(u.right, failureAliases, kindAliases)
+          ? staticString(u.left)
+          : undefined
+      return lit !== undefined ? [lit] : undefined
+    }
+    const matchBoolEq = (expr: TS.Node, expected: boolean): boolean => {
+      const u = unwrapParens(ts, expr) ?? expr
+      if (!ts.isBinaryExpression(u)) return false
+      const op = u.operatorToken.kind
+      const isEq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken
+      const isNeq = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken
+      if (!isEq && !isNeq) return false
+      const targetKind = (isEq ? expected : !expected) ? ts.SyntaxKind.TrueKeyword : ts.SyntaxKind.FalseKeyword
+      const l = unwrapParens(ts, u.left) ?? u.left
+      const r = unwrapParens(ts, u.right) ?? u.right
+      return (isOutcomeOk(l) && r.kind === targetKind) || (isOutcomeOk(r) && l.kind === targetKind)
+    }
+    const isOkGuard = (stmt: TS.IfStatement): boolean => {
+      const u = unwrapParens(ts, stmt.expression) ?? stmt.expression
+      return isOutcomeOk(u) || matchBoolEq(u, true)
+    }
+    const isNotOkGuard = (stmt: TS.IfStatement): boolean => {
+      const u = unwrapParens(ts, stmt.expression) ?? stmt.expression
+      if (ts.isPrefixUnaryExpression(u) && u.operator === ts.SyntaxKind.ExclamationToken) {
+        return isOutcomeOk(u.operand)
+      }
+      return matchBoolEq(u, false)
+    }
+    const containsSideEffectCall = (node: TS.Node): boolean => {
+      if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isAwaitExpression(node)) return true
+      return Boolean(ts.forEachChild(node, containsSideEffectCall))
+    }
+    const isNoopReturn = (stmt: TS.Statement): boolean => {
+      if (ts.isEmptyStatement(stmt)) return true
+      if (!ts.isReturnStatement(stmt)) return false
+      if (!stmt.expression) return true
+      const expr = unwrapParens(ts, stmt.expression) ?? stmt.expression
+      return ts.isIdentifier(expr) && expr.text === 'undefined'
+    }
+    const isBenignSibling = (stmt: TS.Statement): boolean => {
+      if (isNoopReturn(stmt)) return true
+      if (ts.isVariableStatement(stmt)) {
+        return stmt.declarationList.declarations.every((d) => !d.initializer || !containsSideEffectCall(d.initializer))
+      }
+      return ts.isIfStatement(stmt) && !stmt.elseStatement && isOkGuard(stmt)
+    }
+    const collectAliases = (
+      stmt: TS.VariableStatement,
+      failureAliases: Set<string>,
+      kindAliases: Set<string>,
+    ): void => {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!decl.initializer) continue
+        if (ts.isIdentifier(decl.name)) {
+          if (isOutcomeFailure(decl.initializer, failureAliases)) failureAliases.add(decl.name.text)
+          else if (isFailureKind(decl.initializer, failureAliases, kindAliases)) kindAliases.add(decl.name.text)
+        } else if (ts.isObjectBindingPattern(decl.name) && isOutcomeFailure(decl.initializer, failureAliases)) {
+          for (const el of decl.name.elements) {
+            if (!ts.isIdentifier(el.name)) continue
+            const prop = el.propertyName ? propName(env, el.propertyName) : el.name.text
+            if (prop === 'kind') kindAliases.add(el.name.text)
+          }
+        }
+      }
+    }
+    const inspectSwitch = (sw: TS.SwitchStatement): readonly string[] | 'exhaustive' => {
+      if (sw.caseBlock.clauses.some((c) => ts.isDefaultClause(c))) return 'exhaustive'
+      const kinds: string[] = []
+      for (const c of sw.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue
+        const s = staticString(c.expression)
+        if (s === undefined) return 'exhaustive'
+        kinds.push(s)
+      }
+      return kinds
+    }
+    const inspectIfChain = (
+      stmt: TS.IfStatement,
+      failureAliases: ReadonlySet<string>,
+      kindAliases: ReadonlySet<string>,
+    ): readonly string[] | 'exhaustive' => {
+      const kinds: string[] = []
+      let cur: TS.Statement | undefined = stmt
+      while (cur && ts.isIfStatement(cur)) {
+        const matched = failureKindMatches(cur.expression, failureAliases, kindAliases)
+        if (!matched) return 'exhaustive'
+        kinds.push(...matched)
+        cur = cur.elseStatement
+      }
+      return cur ? 'exhaustive' : kinds
+    }
+    const inspectStatements = (
+      stmts: readonly TS.Statement[],
+      outerFailureAliases: ReadonlySet<string>,
+      outerKindAliases: ReadonlySet<string>,
+    ): readonly string[] | 'exhaustive' | undefined => {
+      const failureAliases = new Set(outerFailureAliases)
+      const kindAliases = new Set(outerKindAliases)
+      const kinds = new Set<string>()
+      let foundBranch = false
+      let sawGenericHandling = false
+      for (const stmt of stmts) {
+        if (ts.isVariableStatement(stmt)) collectAliases(stmt, failureAliases, kindAliases)
+        if (ts.isSwitchStatement(stmt) && isFailureKind(stmt.expression, failureAliases, kindAliases)) {
+          const res = inspectSwitch(stmt)
+          if (res === 'exhaustive') return 'exhaustive'
+          foundBranch = true
+          for (const k of res) kinds.add(k)
+          continue
+        }
+        if (ts.isIfStatement(stmt) && failureKindMatches(stmt.expression, failureAliases, kindAliases)) {
+          const res = inspectIfChain(stmt, failureAliases, kindAliases)
+          if (res === 'exhaustive') return 'exhaustive'
+          foundBranch = true
+          for (const k of res) kinds.add(k)
+          continue
+        }
+        if (!isBenignSibling(stmt)) sawGenericHandling = true
+      }
+      if (foundBranch) return sawGenericHandling ? 'exhaustive' : [...kinds]
+      for (let i = 0; i < stmts.length; i++) {
+        const nested = walk(stmts[i]!, failureAliases, kindAliases)
+        if (nested === undefined) continue
+        if (nested === 'exhaustive') return 'exhaustive'
+        // Any generic (non-benign) sibling before or after an un-else'd failure block covers the remaining refusals.
+        if (
+          stmts.slice(0, i).some((before) => !isBenignSibling(before)) ||
+          stmts.slice(i + 1).some((after) => !isBenignSibling(after))
+        ) {
+          return 'exhaustive'
+        }
+        return nested
+      }
+      return undefined
+    }
+    const walk = (
+      n: TS.Node,
+      failureAliases: ReadonlySet<string>,
+      kindAliases: ReadonlySet<string>,
+    ): readonly string[] | 'exhaustive' | undefined => {
+      if (ts.isBlock(n)) return inspectStatements(n.statements, failureAliases, kindAliases)
+      if (ts.isIfStatement(n)) {
+        if (failureKindMatches(n.expression, failureAliases, kindAliases)) {
+          return inspectIfChain(n, failureAliases, kindAliases)
+        }
+        if (isOkGuard(n)) return n.elseStatement ? walk(n.elseStatement, failureAliases, kindAliases) : undefined
+        if (isNotOkGuard(n)) return walk(n.thenStatement, failureAliases, kindAliases)
+        const thenRes = walk(n.thenStatement, failureAliases, kindAliases)
+        const elseRes = n.elseStatement ? walk(n.elseStatement, failureAliases, kindAliases) : undefined
+        if (Array.isArray(thenRes) && Array.isArray(elseRes)) {
+          return thenRes.filter((k) => elseRes.includes(k))
+        }
+        if (Array.isArray(thenRes)) return thenRes
+        if (Array.isArray(elseRes)) return elseRes
+        return thenRes ?? elseRes
+      }
+      if (ts.isSwitchStatement(n) && isFailureKind(n.expression, failureAliases, kindAliases)) return inspectSwitch(n)
+      return ts.forEachChild(n, (child) => walk(child, failureAliases, kindAliases))
+    }
+    return walk(fn.body, new Set(), new Set()) ?? 'exhaustive'
+  }
+
+  const scan = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext, fromAsk?: string): void => {
     if (isPureTypeNode(ts, inner)) return
     if (scopeCtx && ts.isVariableDeclaration(inner) && ts.isObjectBindingPattern(inner.name) && inner.initializer) {
       const init = unwrapParens(ts, inner.initializer)
@@ -609,6 +939,23 @@ const analyseState = (
         const resolvedTarget = unwrapConst(env, target)
         const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
         reachesSet.add(`${verb} ${childCall ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`)
+        if (!childCall && (verb === 'tell' || verb === 'ask' || verb === 'broadcast')) {
+          const resolved = staticTargetOf(target)
+          if (resolved !== 'peer') {
+            const edgeName = verb === 'ask' ? staticString(inner.arguments[1]) : staticEventType(inner.arguments[1])
+            const targetKind =
+              verb === 'broadcast' ? 'surface' : verb === 'ask' ? 'system' : (resolved?.kind ?? 'system')
+            edges.push({
+              kind: verb,
+              ...(resolved !== undefined ? { target: resolved.target } : {}),
+              targetKind,
+              ...(edgeName !== undefined ? { name: edgeName } : {}),
+              fromState: at.state,
+              ...(fromAsk !== undefined ? { fromAsk } : {}),
+              ...atNode(inner),
+            })
+          }
+        }
         if (verb === 'arm') {
           // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
           readValueNames(target, {
@@ -630,9 +977,16 @@ const analyseState = (
         } else if (!(childCall ? hasStaticTarget(env, resolvedTarget.arguments[0]!) : hasStaticTarget(env, target))) {
           noteUncertain(`dynamic target in ${verb} ${target.getText()}`, inner)
         }
+      } else {
+        const extraVerb = verbOf(callee, scopeCtx, EXTRA_EDGE_VERBS)
+        if (extraVerb === 'raise' || extraVerb === 'report') {
+          const evType = staticEventType(inner.arguments[0]) ?? '*'
+          if (extraVerb === 'raise') selfEventsSet.add(evType)
+          else reportedEventsSet.add(evType)
+        }
       }
     }
-    ts.forEachChild(inner, (child) => scan(child, at, scopeCtx))
+    ts.forEachChild(inner, (child) => scan(child, at, scopeCtx, fromAsk))
   }
 
   /**
@@ -656,10 +1010,10 @@ const analyseState = (
   }
 
   /** Scans a handler node, recognizing its positional scope parameter even when contextual `EventScope` typing is absent. */
-  const scanHandler = (written: TS.Node, at: Site, scopeIndex: number): void => {
+  const scanHandler = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
     const fn = inlineHandlerFn(written)
     if (!fn) {
-      scan(written, at)
+      scan(written, at, undefined, fromAsk)
       return
     }
     const first = fn.parameters[0]
@@ -668,7 +1022,7 @@ const analyseState = (
     for (let i = 0; i <= scopeIndex && i < params.length; i++) {
       if (params[i]!.dotDotDotToken) {
         noteUnreadArms(at, siteLabel(at), params[i]!)
-        scan(written, at)
+        scan(written, at, undefined, fromAsk)
         return
       }
     }
@@ -688,7 +1042,7 @@ const analyseState = (
         noteUnreadArms(at, siteLabel(at), param)
       }
     }
-    scan(written, at, scopeCtx)
+    scan(written, at, scopeCtx, fromAsk)
   }
 
   const read = (returned: readonly TS.Type[], path: string, on: string, at: Site, table = '', node?: TS.Node): void => {
@@ -988,7 +1342,7 @@ const analyseState = (
     const known = new Set<string>()
     let hasUnread = false
     for (const item of flattenObjectLiteral(env, made, spreadCache)) {
-      if (item.kind === 'prop') scanHandler(item.node, here, 1)
+      if (item.kind === 'prop') scanHandler(item.node, here, 1, name === 'answers' ? item.name : undefined)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         hasUnread = true
@@ -1356,6 +1710,24 @@ const analyseState = (
             ? 'from ?'
             : 'from nothing: once'
     const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
+    if (!own) {
+      const edgeTarget = staticString(first)
+      const edgeName = staticString(second)
+      const doneEntry = name === 'follows' ? undefined : findFlattenedOption(entries, 'done')
+      const handledRefusals =
+        doneEntry?.entry.kind === 'prop' && !doneEntry.overwrittenByUnread
+          ? readHandledRefusals(doneEntry.entry.node)
+          : undefined
+      edges.push({
+        kind: name === 'follows' ? 'follow' : name === 'loads' ? 'load' : 'call',
+        ...(edgeTarget !== undefined ? { target: edgeTarget } : {}),
+        ...(name !== 'follows' ? { targetKind: 'system' as const } : {}),
+        ...(edgeName !== undefined ? { name: edgeName } : {}),
+        fromState: path,
+        ...(handledRefusals !== undefined ? { handledRefusals } : {}),
+        ...atNode(entry.initializer),
+      })
+    }
     ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
       `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,
     )
@@ -1497,6 +1869,11 @@ const analyseState = (
         for (const inner of flattenObjectLiteral(env, made, spreadCache)) readSubstateEntry(inner, path, here)
         continue
       }
+      if (name === 'starts') {
+        readStartedChildren(made)
+        scan(property, here)
+        continue
+      }
       if (name !== 'follows' && name !== 'loads' && name !== 'calls' && name !== 'arms') {
         scan(property, here)
         continue
@@ -1614,6 +1991,17 @@ const analyseState = (
     .filter((timer) => liveTimers.has(timer.key) && !armKeys.includes(timer.key))
     .map((timer) => ({ name: timer.name, in: timer.within }))
 
+  const eventHandlers = heardByType
+    .filter((e) => e.table === 'on')
+    .map((e) => ({ name: e.on, in: e.path, reachable: liveStates.has(e.path) }))
+  const answerHandlers: Array<{ readonly name: string; readonly in: string; readonly reachable: boolean }> = []
+  for (const [path, askNames] of answersByPath) {
+    const reachable = liveStates.has(path)
+    for (const askName of askNames) answerHandlers.push({ name: askName, in: path, reachable })
+  }
+
+  const taggedEdges: GraphEdge[] = edges.map((e) => (liveStates.has(e.fromState) ? e : { ...e, reachable: false }))
+
   return {
     title,
     states: declared,
@@ -1629,6 +2017,14 @@ const analyseState = (
     arms: armed,
     unreadArms: unreadArmed,
     reaches,
+    edges: taggedEdges,
+    events: eventHandlers,
+    answerHandlers,
+    askRefuses,
+    ...(startedChildrenSet.size ? { startedChildren: [...startedChildrenSet] } : {}),
+    ...(selfEventsSet.size ? { selfEvents: [...selfEventsSet] } : {}),
+    ...(reportedEventsSet.size ? { reportedEvents: [...reportedEventsSet] } : {}),
+    location: atNode(callNode),
     findings,
     complete,
     text: graphText({
@@ -1781,6 +2177,7 @@ interface PendingState {
   readonly shapeType: TS.Type
   readonly events: string[]
   readonly asks: string[]
+  readonly askRefuses: Readonly<Record<string, readonly string[]>>
   readonly defType: TS.Type
   readonly arg: TS.Expression
   readonly stateFile: TS.SourceFile | undefined
@@ -1814,6 +2211,24 @@ const disambiguateTitles = (entries: PendingState[]): void => {
     used.add(candidate)
     entry.title = candidate
   }
+}
+
+const readAskRefuses = (env: GraphEnv, askType: TS.Type | undefined): Readonly<Record<string, readonly string[]>> => {
+  const { ts } = env
+  const askRefuses: Record<string, readonly string[]> = {}
+  if (!askType) return askRefuses
+  for (const prop of askType.getProperties()) {
+    const refusesProp = typeOf(env, prop).getProperty('refuses')
+    if (!refusesProp) continue
+    const names = new Set<string>()
+    for (const member of members(typeOf(env, refusesProp))) {
+      if (member.isStringLiteral()) names.add(member.value)
+      else if (member.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))
+        member.getProperties().forEach((p) => names.add(p.name))
+    }
+    if (names.size) askRefuses[prop.name] = [...names].sort()
+  }
+  return askRefuses
 }
 
 /** Discovers and analyses every state definition in a single `SourceFile`. */
@@ -1873,6 +2288,7 @@ export const analyseFile = (
         })
       : []
     const asks = askType ? askType.getProperties().map((p) => p.name) : []
+    const askRefuses = readAskRefuses(env, askType)
     const arg = node.arguments[0]!
     pending.push({
       title,
@@ -1881,6 +2297,7 @@ export const analyseFile = (
       shapeType,
       events,
       asks,
+      askRefuses,
       defType: checker.getTypeAtLocation(arg),
       arg,
       stateFile,
@@ -1902,6 +2319,7 @@ export const analyseFile = (
       entry.shapeType,
       entry.events,
       entry.asks,
+      entry.askRefuses,
       entry.defType,
       entry.arg,
       entry.stateFile,

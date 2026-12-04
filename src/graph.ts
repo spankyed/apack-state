@@ -3,8 +3,11 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { analyseFile } from './graph/analyse.ts'
+import { composeGraphs } from './graph/compose.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
 import { createGraphEnv } from './graph/types.ts'
+
+export { composeGraphs } from './graph/compose.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
@@ -36,6 +39,66 @@ export interface GraphFinding {
   readonly column: number
   /** Human-readable description of the finding. */
   readonly message: string
+}
+
+/** One structured outbound reference from a state definition, with its 1-based source location. */
+export interface GraphEdge {
+  /** Outbound verb or declaration kind. */
+  readonly kind: 'tell' | 'ask' | 'broadcast' | 'follow' | 'load' | 'call'
+  /** Static target system/surface ref, or `undefined` when dynamic or unresolvable (e.g. a handle or variable). */
+  readonly target?: string
+  /** Whether `target` names a system or a window surface (omitted for `follow` or when inferred from `kind`). */
+  readonly targetKind?: 'system' | 'surface'
+  /** Event type (`tell`/`broadcast`), ask name (`ask`/`load`/`call`), or view name (`follow`), when statically known. */
+  readonly name?: string
+  /** State path (`''` for root) where this call or declaration appears. */
+  readonly fromState: string
+  /** `false` when `fromState` is statically unreachable; omitted or `true` when reachable. */
+  readonly reachable?: boolean
+  /** Ask name being answered when this edge is emitted inside an `answers` handler. */
+  readonly fromAsk?: string
+  /** For `load`/`call` `done` handlers that branch on `failure.kind`, the kinds handled (or `'exhaustive'`). */
+  readonly handledRefusals?: readonly string[] | 'exhaustive'
+  /** Absolute resolved path of the source file containing this edge. */
+  readonly file: string
+  /** 1-based line number in `file`. */
+  readonly line: number
+  /** 1-based column number in `file`. */
+  readonly column: number
+}
+
+/** One resolved cross-state edge in a composed `SystemGraph`. */
+export interface SystemLink {
+  /** Registered ref (or graph title) of the state emitting this edge. */
+  readonly from: string
+  /** Registered ref (or graph title) of the state targeted by this edge. */
+  readonly to: string
+  /** Static `GraphEdge` carrying the verb, target/event/ask name, refusal info, and source location. */
+  readonly edge: GraphEdge
+}
+
+/** Options for `composeGraphs`. */
+export interface ComposeOptions {
+  /** Optional ref-to-graph-title mapping (e.g. `{ notes: 'Notes' }` or `{ 'pack:git/notes': 'Notes' }`). */
+  readonly wiring?: Readonly<Record<string, string>>
+  /** When `true`, flag `tell`/`ask`/`broadcast`/`load`/`call` targets not registered in the composed graph set. */
+  readonly closed?: boolean
+  /** When `true`, flag reachable `answers` and `on` events never targeted by any state in the set (suppressed if any dynamic target exists). */
+  readonly unused?: boolean
+  /** Refs whose endpoints are externally reachable (skipped by `unused` checks). */
+  readonly publicRefs?: readonly string[]
+}
+
+/** Whole-system static graph composed across multiple `StateGraph`s by `composeGraphs`. */
+export interface SystemGraph {
+  /** All individual state graphs keyed by registered ref (or graph title when unbound). */
+  readonly states: ReadonlyMap<string, StateGraph>
+  /** Cross-state edges resolved across all provided state definitions. */
+  readonly links: readonly SystemLink[]
+  /** Cross-system findings with 1-based `file:line:column` locations. */
+  readonly findings: readonly GraphFinding[]
+  /** Canonical human-readable whole-system summary. */
+  readonly text: string
 }
 
 /** Static graph of one state definition, derived from its TypeScript types and AST. */
@@ -76,6 +139,22 @@ export interface StateGraph {
    */
   readonly unreadArms: ReadonlyArray<{ readonly name: string; readonly in: string }>
   readonly reaches: readonly string[]
+  /** Structured outbound references with source locations, used by `composeGraphs`. */
+  readonly edges?: readonly GraphEdge[]
+  /** Declared external `on` event handlers with their declaring state path and reachability. */
+  readonly events?: ReadonlyArray<{ readonly name: string; readonly in: string; readonly reachable: boolean }>
+  /** Declared `answers` handlers with their declaring state path and reachability. */
+  readonly answerHandlers?: ReadonlyArray<{ readonly name: string; readonly in: string; readonly reachable: boolean }>
+  /** Named refusal kinds declared on each ask's `refuses` type, keyed by ask name. */
+  readonly askRefuses?: Readonly<Record<string, readonly string[]>>
+  /** Titles / bindings of child state definitions referenced in `starts`. */
+  readonly startedChildren?: readonly string[]
+  /** Static event types raised to self via `raise(...)` (`'*'` when a dynamic `raise` is present). */
+  readonly selfEvents?: readonly string[]
+  /** Static event types reported to a starter via `report(...)` (`'*'` when a dynamic `report` is present). */
+  readonly reportedEvents?: readonly string[]
+  /** 1-based source location of the state definition itself. */
+  readonly location?: { readonly file: string; readonly line: number; readonly column: number }
   /** Static analysis findings for this state, each with its 1-based `file`, `line`, and `column`. */
   readonly findings: readonly GraphFinding[]
   /**
@@ -107,6 +186,12 @@ export interface GraphJson {
     readonly file: string
     readonly graphs: readonly StateGraph[]
   }>
+  /** Optional whole-system composition result emitted when `--compose`, `--closed`, or `--unused` is passed. */
+  readonly composed?: {
+    readonly states: readonly string[]
+    readonly links: readonly SystemLink[]
+    readonly findings: readonly GraphFinding[]
+  }
 }
 
 /** Formats a file's analysed state graphs into the canonical text form used by `etc/graphs/*.txt`. */
@@ -180,7 +265,7 @@ export function analyseGraphs(
   return results
 }
 
-/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] [--json] <file...>`), returning the exit code. */
+/** Runs the `apack-state-graph` CLI (`[--tsconfig <path>] [--check] [--strict] [--json] [--compose] [--closed] [--unused] <file...>`), returning the exit code. */
 export function runGraphCli(
   argv: readonly string[],
   io: { readonly out?: (text: string) => void; readonly err?: (text: string) => void } = {},
@@ -199,6 +284,9 @@ export function runGraphCli(
   let check = false
   let strict = false
   let json = false
+  let compose = false
+  let closed = false
+  let unused = false
   const files: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
@@ -225,6 +313,12 @@ export function runGraphCli(
       strict = true
     } else if (arg === '--json') {
       json = true
+    } else if (arg === '--compose') {
+      compose = true
+    } else if (arg === '--closed') {
+      closed = true
+    } else if (arg === '--unused') {
+      unused = true
     } else if (arg.startsWith('--')) {
       err(`Unknown option: ${arg}\n`)
       return 1
@@ -233,7 +327,9 @@ export function runGraphCli(
     }
   }
   if (!files.length) {
-    err('Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] [--json] <file...>.\n')
+    err(
+      'Name a file to print its graphs, or give [--tsconfig <path>] [--check] [--strict] [--json] [--compose] [--closed] [--unused] <file...>.\n',
+    )
     return 1
   }
   try {
@@ -288,19 +384,49 @@ export function runGraphCli(
       if (json) collected.push({ file, graphs })
       else out(formatGraphs(graphs))
     }
+    const composed = compose || closed || unused ? composeGraphs(all, { closed, unused }) : undefined
+    if (composed) {
+      const composeDefects = composed.findings.filter((f) => f.kind === 'defect').length
+      if (composeDefects || (strict && composed.findings.length)) {
+        failed = true
+      }
+      if (!json) out(`${composed.text}\n`)
+    }
     // A failing exit under --json says why in one line, so that a log of it is never blank: --strict fails on all
     // that --check does, and says it all.
     if (json && failed && strict) {
-      const reasons: string[] = []
-      if (strictFindings) reasons.push(`${strictFindings} finding(s)`)
-      if (strictIncomplete) reasons.push(`${strictIncomplete} incomplete graph(s)`)
-      if (strictSkipped) reasons.push(`${strictSkipped} skipped definition(s)`)
-      if (strictEmpty) reasons.push(`${strictEmpty} empty file(s)`)
-      err(`apack-state-graph --strict failed: ${reasons.join(', ')} in ${strictFailingFiles} file(s)\n`)
+      const fileReasons: string[] = []
+      if (strictFindings) fileReasons.push(`${strictFindings} finding(s)`)
+      if (strictIncomplete) fileReasons.push(`${strictIncomplete} incomplete graph(s)`)
+      if (strictSkipped) fileReasons.push(`${strictSkipped} skipped definition(s)`)
+      if (strictEmpty) fileReasons.push(`${strictEmpty} empty file(s)`)
+      const parts: string[] = []
+      if (fileReasons.length) parts.push(`${fileReasons.join(', ')} in ${strictFailingFiles} file(s)`)
+      if (composed?.findings.length) parts.push(`${composed.findings.length} composed finding(s)`)
+      err(`apack-state-graph --strict failed: ${parts.join('; ')}\n`)
     } else if (json && failed) {
-      err(`apack-state-graph --check failed: ${checkDefects} defect finding(s) in ${checkFailingFiles} file(s)\n`)
+      if (checkDefects) {
+        err(`apack-state-graph --check failed: ${checkDefects} defect finding(s) in ${checkFailingFiles} file(s)\n`)
+      }
+      if (composed && composed.findings.some((f) => f.kind === 'defect')) {
+        const composeDefects = composed.findings.filter((f) => f.kind === 'defect').length
+        err(`apack-state-graph --compose failed: ${composeDefects} cross-system defect finding(s)\n`)
+      }
     }
-    if (json) out(`${JSON.stringify({ version: 1, files: collected }, null, 2)}\n`)
+    if (json) {
+      const envelope = composed
+        ? {
+            version: 1,
+            files: collected,
+            composed: {
+              states: [...composed.states.keys()],
+              links: composed.links,
+              findings: composed.findings,
+            },
+          }
+        : { version: 1, files: collected }
+      out(`${JSON.stringify(envelope, null, 2)}\n`)
+    }
     return failed ? 1 : 0
   } catch (error) {
     err(`${error instanceof Error ? error.message : String(error)}\n`)

@@ -451,7 +451,10 @@ export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
 
       const toolStrictUsage = graph('--strict')
       strictEqual(toolStrictUsage.status, 1)
-      ok(toolStrictUsage.err.includes('[--strict] [--json] <file...>'), toolStrictUsage.err)
+      ok(
+        toolStrictUsage.err.includes('[--strict] [--json] [--compose] [--closed] [--unused] <file...>'),
+        toolStrictUsage.err,
+      )
     },
   ],
   [
