@@ -1,6 +1,6 @@
 // Advisory architectural nudges in `@apackdev/state/graph`:
 // - Pass-through child trampoline clusters (>= 3 pure `on` / `answers` handlers on one state forwarding to the same child slot).
-// - Multi-call cancel lists (>= 3 distinct call names cancelled in one handler).
+// - Multi-call cancel lists (>= 3 distinct call names cancelled on one execution path of a handler).
 //
 //   npx vitest run checks/graph-nudges-check.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -15,14 +15,14 @@ const childDecl = `
 import type { Each, Outcome } from '${srcIndex}'
 type ChildShape = { data: { n: number } }
 type ChildEvent =
-  | { type: 'A' }
+  | { type: 'A'; payload?: unknown }
   | { type: 'B' }
   | { type: 'C' }
   | { type: 'D' }
   | { type: 'E' }
   | { type: 'F' }
 type ChildAsks = {
-  Q1: { args: {}; answer: number }
+  Q1: { args: {}; answer: { count: number } }
   Q2: { args: {}; answer: number }
   Q3: { args: {}; answer: number }
   Q4: { args: {}; answer: number }
@@ -30,7 +30,7 @@ type ChildAsks = {
 const childState = state<ChildShape, ChildEvent, ChildAsks>()({
   data: { n: 0 },
   on: { A: () => {}, B: () => {}, C: () => {}, D: () => {}, E: () => {}, F: () => {} },
-  answers: { Q1: () => 1, Q2: () => 2, Q3: () => 3, Q4: () => 4 },
+  answers: { Q1: () => ({ count: 1 }), Q2: () => 2, Q3: () => 3, Q4: () => 4 },
 })
 `
 
@@ -41,13 +41,18 @@ await run([
       const gs = graphsIn(`
 ${childDecl}
 type HostShape = { starts: { editor: typeof childState } }
-type HostEvent = { type: 'A' } | { type: 'B' } | { type: 'C' } | { type: 'D' }
+type HostEvent =
+  | { type: 'A'; meta: Record<string, string> }
+  | { type: 'B' }
+  | { type: 'C' }
+  | { type: 'D' }
+  | { type: 'E' }
 const SLOT = 'editor'
 export const host = state<HostShape, HostEvent>()({
   starts: (start) => ({ editor: start(childState) }),
   on: {
-    A: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
+    A: ({ meta }, { tell, child }) => {
+      tell(child('editor'), { type: 'A', payload: meta.data })
     },
     B: (_, { tell, child }) => void tell(child(SLOT), { type: 'B' }),
     C(_, scope) {
@@ -58,6 +63,10 @@ export const host = state<HostShape, HostEvent>()({
       (tell(child('editor'), { type: 'D' }))
       return undefined
     },
+    E: (_, { tell, child }) => {
+      const ed = child('editor')
+      tell(ed, { type: 'E' })
+    },
   },
 })`)
       const g = gs[1]!
@@ -66,7 +75,7 @@ export const host = state<HostShape, HostEvent>()({
       strictEqual(g.findings[0]!.kind, 'advisory')
       strictEqual(
         g.findings[0]!.message,
-        "4 handlers forward directly to child 'editor' (A, B, C, D): address child 'editor' directly (e.g. via child.send(...) from useState) or register it as its own system instead of forwarding through this state",
+        "5 handlers forward directly to child 'editor' (A, B, C, D, E): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
       ok(g.text.includes(`findings: ${g.findings[0]!.message}`), g.text)
     },
@@ -94,7 +103,7 @@ export const host = state<HostShape, HostEvent>()({
       strictEqual(advisories.length, 1)
       strictEqual(
         advisories[0]!.message,
-        "3 handlers forward directly to child 'editor' (A, B, C): address child 'editor' directly (e.g. via child.send(...) from useState) or register it as its own system instead of forwarding through this state",
+        "3 handlers forward directly to child 'editor' (A, B, C): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],
@@ -141,15 +150,15 @@ export const host = state<HostShape, HostEvent>()({
     },
   ],
   [
-    'non-pure `on` handlers (data edit, state move, extra scope ops, conditionals, peer tells, or non-scope calls) do not count as pass-throughs',
+    'non-pure `on` handlers (data edit, state move, scope state routing/enrichment, extra scope ops, conditionals, peer tells, or non-const/multi-decl child bindings) do not count as pass-throughs',
     () => {
       const gs = graphsIn(`
 ${childDecl}
 const fakeTell = (_t: unknown, _e: unknown) => {}
 const fakeChild = (_name: string): 'peer' => 'peer'
 type HostShape = {
-  data: { count: number; ok: boolean }
-  starts: { editor: typeof childState }
+  data: { count: number; ok: boolean; activeTabId: string; userId: string; tabs: Record<string, true> }
+  starts: { editor: Each<typeof childState> }
   states: { idle: {}; done: {} }
 }
 type HostEvent =
@@ -160,31 +169,39 @@ type HostEvent =
   | { type: 'WITH_DECL_THEN_RET' }
   | { type: 'WITH_IF' }
   | { type: 'WITH_READ' }
+  | { type: 'ROUTE_BY_DATA' }
+  | { type: 'ROUTE_BY_SCOPE_DATA' }
+  | { type: 'ROUTE_BY_CONST_DATA' }
+  | { type: 'ENRICH_WITH_DATA' }
+  | { type: 'ENRICH_WITH_SNAPSHOT' }
+  | { type: 'ENRICH_WITH_NOW' }
+  | { type: 'MULTI_DECL_CHILD' }
   | { type: 'PEER_TELL' }
   | { type: 'LOCAL_TELL' }
   | { type: 'LOCAL_CHILD' }
   | { type: 'EMPTY_RETURN' }
-  | { type: 'PURE_ONE' }
-  | { type: 'PURE_TWO' }
+  | { type: 'EMPTY_BLOCK' }
+  | { type: 'PURE_ONE'; id: string }
+  | { type: 'PURE_TWO'; id: string }
 export const host = state<HostShape, HostEvent>()({
   initial: 'idle',
-  data: { count: 0, ok: true },
-  starts: (start) => ({ editor: start(childState) }),
+  data: { count: 0, ok: true, activeTabId: 't1', userId: 'u1', tabs: {} },
+  starts: (start) => ({ editor: start(childState, { each: 'tabs' }) }),
   on: {
     WITH_DATA: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
+      tell(child('editor', 't1'), { type: 'A' })
       return { data: { count: 1 } }
     },
     WITH_MOVE: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
+      tell(child('editor', 't1'), { type: 'A' })
       return { at: 'done' }
     },
     WITH_TWO_TELLS: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
-      tell(child('editor'), { type: 'B' })
+      tell(child('editor', 't1'), { type: 'A' })
+      tell(child('editor', 't1'), { type: 'B' })
     },
     WITH_TELL_THEN_DECL: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
+      tell(child('editor', 't1'), { type: 'A' })
       const _done = 1
     },
     WITH_DECL_THEN_RET: () => {
@@ -192,16 +209,39 @@ export const host = state<HostShape, HostEvent>()({
       return void x
     },
     WITH_IF: (_, { data, tell, child }) => {
-      if (data.ok) tell(child('editor'), { type: 'A' })
+      if (data.ok) tell(child('editor', 't1'), { type: 'A' })
     },
     WITH_READ: (_, { tell, read, child }) => {
-      tell(child('editor'), (read(child('editor')), { type: 'A' }))
+      tell(child('editor', 't1'), (read(child('editor', 't1')), { type: 'A' }))
+    },
+    ROUTE_BY_DATA: (_, { data, tell, child }) => {
+      tell(child('editor', data.activeTabId), { type: 'A' })
+    },
+    ROUTE_BY_SCOPE_DATA: (_, scope) => {
+      scope.tell(scope.child('editor', scope.data.activeTabId), { type: 'A' })
+    },
+    ROUTE_BY_CONST_DATA: (_, { data, tell, child }) => {
+      const ed = child('editor', data.activeTabId)
+      tell(ed, { type: 'A' })
+    },
+    ENRICH_WITH_DATA: (_, { data, tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: data.userId })
+    },
+    ENRICH_WITH_SNAPSHOT: (_, { snapshot, tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: snapshot })
+    },
+    ENRICH_WITH_NOW: (_, { now, tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: now })
+    },
+    MULTI_DECL_CHILD: (_, { tell, child }) => {
+      const ed = child('editor', 't1'), _extra = 1
+      tell(ed, { type: 'A' })
     },
     PEER_TELL: (_, { tell }) => {
       tell('peer', { type: 'A' })
     },
     LOCAL_TELL: (_, { child }) => {
-      fakeTell(child('editor'), { type: 'A' })
+      fakeTell(child('editor', 't1'), { type: 'A' })
     },
     LOCAL_CHILD: (_, { tell }) => {
       tell(fakeChild('editor'), { type: 'A' })
@@ -209,17 +249,15 @@ export const host = state<HostShape, HostEvent>()({
     EMPTY_RETURN: () => {
       return
     },
-    PURE_ONE: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'A' })
+    EMPTY_BLOCK: () => {},
+    PURE_ONE: ({ id }, { tell, child }) => {
+      tell(child('editor', id), { type: 'A' })
     },
-    PURE_TWO: (_, { tell, child }) => {
-      tell(child('editor'), { type: 'B' })
+    PURE_TWO: ({ id }, { tell, child }) => {
+      tell(child('editor', id), { type: 'B' })
     },
   },
-  run: async ({ ask, child }) => {
-    const r = await ask(child('editor'), 'Q1', {})
-    return r.ok ? undefined : undefined
-  },
+  run: async ({ ask, child }) => ((await ask(child('editor', 't1'), 'Q2', {})).ok ? undefined : undefined),
   states: { idle: {}, done: {} },
 })`)
       const g = gs[1]!
@@ -231,16 +269,10 @@ export const host = state<HostShape, HostEvent>()({
     },
   ],
   [
-    'substate pass-through cluster names the substate path and handles keyed `child(slot, key)` and `answers` delegation',
+    'substate pass-through cluster names the substate path and handles keyed `child(slot, key)` and pure `answers` delegation forms',
     () => {
       const gs = graphsIn(`
 ${childDecl}
-const unwrap = (outcome: Outcome<number>): number => {
-  if (!outcome.ok) throw new Error('failed')
-  return outcome.value
-}
-const unwrapSecond = (_tag: number, outcome: Outcome<number>): number => unwrap(outcome)
-const tag = (n: number) => n
 type HostShape = {
   data: { ids: Record<string, true> }
   states: {
@@ -251,11 +283,19 @@ type HostShape = {
 }
 type HostAsks = {
   A1: { args: { id: string }; answer: Outcome<number> }
-  A2: { args: { id: string }; answer: number }
+  A2: { args: { id: string }; answer: boolean }
   A3: { args: { id: string }; answer: number }
   A4: { args: { id: string }; answer: number | null }
   A5: { args: { id: string }; answer: number; refuses: 'unavailable' }
   A6: { args: { id: string }; answer: number | null }
+  A7: { args: { id: string }; answer: number | null }
+  A8: { args: { id: string }; answer: number }
+  A9: { args: { id: string }; answer: number | null }
+  A10: { args: { id: string }; answer: number | null }
+  A11: { args: { id: string }; answer: Outcome<number> }
+  A12: { args: { id: string }; answer: boolean }
+  A13: { args: { id: string }; answer: number | null }
+  A14: { args: { id: string }; answer: Outcome<number> }
 }
 export const host = state<HostShape, never, HostAsks>()({
   initial: 'active',
@@ -264,26 +304,61 @@ export const host = state<HostShape, never, HostAsks>()({
     active: {
       starts: (start) => ({ card: start(childState, { each: 'ids' }) }),
       answers: {
-        A1: ({ id }, { ask, child }) => ask(child('card', id), 'Q1', {}),
-        A2: async ({ id }, { ask, child }) => (unwrapSecond(tag(1), await ask(child('card', id), 'Q2', {}))),
+        A1: ({ id }, { ask, child }) => ask(child('card', id), 'Q2', {}),
+        A2: async ({ id }, { ask, child }) => (await ask(child('card', id), 'Q2', {})).ok,
         A3: async ({ id }, { ask, child }) => {
-          return unwrap(await ask(child('card', id), 'Q3', {}))
+          return (await ask(child('card', id), 'Q3', {})).ok ? 1 : 0
         },
         A4: async ({ id }, { ask, child }) => {
           const res = await ask(child('card', id), 'Q4', {})
           return res.ok ? res.value : null
         },
         A5: async ({ id }, { ask, child, refuse }) => {
-          const res = await ask(child('card', id), 'Q1', {})
+          const res = await ask(child('card', id), 'Q2', {})
           if (!res.ok) throw refuse('unavailable', res.failure.message)
           return res.value
         },
         A6: async ({ id }, { ask, child }) => {
           const res = await ask(child('card', id), 'Q2', {})
-          if (!res.ok) {
+          if (res.ok === false) {
             return null
           }
           return res.value
+        },
+        A7: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          if (false === res.ok) return null
+          return res.value
+        },
+        A8: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          if (res.ok !== true) throw new Error('failed')
+          return res.value
+        },
+        A9: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return !res.ok ? null : res.value
+        },
+        A10: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok === true ? res.value : null
+        },
+        A11: async ({ id }, { ask, child }) => {
+          const target = child('card', id)
+          const res = await ask(target, 'Q2', {})
+          return res
+        },
+        A12: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok
+        },
+        A13: async ({ id }, { ask, child }) => {
+          const res = await ask(child('card', id), 'Q2', {})
+          return res.ok !== false ? res.value : null
+        },
+        A14: async ({ id }, { ask, child }) => {
+          const target = child('card', id)
+          return ask(target, 'Q2', {})
         },
       },
     },
@@ -295,18 +370,20 @@ export const host = state<HostShape, never, HostAsks>()({
       strictEqual(g.findings[0]!.kind, 'advisory')
       strictEqual(
         g.findings[0]!.message,
-        "6 handlers in active forward directly to child 'card' (A1 (answering), A2 (answering), A3 (answering), A4 (answering), A5 (answering), A6 (answering)): address child 'card' directly (e.g. via child.send(...) from useState) or register it as its own system instead of forwarding through this state",
+        "14 handlers in active forward directly to child 'card' (A1 (answering), A2 (answering), A3 (answering), A4 (answering), A5 (answering), A6 (answering), A7 (answering), A8 (answering), A9 (answering), A10 (answering), A11 (answering), A12 (answering), A13 (answering), A14 (answering)): address child 'card' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],
   [
-    'mixed `on` and `answers` pass-throughs combine into one cluster while non-pure `answers` shapes do not count',
+    'mixed `on` and `answers` pass-throughs combine into one cluster while non-pure, transforming, or stateful `answers` shapes do not count',
     () => {
       const gs = graphsIn(`
 ${childDecl}
 const helper = (x: number) => x
+const buildExport = (_header: string, _outcome: Outcome<number>): string => 'export'
+const unwrap = (outcome: Outcome<number>): number => (outcome.ok ? outcome.value : 0)
 type HostShape = {
-  data: { count: number; ready: boolean }
+  data: { count: number; ready: boolean; canRead: boolean; header: string; owner: string }
   starts: { editor: typeof childState }
   states: { idle: {}; done: {} }
 }
@@ -316,8 +393,8 @@ type HostAsks = {
   WITH_ANSWERED: { args: {}; answer: number }
   WITH_GUARD_FIRST: { args: {}; answer: Outcome<number> | null }
   WITH_ELSE: { args: {}; answer: number }
-  WITH_NON_EXIT_IF: { args: {}; answer: number }
-  WITH_NON_EXIT_BLOCK: { args: {}; answer: number }
+  WITH_NON_EXIT_IF: { args: {}; answer: Outcome<number> }
+  WITH_NON_EXIT_BLOCK: { args: {}; answer: Outcome<number> }
   WITH_MULTI_BLOCK: { args: {}; answer: number }
   WITH_FOUR_STMTS: { args: {}; answer: number }
   WITH_TWO_NO_RET: { args: {}; answer: undefined }
@@ -325,14 +402,36 @@ type HostAsks = {
   WITH_TWO_ASKS: { args: {}; answer: Outcome<number> | null }
   WITH_COND_EXPR: { args: {}; answer: Outcome<number> | null }
   WITH_OTHER_CALL: { args: {}; answer: number }
-  WITH_TWO_DECLS: { args: {}; answer: number }
+  WITH_TWO_DECLS: { args: {}; answer: Outcome<number> }
   WITH_UNINIT_DECL: { args: {}; answer: number }
   WITH_EMPTY_RET: { args: {}; answer: undefined }
   WITH_PEER_ASK: { args: {}; answer: Outcome<number> }
+  WITH_WRAPPER_CALL: { args: {}; answer: string }
+  WITH_DATA_WRAPPER: { args: {}; answer: string }
+  WITH_UNWRAP_HELPER: { args: {}; answer: number }
+  WITH_OBJ_TRANSFORM: { args: {}; answer: { count: number; owner: string } | null }
+  WITH_PURE_TRANSFORM: { args: {}; answer: { count: number; tagged: boolean } | null }
+  WITH_NEG_TRANSFORM: { args: {}; answer: { count: number; tagged: boolean } | null }
+  WITH_THREE_TRANSFORM: { args: {}; answer: { count: number; tagged: boolean } | null }
+  WITH_EXTRA_DATA_COND: { args: {}; answer: number | null }
+  WITH_EXTRA_ARG_COND: { args: { allow: boolean }; answer: number | null }
+  WITH_WRONG_POLARITY: { args: {}; answer: number | null }
+  WITH_UNRELATED_COND: { args: { flag: boolean }; answer: Outcome<number> | null }
+  WITH_NON_BOOL_CMP: { args: { flag: boolean }; answer: Outcome<number> | null }
+  WITH_NON_EQ_OP: { args: {}; answer: Outcome<number> | null }
+  WITH_NEQ_NON_BOOL: { args: { flag: boolean }; answer: Outcome<number> | null }
+  WITH_OTHER_OK_CMP: { args: { other: { ok: boolean } }; answer: Outcome<number> | null }
+  WITH_OTHER_NOT_OK: { args: { other: { ok: boolean } }; answer: Outcome<number> | null }
+  WITH_UNARY_PLUS: { args: {}; answer: Outcome<number> | null }
+  WITH_OTHER_VAR_RET: { args: { fallback: number }; answer: number }
+  WITH_FAILURE_PROP: { args: {}; answer: unknown }
+  WITH_NON_OK_PROP: { args: {}; answer: unknown }
+  WITH_DESTRUCTURED_ASK: { args: {}; answer: boolean }
+  WITH_SIGNAL_USE: { args: {}; answer: Outcome<number> }
 }
 export const host = state<HostShape, HostEvent, HostAsks>()({
   initial: 'idle',
-  data: { count: 0, ready: true },
+  data: { count: 0, ready: true, canRead: true, header: 'h', owner: 'me' },
   starts: (start) => ({ editor: start(childState) }),
   on: {
     E1: (_, { tell, child }) => { tell(child('editor'), { type: 'A' }) },
@@ -340,36 +439,36 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
   },
   answers: {
     PURE_ASK: async (_, { ask, child }) => {
-      return await ask(child('editor'), 'Q1', {})
+      return await ask(child('editor'), 'Q2', {})
     },
     WITH_ANSWERED: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return answered(res.ok ? res.value : 0, { at: 'done' })
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.ok ? res.value : answered(0, { at: 'done' })
     },
     WITH_GUARD_FIRST: async (_, { data, ask, child }) => {
       if (!data.ready) return null
-      return await ask(child('editor'), 'Q1', {})
+      return await ask(child('editor'), 'Q2', {})
     },
     WITH_ELSE: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) return 0
       else void res
       return res.value
     },
     WITH_NON_EXIT_IF: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) void res
-      return res.ok ? res.value : 0
+      return res
     },
     WITH_NON_EXIT_BLOCK: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) {
         void res
       }
-      return res.ok ? res.value : 0
+      return res
     },
     WITH_MULTI_BLOCK: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) {
         return 0
         void res
@@ -377,7 +476,7 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       return res.value
     },
     WITH_FOUR_STMTS: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) return 0
       return res.value
       function unused() {
@@ -385,22 +484,22 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       }
     },
     WITH_TWO_NO_RET: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
+      const res = await ask(child('editor'), 'Q2', {})
       void res
     },
     WITH_TWO_EMPTY_RET: async (_, { ask, child }) => {
-      const _res = await ask(child('editor'), 'Q1', {})
+      const _res = await ask(child('editor'), 'Q2', {})
       return
     },
     WITH_TWO_ASKS: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return res.ok ? await ask(child('editor'), 'Q2', {}) : null
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.ok ? await ask(child('editor'), 'Q3', {}) : null
     },
-    WITH_COND_EXPR: async (_, { data, ask, child }) => (data.ready ? await ask(child('editor'), 'Q1', {}) : null),
+    WITH_COND_EXPR: async (_, { data, ask, child }) => (data.ready ? await ask(child('editor'), 'Q2', {}) : null),
     WITH_OTHER_CALL: () => helper(1),
     WITH_TWO_DECLS: async (_, { ask, child }) => {
-      const res = await ask(child('editor'), 'Q1', {}), extra = 1
-      return res.ok ? res.value + extra : 0
+      const res = await ask(child('editor'), 'Q2', {}), _extra = 1
+      return res
     },
     WITH_UNINIT_DECL: () => {
       let x: number | undefined
@@ -409,7 +508,91 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
     WITH_EMPTY_RET: () => {
       return
     },
-    WITH_PEER_ASK: async (_, { ask }) => await ask('other', 'Q1', {}),
+    WITH_PEER_ASK: async (_, { ask }) => await ask('other', 'Q2', {}),
+    WITH_WRAPPER_CALL: async (_, { ask, child }) => buildExport('hdr', await ask(child('editor'), 'Q2', {})),
+    WITH_DATA_WRAPPER: async (_, { data, ask, child }) => buildExport(data.header, await ask(child('editor'), 'Q2', {})),
+    WITH_UNWRAP_HELPER: async (_, { ask, child }) => unwrap(await ask(child('editor'), 'Q2', {})),
+    WITH_OBJ_TRANSFORM: async (_, { data, ask, child }) => {
+      const res = await ask(child('editor'), 'Q1', {})
+      return res.ok ? { ...res.value, owner: data.owner } : null
+    },
+    WITH_PURE_TRANSFORM: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q1', {})
+      return res.ok ? { ...res.value, tagged: true } : null
+    },
+    WITH_NEG_TRANSFORM: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q1', {})
+      return !res.ok ? null : { ...res.value, tagged: true }
+    },
+    WITH_THREE_TRANSFORM: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q1', {})
+      if (!res.ok) return null
+      return { ...res.value, tagged: true }
+    },
+    WITH_EXTRA_DATA_COND: async (_, { data, ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok || !data.canRead) return null
+      return res.value
+    },
+    WITH_EXTRA_ARG_COND: async ({ allow }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok || !allow) return null
+      return res.value
+    },
+    WITH_WRONG_POLARITY: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) return null
+      return null
+    },
+    WITH_UNRELATED_COND: async ({ flag }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return flag ? null : res
+    },
+    WITH_NON_BOOL_CMP: async ({ flag }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok === flag) return null
+      return res
+    },
+    WITH_NON_EQ_OP: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok && true) return null
+      return res
+    },
+    WITH_NEQ_NON_BOOL: async ({ flag }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.ok !== flag ? res : null
+    },
+    WITH_OTHER_OK_CMP: async ({ other }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (other.ok === false) return null
+      return res
+    },
+    WITH_OTHER_NOT_OK: async ({ other }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!other.ok) return null
+      return res
+    },
+    WITH_UNARY_PLUS: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (+res.ok) return null
+      return res
+    },
+    WITH_OTHER_VAR_RET: async ({ fallback }, { ask, child }) => {
+      const _res = await ask(child('editor'), 'Q2', {})
+      return fallback
+    },
+    WITH_FAILURE_PROP: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.toString
+    },
+    WITH_NON_OK_PROP: async (_, { ask, child }) => (await ask(child('editor'), 'Q2', {})).ok ? 1 : (await ask(child('editor'), 'Q3', {})),
+    WITH_DESTRUCTURED_ASK: async (_, { ask, child }) => {
+      const { ok } = await ask(child('editor'), 'Q2', {})
+      return ok
+    },
+    WITH_SIGNAL_USE: async (_, { ask, child, signal }) => {
+      return ask(child('editor'), 'Q2', (void signal, {}))
+    },
   },
   states: { idle: {}, done: {} },
 })`)
@@ -419,7 +602,7 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       strictEqual(advisories.length, 1)
       strictEqual(
         advisories[0]!.message,
-        "3 handlers forward directly to child 'editor' (E1, E2, PURE_ASK (answering)): address child 'editor' directly (e.g. via child.send(...) from useState) or register it as its own system instead of forwarding through this state",
+        "3 handlers forward directly to child 'editor' (E1, E2, PURE_ASK (answering)): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],
@@ -458,64 +641,24 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
   arms: ({ single }) => ({ tick: single({ after: 100 }) }),
   on: { PING: () => {} },
   answers: {
-    OP_TELL: async (_, { ask, tell, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (tell('audit', { type: 'LOG' }), res)
-    },
-    OP_BROADCAST: async (_, { ask, broadcast, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (broadcast('ch', { type: 'LOG' }), res)
-    },
-    OP_CALL: async (_, { ask, call, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (call('work'), res)
-    },
-    OP_CANCEL: async (_, { ask, cancel, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (cancel('work'), res)
-    },
-    OP_ARM: async (_, { ask, arm, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (arm('tick'), res)
-    },
-    OP_DISARM: async (_, { ask, disarm, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (disarm('tick'), res)
-    },
-    OP_RAISE: async (_, { ask, raise, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (raise({ type: 'PING' }), res)
-    },
-    OP_READ: async (_, { ask, read, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (read(child('editor')), res)
-    },
-    OP_ON_EXIT: async (_, { ask, onExit, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (onExit(() => {}), res)
-    },
-    OP_DEFER: async (_, { ask, defer, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (defer(() => {}), res)
-    },
-    OP_SLEEP: async (_, { ask, sleep, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (void sleep(1), res)
-    },
-    OP_OUTSIDE: async (_, { ask, outside, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (void outside(() => Promise.resolve(1)), res)
-    },
-    OP_REPORT: async (_, { ask, report, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (report('note'), res)
-    },
-    OP_PROGRESS: async (_, { ask, progress, child }) => {
-      const res = await ask(child('editor'), 'Q1', {})
-      return (progress(1), res)
-    },
-    PURE_1: (_, { ask, child }) => ask(child('editor'), 'Q1', {}),
-    PURE_2: (_, { ask, child }) => ask(child('editor'), 'Q2', {}),
+    OP_TELL: async (_, { ask, tell, child }) => ask(child('editor'), 'Q2', (tell('audit', { type: 'LOG' }), {})),
+    OP_BROADCAST: async (_, { ask, broadcast, child }) =>
+      ask(child('editor'), 'Q2', (broadcast('ch', { type: 'LOG' }), {})),
+    OP_CALL: async (_, { ask, call, child }) => ask(child('editor'), 'Q2', (call('work'), {})),
+    OP_CANCEL: async (_, { ask, cancel, child }) => ask(child('editor'), 'Q2', (cancel('work'), {})),
+    OP_ARM: async (_, { ask, arm, child }) => ask(child('editor'), 'Q2', (arm('tick'), {})),
+    OP_DISARM: async (_, { ask, disarm, child }) => ask(child('editor'), 'Q2', (disarm('tick'), {})),
+    OP_RAISE: async (_, { ask, raise, child }) => ask(child('editor'), 'Q2', (raise({ type: 'PING' }), {})),
+    OP_READ: async (_, { ask, read, child }) => ask(child('editor'), 'Q2', (read(child('editor')), {})),
+    OP_ON_EXIT: async (_, { ask, onExit, child }) => ask(child('editor'), 'Q2', (onExit(() => {}), {})),
+    OP_DEFER: async (_, { ask, defer, child }) => ask(child('editor'), 'Q2', (defer(() => {}), {})),
+    OP_SLEEP: async (_, { ask, sleep, child }) => ask(child('editor'), 'Q2', (void sleep(1), {})),
+    OP_OUTSIDE: async (_, { ask, outside, child }) =>
+      ask(child('editor'), 'Q2', (void outside(() => Promise.resolve(1)), {})),
+    OP_REPORT: async (_, { ask, report, child }) => ask(child('editor'), 'Q2', (report('note'), {})),
+    OP_PROGRESS: async (_, { ask, progress, child }) => ask(child('editor'), 'Q2', (progress(1), {})),
+    PURE_1: (_, { ask, child }) => ask(child('editor'), 'Q2', {}),
+    PURE_2: (_, { ask, child }) => ask(child('editor'), 'Q3', {}),
   },
 })`)
       const g = gs[1]!
@@ -531,22 +674,28 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       const gs = graphsIn(`
 ${childDecl}
 type HostShape = { starts: { editor: typeof childState } }
-type HostEvent = { type: 'DYN'; slot: string } | { type: 'ZERO' }
+type HostEvent = { type: 'DYN'; slot: string } | { type: 'ZERO' } | { type: 'LET_CHILD' }
 type HostAsks = {
   A1: { args: {}; answer: unknown }
   A2: { args: {}; answer: unknown }
   DYN_ASK: { args: { slot: string }; answer: unknown }
+  NON_OK_DIRECT: { args: {}; answer: unknown }
 }
 export const host = state<HostShape, HostEvent, HostAsks>()({
   starts: (start) => ({ editor: start(childState) }),
   on: {
     DYN: ({ slot }, { tell, child }) => { (tell as any)((child as any)(slot), { type: 'A' }) },
     ZERO: (_, { tell, child }) => { (tell as any)(); (child as any)() },
+    LET_CHILD: (_, { tell, child }) => {
+      let ed = child('editor')
+      tell(ed, { type: 'A' })
+    },
   },
   answers: {
-    A1: (_, { ask, child }) => ask(child('editor'), 'Q1', {}),
-    A2: (_, { ask, child }) => ask(child('editor'), 'Q2', {}),
-    DYN_ASK: ({ slot }, { ask, child }) => (ask as any)((child as any)(slot), 'Q1', {}),
+    A1: (_, { ask, child }) => ask(child('editor'), 'Q2', {}),
+    A2: (_, { ask, child }) => ask(child('editor'), 'Q3', {}),
+    DYN_ASK: ({ slot }, { ask, child }) => (ask as any)((child as any)(slot), 'Q2', {}),
+    NON_OK_DIRECT: async (_, { ask, child }) => (await ask(child('editor'), 'Q2', {})).toString,
   },
 })`)
       const g = gs[1]!
@@ -597,9 +746,10 @@ export const s = state<S, E>()({
     },
   ],
   [
-    'multi-call cancel advisory triggers across `scope.cancel`, `setup`, `run`, `failed`, `answers`, `calls.*.done`, and `arms.*.expired`',
+    'multi-call cancel advisory triggers across `scope.cancel`, `setup` (inline and named), `run`, `failed`, `answers`, `calls.*.done`, and `arms.*.expired`',
     () => {
       const found = findingsIn(`
+import type { EventScope } from '${srcIndex}'
 type S = {
   calls: { a: 'single'; b: 'single'; c: 'single' }
   arms: { t: 'single' }
@@ -658,6 +808,20 @@ export const s = state<S, E, A>()({
     cancel('c')
   },
   states: { active: {} },
+})
+type NamedS = { calls: { a: 'single'; b: 'single'; c: 'single' } }
+const mySetup = ({ cancel }: EventScope<NamedS, '', never, {}>) => {
+  cancel('a')
+  cancel('b')
+  cancel('c')
+}
+export const named = state<NamedS>()({
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1 }),
+    b: single({ work: async () => 2 }),
+    c: single({ work: async () => 3 }),
+  }),
+  setup: mySetup,
 })`)
       deepStrictEqual(found[0], [
         'a (done) cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
@@ -666,6 +830,144 @@ export const s = state<S, E, A>()({
         'setup cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'run cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
         'failed cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+      ])
+      deepStrictEqual(found[1], [
+        'setup cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+      ])
+    },
+  ],
+  [
+    'multi-call cancel is path-sensitive: mutually exclusive branches and separate callbacks do not union, while a single branch or callback cancelling 3 calls does trigger',
+    () => {
+      const found = findingsIn(`
+const listen = (_cb: () => void) => {}
+type S = {
+  calls: { a: 'single'; b: 'single'; c: 'single'; d: 'single'; e: 'single'; f: 'single' }
+}
+type E =
+  | { type: 'SWITCH_ONE'; job: 'a' | 'b' | 'c' }
+  | { type: 'IF_ELSE_ONE'; job: 'a' | 'b' | 'c' }
+  | { type: 'TERNARY_ONE'; job: 'a' | 'b' | 'c' }
+  | { type: 'SEPARATE_CBS' }
+  | { type: 'IF_SINGLE_BRANCH'; flag: boolean }
+  | { type: 'ELSE_SINGLE_BRANCH'; flag: boolean }
+  | { type: 'EQUAL_BRANCHES'; flag: boolean }
+  | { type: 'SWITCH_SINGLE_CASE'; job: 'one' | 'all' }
+  | { type: 'TERNARY_BRANCH'; flag: boolean }
+  | { type: 'COND_PLUS_BRANCH'; flag: boolean }
+  | { type: 'OVERLOAD_CB' }
+export const s = state<S, E>()({
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1 }),
+    b: single({ work: async () => 2 }),
+    c: single({ work: async () => 3 }),
+    d: single({ work: async () => 4 }),
+    e: single({ work: async () => 5 }),
+    f: single({ work: async () => 6 }),
+  }),
+  setup: ({ cancel }) => {
+    listen(() => { cancel('a') })
+    listen(() => { cancel('b') })
+    listen(() => { cancel('c') })
+  },
+  on: {
+    SWITCH_ONE: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'a':
+          cancel('a')
+          break
+        case 'b':
+          cancel('b')
+          break
+        case 'c':
+          cancel('c')
+          break
+      }
+    },
+    IF_ELSE_ONE: ({ job }, { cancel }) => {
+      if (job === 'a') cancel('a')
+      else if (job === 'b') cancel('b')
+      else cancel('c')
+    },
+    TERNARY_ONE: ({ job }, { cancel }) => {
+      job === 'a' ? cancel('a') : job === 'b' ? cancel('b') : cancel('c')
+    },
+    SEPARATE_CBS: (_, { cancel, onExit }) => {
+      cancel('a')
+      cancel('b')
+      onExit(() => {
+        cancel('c')
+        cancel('d')
+      })
+    },
+    IF_SINGLE_BRANCH: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('b')
+        cancel('c')
+      }
+    },
+    ELSE_SINGLE_BRANCH: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+      } else {
+        cancel('b')
+        cancel('c')
+        cancel('d')
+      }
+    },
+    EQUAL_BRANCHES: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('b')
+        cancel('c')
+      } else {
+        cancel('d')
+        cancel('e')
+        cancel('f')
+      }
+    },
+    SWITCH_SINGLE_CASE: ({ job }, { cancel }) => {
+      switch (job) {
+        case 'one':
+          cancel('a')
+          break
+        case 'all':
+          cancel('a')
+          cancel('b')
+          cancel('c')
+          break
+      }
+    },
+    TERNARY_BRANCH: ({ flag }, { cancel }) => {
+      flag ? cancel('a') : (cancel('b'), cancel('c'), cancel('d'))
+    },
+    COND_PLUS_BRANCH: ({ flag }, { cancel }) => {
+      if ((cancel('a'), flag)) {
+        cancel('b')
+        cancel('c')
+      }
+    },
+    OVERLOAD_CB: (_, { cancel }) => {
+      function helper(x: string): void
+      function helper(x: number): void
+      function helper(_x: string | number): void {
+        cancel('a')
+        cancel('b')
+        cancel('c')
+      }
+      helper(1)
+    },
+  },
+})`)
+      deepStrictEqual(found[0], [
+        'IF_SINGLE_BRANCH cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'ELSE_SINGLE_BRANCH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'EQUAL_BRANCHES cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'SWITCH_SINGLE_CASE cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TERNARY_BRANCH cancels 3 calls (b, c, d): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'COND_PLUS_BRANCH cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'OVERLOAD_CB cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
       ])
     },
   ],
@@ -803,6 +1105,57 @@ export const s = state<S, E>()({
         parsed.files[0]!.graphs[0]!.findings.map((f) => f.kind),
         ['defect', 'advisory'],
       )
+    },
+  ],
+  [
+    'CLI `--compose --strict`, `--check --compose --json`, and `--strict --compose --json` keep advisory findings non-blocking and preserve composed output',
+    () => {
+      const advisorySrc = `
+type S = { calls: { details: 'single'; comments: 'single'; threads: 'single' } }
+type E = { type: 'RESET' }
+export const s = state<S, E>()({
+  calls: ({ single }) => ({
+    details: single({ work: async () => 1 }),
+    comments: single({ work: async () => 2 }),
+    threads: single({ work: async () => 3 }),
+  }),
+  on: {
+    RESET: (_, { cancel }) => {
+      cancel('details')
+      cancel('comments')
+      cancel('threads')
+    },
+  },
+})`
+      const ran = written(advisorySrc, {}, (file) => ({
+        composeStrict: runCli('--tsconfig', tsconfig, '--compose', '--strict', file),
+        checkComposeJson: runCli('--tsconfig', tsconfig, '--check', '--compose', '--json', file),
+        strictComposeJson: runCli('--tsconfig', tsconfig, '--strict', '--compose', '--json', file),
+      }))
+      strictEqual(ran.composeStrict.status, 0, ran.composeStrict.err)
+      strictEqual(ran.composeStrict.err, '')
+      strictEqual(ran.checkComposeJson.status, 0, ran.checkComposeJson.err)
+      strictEqual(ran.checkComposeJson.err, '')
+      strictEqual(ran.strictComposeJson.status, 0, ran.strictComposeJson.err)
+      strictEqual(ran.strictComposeJson.err, '')
+      for (const res of [ran.checkComposeJson, ran.strictComposeJson]) {
+        const parsed = JSON.parse(res.out) as {
+          version: number
+          files: Array<{
+            graphs: Array<{ complete: boolean; findings: Array<{ kind: string; message: string }> }>
+          }>
+          composed?: { states: string[]; links: unknown[]; findings: unknown[] }
+        }
+        strictEqual(parsed.version, 1)
+        strictEqual(parsed.files[0]!.graphs[0]!.complete, true)
+        deepStrictEqual(
+          parsed.files[0]!.graphs[0]!.findings.map((f) => f.kind),
+          ['advisory'],
+        )
+        ok(parsed.composed, 'expected composed block in JSON envelope')
+        deepStrictEqual(parsed.composed.states, ['S'])
+        deepStrictEqual(parsed.composed.findings, [])
+      }
     },
   ],
 ])

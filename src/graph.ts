@@ -376,7 +376,7 @@ export function runGraphCli(
         if (blocking || !graph.complete) fileStrictFailed = true
         strictFindings += blocking
         if (!graph.complete) strictIncomplete++
-        if (!graph.complete && !graph.findings.length) err(`Incomplete graph: ${graph.title} in ${file}\n`)
+        if (!graph.complete && !blocking) err(`Incomplete graph: ${graph.title} in ${file}\n`)
       }
       if (fileStrictFailed) {
         failed = true

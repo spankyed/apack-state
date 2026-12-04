@@ -498,5 +498,15 @@
     "key": "src/kernel.ts | StringLiteral | const { value, touched, seal } = produce(before, data, { fixed: true, topLevel: true, freeze: 'later' }) | \"\"",
     "original": "'later'",
     "why": "with no freeze option produce tracks no copies, so seal freezes the whole value instead of only what the edit wrote and the containers it copied: the same frozen value, reached by more work"
+  },
+  {
+    "key": "src/graph.ts | ConditionalExpression | if (!graph.complete && !blocking) err(`Incomplete graph: ${graph.title} in ${file}\\n`) | false",
+    "original": "!graph.complete && !blocking",
+    "why": "analyseState always emits at least one uncertain finding whenever complete is false, so !graph.complete && !blocking is a defensive fallback that is never reached by current analysis paths"
+  },
+  {
+    "key": "src/graph.ts | StringLiteral | if (!graph.complete && !blocking) err(`Incomplete graph: ${graph.title} in ${file}\\n`) | ``",
+    "original": "`Incomplete graph: ${graph.title} in ${file}\\n`",
+    "why": "analyseState always emits at least one uncertain finding whenever complete is false, so !graph.complete && !blocking is a defensive fallback that is never reached by current analysis paths"
   }
 ]

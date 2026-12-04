@@ -1226,12 +1226,19 @@ const analyseState = (
    * where it goes as well: it is `UNREAD`. So does a method with no body yet. `undefined` written where a handler
    * goes is no handler, and leaves nothing.
    */
-  const unreadBy = (
+  function unreadBy(written: TS.Node, at: Site, moves: false, armLabel?: string): TS.FunctionLikeDeclaration | undefined
+  function unreadBy(
+    written: TS.Node,
+    at: Site,
+    moves?: boolean,
+    armLabel?: string,
+  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined
+  function unreadBy(
     written: TS.Node,
     at: Site,
     moves = true,
     armLabel?: string,
-  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined => {
+  ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined {
     const value = ts.isMethodDeclaration(written)
       ? undefined
       : ts.isShorthandPropertyAssignment(written)
@@ -1791,8 +1798,7 @@ const analyseState = (
       if (name === 'setup' || name === 'run' || name === 'failed') {
         // What a `setup` returns is how it cleans up, not where the state goes.
         if (name === 'setup') {
-          unreadBy(property, here, false, where(path, 'setup'))
-          const setupFn = inlineHandlerFn(property)
+          const setupFn = unreadBy(property, here, false, where(path, 'setup'))
           if (setupFn) nudges.inspectHandler(setupFn.body!, property, path, 'setup')
         } else if (name === 'run') handler(property, here, path, WORK)
         else handler(property, failedIn(path), path, '(its work fails)')
