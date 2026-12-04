@@ -42,8 +42,9 @@ interface CancelFlow {
 }
 
 export const createNudgeCollector = (env: GraphEnv) => {
+  const keyOf = (set: ReadonlySet<string>): string => [...set].join('\0')
   const EMPTY: CancelSets = new Map()
-  const UNIT: CancelSets = new Map([['', new Set()]])
+  const UNIT: CancelSets = new Map([[keyOf(new Set()), new Set()]])
 
   const makeFlow = (
     fallthrough: CancelSets = EMPTY,
@@ -59,7 +60,7 @@ export const createNudgeCollector = (env: GraphEnv) => {
     for (const x of a.values()) {
       for (const y of b.values()) {
         const merged = new Set([...x, ...y])
-        out.set([...merged].join('\0'), merged)
+        out.set(keyOf(merged), merged)
       }
     }
     return out
@@ -128,7 +129,6 @@ export const createNudgeCollector = (env: GraphEnv) => {
   const readsScopeState = (node: TS.Node): boolean => {
     if (isDeclName(ts, node)) return false
     if (memberOf(env, node, SCOPE_STATE)) return true
-    if (!ts.isIdentifier(node)) return false
     let cur: TS.Node | undefined = symbolOfExpr(env, node)?.valueDeclaration
     while (cur && ts.isBindingElement(cur)) {
       const next = cur.parent.parent
@@ -296,10 +296,6 @@ export const createNudgeCollector = (env: GraphEnv) => {
     const checkAnswerStmts = (stmts: readonly TS.Statement[], mode: 'any' | 'ok' | 'fail'): boolean => {
       let curMode = mode
       for (const stmt of stmts) {
-        if (ts.isBlock(stmt)) {
-          if (!checkAnswerStmts(stmt.statements, curMode)) return false
-          continue
-        }
         if (ts.isVariableStatement(stmt)) {
           if (!stmt.declarationList.declarations.every(checkAnswerVarDecl)) return false
           continue
@@ -447,7 +443,7 @@ export const createNudgeCollector = (env: GraphEnv) => {
     return [...bestSet(joinSets(walkBody(body), bestNested))]
   }
 
-  const advisories: AdvisoryFinding[] = []
+  const advisories = new Set<AdvisoryFinding>()
   const trampolines = new Map<
     string,
     {
@@ -460,7 +456,7 @@ export const createNudgeCollector = (env: GraphEnv) => {
     inspectHandler(body: TS.ConciseBody, written: TS.Node, path: string, label: string, table?: string): void {
       const cancelled = collectCancelledCalls(body)
       if (cancelled.length >= NUDGE_THRESHOLD) {
-        advisories.push({
+        advisories.add({
           path,
           node: written,
           message: `${where(path, label)} cancels ${cancelled.length} calls (${cancelled.join(', ')}): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically`,

@@ -1767,6 +1767,7 @@ type HostEvent =
   | { type: 'NESTED_SNAPSHOT' }
   | { type: 'REST_SCOPE' }
   | { type: 'NESTED_TWO_TELLS' }
+  | { type: 'EVENT_IF'; ok: boolean }
   | { type: 'ALIAS_1'; id: string }
   | { type: 'ALIAS_2'; id: string }
   | { type: 'ALIAS_3'; id: string }
@@ -1787,7 +1788,11 @@ export const host = state<HostShape, HostEvent>()({
       tell(child('editor', rest.data.activeTabId), { type: 'A' })
     },
     NESTED_TWO_TELLS: (_, { tell, child }) => {
-      tell(child('editor', 't1'), { type: 'A', payload: tell(child('editor', 't1'), { type: 'B' }) })
+      const ed = child('editor', (tell(child('editor', 't1'), { type: 'B' }), 't1'))
+      tell(ed, { type: 'A' })
+    },
+    EVENT_IF: ({ ok }, { tell, child }) => {
+      if (ok) tell(child('editor', 't1'), { type: 'A' })
     },
     ALIAS_1: ({ id }, { tell: sendTo, child: getChild }) => {
       sendTo(getChild('editor', id), { type: 'A' })
@@ -1813,21 +1818,35 @@ export const host = state<HostShape, HostEvent>()({
     () => {
       const gs = graphsIn(`
 ${childDecl}
+type HostInternal = { type: 'I1' } | { type: 'I2' } | { type: 'I3' }
 type HostShape = {
+  internal: HostInternal
   starts: { editor: typeof childState }
 }
 type HostEvent = { type: 'GO' }
-type HostInternal = { type: 'I1' } | { type: 'I2' } | { type: 'I3' }
 type HostAsks = {
-  INV_FAIL_RETURNS_RES: { args: {}; answer: Outcome<number> | string }
-  INV_OK_RETURNS_LIT: { args: {}; answer: string | boolean }
+  FAIL_RETURNS_RES: { args: {}; answer: Outcome<number> | number }
+  OK_RETURNS_LIT: { args: {}; answer: number | string | null }
   OK_THROWS: { args: {}; answer: number | null; refuses: 'unavailable' }
   REFUSE_CONST: { args: {}; answer: Outcome<number>; refuses: 'unavailable' }
-  EMPTY_GUARD_PURE: { args: {}; answer: Outcome<number> }
+  ONLY_GUARD_FALLBACK: { args: {}; answer: null | undefined }
+  EMPTY_RET: { args: {}; answer: number | undefined }
+  TERNARY_BAD_COND: { args: { ok: boolean }; answer: number | null }
+  TERNARY_BAD_BRANCH: { args: {}; answer: number | string | null }
+  UNCOND_LIT: { args: {}; answer: number | null }
+  DESTRUCT_ASK: { args: {}; answer: Outcome<number> }
+  UNINIT_VAR: { args: {}; answer: Outcome<number> }
+  EXTRA_CONST: { args: {}; answer: Outcome<number> }
+  EXPR_STMT_RES_OK: { args: {}; answer: Outcome<number> }
+  NESTED_IF: { args: {}; answer: number | null }
+  IF_BAD_COND: { args: { ok: boolean }; answer: number | null }
+  IF_BAD_ELSE: { args: {}; answer: number | Outcome<number> }
+  EMPTY_GUARD_PURE: { args: {}; answer: number | null }
+  TWO_STMT_OK_BLOCK_PURE: { args: {}; answer: number | null }
   IF_ELSE_PURE_1: { args: {}; answer: number | null }
   IF_ELSE_PURE_2: { args: {}; answer: number | null }
 }
-export const host = state<HostShape, HostEvent, HostAsks, HostInternal>()({
+export const host = state<HostShape, HostEvent, HostAsks>()({
   starts: (start) => ({ editor: start(childState) }),
   on: {
     GO: (_, { raise }) => {
@@ -1842,31 +1861,119 @@ export const host = state<HostShape, HostEvent, HostAsks, HostInternal>()({
     I3: (_, { tell, child }) => void tell(child('editor'), { type: 'C' }),
   },
   answers: {
-    INV_FAIL_RETURNS_RES: async (_, { ask, child }) => {
+    FAIL_RETURNS_RES: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) return res
-      return 'TRANSFORMED'
+      return res.value
     },
-    INV_OK_RETURNS_LIT: async (_, { ask, child }) => {
+    OK_RETURNS_LIT: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})
-      if (res.ok) return 'FOUND'
-      return res.ok
+      if (res.ok) {
+        return res.value
+        return 'FOUND'
+      }
+      return null
     },
     OK_THROWS: async (_, { ask, child, refuse }) => {
       const res = await ask(child('editor'), 'Q2', {})
-      if (res.ok) throw refuse('unavailable', 'bad')
+      if (res.ok) {
+        return res.value
+        throw refuse('unavailable', 'bad')
+      }
       return null
     },
     REFUSE_CONST: async (_, { ask, child, refuse }) => {
-      const err = refuse('unavailable', 'no')
-      void err
-      return await ask(child('editor'), 'Q2', {})
+      const res = await ask(child('editor'), 'Q2', {})
+      return res
+      const _err = refuse('unavailable', 'no')
+    },
+    ONLY_GUARD_FALLBACK: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) return null
+    },
+    EMPTY_RET: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) return res.value
+      return
+    },
+    TERNARY_BAD_COND: async ({ ok }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+      } else {
+      }
+      return ok ? res.value : null
+    },
+    TERNARY_BAD_BRANCH: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+      } else {
+      }
+      return res.ok ? 'X' : null
+    },
+    UNCOND_LIT: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+      } else {
+      }
+      return null
+    },
+    DESTRUCT_ASK: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res
+      const { ok: _ok } = res
+    },
+    UNINIT_VAR: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res
+      let _x: number | undefined
+    },
+    EXTRA_CONST: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res
+      const _x = 1
+    },
+    EXPR_STMT_RES_OK: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      res.ok
+      return res
+    },
+    NESTED_IF: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+        if (res.ok) return res.value
+      }
+      return null
+    },
+    IF_BAD_COND: async ({ ok }, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.value
+      if (ok) return null
+    },
+    IF_BAD_ELSE: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+      } else {
+        return res
+      }
     },
     EMPTY_GUARD_PURE: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})
       if (!res.ok) {
       }
-      return res
+      return res.ok ? res.value : null
+    },
+    TWO_STMT_OK_BLOCK_PURE: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        const _c = child('editor')
+        return res.value
+      }
+      return null
     },
     IF_ELSE_PURE_1: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})
@@ -1890,7 +1997,7 @@ export const host = state<HostShape, HostEvent, HostAsks, HostInternal>()({
       strictEqual(advisories.length, 1, JSON.stringify(advisories))
       ok(
         advisories[0]!.message.startsWith(
-          "3 handlers forward directly to child 'editor' (EMPTY_GUARD_PURE (answering), IF_ELSE_PURE_1 (answering), IF_ELSE_PURE_2 (answering)):",
+          "4 handlers forward directly to child 'editor' (EMPTY_GUARD_PURE (answering), TWO_STMT_OK_BLOCK_PURE (answering), IF_ELSE_PURE_1 (answering), IF_ELSE_PURE_2 (answering)):",
         ),
         advisories[0]!.message,
       )
