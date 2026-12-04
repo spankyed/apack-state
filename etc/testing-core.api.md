@@ -9,6 +9,7 @@
 // @public
 export interface Defect {
     readonly error?: unknown;
+    readonly invariant?: string;
     readonly message: string;
     readonly ref?: string;
     readonly step?: number;

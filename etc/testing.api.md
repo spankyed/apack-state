@@ -38,6 +38,7 @@ export interface Connected {
 // @public
 export interface Defect {
     readonly error?: unknown;
+    readonly invariant?: string;
     readonly message: string;
     readonly ref?: string;
     readonly step?: number;
@@ -125,6 +126,16 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G ex
 export function fromEvents<S extends Shape, E extends AnyEvent, A extends Asks, G extends string = never>(options: FromEvents<S, E, A, G>): Promise<void>;
 
 // @public
+export interface HookForward {
+    // Warning: (ae-forgotten-export) The symbol "StepLog" needs to be exported by the entry point testing.d.ts
+    //
+    // (undocumented)
+    readonly log?: (step: StepLog) => void;
+    // (undocumented)
+    readonly onDefect?: (defect: Defect) => void;
+}
+
+// @public
 export function inspectOrder(scenario: (schedule: Schedule, hooks: (name: string) => InspectorHooks) => () => void | Promise<void>, options?: InspectOrderOptions): Promise<Explored>;
 
 // @public
@@ -134,8 +145,6 @@ export interface InspectOrderOptions extends ExploreOptions {
 
 // @public
 export interface InspectorHooks {
-    // Warning: (ae-forgotten-export) The symbol "StepLog" needs to be exported by the entry point testing.d.ts
-    //
     // (undocumented)
     readonly log: (step: StepLog) => void;
     // (undocumented)
@@ -162,10 +171,13 @@ export interface ManualClock extends Clock_2 {
 export function manualClock(start?: number): ManualClock;
 
 // @public
-export function onSchedule(schedule: Schedule, name?: string): {
+export function onSchedule(schedule: Schedule, name?: string, forward?: HookForward): {
     later(lane: Lane, run: () => void): void;
     frame(run: () => void): void;
     clock: Clock;
+    invariants: true;
+    onDefect(defect: Defect): void;
+    log?: InspectorHooks['log'];
 };
 
 // @public
@@ -204,7 +216,7 @@ export interface WaitForOptions {
 // .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing.d.ts
 // .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing.d.ts
 // .temp/api-types/testing-core.d.ts:142:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:31:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:33:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
 
 // (No @packageDocumentation comment for this package)
 

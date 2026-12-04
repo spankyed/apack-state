@@ -633,6 +633,21 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * without blocking `sys.idle()`. Returning a cleanup function registers it with `onExit` automatically.
    */
   setup?: (this: void, scope: EventScope<R, H, E, N>) => ((this: void) => void | PromiseLike<void>) | void
+  /**
+   * Pure safety predicates checked after every committed step that touched this state when `system({ invariants: true })`
+   * (or `onSchedule()` / `exploreState()`) is enabled. A substate's invariants run only while that substate is active.
+   * Each receives the frozen committed snapshot narrowed to this state (with no `Scope`) and returns `true` if the
+   * invariant holds, or `false` / a failure explanation string if it does not.
+   */
+  invariants?: Readonly<
+    Record<
+      string,
+      (
+        this: void,
+        value: H extends '' ? Value<R> : Extract<Value<R>, { readonly at: H | `${H}.${string}` }>,
+      ) => boolean | string
+    >
+  >
 } & Work<R, H, E, N> &
   ([keyof DataOf<S>] extends [never]
     ? { data?: never }

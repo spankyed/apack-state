@@ -7,13 +7,21 @@
 // the schedule chooses the order between them; `everyOrder` runs every one, and `sample` a seed's worth.
 import type { Lane } from './port.ts'
 import { dial, join, listen, memoryPair, type Link } from '@apackdev/link'
-import { explore, sample, type Clock, type Explored, type ExploreOptions, type Schedule } from '@apackdev/orderings'
+import {
+  explore,
+  sample,
+  type Clock,
+  type Explored,
+  type ExploreOptions,
+  type Schedule,
+  type TaskOptions,
+} from '@apackdev/orderings'
 import type { AnyEvent, Asks, Handle, RootGiven, Shape, State, Value } from './types.ts'
-import { system as kernel, type System } from './kernel.ts'
-import { createInspector, type Inspector, type InspectorHooks } from './inspect.ts'
+import { system as kernel, type Defect, type System } from './kernel.ts'
+import { createInspector, type HookForward, type Inspector, type InspectorHooks } from './inspect.ts'
 import { seeded, type Random } from './random.ts'
 
-export type { InspectorHooks } from './inspect.ts'
+export type { HookForward, InspectorHooks } from './inspect.ts'
 export {
   everyOrder,
   explore,
@@ -99,20 +107,56 @@ export function connect(
   }
 }
 
+/** Maps an `inspectOrder` wrapped schedule to its immediate invariant failure hook so `onSchedule` needs no extra lane. */
+const failOrderOf = new WeakMap<Schedule, (error: Error) => void>()
+
 /**
  * What a system is given to run on a schedule: what it puts off goes into the lanes it names, its frames into a
- * lane of their own, and its clock is the schedule's clock, so the schedule chooses when each runs. Spread into
- * `system({ side, ...onSchedule(schedule) })`.
+ * lane of their own, its clock is the schedule's clock, and `invariants: true` checks declared state invariants after
+ * every committed step and fails the ordering on the first violation. Pass `forward` (for example `hooks(name)` or a
+ * `defectGuard()`) to compose `log`/`onDefect` without losing invariant checks. Spread into
+ * `system({ side, ...onSchedule(schedule, name, forward) })`.
  */
 export function onSchedule(
   schedule: Schedule,
   name = 'a system',
-): { later(lane: Lane, run: () => void): void; frame(run: () => void): void; clock: Clock } {
+  forward?: HookForward,
+): {
+  later(lane: Lane, run: () => void): void
+  frame(run: () => void): void
+  clock: Clock
+  invariants: true
+  onDefect(defect: Defect): void
+  log?: InspectorHooks['log']
+} {
   const frames: Lane = { label: `${name}'s frame` }
+  const notifyOrder = failOrderOf.get(schedule)
+  let tripped: Error | undefined
+  const wrap =
+    (run: () => void): (() => void) =>
+    () => {
+      run()
+      if (tripped) throw tripped
+    }
+  const clock: Clock = { ...schedule.clock, after: (ms, run) => schedule.clock.after(ms, wrap(run)) }
   return {
-    later: (lane, run) => schedule.later(lane, run),
-    frame: (run) => schedule.later(frames, run),
-    clock: schedule.clock,
+    later: (lane, run) => schedule.later(lane, wrap(run)),
+    frame: (run) => schedule.later(frames, wrap(run)),
+    clock,
+    invariants: true,
+    ...(forward?.log ? { log: forward.log } : {}),
+    onDefect: (defect) => {
+      forward?.onDefect?.(defect)
+      if (defect.invariant !== undefined && !tripped) {
+        tripped = new Error(defect.message, { cause: defect.error })
+        if (notifyOrder) notifyOrder(tripped)
+        else {
+          schedule.later(frames, () => {
+            throw tripped!
+          })
+        }
+      }
+    },
   }
 }
 
@@ -170,23 +214,33 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
     const ordering = random.int(0x100000000)
     let sys: System | undefined
     const inspector = createInspector()
+    let alwaysFailure: unknown
     try {
       const explored = await sample(
         (schedule) => {
           const hooks = inspector.hooks('the window')
-          sys = kernel({ side: 'window', ...onSchedule(schedule, 'the window'), ...hooks })
+          let invariantFailed = false
+          sys = kernel({
+            side: 'window',
+            ...onSchedule(schedule, 'the window', {
+              log: hooks.log,
+              onDefect: (defect) => {
+                hooks.onDefect(defect)
+                if (defect.invariant !== undefined) invariantFailed = true
+              },
+            }),
+          })
           const running = sys
           options.around?.(running, schedule)
           const handle = (
             running.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>
           )('under test', options.state, options.given)
-          let failure: unknown
           const unsubscribe = running.subscribe(() => {
-            if (failure !== undefined) return
+            if (alwaysFailure !== undefined || invariantFailed) return
             try {
               options.always(running.read(handle) as Value<S>, sent)
             } catch (error) {
-              failure = error
+              alwaysFailure = error
             }
           })
           // Once something has not held, nothing more is sent: what the run sent is what it failed after.
@@ -197,7 +251,7 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
                 [
                   event.type,
                   () => {
-                    if (failure !== undefined) return
+                    if (alwaysFailure !== undefined || invariantFailed) return
                     sent.push(event)
                     running.send(handle, event as never)
                   },
@@ -207,13 +261,13 @@ export async function fromEvents<S extends Shape, E extends AnyEvent, A extends 
           return () => {
             // What stopping does is not a step of the state's.
             unsubscribe()
-            if (failure !== undefined) throw failure
+            if (alwaysFailure !== undefined) throw alwaysFailure
           }
         },
         { seed: ordering, runs: 1 },
       )
       if (explored.failure) {
-        const error = explored.failure.error
+        const error = alwaysFailure !== undefined ? alwaysFailure : explored.failure.error
         // The trace is read here, before anything is stopped: what stopping does is no part of how the run failed.
         throw new Error(
           `Run ${run + 1}, from seed ${seed}, failed after sending ${sent.map((event) => event.type).join(', ') || 'nothing'}:\n${error instanceof Error ? error.message : String(error)}\n\nCausal trace:\n${inspector.format({ last: 20 })}`,
@@ -250,7 +304,75 @@ export async function inspectOrder(
   let latest!: Inspector
   const explored = await explore((schedule) => {
     latest = createInspector({ limit: Math.max(last || 0, KEPT) })
-    return scenario(schedule, latest.hooks)
+    let invFailure: Error | undefined
+    const failInvariant = (error: Error): void => {
+      invFailure ??= error
+    }
+    const guardRun =
+      (run: () => void): (() => void) =>
+      () => {
+        if (invFailure) throw invFailure
+        run()
+        if (invFailure) throw invFailure
+      }
+    const watchedClock: Clock = {
+      ...schedule.clock,
+      after: (ms, run) => schedule.clock.after(ms, guardRun(run)),
+      sleep: (ms, opts) => {
+        const signal = opts?.signal
+        if (signal?.aborted) return Promise.reject(signal.reason)
+        return new Promise<void>((resolve, reject) => {
+          const onAbort = (): void => {
+            cancel()
+            reject(signal!.reason)
+          }
+          const cancel = watchedClock.after(ms, () => {
+            if (signal) signal.removeEventListener('abort', onAbort)
+            resolve()
+          })
+          if (signal) signal.addEventListener('abort', onAbort)
+        })
+      },
+    }
+    const watchedSchedule: Schedule = {
+      ...schedule,
+      later: (lane, run, opts) => schedule.later(lane, guardRun(run), opts),
+      does: (label, ...steps) => schedule.does(label, ...steps.map(([what, run]) => [what, guardRun(run)] as const)),
+      work: <T>(label: string, value: T, opts?: TaskOptions) =>
+        new Promise<T>((resolve) => {
+          schedule.later(
+            { label },
+            guardRun(() => resolve(value)),
+            opts,
+          )
+        }),
+      breaks: (label, error, opts) =>
+        new Promise<never>((_, reject) => {
+          schedule.later(
+            { label },
+            guardRun(() => reject(error)),
+            opts,
+          )
+        }),
+      clock: watchedClock,
+    }
+    failOrderOf.set(watchedSchedule, failInvariant)
+    const watchedHooks = (name: string): InspectorHooks => {
+      const raw = latest.hooks(name)
+      return {
+        log: raw.log,
+        onDefect: (defect) => {
+          raw.onDefect(defect)
+          if (defect.invariant !== undefined) failInvariant(new Error(defect.message, { cause: defect.error }))
+        },
+      }
+    }
+    const check = scenario(watchedSchedule, watchedHooks)
+    if (invFailure) throw invFailure
+    return async () => {
+      if (invFailure) throw invFailure
+      await check()
+    }
   }, exploreOpts)
   if (explored.failure) {
     const { error, taken, choices } = explored.failure

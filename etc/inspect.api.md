@@ -44,6 +44,7 @@ export function createInspector(options?: InspectorOptions): Inspector;
 // @public
 export interface Defect {
     readonly error?: unknown;
+    readonly invariant?: string;
     readonly message: string;
     readonly ref?: string;
     readonly step?: number;
@@ -158,6 +159,8 @@ export interface InFlightOp {
 export interface InspectedDefect {
     // (undocumented)
     readonly error?: string;
+    // (undocumented)
+    readonly invariant?: string;
     // (undocumented)
     readonly message: string;
     // (undocumented)

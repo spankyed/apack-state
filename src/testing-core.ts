@@ -253,6 +253,7 @@ interface MutableDefect {
   readonly message: string
   readonly ref?: string
   readonly step?: number
+  readonly invariant?: string
   error?: unknown
 }
 
@@ -316,6 +317,7 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
       pending.entry.message === defect.message &&
       pending.entry.ref === defect.ref &&
       pending.entry.step === defect.step &&
+      pending.entry.invariant === defect.invariant &&
       pending.errorText === describeError(defect.error)
     ) {
       if (defect.error !== undefined) pending.entry.error = defect.error
@@ -331,11 +333,12 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
         pendingWatch = undefined
         return
       }
-      const { message, ref, step, error } = update.defect
+      const { message, ref, step, invariant, error } = update.defect
       const entry: MutableDefect = {
         message,
         ...(ref === undefined ? {} : { ref }),
         ...(step === undefined ? {} : { step }),
+        ...(invariant === undefined ? {} : { invariant }),
         ...(error === undefined ? {} : { error }),
       }
       const current: PendingWatch = { entry, errorText: error }
@@ -554,7 +557,7 @@ const startExplored = <S extends Shape, E extends AnyEvent, A extends Asks, G ex
   const inspector = createInspector({ graphs: plan.graphs })
   const guard = defectGuard(inspector)
   if (plan.allowDefects) for (const pattern of plan.allowDefects) guard.allow(pattern)
-  const sys = kernel({ side: plan.side, clock, ...inspector.hooks(plan.side) })
+  const sys = kernel({ side: plan.side, clock, invariants: true, ...inspector.hooks(plan.side) })
   const start = (): Handle<Value<S>, E, A> => {
     plan.setup?.(sys, clock)
     return (sys.start as (ref: string, state: State<S, E, A, G>, entering: unknown) => Handle<Value<S>, E, A>)(

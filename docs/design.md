@@ -277,6 +277,13 @@ substate cancels every call it owns automatically without disturbing sibling or 
 lists. When staying in the same state to cancel every active key of an `each` call (or every instance of a `many` call),
 call `cancel(name)` without a key — matching `disarm(name)`.
 
+**Per-state `invariants`.** Any state (root or substate) may declare an `invariants` table of pure `(value) => boolean | string`
+predicates over its frozen committed snapshot (narrowed to that state, with no `Scope`). When `system({ invariants: true })`
+(or `onSchedule()` / `exploreState()`) is enabled, invariants run after every committed step that touched a running state,
+reporting failures or throws as observational `Defect`s with `step === StepLog.number` so `inspector.explain()` and
+`explore()` / `exploreState()` pinpoint transient violations immediately; with `invariants` disabled (default), they incur
+zero per-step cost.
+
 ## Talking to other states
 
 | Verb | From | To |

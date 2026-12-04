@@ -255,6 +255,7 @@ type DefParts = {
   internal?: Record<string, LooseHandler>
   answers?: Record<string, LooseHandler>
   setup?: (scope: object) => unknown
+  invariants?: Record<string, (this: void, value: unknown) => boolean | string>
   run?: (scope: object) => unknown
   failed?: LooseHandler
   states?: Record<string, LooseDef>
@@ -585,6 +586,8 @@ export interface Defect {
   readonly error?: unknown
   /** Step number during which the defect occurred (matching `StepLog.number`), when inside a step or its flush. */
   readonly step?: number
+  /** Name of the failed state invariant, when the defect was reported by a state `invariants` check. */
+  readonly invariant?: string
 }
 
 /** A typed named-peer handler: either a direct event callback or a `PeerPort`-shaped object. */
@@ -713,6 +716,11 @@ export function system<N extends Net = Net>(host: {
    * heard from. The app gives none: one thing leading to the next for as long as it runs is what an agent's loop is.
    */
   limit?: number
+  /**
+   * Check per-state `invariants` after every committed step that touched a running state (defaults to `false` so
+   * production pays zero per-step overhead; enabled automatically by `onSchedule()` and `exploreState()`).
+   */
+  invariants?: boolean
 }): System<N> {
   const called = host.name ?? host.side
   const putOff =
@@ -822,7 +830,7 @@ export function system<N extends Net = Net>(host: {
       host.trace?.(line)
     } catch {}
   }
-  const defect = (message: string, ref?: string, error?: unknown): void => {
+  const defect = (message: string, ref?: string, error?: unknown, invariant?: string): void => {
     trace(`DEFECT: ${message}`)
     if (!host.onDefect) return
     const entry: Defect = {
@@ -830,6 +838,7 @@ export function system<N extends Net = Net>(host: {
       ...(ref === undefined ? {} : { ref }),
       ...(error === undefined ? {} : { error }),
       ...(activeStep === undefined ? {} : { step: activeStep }),
+      ...(invariant === undefined ? {} : { invariant }),
     }
     try {
       host.onDefect(entry)
@@ -2422,6 +2431,9 @@ export function system<N extends Net = Net>(host: {
           return `declares timer ${name} with conflicting kinds (${prev} and ${entry.kind})`
         seenArms.set(name, entry.kind)
       }
+      for (const [name, fn] of Object.entries(part(node, 'invariants') ?? {})) {
+        if (typeof fn !== 'function') return `declares invariant ${name} that is not a function`
+      }
       for (const inner of Object.values(part(node, 'states') ?? {})) {
         const problem = conflicts(inner)
         if (problem) return problem
@@ -3242,9 +3254,36 @@ export function system<N extends Net = Net>(host: {
       }
     }
   }
+  const checkDefInvariants = (ref: string, snapshot: unknown, atLabel: string, def: LooseDef): void => {
+    const table = part(def, 'invariants')
+    if (!table) return
+    for (const name of Object.keys(table)) {
+      const fn = table[name]!
+      try {
+        const result = fn(snapshot)
+        if (result === true) continue
+        const detail = typeof result === 'string' && result ? `: ${result}` : ''
+        defect(`invariant '${name}' failed on ${ref} at ${atLabel}${detail}`, ref, undefined, name)
+      } catch (error) {
+        defect(`invariant '${name}' threw on ${ref} at ${atLabel}: ${said(error)}`, ref, error, name)
+      }
+    }
+  }
+  const checkInvariants = (refs: readonly string[]): void => {
+    for (const ref of refs) {
+      const top = running.get(ref)
+      if (!top) continue
+      const snapshot = committed.get(ref)
+      const atLabel = (snapshot as { at?: string }).at || '(root)'
+      for (let active: Active | undefined = top.root; active; active = active.inside)
+        checkDefInvariants(ref, snapshot, atLabel, active.def)
+    }
+  }
   const prepareCommit = (told: typeof logging): (() => void) => {
+    let committedRefs: string[] | undefined
     if (changed.size) {
       const refs = [...changed]
+      committedRefs = refs
       changed.clear()
       for (const ref of refs) {
         const before = restarted.has(ref) ? (committed.get(ref) as { at?: string; data: Plain } | undefined) : undefined
@@ -3284,6 +3323,7 @@ export function system<N extends Net = Net>(host: {
     }
     const now = leaving.splice(0)
     return () => {
+      if (host.invariants && committedRefs) checkInvariants(committedRefs)
       for (const leave of now) {
         safely('what leaves at the commit', leave)
         recordSent(told, leave.said)

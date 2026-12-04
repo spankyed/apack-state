@@ -35,7 +35,7 @@ const tracked: Pick<Schedule, 'later'> = {
 const LIMIT = 200_000
 
 export const system: typeof kernel = (host) => {
-  const one = kernel({ limit: LIMIT, ...host })
+  const one = kernel({ limit: LIMIT, invariants: true, ...host })
   made.push(one)
   return one
 }
