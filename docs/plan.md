@@ -413,35 +413,36 @@ points at.
     then, such as telling of a write it made, is its own to do.
 
     Where a handler goes is read off TypeScript's declared types (`src/graph/declared.ts`). Each value a handler
-    returns is read for itself, through `?:`, `||`, `??`, `&&`, brackets, `satisfies` and `as const`, at each place a
-    handler is written (what a state takes and answers, its `run` and `failed`, what a call, a read and a view come
-    back to, a timer's `expired`), and so is each value an `initial` gives and each name `arm` is given. A name is read
-    by the type it was declared with, not the one it is narrowed to where it is read; a property by the type each
-    thing it is read off declares for it (its index signature where it declares none); anything else by the type
-    TypeScript gives it there, awaited. Where a value is written out, it is read as written, which says no more than
-    its type and often less: a literal, an object literal's `at` (the last one written, and what a spread or a key
-    worked out after it may put there, or with none of its own what `__proto__:` gives it), a `const` given a value
-    here that nothing can write after (and beside its type, where something may), what a cast is given before what it is said to be, a property of an object literal nothing can write, and
-    what a helper written in source returns (beside what its declared return type says, so a value its type leaves
-    out is still read). A `const` literal is read as written only where nothing can write it (`src/graph/literal.ts`):
-    every name for it in its file is a read, or goes only to the kernel (spread into a definition, given as a table's
-    options, returned by a handler, though not inside an `Object.freeze` there nor under a symbol, where it is not
-    frozen) or into another `const` that does, and it is not exported unless every object in
-    it is frozen; any other use may hand it to code that writes it, and what it holds is then what its type says. A
-    spread is read where it resolves to such a literal, and is otherwise unread. A type is not read as saying more
-    than it does: a result typed `void`, one whose `at` is optional or only an index signature's (`at?: never`
-    included), and one with no `at`, may carry any, so each is unknown, and an `at` its type requires (`at: undefined`
-    where it stays) is read off it; what `Object.assign` makes is read source by source, and a merge of type
-    parameters (`merge(a, b): A & B`) only where each says which `at`. Answers move only as an
-    `answered(answer, next)`, whose `next` is read as any result is; an answer of a type `answered(...)` is assignable
-    to (`unknown`, `object`, `{}`, a record, `Json`, `{ answer: string }`) is read by the `next` it declares, and is
-    unknown where it declares none; one written out is no answer. A definition held in a name is not read where it is
-    written, and each handler its type names, and each event, ask and timer it may hear, is unknown. Where a value
-    cannot be read, the finding names it, its type and one fix (`the at of r is string; annotate r with the state
-    names, or add as const where it is given one`). Under `strict: true` (or `--strict`), a value made, where it
-    is written, from one declared without a value TypeScript checked (`declare`, a declaration file outside the default
-    library and this package) is not relied on, and is read as unknown with a finding naming that declaration
-    (`uncheckedIn`, `src/graph/declared.ts`).
+    returns is read for itself, through `?:`, `||`, `??`, `&&`, brackets, `satisfies` and `as const`, at each place
+    a handler is written (what a state takes and answers, its `run` and `failed`, what a call, a read and a view
+    come back to, a timer's `expired`), and so is each value an `initial` gives and each name `arm` is given. A name
+    is read by the type it was declared with, not the one it is narrowed to where it is read; a property by the type
+    each thing it is read off declares for it (its index signature where it declares none); anything else by the
+    type TypeScript gives it there, awaited. Where a value is written out, it is read as written, which says no more
+    than its type and often less: a literal, an object literal's `at` (the last one written, and what a spread or a
+    key worked out after it may put there, or with none of its own what `__proto__:` gives it), a `const` given a
+    value here that nothing can write after (and beside its type, where something may), what a cast is given before
+    what it is said to be, a property of an object literal nothing can write, and what a helper written in source
+    returns (beside what its declared return type says, so a value its type leaves out is still read). A `const`
+    literal is read as written only where nothing can write it (`src/graph/literal.ts`): every name for it in its
+    file is a read, or goes only to the kernel (spread into a definition, given as a table's options, returned by a
+    handler, though not inside an `Object.freeze` there, under a symbol, or in or under an object given a prototype,
+    where it is not frozen, nor where what it is given itself is left so) or into another `const` that does, and it
+    is not exported unless every object in it is frozen; any other use may hand it to code that writes it, and what
+    it holds is then what its type says. A spread is read where it resolves to such a literal, and is otherwise
+    unread. A type is not read as saying more than it does: a result typed `void`, one whose `at` is optional or
+    only an index signature's (`at?: never` included), and one with no `at`, may carry any, so each is unknown, and
+    an `at` its type requires (`at: undefined` where it stays) is read off it; what `Object.assign` makes is read
+    source by source, and a merge of type parameters (`merge(a, b): A & B`) only where each says which `at`. Answers
+    move only as an `answered(answer, next)`, whose `next` is read as any result is; an answer of a type
+    `answered(...)` is assignable to (`unknown`, `object`, `{}`, a record, `Json`, `{ answer: string }`) is read by
+    the `next` it declares, and is unknown where it declares none; one written out is no answer. A definition held
+    in a name is not read where it is written, and each handler its type names, and each event, ask and timer it may
+    hear, is unknown. Where a value cannot be read, the finding names it, its type and one fix (`the at of r is
+    string; annotate r with the state names, or add as const where it is given one`). Under `strict: true` (or
+    `--strict`), a value made, where it is written, from one declared without a value TypeScript checked (`declare`,
+    a declaration file outside the default library and this package) is not relied on, and is read as unknown with a
+    finding naming that declaration (`uncheckedIn`, `src/graph/declared.ts`).
     **What static graph analysis assumes and proves:** Each `GraphFinding` carries `kind: 'defect' | 'uncertain'`,
     separating proven defects (dead state or timer, unhandled event or ask, unowned `await` or swallowed `Cancelled` in
     `run`) from static-analysis uncertainty; `StateGraph` also exposes structured `unknown` entries (`{ from, on }`) and
@@ -452,7 +453,7 @@ points at.
     guards can branch either way. `complete: true` on a `StateGraph` says every move, initial, arm and start the graph
     names covers what the kernel can do as far as TypeScript's static types are right at run time. What makes one
     wrong (a cast that lies, `any`, `eval`, a Proxy that lies, a write that contradicts the type, through a wider name
-    or not, a getter that writes, `__proto__` tricks, and TypeScript's own holes, which `docs/design.md` lists) is
+    or not, a getter that writes, a `__proto__` whose value contradicts the type, and TypeScript's own holes, which `docs/design.md` lists) is
     outside what the static reading is held to; `createInspector({ graphs })` and `defectGuard`
     catch a move, a placement or an armed timer it makes that the graph does not name whenever a run goes through it
     (a graph's `arms` lists only the timers it says can be armed). The oracle (`checks/graph-oracle-check.mts`) holds
