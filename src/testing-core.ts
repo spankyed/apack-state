@@ -688,10 +688,9 @@ export async function exploreState<S extends Shape, E extends AnyEvent, A extend
       for (let step = 0; step < stepCount; step++) {
         const canTick = ticks.length > 0 && (clock.pending > 0 || !eventKeys.length)
         const canSettle = !sys.idle()
-        const choices = eventKeys.length + (canTick ? 1 : 0) + (canSettle ? 1 : 0)
-        const choice = choices === eventKeys.length ? 0 : random.int(choices)
+        const choice = random.int(eventKeys.length + (canTick ? 1 : 0) + (canSettle ? 1 : 0))
         if (choice < eventKeys.length) {
-          const type = random.pick(eventKeys)
+          const type = eventKeys[choice]!
           const event = makers[type]!(random, sys.read(handle) as Value<S>)
           recorded.push({ event, label: event.type })
           labels.push(event.type)

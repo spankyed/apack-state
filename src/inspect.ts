@@ -561,11 +561,7 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   const given: Readonly<Record<string, unknown>> = graphs as Readonly<Record<string, unknown>>
   const read = Object.entries(given)
   const byRef = new Map<string, unknown>(read)
-  if (
-    byRef.has('version') &&
-    byRef.has('files') &&
-    (Array.isArray(byRef.get('files')) || notAGraph(byRef.get('version')) !== undefined)
-  ) {
+  if (byRef.has('version') && byRef.has('files') && notAGraph(byRef.get('version')) !== undefined) {
     return parseGraphJson(byRef.get('version'), byRef.get('files'))
   }
   for (const [key, value] of byRef) {
