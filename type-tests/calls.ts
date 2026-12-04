@@ -253,3 +253,110 @@ typed<DeepShadowCallsShape, never>()({
     },
   },
 })
+
+// `whenPending` and `concurrency` policies: positive and negative checks.
+state<{ data: { text: string }; calls: { save: 'single'; run: 'each'; burst: 'many' } }>()({
+  data: { text: '' },
+  calls: ({ single, each, many }) => ({
+    save: single('worker', 'SAVE', {
+      whenPending: 'restart',
+      args: (data) => ({ text: data.text }),
+      done: () => {},
+    }),
+    run: each('worker', 'RUN', {
+      whenPending: 'ignore',
+      concurrency: 2,
+      args: (id) => ({ id }),
+      done: () => {},
+    }),
+    burst: many('worker', 'SAVE', {
+      concurrency: 3,
+      args: (data) => ({ text: data.text }),
+      done: () => {},
+    }),
+  }),
+})
+state<{ data: { text: string }; calls: { save: 'single'; run: 'each'; burst: 'many' } }>()({
+  data: { text: '' },
+  calls: ({ single, each, many }) => ({
+    save: single({
+      whenPending: 'restart',
+      work: () => 'ok',
+      done: () => {},
+    }),
+    run: each({
+      whenPending: 'restart',
+      concurrency: 2,
+      work: () => 'ok',
+      done: () => {},
+    }),
+    burst: many({
+      concurrency: 2,
+      work: () => 'ok',
+      done: () => {},
+    }),
+  }),
+})
+state<{ data: { text: string }; calls: { save: 'single'; run: 'each'; burst: 'many' } }>()({
+  data: { text: '' },
+  calls: ({ single, each, many }) => ({
+    save: single('worker', 'SAVE', {
+      // @ts-expect-error whenPending must be 'ignore' | 'restart'
+      whenPending: 'queue',
+      args: (data) => ({ text: data.text }),
+      done: () => {},
+    }),
+    run: each('worker', 'RUN', {
+      // @ts-expect-error concurrency must be a number
+      concurrency: '2',
+      args: (id) => ({ id }),
+      done: () => {},
+    }),
+    burst: many('worker', 'SAVE', {
+      // @ts-expect-error many calls do not take whenPending
+      whenPending: 'restart',
+      args: (data) => ({ text: data.text }),
+      done: () => {},
+    }),
+  }),
+})
+state<{ data: { text: string }; calls: { save: 'single'; run: 'each'; burst: 'many' } }>()({
+  data: { text: '' },
+  calls: ({ single, each, many }) => ({
+    save: single({
+      // @ts-expect-error single calls do not take concurrency
+      concurrency: 2,
+      work: () => 'ok',
+      done: () => {},
+    }),
+    run: each({
+      // @ts-expect-error each own-work whenPending must be 'ignore' | 'restart'
+      whenPending: 'queue',
+      work: () => 'ok',
+      done: () => {},
+    }),
+    burst: many({
+      // @ts-expect-error many own-work calls do not take whenPending
+      whenPending: 'restart',
+      work: () => 'ok',
+      done: () => {},
+    }),
+  }),
+})
+state<{ data: { text: string }; calls: { save: 'single'; run: 'each' } }>()({
+  data: { text: '' },
+  calls: ({ single, each }) => ({
+    save: single('worker', 'SAVE', {
+      // @ts-expect-error single system-ask calls do not take concurrency
+      concurrency: 2,
+      args: (data) => ({ text: data.text }),
+      done: () => {},
+    }),
+    run: each('worker', 'RUN', {
+      // @ts-expect-error each system-ask whenPending must be 'ignore' | 'restart'
+      whenPending: 'queue',
+      args: (id) => ({ id }),
+      done: () => {},
+    }),
+  }),
+})

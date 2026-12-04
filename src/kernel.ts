@@ -236,10 +236,14 @@ type LooseStart =
   | { readonly state: AnyState; readonly each?: undefined; readonly given: (data: Plain) => Plain }
 type LooseFollow = Followed<unknown, string, AnyEvent, Net>
 type LooseLoad = Loaded<unknown, string, AnyEvent, Net>
-type LooseCall =
+type LooseCall = (
   | CalledSingle<unknown, string, AnyEvent, Net, unknown>
   | CalledEach<unknown, string, AnyEvent, Net, unknown>
   | CalledMany<unknown, string, AnyEvent, Net, unknown>
+) & {
+  readonly whenPending?: 'ignore' | 'restart'
+  readonly concurrency?: number
+}
 /** A timer entry, or with `not` what was wrong with the options it was declared with. */
 type LooseArm = (ArmedSingle<unknown, string, AnyEvent, Net> | ArmedEach<unknown, string, AnyEvent, Net>) & {
   readonly not?: string
@@ -300,6 +304,15 @@ interface Declared {
 interface Armed {
   stop?: () => void
 }
+interface SlotTask {
+  readonly start: () => () => void
+  stopInner?: () => void
+}
+interface SlotPool {
+  readonly limit: number
+  active: number
+  readonly queue: Set<SlotTask>
+}
 
 interface Active {
   readonly top: Running
@@ -324,6 +337,8 @@ interface Active {
   readonly pending: Map<string, Live>
   /** The imperative timers currently armed, by name and key. */
   readonly armed: Map<string, Armed>
+  /** Concurrency slot pools for capped `loads.each`, `calls.each`, and `calls.many` declarations. */
+  readonly slots: Map<string, SlotPool>
 }
 /**
  * One view being followed or one ask or own work loaded: the values of the fields it named when it was asked, how to
@@ -335,6 +350,8 @@ interface Live {
   readonly because: ReadonlySet<string>
   stop: () => void
   done?: () => void
+  /** Releases this entry's concurrency slot after `done` finishes, draining the next queued task. */
+  release?: () => void
   /**
    * Set when `args` threw for `seen`, so neither a finishing read nor a queued or stray poll callback polls for the
    * same values. `'stopped'` once nothing polls it any more: when those values are let go, it is armed again.
@@ -831,6 +848,8 @@ export function system<N extends Net = Net>(host: {
    * their fields did: all of them, where a state moved or has only begun.
    */
   const stale = new Map<string, Set<string> | 'all'>()
+  /** Concurrency pools whose queue or active count changed in this step, drained after same-step effects and `matchStale`. */
+  const dirtyPools = new Set<SlotPool>()
   /** Whether each moved, and whether its pending calls or armed timers changed, in this step. */
   const places = new Map<string, { moved: boolean; pending: boolean; armed: boolean }>()
   let activeStep: number | undefined
@@ -1681,6 +1700,7 @@ export function system<N extends Net = Net>(host: {
       awaiting: new Map(),
       pending: new Map(),
       armed: new Map(),
+      slots: new Map(),
     }
     if (around) around.inside = active
     else top.root = active
@@ -1960,8 +1980,8 @@ export function system<N extends Net = Net>(host: {
     }
     // There is nothing to ask for now: what was asked is given up, and nothing can come round.
     if (what === null || what === undefined || what === false) {
-      now?.stop()
       live.set(id, { seen, because: new Set(), stop: () => {} })
+      now?.stop()
       return
     }
     const here = `${top.ref}#${id}`
@@ -1982,8 +2002,8 @@ export function system<N extends Net = Net>(host: {
       if (stopped) now.again!()
       return
     }
-    now?.stop()
     live.delete(id)
+    now?.stop()
     const because: ReadonlySet<string> = hearing ? new Set([...hearing.because, hearing.id]) : new Set()
     // In place before it begins, so that whatever it delivers can be told from what an earlier one did.
     const entry: Live = { seen, because, stop: () => {} }
@@ -2007,6 +2027,42 @@ export function system<N extends Net = Net>(host: {
     const { args } = declared
     return args(picked(top, from))
   }
+  /** Drains queued concurrency-capped tasks up to the pool's limit after same-step cancels, moves, and `matchStale`. */
+  const drainSlots = (pool: SlotPool): void => {
+    while (pool.active < pool.limit && pool.queue.size) {
+      const next = pool.queue.values().next().value!
+      pool.queue.delete(next)
+      pool.active++
+      next.stopInner = next.start()
+    }
+  }
+  const drainDirtyPools = (): void => {
+    while (dirtyPools.size) {
+      const pool = dirtyPools.values().next().value!
+      dirtyPools.delete(pool)
+      drainSlots(pool)
+    }
+  }
+  const runCapped = (at: Active, poolKey: string, limit: number, live: Live, start: () => () => void): (() => void) => {
+    let pool = at.slots.get(poolKey)
+    if (!pool) {
+      pool = { limit, active: 0, queue: new Set() }
+      at.slots.set(poolKey, pool)
+    }
+    const task: SlotTask = { start }
+    live.release = () => {
+      pool.active--
+      dirtyPools.add(pool)
+    }
+    pool.queue.add(task)
+    dirtyPools.add(pool)
+    return () => {
+      if (pool.queue.delete(task)) return
+      pool.active--
+      dirtyPools.add(pool)
+      task.stopInner!()
+    }
+  }
   const beginLoad = (
     at: Active,
     name: string,
@@ -2017,38 +2073,44 @@ export function system<N extends Net = Net>(host: {
     what: unknown,
     live: Live,
   ): (() => void) => {
-    const opId = ++causalSeq
-    const given = new AbortController()
-    const signal = AbortSignal.any([at.controller.signal, given.signal])
-    const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
-    const hears =
-      declared.progress &&
-      ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
-        if (mine())
-          arrive({
-            kind: 'progress',
-            made: false,
-            of: at,
-            name,
-            id,
-            key,
-            live,
-            updates,
-            opId,
-            ...(origins?.length ? { origins } : {}),
-          })
-      })
-    const made = declared.work
-      ? doing(declared.work, what, signal, at.top.ref, name, opId, live, hears)
-      : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
-    // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
-    made.then(
-      (outcome) => {
-        if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId })
-      },
-      () => {},
-    )
-    return () => given.abort()
+    const start = (): (() => void) => {
+      const opId = ++causalSeq
+      const given = new AbortController()
+      const signal = AbortSignal.any([at.controller.signal, given.signal])
+      const mine = (): boolean => at.awaiting.get(id) === live && !signal.aborted
+      const hears =
+        declared.progress &&
+        ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
+          if (mine())
+            arrive({
+              kind: 'progress',
+              made: false,
+              of: at,
+              name,
+              id,
+              key,
+              live,
+              updates,
+              opId,
+              ...(origins?.length ? { origins } : {}),
+            })
+        })
+      const made = declared.work
+        ? doing(declared.work, what, signal, at.top.ref, name, opId, live, hears)
+        : (ask(of!, declared.ask!, what as object, signal, hears, opId) as unknown as Promise<AnyOutcome>)
+      // Given up, it ends with `Cancelled`, which is that and nothing to hear of.
+      made.then(
+        (outcome) => {
+          if (mine()) arrive({ kind: 'done', made: false, of: at, name, id, key, live, outcome, opId })
+        },
+        () => {},
+      )
+      return () => given.abort()
+    }
+    if (declared.concurrency !== undefined) {
+      return runCapped(at, `load/${name}`, declared.concurrency, live, start)
+    }
+    return start()
   }
   const launchLoad = (
     at: Active,
@@ -2152,12 +2214,14 @@ export function system<N extends Net = Net>(host: {
         trace(`${top.ref} looked at ${field} for which ${name} to ${what}`)
         const keys = keysOf(top.data[field])
         const wanted = new Set(keys.map((key) => `${name}/${key}`))
+        const removed: Live[] = []
         for (const [id, entry] of [...live]) {
           if (id.startsWith(`${name}/`) && !wanted.has(id)) {
-            entry.stop()
             live.delete(id)
+            removed.push(entry)
           }
         }
+        for (const entry of removed) entry.stop()
         return keys
       }
 
@@ -2520,8 +2584,29 @@ export function system<N extends Net = Net>(host: {
     if (shadow) return { problem: shadow }
     const seenCalls = new Map<string, 'single' | 'each' | 'many'>()
     const seenArms = new Map<string, 'single' | 'each'>()
+    const concurrencyOf = (given: unknown): string | undefined => {
+      if (!Number.isSafeInteger(given) || (given as number) < 1) {
+        return `concurrency ${String(given)}: it must be a whole number of at least 1`
+      }
+      return undefined
+    }
     const conflicts = (node: LooseDef): string | undefined => {
       for (const [name, entry] of Object.entries(declaredBy(node).calls)) {
+        const whenPending = (entry as { readonly whenPending?: unknown }).whenPending
+        if (whenPending !== undefined) {
+          if (entry.kind === 'many')
+            return `declares call ${name} with whenPending: only single and each calls take whenPending`
+          if (whenPending !== 'ignore' && whenPending !== 'restart') {
+            return `declares call ${name} with whenPending ${typeof whenPending === 'string' ? `'${whenPending}'` : String(whenPending)}: it is 'ignore' or 'restart'`
+          }
+        }
+        const concurrency = (entry as { readonly concurrency?: unknown }).concurrency
+        if (concurrency !== undefined) {
+          if (entry.kind === 'single')
+            return `declares call ${name} with concurrency: only each and many calls take concurrency`
+          const bad = concurrencyOf(concurrency)
+          if (bad) return `declares call ${name} with ${bad}`
+        }
         const prev = seenCalls.get(name)
         if (prev && prev !== entry.kind)
           return `declares call ${name} with conflicting kinds (${prev} and ${entry.kind})`
@@ -2559,6 +2644,12 @@ export function system<N extends Net = Net>(host: {
         const poll = pollOf(entry.every)
         if (typeof poll === 'string') return `loads ${name}${path ? ` at ${path}` : ''} with ${poll}`
         if (poll) polls.set(entry, poll)
+        if (entry.concurrency !== undefined) {
+          if (entry.each === undefined)
+            return `loads ${name}${path ? ` at ${path}` : ''} with concurrency without each: only each loads take concurrency`
+          const bad = concurrencyOf(entry.concurrency)
+          if (bad) return `loads ${name}${path ? ` at ${path}` : ''} with ${bad}`
+        }
       }
       for (const [name, inner] of Object.entries(part(node, 'states') ?? {})) {
         const problem = twice(inner, path ? `${path}.${name}` : name)
@@ -2903,6 +2994,7 @@ export function system<N extends Net = Net>(host: {
       }
     }
     if (!made) unsay(before)
+    if (item.kind === 'done') item.live.release?.()
   }
   const cancelCall = (
     at: Active,
@@ -2913,14 +3005,14 @@ export function system<N extends Net = Net>(host: {
   ): boolean => {
     if (kind === 'many' || (kind === 'each' && key === undefined)) {
       const prefix = `${name}/`
-      let any = false
+      const removed: Live[] = []
       for (const [entryId, live] of [...at.pending]) {
         if (!entryId.startsWith(prefix)) continue
         at.pending.delete(entryId)
-        live.stop()
-        any = true
+        removed.push(live)
       }
-      if (any) pendingChanged(top)
+      for (const live of removed) live.stop()
+      if (removed.length) pendingChanged(top)
       return MADE
     }
     const id = key === undefined ? name : `${name}/${key}`
@@ -3098,8 +3190,9 @@ export function system<N extends Net = Net>(host: {
           return NOT_MADE
         }
         const id = declared.kind === 'many' ? `${name}/${++manySeq}` : key === undefined ? name : `${name}/${key}`
-        // For `single` and `each`, one already in flight is the same one: a second push while one is pending is that push.
-        if (at.pending.has(id)) return MADE
+        const prev = at.pending.get(id)
+        // For `single` and `each`, one already in flight is deduped by default (`'ignore'`), or replaced on `'restart'`.
+        if (prev && declared.whenPending !== 'restart') return MADE
         let asked: object
         try {
           if (declared.args) {
@@ -3120,44 +3213,52 @@ export function system<N extends Net = Net>(host: {
         }
         const target = declared.work ? undefined : resolveFor(top, declared.of!)
         if (!declared.work && target === undefined) return NOT_MADE
-        const opId = ++causalSeq
-        const given = new AbortController()
-        const signal = AbortSignal.any([at.controller.signal, given.signal])
-        const live: Live = { seen: [], because: new Set(), stop: () => given.abort() }
-        const mine = (): boolean => at.pending.get(id) === live && !signal.aborted
-        at.pending.set(id, live)
-        pendingChanged(top)
         const { hasInput, input } = item
-        const hears =
-          declared.progress &&
-          ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
-            if (mine())
-              arrive({
-                kind: 'progress',
-                made: true,
-                of: at,
-                name,
-                id,
-                key,
-                hasInput,
-                input,
-                live,
-                updates,
-                opId,
-                ...(origins?.length ? { origins } : {}),
-              })
-          })
-        const made = declared.work
-          ? doing(declared.work, asked, signal, top.ref, name, opId, live, hears)
-          : (ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>)
-        // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
-        made.then(
-          (outcome) => {
-            if (mine())
-              arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId })
-          },
-          () => {},
-        )
+        const live = {} as Live
+        at.pending.set(id, live)
+        if (prev) prev.stop()
+        else pendingChanged(top)
+        const start = (): (() => void) => {
+          const opId = ++causalSeq
+          const given = new AbortController()
+          const signal = AbortSignal.any([at.controller.signal, given.signal])
+          const mine = (): boolean => at.pending.get(id) === live && !signal.aborted
+          const hears =
+            declared.progress &&
+            ((updates: unknown[], origins?: readonly WireOrigin[]): void => {
+              if (mine())
+                arrive({
+                  kind: 'progress',
+                  made: true,
+                  of: at,
+                  name,
+                  id,
+                  key,
+                  hasInput,
+                  input,
+                  live,
+                  updates,
+                  opId,
+                  ...(origins?.length ? { origins } : {}),
+                })
+            })
+          const made = declared.work
+            ? doing(declared.work, asked, signal, top.ref, name, opId, live, hears)
+            : (ask(target!, declared.ask!, asked, signal, hears, opId) as unknown as Promise<AnyOutcome>)
+          // Cancelled, it ends with `Cancelled`, which is that and nothing to hear of.
+          made.then(
+            (outcome) => {
+              if (mine())
+                arrive({ kind: 'done', made: true, of: at, name, id, key, hasInput, input, live, outcome, opId })
+            },
+            () => {},
+          )
+          return () => given.abort()
+        }
+        live.stop =
+          declared.concurrency !== undefined
+            ? runCapped(at, `call/${name}`, declared.concurrency, live, start)
+            : start()
         return MADE
       }
       case 'arm':
@@ -3349,6 +3450,7 @@ export function system<N extends Net = Net>(host: {
     fields.clear()
     places.clear()
     stale.clear()
+    dirtyPools.clear()
     restarted.clear()
   }
   /**
@@ -3522,6 +3624,7 @@ export function system<N extends Net = Net>(host: {
           if (told) told.status = 'halted'
           if (item.kind === 'ask')
             safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', HALTED)))
+          drainDirtyPools()
           turnAway(inside.drain(), HALTED)
           turnAway(held.splice(0), HALTED)
           break
@@ -3531,10 +3634,12 @@ export function system<N extends Net = Net>(host: {
         // back is a key that stayed, whether one handler did both or two did one each.
         matchStale()
         if (halted) {
+          drainDirtyPools()
           turnAway(inside.drain(), HALTED)
           turnAway(held.splice(0), HALTED)
           break
         }
+        drainDirtyPools()
         const ready = held.filter((item) => running.has(item.ref))
         if (!ready.length && !inside.any) break
         for (const item of ready) {
