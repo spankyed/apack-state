@@ -390,7 +390,7 @@ export function runGraphCli(
     let composeBlocking = 0
     if (composed) {
       const composeDefects = composed.findings.filter((f) => f.kind === 'defect').length
-      composeBlocking = composed.findings.filter(isBlockingFinding).length
+      composeBlocking = composed.findings.length
       if (composeDefects || (strict && composeBlocking)) {
         failed = true
       }

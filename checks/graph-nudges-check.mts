@@ -1752,4 +1752,352 @@ export const s = state<S, E>()({
       strictEqual(ran.unusedStrictJson.err, 'apack-state-graph --strict failed: 1 composed finding(s)\n')
     },
   ],
+  [
+    'nested and rest destructuring of parent scope state do not false-positive, while aliased scope verbs still count',
+    () => {
+      const gs = graphsIn(`
+${childDecl}
+type HostShape = {
+  data: { activeTabId: string; items: string[]; tabs: Record<string, true> }
+  starts: { editor: Each<typeof childState> }
+}
+type HostEvent =
+  | { type: 'NESTED_DATA' }
+  | { type: 'DEEP_ARRAY_DATA' }
+  | { type: 'NESTED_SNAPSHOT' }
+  | { type: 'REST_SCOPE' }
+  | { type: 'NESTED_TWO_TELLS' }
+  | { type: 'ALIAS_1'; id: string }
+  | { type: 'ALIAS_2'; id: string }
+  | { type: 'ALIAS_3'; id: string }
+export const host = state<HostShape, HostEvent>()({
+  data: { activeTabId: 't1', items: ['t1'], tabs: {} },
+  starts: (start) => ({ editor: start(childState, { each: 'tabs' }) }),
+  on: {
+    NESTED_DATA: (_, { data: { activeTabId }, tell, child }) => {
+      tell(child('editor', activeTabId), { type: 'A' })
+    },
+    DEEP_ARRAY_DATA: (_, { data: { items: [first] }, tell, child }) => {
+      tell(child('editor', first!), { type: 'A' })
+    },
+    NESTED_SNAPSHOT: (_, { snapshot: { at }, tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: at })
+    },
+    REST_SCOPE: (_, { tell, child, ...rest }) => {
+      tell(child('editor', rest.data.activeTabId), { type: 'A' })
+    },
+    NESTED_TWO_TELLS: (_, { tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: tell(child('editor', 't1'), { type: 'B' }) })
+    },
+    ALIAS_1: ({ id }, { tell: sendTo, child: getChild }) => {
+      sendTo(getChild('editor', id), { type: 'A' })
+    },
+    ALIAS_2: ({ id }, { tell: sendTo, child: getChild }) => {
+      sendTo(getChild('editor', id), { type: 'B' })
+    },
+    ALIAS_3: ({ id }, { tell: sendTo, child: getChild }) => {
+      sendTo(getChild('editor', id), { type: 'C' })
+    },
+  },
+})`)
+      const advisories = gs[1]!.findings.filter((f) => f.kind === 'advisory')
+      strictEqual(advisories.length, 1)
+      ok(
+        advisories[0]!.message.startsWith("3 handlers forward directly to child 'editor' (ALIAS_1, ALIAS_2, ALIAS_3):"),
+        advisories[0]!.message,
+      )
+    },
+  ],
+  [
+    'answers if-statement polarity rejects inverted transforms/throws and refuse() const initializers, while internal handlers are excluded from trampolines',
+    () => {
+      const gs = graphsIn(`
+${childDecl}
+type HostShape = {
+  starts: { editor: typeof childState }
+}
+type HostEvent = { type: 'GO' }
+type HostInternal = { type: 'I1' } | { type: 'I2' } | { type: 'I3' }
+type HostAsks = {
+  INV_FAIL_RETURNS_RES: { args: {}; answer: Outcome<number> | string }
+  INV_OK_RETURNS_LIT: { args: {}; answer: string | boolean }
+  OK_THROWS: { args: {}; answer: number | null; refuses: 'unavailable' }
+  REFUSE_CONST: { args: {}; answer: Outcome<number>; refuses: 'unavailable' }
+  EMPTY_GUARD_PURE: { args: {}; answer: Outcome<number> }
+  IF_ELSE_PURE_1: { args: {}; answer: number | null }
+  IF_ELSE_PURE_2: { args: {}; answer: number | null }
+}
+export const host = state<HostShape, HostEvent, HostAsks, HostInternal>()({
+  starts: (start) => ({ editor: start(childState) }),
+  on: {
+    GO: (_, { raise }) => {
+      raise({ type: 'I1' })
+      raise({ type: 'I2' })
+      raise({ type: 'I3' })
+    },
+  },
+  internal: {
+    I1: (_, { tell, child }) => void tell(child('editor'), { type: 'A' }),
+    I2: (_, { tell, child }) => void tell(child('editor'), { type: 'B' }),
+    I3: (_, { tell, child }) => void tell(child('editor'), { type: 'C' }),
+  },
+  answers: {
+    INV_FAIL_RETURNS_RES: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) return res
+      return 'TRANSFORMED'
+    },
+    INV_OK_RETURNS_LIT: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) return 'FOUND'
+      return res.ok
+    },
+    OK_THROWS: async (_, { ask, child, refuse }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) throw refuse('unavailable', 'bad')
+      return null
+    },
+    REFUSE_CONST: async (_, { ask, child, refuse }) => {
+      const err = refuse('unavailable', 'no')
+      void err
+      return await ask(child('editor'), 'Q2', {})
+    },
+    EMPTY_GUARD_PURE: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) {
+      }
+      return res
+    },
+    IF_ELSE_PURE_1: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (res.ok) {
+        return res.value
+      } else {
+        return null
+      }
+    },
+    IF_ELSE_PURE_2: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) {
+        return null
+      } else {
+        return res.value
+      }
+    },
+  },
+})`)
+      const advisories = gs[1]!.findings.filter((f) => f.kind === 'advisory')
+      strictEqual(advisories.length, 1, JSON.stringify(advisories))
+      ok(
+        advisories[0]!.message.startsWith(
+          "3 handlers forward directly to child 'editor' (EMPTY_GUARD_PURE (answering), IF_ELSE_PURE_1 (answering), IF_ELSE_PURE_2 (answering)):",
+        ),
+        advisories[0]!.message,
+      )
+    },
+  ],
+  [
+    'cancel flow handles switch+continue inside loops, exhaustive vs non-exhaustive switch defaults, labeled loops/blocks, and disjoint multi-path merges',
+    () => {
+      const gs = graphsIn(`
+type S = {
+  calls: {
+    a: 'single'
+    b: 'single'
+    c: 'single'
+    d: 'single'
+    e: 'single'
+    f: 'single'
+    ab: 'single'
+    bc: 'single'
+  }
+}
+type E =
+  | { type: 'SWITCH_CONT'; jobs: string[] }
+  | { type: 'SWITCH_DEFAULT_EXITS'; mode: string }
+  | { type: 'SWITCH_NO_DEFAULT'; mode: string }
+  | { type: 'LABELED_LOOP'; jobs: string[] }
+  | { type: 'LABELED_BLOCK_SAFE'; a: boolean; b: boolean }
+  | { type: 'LABELED_BLOCK_COMBINED'; a: boolean }
+  | { type: 'DISJOINT_MERGE'; flag: boolean }
+  | { type: 'TIE_BREAK_MERGE'; flag: boolean }
+  | { type: 'EQUAL_SIZE_ORDER'; flag: boolean }
+  | { type: 'KEY_SEP_MERGE'; flag: boolean }
+export const s = state<S, E>()({
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1 }),
+    b: single({ work: async () => 2 }),
+    c: single({ work: async () => 3 }),
+    d: single({ work: async () => 4 }),
+    e: single({ work: async () => 5 }),
+    f: single({ work: async () => 6 }),
+    ab: single({ work: async () => 7 }),
+    bc: single({ work: async () => 8 }),
+  }),
+  on: {
+    SWITCH_CONT: ({ jobs }, { cancel }) => {
+      for (const job of jobs) {
+        switch (job) {
+          case 'a':
+            cancel('a')
+            continue
+          case 'b':
+            cancel('b')
+            continue
+        }
+        cancel('c')
+        cancel('d')
+      }
+    },
+    SWITCH_DEFAULT_EXITS: ({ mode }, { cancel }) => {
+      cancel('a')
+      switch (mode) {
+        case 'x':
+          return
+        default:
+          return
+      }
+      cancel('b')
+      cancel('c')
+    },
+    SWITCH_NO_DEFAULT: ({ mode }, { cancel }) => {
+      cancel('a')
+      switch (mode) {
+        case 'x':
+          return
+      }
+      cancel('b')
+      cancel('c')
+    },
+    LABELED_LOOP: ({ jobs }, { cancel }) => {
+      outer: for (const job of jobs) {
+        if (job === 'a') {
+          cancel('a')
+          break outer
+        }
+        if (job === 'b') {
+          cancel('b')
+          break outer
+        }
+        cancel('c')
+      }
+    },
+    LABELED_BLOCK_SAFE: ({ a, b }, { cancel }) => {
+      done: {
+        if (a) {
+          cancel('a')
+          break done
+        }
+        if (b) {
+          cancel('b')
+          break done
+        }
+        cancel('c')
+      }
+    },
+    LABELED_BLOCK_COMBINED: ({ a }, { cancel }) => {
+      done: {
+        if (a) {
+          cancel('a')
+          break done
+        }
+        return
+      }
+      cancel('b')
+      cancel('c')
+    },
+    DISJOINT_MERGE: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('b')
+      } else {
+        cancel('c')
+      }
+      cancel('a')
+      cancel('b')
+    },
+    TIE_BREAK_MERGE: ({ flag }, { cancel }) => {
+      if (flag) cancel('a')
+      else cancel('b')
+      cancel('a')
+      cancel('c')
+    },
+    EQUAL_SIZE_ORDER: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('b')
+        cancel('c')
+      } else {
+        cancel('d')
+        cancel('e')
+        cancel('f')
+      }
+    },
+    KEY_SEP_MERGE: ({ flag }, { cancel }) => {
+      if (flag) {
+        cancel('a')
+        cancel('bc')
+      } else {
+        cancel('ab')
+        cancel('c')
+      }
+      cancel('ab')
+    },
+  },
+})`)
+      const msgs = gs[0]!.findings.filter((f) => f.kind === 'advisory').map((f) => f.message)
+      deepStrictEqual(msgs, [
+        'SWITCH_NO_DEFAULT cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'LABELED_BLOCK_COMBINED cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'DISJOINT_MERGE cancels 3 calls (c, a, b): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'TIE_BREAK_MERGE cancels 3 calls (b, a, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'EQUAL_SIZE_ORDER cancels 3 calls (a, b, c): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+        'KEY_SEP_MERGE cancels 3 calls (a, bc, ab): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically',
+      ])
+    },
+  ],
+  [
+    'unreachable substates do not emit advisory nudges alongside their never-entered defect',
+    () => {
+      const gs = graphsIn(`
+${childDecl}
+type HostShape = {
+  starts: { editor: typeof childState }
+  calls: { a: 'single'; b: 'single'; c: 'single' }
+  states: { live: {}; dead: {} }
+}
+type HostEvent = { type: 'E1' } | { type: 'E2' } | { type: 'E3' } | { type: 'RESET' }
+export const host = state<HostShape, HostEvent>()({
+  initial: 'live',
+  starts: (start) => ({ editor: start(childState) }),
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1 }),
+    b: single({ work: async () => 2 }),
+    c: single({ work: async () => 3 }),
+  }),
+  states: {
+    live: {
+      on: { E1: () => {}, E2: () => {}, E3: () => {}, RESET: () => {} },
+    },
+    dead: {
+      on: {
+        E1: (_, { tell, child }) => void tell(child('editor'), { type: 'A' }),
+        E2: (_, { tell, child }) => void tell(child('editor'), { type: 'B' }),
+        E3: (_, { tell, child }) => void tell(child('editor'), { type: 'C' }),
+        RESET: (_, { cancel }) => {
+          cancel('a')
+          cancel('b')
+          cancel('c')
+        },
+      },
+    },
+  },
+})`)
+      const g = gs[1]!
+      deepStrictEqual(
+        g.findings.map((f) => ({ kind: f.kind, message: f.message })),
+        [{ kind: 'defect', message: 'dead is never entered' }],
+      )
+    },
+  ],
 ])

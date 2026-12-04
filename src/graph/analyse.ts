@@ -1990,7 +1990,9 @@ const analyseState = (
   for (const entry of caused) addFinding('defect', entry.message, entry.node)
   for (const entry of unowned) addFinding('defect', entry.message, entry.node)
   for (const [note, node] of uncertain) addFinding('uncertain', note, node)
-  for (const entry of nudges.finish()) addFinding('advisory', entry.message, entry.node)
+  for (const entry of nudges.finish()) {
+    if (liveStates.has(entry.path)) addFinding('advisory', entry.message, entry.node)
+  }
 
   const hasUnreadSite = [...sites.values()].some(
     (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
