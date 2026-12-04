@@ -357,6 +357,11 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `USER_MSG: async (_, { refuse }) => { throw refuse('attachment-missing', 'no') },` | TS2554: Expected 3 arguments, but got 2. | `attachment-missing` carries the document's id, so it cannot be refused without one |
 | `USER_MSG: async (_, { refuse }) => { throw refuse('no-such-thread', 'no', { documentId:…` | TS2554: Expected 2 arguments, but got 3. | `no-such-thread` carries nothing, so it takes no document id |
 | `void failure.documentId` | TS2339: Property 'documentId' does not exist on type 'AskFailure&lt;{ args: { threadId: string; text: string; documentId?: string \| undefined; }; answer: { accepted: true; }; refuses: { 'n… | the document's id exists only once the kind is known to be `attachment-missing` |
+| `const asErr: Error = caught` | TS2322: Type 'unknown' is not assignable to type 'Error'. | `isRefusal` returns `boolean`, so `caught` stays `unknown` rather than narrowing to `Error` |
+| `const impossible: never = caught` | TS2322: Type 'Error' is not assignable to type 'never'. | `caught` stays `Error` in the false branch, not narrowed to `never` |
+| `const onlyStr: string = errOrStr` | TS2322: Type 'string \| Error' is not assignable to type 'string'. | `isRefusal` does not subtract `Error` from `Error \| string` in the false branch |
+| `const onlyErr: Error = errOrStr` | TS2322: Type 'string \| Error' is not assignable to type 'Error'. | `string` also remains in the union |
+| `const noErr: never = unionErr` | TS2322: Type 'TypeError \| RangeError' is not assignable to type 'never'. | `TypeError \| RangeError` is preserved rather than narrowed to `never` |
 
 ## `setup` takes a state-lifetime `EventScope` (no `ask`, `sleep`, `outside`, or `defer`) and returns cleanup or nothing; `stop(handle)` accepts any top-level handle and refuses child handles.
 

@@ -169,8 +169,10 @@ class Refusal extends Error {
 }
 
 /**
- * Whether `error` was constructed by `scope.refuse(...)`. Useful in an `answers` handler's `try/catch` wrapper to
- * rethrow deliberate refusals intact instead of converting them into a generic error or defect.
+ * Whether `error` is a thrown refusal constructed by `scope.refuse(...)`. Useful in an `answers` handler's `try/catch`
+ * wrapper (alongside `err instanceof Cancelled` when awaiting cancellable scope operations) to rethrow deliberate
+ * refusals intact instead of converting them into a generic error or defect. Tests thrown refusal errors only — not
+ * delivered `outcome.failure` (`AskFailure`) objects, for which it returns `false`.
  */
 export function isRefusal(error: unknown): boolean {
   return error instanceof Refusal

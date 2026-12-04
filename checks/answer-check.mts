@@ -5,7 +5,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { explore, type Schedule } from '@apackdev/orderings'
 import { rest, run, system } from './checks.mts'
-import { answered, Cancelled, given, forNet, isRefusal } from '../src/index.ts'
+import { answered, Cancelled, given, forNet, isRefusal, type WorkFailure } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
 
 export type CounterAsks = {
@@ -269,33 +269,53 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'isRefusal recognises refusal errors with and without data, and rejects plain errors, Cancelled, primitives, and spoofed objects',
+    'isRefusal recognises refusal errors (including frozen) with and without data, and rejects delivered outcomes/failures, plain errors, Cancelled, boxed primitives, and spoofed objects',
     async () => {
       type ProbeAsks = {
         CHECK: { args: {}; answer: 'ok'; refuses: { empty: {}; gone: { id: string } } }
+        REFUSE: { args: {}; answer: 'ok'; refuses: { gone: { id: string } } }
       }
+      class CustomError extends Error {}
       const results: Record<string, boolean> = {}
       const probe = state<{}, never, ProbeAsks>()({
         answers: {
           CHECK: (_, { refuse }) => {
             results.bareRefusal = isRefusal(refuse('empty', 'nothing here'))
             results.dataRefusal = isRefusal(refuse('gone', 'missing', { id: 'a' }))
+            results.frozenRefusal = isRefusal(Object.freeze(refuse('gone', 'frozen', { id: 'f' })))
             return 'ok' as const
+          },
+          REFUSE: (_, { refuse }) => {
+            throw refuse('gone', 'missing', { id: 'a' })
           },
         },
       })
       const sys = system({ side: 'backend' })
       const it = sys.start('probe', probe)
-      deepStrictEqual(await sys.ask(it, 'CHECK', {}), { ok: true, value: 'ok' })
-      deepStrictEqual(results, { bareRefusal: true, dataRefusal: true })
+      const okOutcome = await sys.ask(it, 'CHECK', {})
+      deepStrictEqual(okOutcome, { ok: true, value: 'ok' })
+      deepStrictEqual(results, { bareRefusal: true, dataRefusal: true, frozenRefusal: true })
+      const refusedOutcome = await sys.ask(it, 'REFUSE', {})
+      strictEqual(refusedOutcome.ok, false)
+      const workFailure: WorkFailure = { kind: 'failed', message: 'work boom', error: new Error('work boom') }
       const nonRefusals: unknown[] = [
+        okOutcome,
+        refusedOutcome,
+        !refusedOutcome.ok ? refusedOutcome.failure : undefined,
+        workFailure,
         new Error('plain'),
         new TypeError('type'),
+        new RangeError('range'),
+        new CustomError('custom'),
         new Cancelled('ask'),
         Object.assign(new Error('spoof'), { kind: 'gone', data: { id: 'a' } }),
         { kind: 'gone', message: 'spoof', data: { id: 'a' } },
         { kind: 'empty', message: 'spoof' },
         Object.create(null),
+        Object.assign(Object.create(null), { kind: 'gone', message: 'spoof', data: { id: 'a' } }),
+        Object('gone'),
+        Object(0),
+        Object(false),
         null,
         undefined,
         '',
@@ -312,28 +332,126 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'isRefusal lets a shared try/catch wrapper in answers rethrow refusals intact with their original kind and data',
+    'isRefusal lets sync and async try/catch wrappers in answers rethrow refusals and Cancelled intact',
     async () => {
+      type WrapShape = { states: { open: {}; closed: {} } }
+      type WrapEvent = { type: 'CLOSE' }
       type WrapAsks = {
-        RUN: {
-          args: { mode: 'refuse-sync' | 'refuse-async' | 'throw-error' }
+        RUN_SYNC: {
+          args: { mode: 'refuse' | 'throw-error' }
+          answer: 'ok'
+          refuses: { gone: { id: string }; io: {} }
+        }
+        RUN_ASYNC: {
+          args: { mode: 'refuse-before-await' | 'refuse-after-await' | 'throw-error' | 'cancel' }
           answer: 'ok'
           refuses: { gone: { id: string }; io: {} }
         }
       }
+      let caughtCancelled = false
+      let wrappedCancelled = false
+      const wrapped = state<WrapShape, WrapEvent, WrapAsks>()({
+        initial: 'open',
+        states: {
+          open: {
+            on: { CLOSE: () => ({ at: 'closed' }) },
+            answers: {
+              RUN_SYNC: ({ mode }, { refuse }) => {
+                try {
+                  if (mode === 'refuse') throw refuse('gone', 'missing sync', { id: 's-1' })
+                  throw new Error('sync disk full')
+                } catch (err) {
+                  if (isRefusal(err)) throw err
+                  throw refuse('io', `wrapped: ${err instanceof Error ? err.message : String(err)}`)
+                }
+              },
+              RUN_ASYNC: async ({ mode }, { outside, refuse }) => {
+                try {
+                  if (mode === 'refuse-before-await') throw refuse('gone', 'missing before await', { id: 'b-1' })
+                  if (mode === 'cancel') {
+                    await outside(() => new Promise<void>(() => {}))
+                  } else {
+                    await turns(1)
+                  }
+                  if (mode === 'refuse-after-await') throw refuse('gone', 'missing after await', { id: 'a-1' })
+                  throw new Error('disk full')
+                } catch (err) {
+                  if (isRefusal(err) || err instanceof Cancelled) {
+                    if (err instanceof Cancelled) caughtCancelled = true
+                    throw err
+                  }
+                  if (mode === 'cancel') wrappedCancelled = true
+                  throw refuse('io', `wrapped: ${err instanceof Error ? err.message : String(err)}`)
+                }
+              },
+            },
+          },
+          closed: {},
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const it = sys.start('wrapped', wrapped)
+      deepStrictEqual(await sys.ask(it, 'RUN_SYNC', { mode: 'refuse' }), {
+        ok: false,
+        failure: { kind: 'gone', message: 'missing sync', id: 's-1' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN_SYNC', { mode: 'throw-error' }), {
+        ok: false,
+        failure: { kind: 'io', message: 'wrapped: sync disk full' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN_ASYNC', { mode: 'refuse-before-await' }), {
+        ok: false,
+        failure: { kind: 'gone', message: 'missing before await', id: 'b-1' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN_ASYNC', { mode: 'refuse-after-await' }), {
+        ok: false,
+        failure: { kind: 'gone', message: 'missing after await', id: 'a-1' },
+      })
+      deepStrictEqual(await sys.ask(it, 'RUN_ASYNC', { mode: 'throw-error' }), {
+        ok: false,
+        failure: { kind: 'io', message: 'wrapped: disk full' },
+      })
+      const cancelling = sys.ask(it, 'RUN_ASYNC', { mode: 'cancel' })
+      await turns(1)
+      sys.send(it, { type: 'CLOSE' })
+      const cancelledOutcome = await cancelling
+      strictEqual(!cancelledOutcome.ok && cancelledOutcome.failure.kind, 'abandoned')
+      await rest()
+      strictEqual(caughtCancelled, true)
+      strictEqual(wrappedCancelled, false)
+      sys.stop()
+    },
+  ],
+  [
+    'isRefusal inside an answered(...) draft updater rethrows refusals with zero defects while uncaught plain errors emit a defect',
+    async () => {
+      type DraftAsks = {
+        APPLY: {
+          args: { mode: 'refuse' | 'plain-error' }
+          answer: 'applied'
+          refuses: { gone: { id: string } }
+        }
+      }
       const traced: string[] = []
-      const wrapped = state<{}, never, WrapAsks>()({
+      const nonRefusalCaught: unknown[] = []
+      const draftBox = state<{ data: { count: number } }, never, DraftAsks>()({
+        data: { count: 0 },
         answers: {
-          RUN: async ({ mode }, { refuse }) => {
-            try {
-              if (mode === 'refuse-sync') throw refuse('gone', 'missing sync', { id: 's-1' })
-              await turns(1)
-              if (mode === 'refuse-async') throw refuse('gone', 'missing async', { id: 'a-1' })
-              throw new Error('disk full')
-            } catch (err) {
-              if (isRefusal(err)) throw err
-              throw refuse('io', `wrapped: ${err instanceof Error ? err.message : String(err)}`)
-            }
+          APPLY: async ({ mode }, { refuse }) => {
+            await turns(1)
+            return answered('applied' as const, {
+              data: (d) => {
+                d.count++
+                try {
+                  if (mode === 'refuse') throw refuse('gone', 'missing in draft', { id: 'd-1' })
+                  throw new Error('draft boom')
+                } catch (err) {
+                  if (isRefusal(err)) throw err
+                  nonRefusalCaught.push(err)
+                  throw err
+                }
+              },
+            })
           },
         },
       })
@@ -343,20 +461,22 @@ const checks: Array<[string, () => Promise<void>]> = [
           if (line.startsWith('DEFECT')) traced.push(line)
         },
       })
-      const it = sys.start('wrapped', wrapped)
-      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'refuse-sync' }), {
+      const it = sys.start('draftBox', draftBox)
+      deepStrictEqual(await sys.ask(it, 'APPLY', { mode: 'refuse' }), {
         ok: false,
-        failure: { kind: 'gone', message: 'missing sync', id: 's-1' },
+        failure: { kind: 'gone', message: 'missing in draft', id: 'd-1' },
       })
-      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'refuse-async' }), {
-        ok: false,
-        failure: { kind: 'gone', message: 'missing async', id: 'a-1' },
-      })
-      deepStrictEqual(await sys.ask(it, 'RUN', { mode: 'throw-error' }), {
-        ok: false,
-        failure: { kind: 'io', message: 'wrapped: disk full' },
-      })
-      deepStrictEqual(traced, [])
+      strictEqual(sys.read(it).data.count, 0)
+      strictEqual(traced.length, 0)
+      strictEqual(nonRefusalCaught.length, 0)
+
+      const failedOutcome = await sys.ask(it, 'APPLY', { mode: 'plain-error' })
+      strictEqual(failedOutcome.ok, false)
+      strictEqual(!failedOutcome.ok && failedOutcome.failure.kind, 'failed')
+      strictEqual(sys.read(it).data.count, 0)
+      strictEqual(nonRefusalCaught.length, 1)
+      strictEqual(traced.length, 1)
+      ok(traced[0]?.includes('draft boom'), traced[0])
       sys.stop()
     },
   ],

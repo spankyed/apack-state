@@ -42,14 +42,40 @@ function mustNotCompile(): void {
   void failure.documentId
   if (failure.kind === 'attachment-missing') void failure.documentId
 
-  // `isRefusal` accepts `unknown`, returns `boolean`, and preserves `Error` in the false branch.
+  // `isRefusal` accepts `unknown`, returns `boolean`, and preserves `Error` and union types in both branches.
   const caught: unknown = undefined
   const flag: boolean = isRefusal(caught)
   void flag
+  if (isRefusal(caught)) {
+    // @ts-expect-error `isRefusal` returns `boolean`, so `caught` stays `unknown` rather than narrowing to `Error`
+    const asErr: Error = caught
+    void asErr
+  }
   if (caught instanceof Error) {
     if (isRefusal(caught)) throw caught
+    // @ts-expect-error `caught` stays `Error` in the false branch, not narrowed to `never`
+    const impossible: never = caught
     const msg: string = caught.message
+    void impossible
     void msg
   }
+  const errOrStr = undefined as unknown as Error | string
+  if (isRefusal(errOrStr)) throw errOrStr
+  // @ts-expect-error `isRefusal` does not subtract `Error` from `Error | string` in the false branch
+  const onlyStr: string = errOrStr
+  // @ts-expect-error `string` also remains in the union
+  const onlyErr: Error = errOrStr
+  const stillUnion: Error | string = errOrStr
+  void onlyStr
+  void onlyErr
+  void stillUnion
+
+  const unionErr = undefined as unknown as TypeError | RangeError
+  if (isRefusal(unionErr)) throw unionErr
+  // @ts-expect-error `TypeError | RangeError` is preserved rather than narrowed to `never`
+  const noErr: never = unionErr
+  const keptUnionErr: TypeError | RangeError = unionErr
+  void noErr
+  void keptUnionErr
 }
 void mustNotCompile

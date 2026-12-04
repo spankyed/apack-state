@@ -536,6 +536,7 @@ export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net
   /**
    * `throw refuse(kind, message)` answers with one of the refusals the ask declares. A kind that carries data takes
    * it as a third argument: required when the declaration has required fields, and not accepted when it has none.
+   * Use `isRefusal(err)` in a `catch` block to recognise and rethrow errors constructed here.
    */
   refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): Error
   /** Tells whoever asked something before the answer. Only they hear it. */
