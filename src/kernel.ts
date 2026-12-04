@@ -864,6 +864,8 @@ export function system<N extends Net = Net>(host: {
   const stale = new Map<string, Set<string> | 'all'>()
   /** Concurrency pools whose queue or active count changed in this step, drained after same-step effects and `matchStale`. */
   const dirtyPools = new Set<SlotPool>()
+  /** Standing loads imperatively scheduled for reload in this step, keyed by declaring active state and load name. */
+  const reloads = new Map<Active, Map<string, Set<string> | 'all'>>()
   /** Whether each moved, and whether its pending calls or armed timers changed, in this step. */
   const places = new Map<string, { moved: boolean; pending: boolean; armed: boolean }>()
   let activeStep: number | undefined
@@ -1972,10 +1974,11 @@ export function system<N extends Net = Net>(host: {
     seen: readonly unknown[],
     args: () => unknown,
     begin: (what: unknown, entry: Live) => (() => void) | undefined,
-    mode: 'match' | 'poll' | 'reload' = 'match',
+    force?: boolean,
+    poll?: boolean,
   ): void => {
     const now = live.get(id)
-    if (mode === 'match') {
+    if (!force) {
       if (now && now.seen.length === seen.length && now.seen.every((value, index) => Object.is(value, seen[index])))
         return
     }
@@ -1990,7 +1993,7 @@ export function system<N extends Net = Net>(host: {
         now.seen = seen
         // Its polling stops here if a poll is waiting, which is cancelled, or is being taken, which asks nothing. A
         // read under way goes on, and its polling stops as it ends.
-        now.threw = now.threw === 'stopped' || now.cancelPoll || mode === 'poll' ? 'stopped' : true
+        now.threw = now.threw === 'stopped' || now.cancelPoll || poll ? 'stopped' : true
         now.cancelPoll?.()
       } else live.set(id, { seen, because: new Set(), stop: () => {} })
       return
@@ -2004,7 +2007,7 @@ export function system<N extends Net = Net>(host: {
     const here = `${top.ref}#${id}`
     // A circle would be asked again, deliver again, and never come to rest, each round a read. It is refused
     // where it closes: this one goes on as it was.
-    if (mode === 'match' && now && hearing && (hearing.id === here || hearing.because.has(here))) {
+    if (!force && now && hearing && (hearing.id === here || hearing.because.has(here))) {
       defect(
         hearing.id === here
           ? `what ${here} delivered changed a field it is itself asked from. It goes on as it was`
@@ -2138,7 +2141,8 @@ export function system<N extends Net = Net>(host: {
     key: string | undefined,
     from: readonly string[],
     seen: readonly unknown[],
-    mode: 'match' | 'poll' | 'reload' = 'match',
+    force: boolean,
+    poll = false,
   ): void => {
     settle(
       at.top,
@@ -2147,7 +2151,8 @@ export function system<N extends Net = Net>(host: {
       seen,
       () => loadArgs(at.top, declared, key, from),
       (what, entry) => beginLoad(at, name, declared, of, id, key, what, entry),
-      mode,
+      force,
+      poll,
     )
   }
 
@@ -2374,30 +2379,44 @@ export function system<N extends Net = Net>(host: {
       }
       matchFollows()
 
-      for (const [name, declared] of Object.entries(declaredBy(at.def).loads)) {
-        const of = declared.work ? undefined : resolveFor(top, declared.of!)
-        if (!declared.work && of === undefined) continue
-        const from = declared.from ?? []
-        const poll = top.polls.get(declared)
-        const awaited = (id: string, key: string | undefined, seen: readonly unknown[]): void => {
-          if (poll?.after && !at.awaiting.has(id)) {
-            const entry: Live = { seen, because: new Set(), stop: () => {} }
-            at.awaiting.set(id, entry)
-            schedulePoll(at, name, id, key, entry, poll.ms, activeStep)
-            return
+      const matchLoads = (): void => {
+        const reloaded = reloads.get(at)
+        for (const [name, declared] of Object.entries(declaredBy(at.def).loads)) {
+          const of = declared.work ? undefined : resolveFor(top, declared.of!)
+          if (!declared.work && of === undefined) continue
+          const from = declared.from ?? []
+          const poll = top.polls.get(declared)
+          const reloadFor = reloaded?.get(name)
+          let ran = false
+          const awaited = (id: string, key: string | undefined, seen: readonly unknown[], force = false): void => {
+            ran = true
+            if (!force && poll?.after && !at.awaiting.has(id)) {
+              const entry: Live = { seen, because: new Set(), stop: () => {} }
+              at.awaiting.set(id, entry)
+              schedulePoll(at, name, id, key, entry, poll.ms, activeStep)
+              return
+            }
+            // Nothing to ask for is nothing asked, and it is still looked at again when its fields change.
+            launchLoad(at, name, declared, of, id, key, from, seen, force)
           }
-          // Nothing to ask for is nothing asked, and it is still looked at again when its fields change.
-          launchLoad(at, name, declared, of, id, key, from, seen)
-        }
-        const read = from.map((field) => top.data[field])
-        if (declared.each !== undefined) {
-          for (const key of keysNow(at.awaiting, name, declared.each, from, 'await'))
-            awaited(`${name}/${key}`, key, [key, ...read])
-        } else {
+          const read = from.map((field) => top.data[field])
+          if (declared.each !== undefined) {
+            for (const key of keysNow(at.awaiting, name, declared.each, from, 'await'))
+              awaited(`${name}/${key}`, key, [key, ...read], reloadFor === 'all' || Boolean(reloadFor?.has(key)))
+            if (!reloadFor || ran) continue
+            for (const key of keysOf(top.data[declared.each]))
+              if (reloadFor === 'all' || reloadFor.has(key)) awaited(`${name}/${key}`, key, [key, ...read], true)
+            continue
+          }
+          if (reloadFor !== undefined) {
+            awaited(name, undefined, read, true)
+            continue
+          }
           if (!from.some(looks) && at.awaiting.has(name)) continue
           awaited(name, undefined, read)
         }
       }
+      matchLoads()
     }
   }
   /** Matches every state that changed, and whatever that starts, until nothing is left to match. */
@@ -2409,6 +2428,7 @@ export function system<N extends Net = Net>(host: {
         if (top) match(top, touched)
       }
     }
+    reloads.clear()
   }
 
   type EntryCheck =
@@ -3353,33 +3373,19 @@ export function system<N extends Net = Net>(host: {
         const { name, key } = item
         let of: Active | undefined = item.of
         while (of && !Object.hasOwn(declaredBy(of.def).loads, name)) of = of.around
-        if (!of || of.controller.signal.aborted) return MADE
-        const at = of
-        const top = at.top
-        const declared = declaredBy(at.def).loads[name]!
-        const target = declared.work ? undefined : resolveFor(top, declared.of!)
-        if (!declared.work && target === undefined) return NOT_MADE
-        const from = declared.from ?? []
-        const read = from.map((field) => top.data[field])
-        if (declared.each !== undefined) {
-          const activeKeys = keysOf(top.data[declared.each])
-          if (key !== undefined) {
-            if (!activeKeys.includes(key)) return MADE
-            launchLoad(at, name, declared, target, `${name}/${key}`, key, from, [key, ...read], 'reload')
-          } else {
-            for (const k of activeKeys)
-              launchLoad(at, name, declared, target, `${name}/${k}`, k, from, [k, ...read], 'reload')
-          }
-        } else {
-          launchLoad(at, name, declared, target, name, undefined, from, read, 'reload')
-        }
+        if (!of) return MADE
+        const byName = reloads.get(of) ?? reloads.set(of, new Map()).get(of)!
+        const now = byName.get(name)
+        if (key === undefined) byName.set(name, 'all')
+        else if (now !== 'all') byName.set(name, (now ?? new Set<string>()).add(key))
+        if (!stale.has(of.top.ref)) stale.set(of.top.ref, new Set())
         return MADE
       }
       case 'poll': {
         note(item)
         const declared = declaredBy(item.of.def).loads[item.name]!
         const of = declared.work ? undefined : resolveFor(item.of.top, declared.of!)
-        launchLoad(item.of, item.name, declared, of, item.id, item.key, declared.from ?? [], item.live.seen, 'poll')
+        launchLoad(item.of, item.name, declared, of, item.id, item.key, declared.from ?? [], item.live.seen, true, true)
         return MADE
       }
       case 'done':
@@ -3502,6 +3508,7 @@ export function system<N extends Net = Net>(host: {
     stale.clear()
     dirtyPools.clear()
     restarted.clear()
+    reloads.clear()
   }
   /**
    * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The

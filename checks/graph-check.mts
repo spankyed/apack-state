@@ -3228,6 +3228,16 @@ export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
   states: { a: { async run({ reload }) { await ext(); reload('status') }, failed: () => {} } },
 })`)
       deepStrictEqual(afterUnowned!.findings, [])
+      // Passing reload as a callback argument after an unowned await also speaks through the scope (SCOPE_SPEAKS.reload).
+      const [passedThrough] = graphsIn(`
+declare const ext: () => Promise<void>
+declare const notify: (fn: (name: 'status') => void) => void
+export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  states: { a: { async run({ reload }) { await ext(); notify(reload) }, failed: () => {} } },
+})`)
+      deepStrictEqual(passedThrough!.findings, [])
     },
   ],
 ])
