@@ -256,6 +256,15 @@ export interface Inspector {
       | GraphJson
       | ((ref: string, system: string) => StateGraph | undefined),
   ): readonly StateCoverage[]
+  /**
+   * Asserts that configured `graphs` actually enforced the running system:
+   * - For a `Record<string, StateGraph>`, every key must match at least one running state ref (or defect ref); otherwise
+   *   throws an `Error` naming the unused keys and any observed refs.
+   * - For a `GraphJson` envelope or resolver function, if at least one state ran (or had a ref-scoped defect) and none
+   *   resolved to a graph, throws an `Error` naming the observed refs (and available graph titles for `GraphJson`).
+   * - No-op when no `graphs` were configured.
+   */
+  assertGraphsUsed(): void
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
   snapshots(): Readonly<Record<string, Record<string, unknown>>>
   /** Formats steps, defects, and causal links into a compact human- and agent-readable timeline. */
@@ -406,8 +415,10 @@ type GraphsInput =
   | ((ref: string, system: string) => StateGraph | undefined)
 
 interface ResolvedGraphs {
+  readonly byKey: boolean
   readonly resolve: (ref: string, system: string) => StateGraph | undefined
   readonly entries: readonly (readonly [string, StateGraph])[]
+  readonly titles?: readonly string[]
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -489,6 +500,7 @@ const parseGraphJson = (version: unknown, files: unknown): ResolvedGraphs => {
     }
   }
   return {
+    byKey: false,
     resolve: (ref) => {
       const exact = byTitle.get(ref)
       if (exact) {
@@ -507,12 +519,14 @@ const parseGraphJson = (version: unknown, files: unknown): ResolvedGraphs => {
       return undefined
     },
     entries: [],
+    titles: [...byTitle.keys()],
   }
 }
 
 const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   if (typeof graphs === 'function') {
     return {
+      byKey: false,
       resolve: (ref, system) => {
         const value = graphs(ref, system)
         if (value === undefined) return undefined
@@ -547,6 +561,7 @@ const makeGraphResolver = (graphs: GraphsInput): ResolvedGraphs => {
   }
   const checked = byRef as Map<string, StateGraph>
   return {
+    byKey: true,
     resolve: (ref) => checked.get(ref),
     entries: [...checked],
   }
@@ -1236,6 +1251,36 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const [ref, graph] of resolved.entries)
         if (!given.has(ref)) out.push(overlay(graph, ref, undefined, undefined))
       return out
+    },
+
+    assertGraphsUsed(): void {
+      if (!configuredGraphs) return
+      const ran = new Map<string, { system: string; ref: string }>()
+      for (const { system, ref } of seen.values()) ran.set(`${system}\0${ref}`, { system, ref })
+      for (const d of defects)
+        if (d.ref !== undefined) ran.set(`${d.system}\0${d.ref}`, { system: d.system, ref: d.ref })
+      const observed = [...new Set([...ran.values()].map((r) => r.ref))]
+      if (configuredGraphs.byKey) {
+        const ranRefs = new Set(observed)
+        const unused = configuredGraphs.entries.map(([ref]) => ref).filter((ref) => !ranRefs.has(ref))
+        if (unused.length) {
+          const hint = observed.length ? ` (observed refs: ${observed.join(', ')})` : ''
+          throw new Error(
+            `Unused graph key${unused.length === 1 ? '' : 's'} in inspector graphs: ${unused.join(', ')}${hint}`,
+          )
+        }
+        return
+      }
+      if (!ran.size) return
+      for (const { system, ref } of ran.values()) {
+        if (configuredGraphs.resolve(ref, system)) return
+      }
+      const titles = configuredGraphs.titles?.length
+        ? `; available graph titles: ${configuredGraphs.titles.join(', ')}`
+        : ''
+      throw new Error(
+        `No running ref matched any graph in inspector graphs (observed refs: ${observed.join(', ')}${titles})`,
+      )
     },
 
     snapshots(): Readonly<Record<string, Record<string, unknown>>> {

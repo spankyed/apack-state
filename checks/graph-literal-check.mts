@@ -784,7 +784,7 @@ export const g = make()
 ${consts.join('\n')}
 export const g = net<{}, never>()({ loads: (load) => ({ p: load('svc', 'PING', { ...x${DOUBLINGS}, done: () => {} }) }) })
 `
-      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from nothing: once'])
+      deepStrictEqual(readWithin(source).loads, ['p: svc PING, once'])
     },
   ],
   [

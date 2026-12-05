@@ -1566,6 +1566,7 @@ export const safeCondAns = <T>() => state<Shape, never, { GET: { args: {}; answe
       // Read by declared types.
       deepStrictEqual(messages(escapedAny!), [
         'could not statically read moves of GO: box.next is any; give it a type that names the state names it moves to',
+        'b may be entered by GO, which could not be read',
       ])
       strictEqual(condAns!.complete, false)
       strictEqual(interAns!.complete, false)
@@ -2166,7 +2167,7 @@ export const gMutElem = state<Shape>()({
       // either.
       for (const g of graphs) {
         strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
-        deepStrictEqual(g.loads, ['got: its own work, from q, m'], g.title)
+        deepStrictEqual(g.loads, ['got: work, from q, m'], g.title)
       }
     },
   ],
@@ -2360,7 +2361,7 @@ export const gAnswerLoadsFrom = state<{ data: { q: string; m: string } }, never,
       for (const g of graphs) strictEqual(g.complete, true, `${g.title}: ${messages(g).join('; ')}`)
       deepStrictEqual(
         graphs.map((g) => g.loads),
-        [['got: its own work, from q, m'], ['got: its own work, from q'], ['got: its own work, from q, m']],
+        [['got: work, from q, m'], ['got: work, from q'], ['got: work, from q, m']],
       )
     },
   ],
@@ -2397,7 +2398,7 @@ export const compound = state<Shape, { type: 'FINISH' }>()({
 })`)
       strictEqual(g!.complete, true, messages(g!).join('; '))
       deepStrictEqual(g!.findings, [])
-      deepStrictEqual(g!.loads, ['got in outer.inner: its own work, from q'])
+      deepStrictEqual(g!.loads, ['got in outer.inner: work, from q'])
       deepStrictEqual(g!.moves, [
         { from: 'outer.on', on: 'FINISH', to: ['done'] },
         { from: 'outer.inner', on: 'got (done)', to: ['outer.on'] },
@@ -2897,7 +2898,7 @@ export const gExtendsClean = state<Shape, { type: 'GO' }>()({
       }
       // A list `as const` written through `as any` is outside what the reader is held to: the names its type says.
       strictEqual(extFrom!.complete, true)
-      deepStrictEqual(extFrom!.loads, ['x in a: its own work, from q'])
+      deepStrictEqual(extFrom!.loads, ['x in a: work, from q'])
       strictEqual(extClean!.complete, true)
       deepStrictEqual(dead(messages(extClean!)), ['b is never entered'])
     },
@@ -2951,7 +2952,7 @@ export function makeStateHolderEval() {
         ],
       )
       strictEqual(gFrom!.complete, true)
-      deepStrictEqual(gFrom!.loads, ['x in a: its own work, from q'])
+      deepStrictEqual(gFrom!.loads, ['x in a: work, from q'])
     },
   ],
   [

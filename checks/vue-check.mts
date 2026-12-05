@@ -1803,6 +1803,206 @@ const either: Array<[string, () => Promise<void>]> = [
       strictEqual(mirrors(sys).size, 0)
     },
   ],
+  [
+    'vue-router recipe: atomic multi-field sync handles deep-link given + initial(data), push vs replace on 404 normalization, async guard aborts, and sys.stop()',
+    async () => {
+      type Panel = 'chat' | 'diff'
+      type RouteSlice = { readonly id: string | null; readonly panel: Panel }
+      type ThreadsShape = {
+        data: { selectedId: string | null; panel: Panel; historyMode: 'push' | 'replace' }
+        states: { list: {}; detail: {} }
+      }
+      type ThreadsEvent =
+        | { type: 'ROUTE_SYNCED'; id: string | null; panel: Panel }
+        | { type: 'OPEN'; id: string; panel: Panel }
+        | { type: 'NOT_FOUND' }
+      const threadsSurface = state<ThreadsShape, ThreadsEvent>()({
+        data: { selectedId: given, panel: given, historyMode: 'push' },
+        initial: ({ selectedId }) => (selectedId ? 'detail' : 'list'),
+        on: {
+          ROUTE_SYNCED: ({ id, panel }) => ({
+            at: id ? 'detail' : 'list',
+            data: { selectedId: id, panel, historyMode: 'push' },
+          }),
+          OPEN: ({ id, panel }) => ({
+            at: 'detail',
+            data: { selectedId: id, panel, historyMode: 'push' },
+          }),
+          NOT_FOUND: () => ({
+            at: 'list',
+            data: { selectedId: null, panel: 'chat', historyMode: 'replace' },
+          }),
+        },
+        states: { list: {}, detail: {} },
+      })
+
+      // Minimal reactive async vue-router double (params + query, push, replace, back, async beforeEach guard).
+      const history: RouteSlice[] = [{ id: 't-42', panel: 'chat' }]
+      let index = 0
+      const route = ref<{ params: { id?: string }; query: { panel?: string } }>({
+        params: { id: 't-42' },
+        query: {},
+      })
+      const readSlice = (): RouteSlice => ({
+        id: route.value.params.id ?? null,
+        panel: route.value.query.panel === 'diff' ? 'diff' : 'chat',
+      })
+      const setRoute = (slice: RouteSlice): void => {
+        route.value = slice.id
+          ? { params: { id: slice.id }, query: slice.panel === 'diff' ? { panel: 'diff' } : {} }
+          : { params: {}, query: {} }
+      }
+      let pushes = 0
+      let replaces = 0
+      let blockNextNav = false
+      const navigate = async (
+        kind: 'push' | 'replace',
+        target: RouteSlice,
+      ): Promise<{ type: 'aborted' } | undefined> => {
+        await Promise.resolve()
+        if (blockNextNav) {
+          blockNextNav = false
+          return { type: 'aborted' }
+        }
+        if (kind === 'push') {
+          pushes++
+          history.splice(index + 1)
+          history.push(target)
+          index = history.length - 1
+        } else {
+          replaces++
+          history[index] = target
+        }
+        setRoute(target)
+        return undefined
+      }
+      const router = {
+        push: (target: RouteSlice) => navigate('push', target),
+        replace: (target: RouteSlice) => navigate('replace', target),
+        back() {
+          if (index > 0) {
+            index--
+            setRoute(history[index]!)
+          }
+        },
+      }
+
+      const initial = readSlice()
+      const sys = system({ side: 'window' })
+      let sentSteps = 0
+      const handle = sys.start('threads', threadsSurface, { selectedId: initial.id, panel: initial.panel })
+      strictEqual(sys.read(handle).at, 'detail')
+      strictEqual(sys.read(handle).data.selectedId, 't-42')
+      strictEqual(sys.read(handle).data.panel, 'chat')
+
+      const threadsBinding = vueBinding<{ threads: typeof threadsSurface }>()
+      let sendFromView!: (event: ThreadsEvent) => void
+      const equal = (a: RouteSlice, b: RouteSlice): boolean => a.id === b.id && a.panel === b.panel
+      const Shell = defineComponent({
+        setup() {
+          const { state: threads, send } = threadsBinding.useState('threads')
+          const trackedSend = (event: ThreadsEvent): void => {
+            sentSteps++
+            send(event)
+          }
+          sendFromView = trackedSend
+          let active = true
+          let latestNav = 0
+          runtime.onScopeDispose(() => {
+            active = false
+          })
+          // 1. Route -> state (atomic slice)
+          runtime.watch(
+            () => readSlice(),
+            (next) => {
+              const cur: RouteSlice = { id: threads.value.data.selectedId, panel: threads.value.data.panel }
+              if (!equal(next, cur)) trackedSend({ type: 'ROUTE_SYNCED', id: next.id, panel: next.panel })
+            },
+          )
+          // 2. State -> route (atomic slice, push vs replace, async guard failure reconciliation)
+          runtime.watch(
+            () => ({ id: threads.value.data.selectedId, panel: threads.value.data.panel }) as RouteSlice,
+            async (next) => {
+              if (equal(next, readSlice())) return
+              const token = ++latestNav
+              const mode = threads.value.data.historyMode
+              const failure = await (mode === 'replace' ? router.replace(next) : router.push(next))
+              if (!active || token !== latestNav) return
+              if (failure) {
+                const actual = readSlice()
+                const cur: RouteSlice = { id: threads.value.data.selectedId, panel: threads.value.data.panel }
+                if (!equal(actual, cur)) trackedSend({ type: 'ROUTE_SYNCED', id: actual.id, panel: actual.panel })
+              }
+            },
+          )
+          return () =>
+            h('p', `${threads.value.at}:${threads.value.data.selectedId ?? 'none'}:${threads.value.data.panel}`)
+        },
+      })
+
+      const flushRouter = async (): Promise<void> => {
+        await nextTick()
+        await Promise.resolve()
+        await nextTick()
+      }
+
+      const host = node('router-root')
+      const app = createApp(Shell)
+      threadsBinding.provide(app, sys)
+      app.mount(host)
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-42:chat')
+      strictEqual(pushes, 0)
+      strictEqual(replaces, 0)
+      strictEqual(sentSteps, 0)
+
+      // Atomic multi-field move changes both id and panel in 1 step and 1 push (no intermediate history entry).
+      sendFromView({ type: 'OPEN', id: 't-99', panel: 'diff' })
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-99:diff')
+      deepStrictEqual(readSlice(), { id: 't-99', panel: 'diff' })
+      strictEqual(pushes, 1)
+      strictEqual(replaces, 0)
+      strictEqual(sentSteps, 1)
+
+      // Async guard cancellation reconciles state cleanly back to the actual route without pushing history.
+      blockNextNav = true
+      sendFromView({ type: 'OPEN', id: 't-blocked', panel: 'chat' })
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-99:diff')
+      deepStrictEqual(readSlice(), { id: 't-99', panel: 'diff' })
+      strictEqual(pushes, 1)
+      strictEqual(sentSteps, 3)
+
+      // 404 normalization replaces the current history entry so Back returns directly to t-42 (no redirect loop).
+      sendFromView({ type: 'NOT_FOUND' })
+      await flushRouter()
+      strictEqual(shown(host), 'list:none:chat')
+      deepStrictEqual(readSlice(), { id: null, panel: 'chat' })
+      strictEqual(pushes, 1)
+      strictEqual(replaces, 1)
+      strictEqual(sentSteps, 4)
+
+      router.back()
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-42:chat')
+      strictEqual(pushes, 1)
+      strictEqual(replaces, 1)
+      strictEqual(sentSteps, 5)
+
+      // Stopping the system synchronously before unmount leaves watchers teardown-safe.
+      sys.stop(handle)
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-42:chat')
+      router.back()
+      await flushRouter()
+      strictEqual(shown(host), 'detail:t-42:chat')
+      strictEqual(pushes, 1)
+
+      app.unmount()
+      strictEqual(mirrors(sys).size, 0)
+    },
+  ],
 ]
 
 function makeProtoVueFixture() {

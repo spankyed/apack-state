@@ -1364,4 +1364,119 @@ await run([
       deepStrictEqual(runOrder('y', 'x'), ['y->a', 'x->a'])
     },
   ],
+  [
+    'assertGraphsUsed verifies Record keys, reports observed refs, catches zero-match GraphJson and resolvers, and resets on clear',
+    () => {
+      const g = graphOf({ title: 'Notes', states: ['a'], initials: { '': ['a'] } })
+      const g2 = graphOf({ title: 'Tasks', states: ['a'], initials: { '': ['a'] } })
+      const simple = state<{ states: { a: {} } }, never>()({ initial: 'a', states: { a: {} } })
+
+      // No graphs, empty record, and GraphJson / resolver with no running refs are no-ops.
+      createInspector().assertGraphsUsed()
+      createInspector({ graphs: {} }).assertGraphsUsed()
+      createInspector({ graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g] }] } }).assertGraphsUsed()
+      createInspector({ graphs: () => g }).assertGraphsUsed()
+
+      // Single unused key with observed refs (including multi-ref) vs multiple unused keys with no observed refs.
+      const single = createInspector({ graphs: { notes: g, typo: g } })
+      const sys = system({ side: 'window', ...single.hooks('w') })
+      sys.start('notes', simple)
+      sys.start('extra', simple)
+      throws(
+        () => single.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'Unused graph key in inspector graphs: typo (observed refs: notes, extra)',
+      )
+
+      const multi = createInspector({ graphs: { alpha: g, beta: g } })
+      throws(
+        () => multi.assertGraphsUsed(),
+        (err: unknown) => err instanceof Error && err.message === 'Unused graph keys in inspector graphs: alpha, beta',
+      )
+
+      // Passes once every Record key is matched by a running state or defect refs; ref-less defects never pollute observed refs.
+      const used = createInspector({ graphs: { live: g, brokenA: g, brokenB: g } })
+      const hooks = used.hooks('w')
+      const sys2 = system({ side: 'window', ...hooks })
+      sys2.start('live', simple)
+      hooks.onDefect({ message: 'system defect without ref' })
+      throws(
+        () => used.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'Unused graph keys in inspector graphs: brokenA, brokenB (observed refs: live)',
+      )
+      hooks.onDefect({ message: 'failed to start A', ref: 'brokenA' })
+      hooks.onDefect({ message: 'failed to start B', ref: 'brokenB' })
+      used.assertGraphsUsed()
+
+      used.clear()
+      throws(
+        () => used.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'Unused graph keys in inspector graphs: live, brokenA, brokenB',
+      )
+
+      // GraphJson envelope: throws naming observed refs & available graph titles when states ran and none matched.
+      const jsonMismatch = createInspector({
+        graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g, g2] }] },
+      })
+      const sysJsonA = system({ side: 'window', ...jsonMismatch.hooks('w1') })
+      const sysJsonB = system({ side: 'window', ...jsonMismatch.hooks('w2') })
+      sysJsonA.start('renamed', simple)
+      sysJsonB.start('renamed', simple)
+      sysJsonB.start('other', simple)
+      throws(
+        () => jsonMismatch.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (observed refs: renamed, other; available graph titles: Notes, Tasks)',
+      )
+      // Once one running ref matches the GraphJson title, assertGraphsUsed passes.
+      sysJsonA.start('Notes', simple)
+      jsonMismatch.assertGraphsUsed()
+
+      // Empty GraphJson envelope with a running state also throws (omitting the empty titles suffix).
+      const emptyJson = createInspector({ graphs: { version: 1, files: [] } })
+      const sysEmpty = system({ side: 'window', ...emptyJson.hooks('w') })
+      sysEmpty.start('orphan', simple)
+      throws(
+        () => emptyJson.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'No running ref matched any graph in inspector graphs (observed refs: orphan)',
+      )
+
+      // Resolver function: throws when zero (ref, system) pairs match, passes when a specific (ref, system) matches.
+      const fnMiss = createInspector({
+        graphs: (ref, sysName) => (sysName === 'worker' && ref === 'notes' ? g : undefined),
+      })
+      const sysApp = system({ side: 'window', ...fnMiss.hooks('app') })
+      sysApp.start('notes', simple)
+      throws(
+        () => fnMiss.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'No running ref matched any graph in inspector graphs (observed refs: notes)',
+      )
+      const sysWorker = system({ side: 'window', ...fnMiss.hooks('worker') })
+      sysWorker.start('notes', simple)
+      fnMiss.assertGraphsUsed()
+
+      // Resolver matched solely via a ref-scoped defect also passes.
+      const fnDefect = createInspector({ graphs: (ref) => (ref === 'bad' ? g : undefined) })
+      fnDefect.hooks('app').onDefect({ message: 'failed', ref: 'bad' })
+      fnDefect.assertGraphsUsed()
+
+      sys.stop()
+      sys2.stop()
+      sysJsonA.stop()
+      sysJsonB.stop()
+      sysEmpty.stop()
+      sysApp.stop()
+      sysWorker.stop()
+    },
+  ],
 ])
