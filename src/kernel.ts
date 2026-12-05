@@ -59,7 +59,7 @@ import {
   startsOf,
   tablesOf,
 } from './types.ts'
-import type { Clock, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
+import type { Clock, Failure, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
 
 /** Per-process CSPRNG nonce + monotonic counter giving each `system()` a unique opaque id across realms and processes. */
 const PROCESS_NONCE = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(6)), (b) =>
@@ -686,7 +686,16 @@ export interface System<N extends Net = Net> {
     ) => void,
   ): () => void
   /** What this system offers another across a link: pass straight to `@apackdev/link`'s `join`. */
-  readonly port: Port
+  readonly port: Omit<Port, 'follow'> & {
+    follow(
+      feature: string,
+      view: string,
+      args: unknown,
+      updated: (update: unknown, how?: PortSending) => void,
+      failed: (failure: Failure, how?: PortSending) => void,
+      how?: PortSending,
+    ): Following & Disposable
+  }
   /**
    * Attaches another system's port to this one, and returns what detaches it. On a backend, each attached port is a
    * window that `broadcast` reaches; on a window, the attached port is its backend (one at a time).
@@ -1286,7 +1295,9 @@ export function system<N extends Net = Net>(host: {
             let settled = false
             let leave: (how?: PortSending) => void
             const gone = (): void => {
-              leave(wireHow(opId, ref))
+              const cancel = (): void => leave(wireHow(opId, ref))
+              if (stepping) leaving.push(Object.assign(cancel, { lost: cancel }))
+              else safely('leaving an ask', cancel)
             }
             try {
               leave = peer.ask(
@@ -3844,7 +3855,7 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
-  const port: Port = {
+  const port: System['port'] = {
     tell: (to, event, how) =>
       arrive({
         kind: 'event',
@@ -3875,7 +3886,12 @@ export function system<N extends Net = Net>(host: {
       }
       const running = host.views(feature, view, args as object, (update) => updated(update))
       const following: Following = typeof running === 'function' ? { stop: running } : running
-      const stop = (stopHow?: PortSending): void => safely('stopping a view', () => following.stop(stopHow))
+      let stopped = false
+      const stop = (stopHow?: PortSending): void => {
+        if (stopped) return
+        stopped = true
+        safely('stopping a view', () => following.stop(stopHow))
+      }
       return {
         stop,
         [Symbol.dispose]: () => {

@@ -222,7 +222,7 @@ export interface WaitForOptions {
 // .temp/api-types/testing-core.d.ts:129:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing.d.ts
 // .temp/api-types/testing-core.d.ts:129:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing.d.ts
 // .temp/api-types/testing-core.d.ts:150:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing.d.ts:38:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing.d.ts:40:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
 
 // (No @packageDocumentation comment for this package)
 

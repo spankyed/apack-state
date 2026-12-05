@@ -886,7 +886,9 @@ export interface System<N extends Net = Net> {
     }> ? keyof NonNullable<N['peers']> & string : never)>(name: K, peer: TypedPeer<NonNullable<N['peers']> extends Record<string, {
         events: AnyEvent;
     }> ? NonNullable<N['peers']>[K]['events'] : never>): () => void;
-    readonly port: Port;
+    readonly port: Omit<Port, 'follow'> & {
+        follow(feature: string, view: string, args: unknown, updated: (update: unknown, how?: PortSending) => void, failed: (failure: Failure, how?: PortSending) => void, how?: PortSending): Following & Disposable;
+    };
     // (undocumented)
     read<V>(of: Started<V, never, Asks, any>): V | undefined;
     // (undocumented)

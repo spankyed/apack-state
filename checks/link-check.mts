@@ -851,32 +851,47 @@ await run(
             }
           },
         })
-        // Local system.port.follow() implements [Symbol.dispose]() on both live and no-views systems.
-        const liveSub = backend.port.follow(
-          'threads',
-          'count',
-          {},
-          () => {},
-          () => {},
-        )
-        ok(typeof liveSub[Symbol.dispose] === 'function')
-        liveSub[Symbol.dispose]!()
-        strictEqual(viewStops, 1)
-        strictEqual(stoppedHows.length, 1)
+        // Local system.port.follow() returns Following & Disposable (works natively with `using`) and is idempotent on both live and no-views systems.
+        {
+          using _disposeOnly = backend.port.follow(
+            'threads',
+            'count',
+            {},
+            () => {},
+            () => {},
+          )
+        }
+        strictEqual(viewStops, 1, 'Symbol.dispose must stop host.views when stop() was not called')
+        {
+          using liveSub = backend.port.follow(
+            'threads',
+            'count',
+            {},
+            () => {},
+            () => {},
+          )
+          liveSub.stop()
+          strictEqual(viewStops, 2)
+        }
+        strictEqual(viewStops, 2, 'Symbol.dispose after stop() must not double-stop host.views')
+        strictEqual(stoppedHows.length, 2)
         strictEqual(stoppedHows[0], undefined)
+        strictEqual(stoppedHows[1], undefined)
 
         const noViews = system({ side: 'window', name: WINDOW })
-        const emptySub = noViews.port.follow(
-          'threads',
-          'count',
-          {},
-          () => {},
-          () => {},
-        )
-        ok(typeof emptySub[Symbol.dispose] === 'function')
-        emptySub[Symbol.dispose]!()
+        {
+          using emptySub = noViews.port.follow(
+            'threads',
+            'count',
+            {},
+            () => {},
+            () => {},
+          )
+          emptySub.stop()
+        }
 
-        // Inspected window sends wire origin on both `left` (cancel) and `unfollow` (stop) across @apackdev/link.
+        // Inspected window sends wire origin on both `left` (cancel) and `unfollow` (stop) across @apackdev/link,
+        // and defers in-step `left` until after `transact` commits.
         let onSlowStart: (() => void) | undefined
         const slowStarted = new Promise<void>((resolve) => {
           onSlowStart = resolve
@@ -894,7 +909,21 @@ await run(
           },
         })
         backend.start('threads', slowThreads)
-        const cancelWin = system({ side: 'window', name: WINDOW, log: () => {} })
+        let inTransact = false
+        let leftDuringTransact = false
+        const cancelWin = system({
+          side: 'window',
+          name: WINDOW,
+          log: () => {},
+          transact: (run) => {
+            inTransact = true
+            try {
+              return run()
+            } finally {
+              inTransact = false
+            }
+          },
+        })
         type CallerShape = { states: { on: { calls: { make: 'single' } }; off: {} } }
         const caller = state<CallerShape, { type: 'GO' } | { type: 'STOP' }>()({
           initial: 'on',
@@ -919,6 +948,9 @@ await run(
         const leftOrigins: unknown[] = []
         const unfollowOrigins: unknown[] = []
         using conn = connect(cancelWin, backend)
+        conn.window.onTraffic((t) => {
+          if (t.direction === 'out' && 'kind' in t && t.kind === 'left' && inTransact) leftDuringTransact = true
+        })
         conn.backend.onFrame((frame, _cause, origin) => {
           if (frame.kind === 'left') leftOrigins.push(origin)
           if (frame.kind === 'unfollow') unfollowOrigins.push(origin)
@@ -929,12 +961,13 @@ await run(
         await slowStarted
         cancelWin.send(h, { type: 'STOP' })
         await rest()
+        strictEqual(leftDuringTransact, false, 'in-step `left` must flush post-commit, never inside transact()')
         strictEqual(leftOrigins.length, 1)
         ok(leftOrigins[0] && typeof (leftOrigins[0] as { from?: unknown }).from === 'string')
         strictEqual(unfollowOrigins.length, 1)
         ok(unfollowOrigins[0] && typeof (unfollowOrigins[0] as { from?: unknown }).from === 'string')
-        strictEqual(stoppedHows.length, 2)
-        const stopMeta: PortSending | undefined = stoppedHows.at(1)
+        strictEqual(stoppedHows.length, 3)
+        const stopMeta: PortSending | undefined = stoppedHows.at(2)
         ok(stopMeta?.origin && typeof stopMeta.origin.step === 'number')
 
         // Cancelling a nested upstream ask outside a step (via port.ask's cancel handle) sends `left` cleanly without an invalid step origin.
@@ -964,7 +997,83 @@ await run(
         await rest()
         strictEqual(leftOrigins.length, 2)
         strictEqual(leftOrigins[1], undefined)
+
+        // When outer `transact` fails to commit during a state exit that cancelled an ask, `lost` still delivers `left` to the backend.
+        let failCommit = false
+        let depth = 0
+        const lostDefects: string[] = []
+        const lostWin = system({
+          side: 'window',
+          name: WINDOW,
+          onDefect: (d) => lostDefects.push(d.message),
+          transact: (run) => {
+            depth++
+            try {
+              const value = run()
+              if (failCommit && depth === 1) throw new Error('commit failed')
+              return value
+            } finally {
+              depth--
+            }
+          },
+        })
+        let lostLeft = 0
+        using lostConn = connect(lostWin, backend)
+        lostConn.backend.onFrame((frame) => {
+          if (frame.kind === 'left') lostLeft++
+        })
+        let onLostSlow: (() => void) | undefined
+        onSlowStart = () => onLostSlow?.()
+        const lostStarted = new Promise<void>((resolve) => {
+          onLostSlow = resolve
+        })
+        const lh = lostWin.start('c', caller)
+        await rest()
+        lostWin.send(lh, { type: 'GO' })
+        await lostStarted
+        failCommit = true
+        lostWin.send(lh, { type: 'STOP' })
+        await rest()
+        strictEqual(lostLeft, 1, 'lost transaction must still cancel in-flight remote asks')
+        ok(lostDefects.length > 0)
+
+        // A custom Port whose cancel handle throws outside a step reports a defect via `safely('leaving an ask', ...)`.
+        const throwDefects: string[] = []
+        const throwWin = system({
+          side: 'window',
+          name: WINDOW,
+          onDefect: (d) => throwDefects.push(d.message),
+        })
+        let onThrowStart: (() => void) | undefined
+        const throwStarted = new Promise<void>((resolve) => {
+          onThrowStart = resolve
+        })
+        throwWin.attach({
+          tell: () => {},
+          ask: () => {
+            onThrowStart?.()
+            return () => {
+              throw new Error('cancel boom')
+            }
+          },
+          follow: () => ({ stop: () => {} }),
+        })
+        throwWin.start('proxy', proxy)
+        const abortThrowProxy = throwWin.port.ask(
+          'proxy',
+          'PROXY',
+          {},
+          () => {},
+          () => {},
+        )
+        await throwStarted
+        abortThrowProxy()
+        await rest()
+        ok(throwDefects.some((m) => m.includes('leaving an ask') && m.includes('cancel boom')))
+        throwWin.stop()
+
         cancelWin.stop()
+        lostWin.stop()
         backend.stop()
       },
     ],
