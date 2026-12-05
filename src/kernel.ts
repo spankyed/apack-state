@@ -991,10 +991,10 @@ export function system<N extends Net = Net>(host: {
    * `ORIGIN` limit); omits `ref` if including it would exceed the cap, and omitted altogether when uninspected (`!host.log`).
    */
   const wireHow = (opId?: number, ref?: string): PortSending | undefined => {
-    if (!host.log) return undefined
+    if (!host.log || activeStep === undefined) return undefined
     const base: WireOrigin = {
       from: systemId,
-      step: activeStep!,
+      step: activeStep,
       ...(opId === undefined ? {} : { opId }),
     }
     if (ref) {
@@ -1284,9 +1284,9 @@ export function system<N extends Net = Net>(host: {
             // What lets the ask go is only wired once the port returns without already settling: if `peer.ask` throws, the
             // question still settles as `failed` instead of stranding `pending`, and the defect is logged by `safely`.
             let settled = false
-            let leave: () => void
+            let leave: (how?: PortSending) => void
             const gone = (): void => {
-              leave()
+              leave(wireHow(opId, ref))
             }
             try {
               leave = peer.ask(
@@ -2305,7 +2305,7 @@ export function system<N extends Net = Net>(host: {
               const unfollowed: Sent = { kind: 'unfollow', to: feature, name: view, id: opId }
               // In a step, the port is told as the step commits. Leaving its backend takes no step: the port is told
               // at once, and the next step to be logged says it.
-              if (stepping) out(() => live?.stop(), unfollowed)
+              if (stepping) out(() => live?.stop(wireHow(opId, feature)), unfollowed)
               else {
                 live?.stop()
                 say(unfollowed)
@@ -3871,12 +3871,16 @@ export function system<N extends Net = Net>(host: {
     follow: (feature, view, args, updated, failed) => {
       if (!host.views) {
         failed({ kind: 'unavailable', message: `${called} runs no views` })
-        return { stop: () => {} }
+        return { stop: () => {}, [Symbol.dispose]: () => {} }
       }
       const running = host.views(feature, view, args as object, (update) => updated(update))
       const following: Following = typeof running === 'function' ? { stop: running } : running
+      const stop = (stopHow?: PortSending): void => safely('stopping a view', () => following.stop(stopHow))
       return {
-        stop: () => safely('stopping a view', () => following.stop()),
+        stop,
+        [Symbol.dispose]: () => {
+          stop()
+        },
         ...(following.caughtUp ? { caughtUp: following.caughtUp.bind(following) } : {}),
       }
     },

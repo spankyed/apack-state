@@ -107,7 +107,7 @@
     }
   },
   "devDependencies": {
-    "@apackdev/link": "https://github.com/spankyed/apack-link/releases/download/pkg-b06c5b612e15422713c2ba77796dbb10b016d134/apackdev-link-0.1.0.tgz",
+    "@apackdev/link": "https://github.com/spankyed/apack-link/releases/download/pkg-e4db17f2f90eac8457c353c5a1e4461267717b47/apackdev-link-0.1.0.tgz",
     "@apackdev/orderings": "https://github.com/spankyed/apack-orderings/releases/download/pkg-65dda86e8e69679dd420ed32d8c3b5df171cbe2c/apackdev-orderings-0.1.0.tgz",
     "@arethetypeswrong/cli": "^0.18.5",
     "@elmdb/ears": "https://github.com/spankyed/elmdb/releases/download/pkg-9aafb09b2a9870d882c584ca99634d6fbf5b1b01/elmdb-ears-0.1.0.tgz",
