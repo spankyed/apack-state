@@ -1207,7 +1207,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
           },
           {
             kind: 'uncertain',
-            message: 'orphan may be entered by GO, which could not be read',
+            message: 'orphan may be entered by GO, definition, which could not be read',
             file,
             line: 27,
             column: 23,
@@ -3249,17 +3249,25 @@ declare const maybeIgnore: 'ignore' | undefined
 declare const dynPolicy: 'restart' | 'ignore'
 declare const maxJobs: number
 declare const extra: Record<string, never>
+declare const eachCfg: { each: 'ids' }
 const CAP = 3
-export const policies = state<{
+const followWithExtra = { each: 'ids' as const, concurrency: 2, updated: () => {} }
+const extraConcurrency = { concurrency: 2 }
+const extraWhenPending = { whenPending: 'restart' as const }
+type Net = { systems: {}; surfaces: {}; views: { svc: { FEED: { args: {}; value: number } } } }
+export const policies = forNet<Net>()<{
   data: { ids: readonly string[] }
-  loads: { item: 'each' }
+  follows: { feed: 'each' }
+  loads: { item: 'each'; singleLoad: 'single' }
   calls: {
     save: 'single'
     ignoreDefault: 'single'
     maybeIgnore: 'single'
     undefPolicy: 'single'
+    singleIgnoredCap: 'single'
     syncItem: 'each'
     upload: 'many'
+    manyIgnoredPolicy: 'many'
     dynPolicy: 'single'
     condPolicy: 'single'
     dynCap: 'many'
@@ -3267,16 +3275,22 @@ export const policies = state<{
   }
 }>()({
   data: { ids: [] },
+  follows: (follow) => ({
+    feed: follow('svc', 'FEED', { ...followWithExtra }),
+  }),
   loads: (load) => ({
     item: load({ each: 'ids', concurrency: 2, work: () => 'ok', done: () => {} }),
+    singleLoad: load({ ...extraConcurrency, work: () => 'ok', done: () => {} }),
   }),
   calls: (call) => ({
     save: call.single({ whenPending: 'restart', work: () => 'ok', done: () => {} }),
     ignoreDefault: call.single({ whenPending: 'ignore', work: () => 'ok', done: () => {} }),
     maybeIgnore: call.single({ whenPending: maybeIgnore, work: () => 'ok', done: () => {} }),
     undefPolicy: call.single({ whenPending: undefined, work: () => 'ok', done: () => {} }),
+    singleIgnoredCap: call.single({ ...extraConcurrency, work: () => 'ok', done: () => {} }),
     syncItem: call.each({ whenPending: 'restart', concurrency: CAP, work: () => 'ok', done: () => {} }),
     upload: call.many({ concurrency: 4, work: () => 'ok', done: () => {} }),
+    manyIgnoredPolicy: call.many({ ...extraWhenPending, work: () => 'ok', done: () => {} }),
     dynPolicy: call.single({ whenPending: dynPolicy, work: () => 'ok', done: () => {} }),
     condPolicy: call.single({ whenPending: flag ? 'restart' : 'ignore', work: () => 'ok', done: () => {} }),
     dynCap: call.many({ concurrency: maxJobs, work: () => 'ok', done: () => {} }),
@@ -3285,51 +3299,99 @@ export const policies = state<{
 })
 export const edgeCases = state<{
   data: { ids: readonly string[] }
-  loads: { spreadLoad: 'each' }
+  loads: {
+    spreadLoad: 'each'
+    spreadEachLoad: 'each'
+    spreadSuppliedEach: 'each'
+    spreadSuppliedEachWithFrom: 'each'
+    spreadSuppliedEachAfterCap: 'each'
+    spreadWithExplicitUndefEach: 'single'
+  }
   calls: {
+    spreadPlain: 'single'
+    spreadWhenOnly: 'single'
+    spreadConcOnly: 'many'
     spreadCall: 'each'
+    aliasedSingle: 'single'
+    aliasedEach: 'each'
+    aliasedMany: 'many'
     accessorCall: 'each'
     besideGetter: 'each'
+    methodCall: 'each'
   }
 }>()({
   data: { ids: [] },
   loads: (load) => ({
     spreadLoad: load({ concurrency: 2, ...extra, each: 'ids', work: () => 'ok', done: () => {} }),
+    spreadEachLoad: load({ each: 'ids', ...extra, concurrency: 2, work: () => 'ok', done: () => {} }),
+    spreadSuppliedEach: load({ ...eachCfg, concurrency: 2, work: () => 'ok', done: () => {} }),
+    spreadSuppliedEachWithFrom: load({ ...eachCfg, from: ['ids'], concurrency: 2, work: () => 'ok', done: () => {} }),
+    spreadSuppliedEachAfterCap: load({ concurrency: 2, ...eachCfg, work: () => 'ok', done: () => {} }),
+    spreadWithExplicitUndefEach: load({ ...extra, each: undefined, ...extraConcurrency, work: () => 'ok', done: () => {} }),
   }),
-  calls: (call) => ({
-    spreadCall: call.each({ whenPending: 'restart', concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
-    accessorCall: call.each({
+  calls: ({ single: s, each: e, many: m }) => ({
+    spreadPlain: s({ ...extra, work: () => 'ok', done: () => {} }),
+    spreadWhenOnly: s({ whenPending: 'restart', ...extra, work: () => 'ok', done: () => {} }),
+    spreadConcOnly: m({ concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
+    spreadCall: e({ whenPending: 'restart', concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
+    aliasedSingle: s({ whenPending: 'restart', ...extraConcurrency, work: () => 'ok', done: () => {} }),
+    aliasedEach: e({ whenPending: 'restart', concurrency: 2, work: () => 'ok', done: () => {} }),
+    aliasedMany: m({ ...extraWhenPending, concurrency: 3, work: () => 'ok', done: () => {} }),
+    accessorCall: e({
       get whenPending(): 'restart' { return 'restart' },
       get concurrency(): number { return 2 },
       work: () => 'ok',
       done: () => {},
     }),
-    besideGetter: call.each({
+    besideGetter: e({
       whenPending: 'restart',
       concurrency: 2,
       get work() { return () => 'ok' },
       done: () => {},
     }),
+    methodCall: e({
+      whenPending() { return 'restart' },
+      concurrency() { return 2 },
+      work: () => 'ok',
+      done: () => {},
+    }),
   }),
 })`)
-      deepStrictEqual(policies!.loads, ['item: work, each ids, concurrency 2'])
+      deepStrictEqual(policies!.follows, ['feed: svc FEED, each ids'])
+      deepStrictEqual(policies!.loads, ['item: work, each ids, concurrency 2', 'singleLoad: work, once'])
       deepStrictEqual(policies!.calls, [
         'save: work, single, restart',
         'ignoreDefault: work, single',
         'maybeIgnore: work, single',
         'undefPolicy: work, single',
+        'singleIgnoredCap: work, single',
         'syncItem: work, each, restart, concurrency 3',
         'upload: work, many, concurrency 4',
+        'manyIgnoredPolicy: work, many',
         'dynPolicy: work, single, whenPending dynPolicy',
         "condPolicy: work, single, whenPending flag ? 'restart' : 'ignore'",
         'dynCap: work, many, concurrency maxJobs',
         'undefCap: work, many',
       ])
-      deepStrictEqual(edgeCases!.loads, ['spreadLoad: work, each ids, concurrency ?'])
+      deepStrictEqual(edgeCases!.loads, [
+        'spreadLoad: work, each ids, concurrency ?',
+        'spreadEachLoad: work, each ?, concurrency 2',
+        'spreadSuppliedEach: work, concurrency 2, ?',
+        'spreadSuppliedEachWithFrom: work, from ids, concurrency 2, ?',
+        'spreadSuppliedEachAfterCap: work, concurrency ?',
+        'spreadWithExplicitUndefEach: work, from ?',
+      ])
       deepStrictEqual(edgeCases!.calls, [
+        'spreadPlain: work, single, ?',
+        'spreadWhenOnly: work, single, whenPending ?',
+        'spreadConcOnly: work, many, concurrency ?',
         'spreadCall: work, each, whenPending ?, concurrency ?',
+        'aliasedSingle: work, single, restart',
+        'aliasedEach: work, each, restart, concurrency 2',
+        'aliasedMany: work, many, concurrency 3',
         'accessorCall: work, each, whenPending ?, concurrency ?',
         'besideGetter: work, each, whenPending ?, concurrency ?',
+        'methodCall: work, each, whenPending ?, concurrency ?',
       ])
     },
   ],

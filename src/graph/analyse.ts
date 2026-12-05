@@ -81,6 +81,8 @@ interface Site {
   readonly moves: Set<string>
   readonly arms: Set<string>
   anywhere: boolean
+  /** Unreadable sources at this site that may move to any state. */
+  readonly anywhereBy: Set<string>
   armsAround: boolean
   armsWithin: boolean
 }
@@ -99,12 +101,11 @@ const computeReachability = (
   working: ReadonlySet<string>,
   sites: ReadonlyMap<string, Site>,
   followAnywhere = true,
-): { liveStates: Set<string>; liveTimers: Set<string>; usedAnywhere: Site[] } => {
+): { liveStates: Set<string>; liveTimers: Set<string>; ran: Set<Site> } => {
   // The least set closed under what can happen, from the state everything is in and what it starts at. A state is
   // live when it can be the case, and a timer when it can be armed.
   const liveStates = new Set<string>()
   const liveTimers = new Set<string>()
-  const usedAnywhere: Site[] = []
   /** The states entered themselves, whose `initial` has been followed. One live only as a state around another is not among them. */
   const begun = new Set<string>()
   /**
@@ -144,7 +145,6 @@ const computeReachability = (
       if (ran.has(at) || !canRun(at)) continue
       ran.add(at)
       more = true
-      if (at.anywhere) usedAnywhere.push(at)
       for (const target of at.anywhere && followAnywhere ? declared : at.moves) enter(target)
       for (const key of at.arms) liveTimers.add(key)
       for (const timer of declaredTimers) {
@@ -153,7 +153,7 @@ const computeReachability = (
       }
     }
   }
-  return { liveStates, liveTimers, usedAnywhere }
+  return { liveStates, liveTimers, ran }
 }
 
 const computeDeadCauses = (
@@ -469,7 +469,15 @@ const analyseState = (
   const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf' | 'ofWork'>): Site => {
     let found = sites.get(key)
     if (!found) {
-      found = { ...made, moves: new Set(), arms: new Set(), anywhere: false, armsAround: false, armsWithin: false }
+      found = {
+        ...made,
+        moves: new Set(),
+        arms: new Set(),
+        anywhere: false,
+        anywhereBy: new Set(),
+        armsAround: false,
+        armsWithin: false,
+      }
       sites.set(key, found)
     }
     return found
@@ -487,23 +495,27 @@ const analyseState = (
     const anyOf = declaredTimers.filter((timer) => timer.within === path).map((timer) => timer.key)
     return anyOf.length ? siteAt(`some expired\n${path}`, { state: path, anyOf }) : handlersIn(path)
   }
+  const markAnywhere = (at: Site, by: string): void => {
+    at.anywhere = true
+    at.anywhereBy.add(by || siteLabel(at))
+  }
   /** The states a part of which could not be read: what is heard in it and in every state inside it is unknown. */
   const hiddenPaths = new Set<string>()
   /** A part of a state that could not be read may hold anything a state holds, in it and in every state inside it. */
-  const hidden = (path: string): void => {
+  const hidden = (path: string, by = path || 'definition'): void => {
     hiddenPaths.add(path)
     const all = handlersIn(path)
-    all.anywhere = true
+    markAnywhere(all, by)
     all.armsAround = true
     all.armsWithin = true
   }
-  const hideTable = (path: string): void => {
-    hidden(path)
+  const hideTable = (path: string, by?: string): void => {
+    hidden(path, by)
     unreadEvents = true
     unreadAsks = true
   }
-  const unreadHandler = (at: Site): void => {
-    at.anywhere = true
+  const unreadHandler = (at: Site, by = siteLabel(at)): void => {
+    markAnywhere(at, by)
     at.armsAround = true
   }
   const siteLabel = (at: Site): string => {
@@ -532,12 +544,10 @@ const analyseState = (
    * functions, is read as its first, and one that is no function as nothing: none of them is a function written
    * out, so how it is written already leaves where it goes unread (`unreadBy`).
    */
-  const returnedBy = (handlerType: TS.Type | undefined, at: Site): TS.Type[] | undefined => {
+  const returnedBy = (handlerType: TS.Type | undefined): TS.Type[] | undefined => {
     if (!handlerType) return undefined
     const signatures = handlerType.getCallSignatures()
-    const values = signatures.length ? unwrap(env, signatures[0]!.getReturnType()) : undefined
-    if (values?.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) at.anywhere = true
-    return values
+    return signatures.length ? unwrap(env, signatures[0]!.getReturnType()) : undefined
   }
 
   const nearestNonArrowFn = (node: TS.Node): TS.Node | undefined => {
@@ -1065,6 +1075,7 @@ const analyseState = (
             `could not statically read moves of ${where(path, on)} (returns any)`,
             node,
           )
+        markAnywhere(at, where(path, on))
         entry.unknown = true
       }
       const next = value.getProperty('at')
@@ -1084,7 +1095,7 @@ const analyseState = (
           `dynamic move target in ${where(path, on)} (at is ${dynamicAt}): annotate what it returns with the state names`,
           node,
         )
-      at.anywhere = true
+      markAnywhere(at, where(path, on))
       entry.unknown = true
     }
     for (const target of to) {
@@ -1149,7 +1160,7 @@ const analyseState = (
         for (const h of type.getProperties()) {
           heardByType.push({ path, on: h.name, table: property.name })
           takes.add(h.name)
-          const returned = returnedBy(real(env, typeOf(env, h))[0], here)
+          const returned = returnedBy(real(env, typeOf(env, h))[0])
           if (returned) read(returned, path, h.name, here, property.name, h.valueDeclaration)
         }
       } else if (property.name === 'answers') {
@@ -1160,10 +1171,10 @@ const analyseState = (
           takes.add(h.name)
           answers.push(where(path, h.name))
           placed.push({ path, kind: 'answers', name: h.name, detail: '' })
-          const returned = returnedBy(real(env, typeOf(env, h))[0], here) ?? []
+          const returned = returnedBy(real(env, typeOf(env, h))[0]) ?? []
           const label = `${h.name} (answering)`
           if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
-            here.anywhere = true
+            markAnywhere(here, where(path, label))
             handlerAt(path, label, 'answers').unknown = true
             noteTypeUncertain(
               path,
@@ -1186,19 +1197,18 @@ const analyseState = (
                 ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
-          if (nexts.some((next) => Boolean(next.flags & ts.TypeFlags.Any))) here.anywhere = true
           if (changes.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {
         heardByType.push({ path, on: WORK, table: '' })
         working.add(path)
-        const returned = returnedBy(type, here) ?? []
+        const returned = returnedBy(type) ?? []
         if (returned.length) read(returned, path, WORK, here, '', property.valueDeclaration)
       } else if (property.name === 'failed') {
         heardByType.push({ path, on: '(its work fails)', table: '' })
         const failed = failedIn(path)
-        const returned = returnedBy(type, failed)
+        const returned = returnedBy(type)
         if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
       } else if (property.name === 'setup') {
         working.add(path)
@@ -1233,13 +1243,13 @@ const analyseState = (
   function unreadBy(
     written: TS.Node,
     at: Site,
-    moves?: boolean,
-    armLabel?: string,
+    moves: true,
+    armLabel: string,
   ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined
   function unreadBy(
     written: TS.Node,
     at: Site,
-    moves = true,
+    moves: boolean,
     armLabel?: string,
   ): TS.FunctionLikeDeclaration | typeof UNREAD | undefined {
     const value = ts.isMethodDeclaration(written)
@@ -1264,7 +1274,7 @@ const analyseState = (
       if (armLabel !== undefined) noteUnreadArms(at, armLabel, written)
       return fn
     }
-    at.anywhere = true
+    markAnywhere(at, armLabel!)
     return UNREAD
   }
 
@@ -1291,7 +1301,7 @@ const analyseState = (
           handlerAt(path, on, table).to.add(target)
         },
         markAnywhere: (reason, node) => {
-          at.anywhere = true
+          markAnywhere(at, where(path, on))
           handlerAt(path, on, table).unknown = true
           forgetTypeNotes(path, on, table)
           noteUncertain(reason, node)
@@ -1346,7 +1356,7 @@ const analyseState = (
     // Handlers that are not each written out under a name of their own are not all read.
     if (!made || !ts.isObjectLiteralExpression(made)) {
       noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
-      unreadHandler(here)
+      unreadHandler(here, where(path, name))
       markUnreadTable(name)
       for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
       if (name === 'answers') markUnreadAnswers(path)
@@ -1363,8 +1373,8 @@ const analyseState = (
         known.clear()
         markUnreadTable(name)
         noteUncertain(unreadPropNote(item.node, where(path, name)), item.node)
-        unreadBy(item.node, here)
-        here.anywhere = true
+        unreadBy(item.node, here, false)
+        markAnywhere(here, where(path, name))
       } else {
         const label = name === 'answers' ? `${item.name} (answering)` : item.name
         known.add(label)
@@ -1492,7 +1502,7 @@ const analyseState = (
 
   const readWhenPendingLabel = (found: FlattenedEntry | '?' | undefined, besideGetter: boolean): string | undefined => {
     if (!found) return undefined
-    if (found === '?' || besideGetter) return 'whenPending ?'
+    if (found === '?' || besideGetter || ts.isMethodDeclaration(found.node)) return 'whenPending ?'
     const raw = unwrapTransparentOrFreeze(env, propValue(found.node))!
     const types = heldTypes(raw)
     if (types.length) {
@@ -1507,7 +1517,7 @@ const analyseState = (
 
   const readConcurrencyLabel = (found: FlattenedEntry | '?' | undefined, besideGetter: boolean): string | undefined => {
     if (!found) return undefined
-    if (found === '?' || besideGetter) return 'concurrency ?'
+    if (found === '?' || besideGetter || ts.isMethodDeclaration(found.node)) return 'concurrency ?'
     const raw = unwrapTransparentOrFreeze(env, propValue(found.node))!
     if (isNothing(raw)) return undefined
     const limit = numberOf(raw)
@@ -1567,7 +1577,7 @@ const analyseState = (
       // An `expired` that may be `undefined`, or one of two functions, moves as each function it may be does.
       const expiredNode = expiredProp && (ts.isPropertyAssignment(expiredProp) ? expiredProp.initializer : expiredProp)
       const returned = expiredNode
-        ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each, expired) ?? [])
+        ? real(env, checker.getTypeAtLocation(expiredNode)).flatMap((each) => returnedBy(each) ?? [])
         : []
       if (returned.length) read(returned, path, `${entryName} (expired)`, expired, 'arms', expiredProp)
       if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
@@ -1580,7 +1590,7 @@ const analyseState = (
         const optionsType = checker.getTypeAtLocation(armOpts)
         if (optionsType.getProperty('after')) msLabel = `${nodeText(ts, armOpts).replace(/\s+/g, ' ')}.after`
         const expiredProp = optionsType.getProperty('expired')
-        const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0], expired)
+        const returned = returnedBy(expiredProp && real(env, typeOf(env, expiredProp))[0])
         if (returned) read(returned, path, `${entryName} (expired)`, expired, 'arms', armOpts)
         if (expiredProp) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
       }
@@ -1607,7 +1617,7 @@ const analyseState = (
       if (ts.isSpreadAssignment(inner)) noteUncertain(spreadNote(inner, where(path, 'states')), inner)
       else noteUncertain(`could not statically read ${where(path, inner.name!.getText())}`, inner.name!)
       if (!isNonComputedProtoProp(env, inner)) dropArms((arm) => arm.in !== path && around(path, arm.in))
-      hideTable(path)
+      hideTable(path, where(path, 'states'))
       scan(inner, here)
       return
     }
@@ -1633,7 +1643,7 @@ const analyseState = (
     }
     const subLabel = joinPath(path, item.name)
     noteUncertain(`could not statically read state ${subLabel}`, inner)
-    hideTable(path)
+    hideTable(path, subLabel)
     scan(inner, here)
   }
 
@@ -1678,6 +1688,7 @@ const analyseState = (
           ? expiredOf(timerKey(path, entryName))
           : undefined
       if (expired) unreadHandler(expired)
+      else if (name !== 'arms' && entryName !== undefined) unreadHandler(here, where(path, `${name}.${entryName}`))
       else unreadEntries()
       scan(entry, expired ?? (entryName === undefined ? unplaced : here))
       return
@@ -1693,10 +1704,11 @@ const analyseState = (
     const first = own ? undefined : given[0]
     const second = own ? undefined : given[1]
     const opts = own ? firstArg : unwrapTransparentOrFreeze(env, given[2])
+    const entryLabel = where(path, `${name}.${entryName}`)
     if ((!own && (!first || !second)) || !opts || !ts.isObjectLiteralExpression(opts)) {
       scan(entry.initializer, here)
-      noteUncertain(`could not statically read ${where(path, `${name}.${entryName}`)}`, entry)
-      unreadHandler(here)
+      noteUncertain(`could not statically read ${entryLabel}`, entry)
+      unreadHandler(here, entryLabel)
       return
     }
     scan(entry.initializer.expression, here)
@@ -1710,12 +1722,12 @@ const analyseState = (
       if (item.kind === 'prop' && heardKeys.includes(item.name)) scanHandler(item.node, here, 1)
       else scan(item.node, here)
       if (item.kind === 'unread') {
-        noteUncertain(unreadPropNote(item.node, where(path, `${name}.${entryName}`)), item.node)
-        unreadHandler(here)
+        noteUncertain(unreadPropNote(item.node, entryLabel), item.node)
+        unreadHandler(here, entryLabel)
       } else if (item.kind === 'accessor') {
         hasAccessor = true
         noteUncertain(`could not statically read ${where(path, `${name}.${entryName}.${item.name}`)}`, item.node)
-        unreadHandler(here)
+        unreadHandler(here, entryLabel)
       }
     }
     const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
@@ -1725,8 +1737,16 @@ const analyseState = (
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
     const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
-    const concurrencyOption = optionOf(entries, 'concurrency')
-    const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
+    const whenPendingOption = helper !== 'many' ? optionOf(entries, 'whenPending') : undefined
+    const concurrencyOption =
+      name === 'calls'
+        ? helper === 'each' || helper === 'many'
+          ? optionOf(entries, 'concurrency')
+          : undefined
+        : name === 'loads' && (eachKey || eachOption === '?' || (!eachOption && anyUnread(entries)))
+          ? optionOf(entries, 'concurrency')
+          : undefined
+    const named = readFromLabel(fromOption, entryLabel, hasAccessor)
     const interval = readEveryLabel(everyOption, hasAccessor)
     const concurrency = readConcurrencyLabel(concurrencyOption, hasAccessor)
     const hasUnknownOption =
@@ -1741,8 +1761,9 @@ const analyseState = (
       name === 'calls'
         ? [
             helper === 'each' ? 'each' : helper === 'many' ? 'many' : 'single',
-            readWhenPendingLabel(optionOf(entries, 'whenPending'), hasAccessor),
+            readWhenPendingLabel(whenPendingOption, hasAccessor),
             concurrency,
+            anyUnread(entries) && whenPendingOption !== '?' && concurrencyOption !== '?' ? '?' : undefined,
           ]
             .filter((part): part is string => part !== undefined)
             .join(', ')
@@ -1788,7 +1809,7 @@ const analyseState = (
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
       const returned = heardNode
         ? real(env, checker.getTypeAtLocation(heardNode)).flatMap((fnType) => {
-            const by = returnedBy(fnType, here)
+            const by = returnedBy(fnType)
             return by ? [by] : []
           })
         : []
@@ -1815,7 +1836,7 @@ const analyseState = (
       }
       if (item.kind === 'accessor') {
         noteUncertain(`could not statically read ${where(path, item.name)}`, item.node)
-        hideTable(path)
+        hideTable(path, where(path, item.name))
         scan(item.node, here)
         continue
       }
@@ -1908,7 +1929,7 @@ const analyseState = (
       if (name === 'states') {
         if (!made || !ts.isObjectLiteralExpression(made)) {
           noteUncertain(`could not statically read ${where(path, 'states')}`, property)
-          hideTable(path)
+          hideTable(path, where(path, 'states'))
           scan(property, here)
           continue
         }
@@ -1927,7 +1948,7 @@ const analyseState = (
       // What a table of declarations hears with, where it is not read: the `expired` of each timer the state declares,
       // which runs once that timer is armed, and for the rest what the state hears while it is the case.
       const unreadEntries = (): void => {
-        if (name !== 'arms') unreadHandler(here)
+        if (name !== 'arms') unreadHandler(here, where(path, name))
         else for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
       }
       // Where what is written in the table is not the entry of one name: among timers, the `expired` of one of them.
@@ -1996,7 +2017,7 @@ const analyseState = (
   )
   const collectHeldBack = (): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
     if (!inlineDef) return []
-    const { liveStates: knownLiveStates, usedAnywhere: frontier } = computeReachability(
+    const { liveStates: knownLiveStates, ran } = computeReachability(
       declared,
       declaredTimers,
       initialOf,
@@ -2005,20 +2026,7 @@ const analyseState = (
       false,
     )
     const suppressed = new Set(declared.filter((name) => liveStates.has(name) && !knownLiveStates.has(name)))
-    const sources = new Set<string>()
-    for (const at of frontier) {
-      let matched = false
-      if (at.timer === undefined && !at.ofWork) {
-        for (const each of handled) {
-          if (each.unknown && each.path === at.state && each.table !== 'arms' && each.on !== '(its work fails)') {
-            sources.add(where(each.path, each.on))
-            matched = true
-          }
-        }
-      }
-      if (!matched) sources.add(siteLabel(at))
-    }
-    const by = [...sources].join(', ')
+    const by = [...new Set([...ran].flatMap((at) => [...at.anywhereBy]))].join(', ')
     return [...suppressed]
       .filter((name) => !suppressed.has(name.slice(0, Math.max(0, name.lastIndexOf('.')))))
       .map((name) => ({

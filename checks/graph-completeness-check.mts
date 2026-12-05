@@ -854,7 +854,7 @@ export const nothing = forNet<Net>()<Shape, { type: 'GO' } | { type: 'ARM' }, { 
       ])
       deepStrictEqual(nothing(`on: flag ? undefined : { GO: quiet },`), [
         'could not statically read on',
-        'dead may be entered by GO, which could not be read',
+        'dead may be entered by on, which could not be read',
       ])
       // A table of timers and the states inside, written so, hold nothing: no timer is hidden, and no note made.
       const tables = (
@@ -1205,7 +1205,7 @@ export const computed = forNet<Net>()<Shape, { type: 'GO' }>()({
       deepStrictEqual(messages(computed!), [
         'computed property [k] in arms.t could not be statically read: name it with a literal, or a const given one',
         'computed property [k] in loads.got could not be statically read: name it with a literal, or a const given one',
-        'b may be entered by got (done), t (expired), which could not be read',
+        'b may be entered by loads.got, t (expired), which could not be read',
       ])
     },
   ],
@@ -1246,7 +1246,7 @@ export const dupUnknown = state<Shape & { internal: { type: 'GO' } }, { type: 'G
       deepStrictEqual(messages(accessors!), [
         'could not statically read on',
         'could not statically read state idle',
-        'done may be entered by this state, which could not be read',
+        'done may be entered by on, idle, which could not be read',
       ])
       deepStrictEqual(dupUnknown!.unknown, [{ from: 'anywhere', on: 'GO' }])
     },
@@ -2125,12 +2125,38 @@ export const ansAny = state<{ states: { a: {} } }, never, { Q: { args: {}; answe
     },
   ],
   [
-    'held-back dead-state findings use the exact known-reachable frontier, partition failed/timer sites cleanly, and skip dynamic initial(data)',
+    'held-back dead-state findings use exact frontier provenance, never blame readable handlers, include co-located unreadable tables, and skip dynamic initial(data)',
     () => {
-      const [compound, frontierCut, noWorkFailed, withWorkFailed, unarmedTimer, armedTimerAndHandler, dynInit] =
-        graphsIn(`
+      const [
+        compound,
+        frontierCut,
+        noWorkFailed,
+        withWorkFailed,
+        unarmedTimer,
+        armedTimerAndHandler,
+        unreadStatesWithReadableOn,
+        spreadStates,
+        spreadOn,
+        colocatedTable,
+        dynInit,
+        unreadInit,
+        castAnyOn,
+        namedAnyOn,
+        castAnyLoadDone,
+        castAnyAnswerNext,
+        nonHelperLoadEntry,
+        computedLoadEntry,
+        nonHelperArmEntry,
+        nonFnRunAndExpired,
+        emptyKeyAnyOn,
+        castAnyKnownTarget,
+      ] = graphsIn(`
 declare const anyAt: any
 declare const pickInit: () => string
+declare const makeStates: () => any
+declare const dynLoads: any
+declare const dynKey: string
+function sneaky(): any { return {} }
 export const compound = state<{
   states: {
     idle: {}
@@ -2194,6 +2220,38 @@ export const armedTimerAndHandler = state<{
     dead: {},
   },
 })
+export const unreadStatesWithReadableOn = state<{
+  states: { a: {}; b: {} }
+}, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => {} },
+  states: makeStates(),
+})
+export const spreadStates = state<{
+  states: { a: {}; b: {} }
+}, never>()({
+  initial: 'a',
+  states: { a: {}, ...makeStates() },
+})
+export const spreadOn = state<{
+  states: { a: {}; b: {} }
+}, { type: 'GO' }>()({
+  initial: 'a',
+  on: { ...makeStates() },
+  states: { a: {}, b: {} },
+})
+export const colocatedTable = state<{
+  states: { live: { loads: { items: 'single' } }; dead: {} }
+}, { type: 'GO' }>()({
+  initial: 'live',
+  states: {
+    live: {
+      on: { GO: () => ({ at: anyAt }) },
+      loads: dynLoads,
+    },
+    dead: {},
+  },
+})
 export const dynInit = state<{
   data: { ok: boolean }
   states: { a: {}; b: {} }
@@ -2201,6 +2259,90 @@ export const dynInit = state<{
   data: { ok: true },
   initial: () => pickInit() as 'a' | 'b',
   states: { a: {}, b: {} },
+})
+export const unreadInit = state<{
+  data: { ok: boolean }
+  states: { a: {}; b: {} }
+}, never>()({
+  data: { ok: true },
+  initial: () => anyAt,
+  states: { a: {}, b: {} },
+})
+export const castAnyOn = state<{
+  states: { a: {}; b: {} }
+}, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => ({} as any) },
+  states: { a: {}, b: {} },
+})
+export const namedAnyOn = state<{
+  states: { a: {}; b: {} }
+}, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: sneaky },
+  states: { a: {}, b: {} },
+})
+export const castAnyLoadDone = state<{
+  states: { a: {}; b: {} }
+}, never>()({
+  initial: 'a',
+  loads: (load) => ({ got: load({ work: () => 1, done: () => ({} as any) }) }),
+  states: { a: {}, b: {} },
+})
+export const castAnyAnswerNext = state<{
+  states: { a: {}; b: {} }
+}, never, { Q: { args: {}; answer: number } }>()({
+  initial: 'a',
+  answers: { Q: () => answered(1, {} as any) },
+  states: { a: {}, b: {} },
+})
+export const nonHelperLoadEntry = state<{
+  states: { a: {}; b: {} }
+}, never>()({
+  initial: 'a',
+  loads: () => ({ bad: makeStates() }),
+  states: { a: {}, b: {} },
+})
+export const computedLoadEntry = state<{
+  states: { a: {}; b: {} }
+}, never>()({
+  initial: 'a',
+  loads: () => ({ [dynKey]: makeStates() }),
+  states: { a: {}, b: {} },
+})
+export const nonHelperArmEntry = state<{
+  states: { live: { arms: { t: 'single' } }; dead: {} }
+}, { type: 'GO' }>()({
+  initial: 'live',
+  states: {
+    live: {
+      arms: ({ single }) => ({ t: single({ after: 10 }), bad: makeStates() }),
+      on: { GO: () => {} },
+    },
+    dead: {},
+  },
+})
+export const nonFnRunAndExpired = state<{
+  arms: { t: 'single' }
+  states: { live: {}; dead: {} }
+}, never>()({
+  initial: 'live',
+  arms: ({ single }) => ({ t: single({ after: 10, expired: 1 }) }),
+  states: { live: { run: 1 }, dead: {} },
+})
+export const emptyKeyAnyOn = state<{
+  states: { a: {}; b: {} }
+}, { type: '' }>()({
+  initial: 'a',
+  on: { '': () => ({} as any) },
+  states: { a: {}, b: {} },
+})
+export const castAnyKnownTarget = state<{
+  states: { a: {}; b: {}; c: {} }
+}, { type: 'GO' }>()({
+  initial: 'a',
+  on: { GO: () => ({ at: 'b' } as any) },
+  states: { a: {}, b: {}, c: {} },
 })`)
       const held = (g: typeof compound & {}) =>
         g.findings.filter((f) => f.message.includes('may be entered by')).map((f) => [f.kind, f.message])
@@ -2227,8 +2369,45 @@ export const dynInit = state<{
       deepStrictEqual(held(armedTimerAndHandler!), [
         ['uncertain', 'dead may be entered by GO in live, t (expired) in live, which could not be read'],
       ])
-      // Dynamic initial(data) is not an unreadable handler, so it emits no held-back dead-state finding.
+      // Unreadable `states` table (or spread in `states` / `on`) blames the unreadable table cleanly.
+      deepStrictEqual(held(unreadStatesWithReadableOn!), [
+        ['uncertain', 'b may be entered by states, which could not be read'],
+      ])
+      deepStrictEqual(held(spreadStates!), [['uncertain', 'b may be entered by states, which could not be read']])
+      deepStrictEqual(held(spreadOn!), [['uncertain', 'b may be entered by on, which could not be read']])
+      // Co-located unreadable `on.GO` and `loads` in `live` are BOTH named (loads is not silently dropped).
+      deepStrictEqual(held(colocatedTable!), [
+        ['uncertain', 'dead may be entered by GO in live, loads in live, which could not be read'],
+      ])
+      // Dynamic initial(data) — both union-typed and truly unreadable (`initialOf === 'any'`) — emits no held-back finding.
       deepStrictEqual(held(dynInit!), [])
+      strictEqual(unreadInit!.initials[''], 'any')
+      deepStrictEqual(held(unreadInit!), [])
+      // Any-returning handlers (cast-to-any, named any function, load done, answered(..., any)) always record provenance.
+      deepStrictEqual(held(castAnyOn!), [['uncertain', 'b may be entered by GO, which could not be read']])
+      deepStrictEqual(held(namedAnyOn!), [['uncertain', 'b may be entered by GO, which could not be read']])
+      deepStrictEqual(held(castAnyLoadDone!), [
+        ['uncertain', 'b may be entered by got (done), which could not be read'],
+      ])
+      deepStrictEqual(held(castAnyAnswerNext!), [
+        ['uncertain', 'b may be entered by Q (answering), which could not be read'],
+      ])
+      // Non-helper table entries name the specific entry (`loads.bad`), while computed keys fall back to `loads`,
+      // and undeclared arm entries mark declared timers (unarmed here) rather than blaming the enclosing state.
+      deepStrictEqual(held(nonHelperLoadEntry!), [
+        ['uncertain', 'b may be entered by loads.bad, which could not be read'],
+      ])
+      deepStrictEqual(held(computedLoadEntry!), [['uncertain', 'b may be entered by loads, which could not be read']])
+      deepStrictEqual(held(nonHelperArmEntry!), [])
+      ok(messages(nonHelperArmEntry!).includes('dead is never entered'))
+      // Non-function `run` and `expired` (half-written / ill-typed code) fall back cleanly without crashing.
+      deepStrictEqual(held(nonFnRunAndExpired!), [
+        ['uncertain', 'dead may be entered by (its work ends) in live, t (expired), which could not be read'],
+      ])
+      // Empty-string handler key falls back to `siteLabel(at)` instead of rendering a blank blame label.
+      deepStrictEqual(held(emptyKeyAnyOn!), [['uncertain', 'b may be entered by this state, which could not be read']])
+      // Cast-to-any with a known target (`{ at: 'b' } as any`) keeps `b` known-live and only holds back `c`.
+      deepStrictEqual(held(castAnyKnownTarget!), [['uncertain', 'c may be entered by GO, which could not be read']])
     },
   ],
 ])
