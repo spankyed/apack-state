@@ -236,6 +236,9 @@ export interface DefectGuardOptions {
   /**
    * When `true`, `assertNone()` (and therefore `[Symbol.dispose]()`) also calls `assertGraphsUsed()` on every watched
    * `Inspector` that provides it, failing the test if any configured graph key went unused or no running ref matched.
+   * Note: with `using`, an early assertion error thrown before all refs start will cause `[Symbol.dispose]()` to chain
+   * an `assertGraphsUsed()` error into a `SuppressedError`; call `inspector.assertGraphsUsed()` explicitly at the end
+   * of a test if you prefer avoiding that.
    */
   readonly requireGraphsUsed?: boolean
 }
