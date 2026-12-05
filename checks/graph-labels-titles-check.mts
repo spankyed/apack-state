@@ -373,11 +373,11 @@ export const s = state<Shape>()({
   },
 })`)
       deepStrictEqual(g!.loads, [
-        'named: its own work, from what FROM names, every poll',
-        "written: its own work, from what ['q'] names, every { ms: 500 }",
+        'named: work, from what FROM names, every poll',
+        "written: work, from what ['q'] names, every { ms: 500 }",
         // A getter beside an entry in its table does not write what the entry is given: a getter that writes is outside
         // what is read.
-        'inTable in a: its own work, from q, every 500ms',
+        'inTable in a: work, from q, every 500ms',
       ])
     },
   ],
@@ -470,10 +470,10 @@ export const s = state<Shape>()({
   states: { a: {} },
 })`)
       deepStrictEqual(g!.loads, [
-        'absentEach: its own work, from nothing: once',
-        'spreadBeforeFrom: its own work, from id, every 500ms, ?',
-        'everyOverwritten: its own work, from id, every ?',
-        'eachOverwritten: its own work, each ?',
+        'absentEach: work, once',
+        'spreadBeforeFrom: work, from id, every 500ms, ?',
+        'everyOverwritten: work, from id, every ?',
+        'eachOverwritten: work, each ?',
       ])
     },
   ],
@@ -509,12 +509,12 @@ export const s = net<Shape>()({
   states: { a: {} },
 })`)
       deepStrictEqual(g!.loads, [
-        'q: its own work, from ready?, ?',
-        'fromOverwritten: its own work, from ?',
-        'dyn: its own work, from what dynFrom names',
+        'q: work, from ready?, ?',
+        'fromOverwritten: work, from ?',
+        'dyn: work, from what dynFrom names',
       ])
-      deepStrictEqual(g!.follows, ['f: svc v, from nothing: once'])
-      deepStrictEqual(g!.calls, ['c: svc PING, one at a time'])
+      deepStrictEqual(g!.follows, ['f: svc v, once'])
+      deepStrictEqual(g!.calls, ['c: svc PING, single'])
       ok(
         g!.findings.some((f) => f.message === 'could not statically read from in loads.dyn'),
         JSON.stringify(g!.findings),

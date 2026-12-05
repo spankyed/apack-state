@@ -25,7 +25,7 @@ Threads
   answers CREATE_THREAD
     answering: data only
   answers USER_MSG
-  starts thread (one for each key)
+  starts thread (each)
   reaches: broadcast 'threads', ask 'library', ask its 'thread'
   findings: none
 

@@ -231,6 +231,15 @@ export function waitFor<V>(
   })
 }
 
+/** Options for `defectGuard`. */
+export interface DefectGuardOptions {
+  /**
+   * When `true`, `assertNone()` (and therefore `[Symbol.dispose]()`) also calls `assertGraphsUsed()` on every watched
+   * `Inspector` that provides it, failing the test if any configured graph key went unused or no running ref matched.
+   */
+  readonly requireGraphsUsed?: boolean
+}
+
 /** Records every structured kernel `Defect` and fails on any that were not explicitly allowed. */
 export interface DefectGuard {
   /** Pass directly as `system({ onDefect: guard.onDefect })`. */
@@ -241,10 +250,10 @@ export interface DefectGuard {
    * Subscribes to an `Inspector`'s defect stream until the returned function or `[Symbol.dispose]()` is called.
    * Watching an inspector already watched changes nothing and returns the same function.
    */
-  watch(inspector: Pick<Inspector, 'subscribe'>): () => void
+  watch(inspector: Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>): () => void
   /** Allows defects matching `pattern` (substring or regex on `defect.message`, or a predicate on `Defect`). */
   allow(pattern: string | RegExp | ((defect: Defect) => boolean)): void
-  /** Throws if any unallowed defect was reported. Also called automatically by `[Symbol.dispose]()`. */
+  /** Throws if any unallowed defect was reported (and, with `requireGraphsUsed: true`, checks watched inspectors' graphs). Also called automatically by `[Symbol.dispose]()`. */
   assertNone(): void
   [Symbol.dispose](): void
 }
@@ -299,10 +308,13 @@ const describeError = (error: unknown): string | undefined => {
  * Disposing stops `sys` first (capturing any teardown defects), then runs `guard.assertNone()` and unsubscribes all
  * watched inspectors.
  */
-export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspector, 'subscribe'>): DefectGuard {
+export function defectGuard(
+  forward?: ((defect: Defect) => void) | (Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>),
+  options?: DefectGuardOptions,
+): DefectGuard {
   const defects: Defect[] = []
   const allowed = new Set<string | RegExp | ((defect: Defect) => boolean)>()
-  const watching = new Map<Pick<Inspector, 'subscribe'>, () => void>()
+  const watching = new Map<Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>, () => void>()
   const sink = typeof forward === 'function' ? forward : undefined
   let pendingWatch: PendingWatch | undefined
   const record = (defect: Defect): void => {
@@ -325,7 +337,9 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
     }
     record(defect)
   }
-  const watch = (inspector: Pick<Inspector, 'subscribe'>): (() => void) => {
+  const watch = (
+    inspector: Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>,
+  ): (() => void) => {
     const already = watching.get(inspector)
     if (already) return already
     const unsubscribe = inspector.subscribe((update) => {
@@ -369,10 +383,14 @@ export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspecto
   const assertNone = (): void => {
     pendingWatch = undefined
     const unexpected = defects.filter((defect) => !matches(defect))
-    if (!unexpected.length) return
-    const cause = unexpected.find((d) => d.error !== undefined)?.error
-    const message = `Unexpected kernel defect(s):\n${unexpected.map((d) => `DEFECT: ${d.message}`).join('\n')}`
-    throw cause === undefined ? new Error(message) : new Error(message, { cause })
+    if (unexpected.length) {
+      const cause = unexpected.find((d) => d.error !== undefined)?.error
+      const message = `Unexpected kernel defect(s):\n${unexpected.map((d) => `DEFECT: ${d.message}`).join('\n')}`
+      throw cause === undefined ? new Error(message) : new Error(message, { cause })
+    }
+    if (options?.requireGraphsUsed) {
+      for (const inspector of watching.keys()) inspector.assertGraphsUsed?.()
+    }
   }
   return {
     onDefect,

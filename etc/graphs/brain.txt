@@ -16,8 +16,8 @@ FlowShape
     on TRIGGER: data only
     on STEP_DONE → completed | failed
     on FLOW_DONE → completed | failed
-    starts step (one for each key)
-    starts subflow (one for each key)
+    starts step (each)
+    starts subflow (each)
   completed
   failed
   reaches: tell its 'subflow', tell { peer: 'runHistory' }

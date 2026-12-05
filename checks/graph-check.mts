@@ -318,9 +318,9 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
         ])
         // `timedOut` is entered by `timeout (expired)`, so only `unused` is flagged as never armed.
         deepStrictEqual(messages(g), ['nothing arms unused'])
-        ok(g.text.split('\n').includes('  arms pulse: 300ms, one at a time'), g.text)
-        ok(g.text.split('\n').includes('  arms backoff: ms at arm, one at a time, ignored while armed'), g.text)
-        ok(g.text.split('\n').includes('  arms flash: 200ms, for each key it is told'), g.text)
+        ok(g.text.split('\n').includes('  arms pulse: 300ms, single'), g.text)
+        ok(g.text.split('\n').includes('  arms backoff: ms at arm, single, ignored while armed'), g.text)
+        ok(g.text.split('\n').includes('  arms flash: 200ms, each'), g.text)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
@@ -711,7 +711,7 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
         deepStrictEqual(graphs[6]!.arms, [
           { name: 'pulse', in: 'active', kind: 'single', after: '100ms', whenArmed: 'restart' },
         ])
-        ok(graphs[6]!.text.split('\n').includes('    arms pulse: 100ms, one at a time'), graphs[6]!.text)
+        ok(graphs[6]!.text.split('\n').includes('    arms pulse: 100ms, single'), graphs[6]!.text)
         deepStrictEqual(graphs[6]!.findings, [])
         deepStrictEqual(messages(graphs[7]!), ['dead is never entered, so nothing arms keepalive'])
         // An unrelated event/data field named `arm` does not suppress unused-timer findings,
@@ -951,7 +951,10 @@ export const workUnread = state<Two, never>()({
         [
           ['beyond is never entered', 'nothing arms t'],
           ['beyond is never entered', 'nothing arms t', 'could not statically read (its work fails) in live'],
-          ['could not statically read (its work fails) in live'],
+          [
+            'could not statically read (its work fails) in live',
+            'beyond may be entered by (its work fails) in live, which could not be read',
+          ],
         ],
       )
     },
@@ -1114,11 +1117,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
 })`)
       deepStrictEqual(
         [graph!.loads, graph!.calls, graph!.findings],
-        [
-          ['one: its own work, from id', 'each: its own work, one for each key of ids'],
-          ['save: its own work, one at a time'],
-          [],
-        ],
+        [['one: work, from id', 'each: work, each ids'], ['save: work, single'], []],
       )
     },
   ],
@@ -1205,6 +1204,13 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
             file,
             line: 25,
             column: 22,
+          },
+          {
+            kind: 'uncertain',
+            message: 'orphan may be entered by GO, which could not be read',
+            file,
+            line: 27,
+            column: 23,
           },
         ])
         deepStrictEqual(third!.findings, [
@@ -1672,7 +1678,7 @@ export const s = net<Shape, never>()({
 })`)
       deepStrictEqual(g!.arms, [{ name: 'pulse', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }])
       deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
-      deepStrictEqual(g!.follows, ['items: docs item, one for each key of each'])
+      deepStrictEqual(g!.follows, ['items: docs item, each each'])
       for (const line of [...g!.arms.map((a) => a.after), ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
     },
   ],
@@ -1718,7 +1724,7 @@ export const s = net<Shape, never>()({
         'castTwo: svc GET, from q, r',
         'sat: svc GET, from q',
         'angle: svc GET, from q',
-        'empty: svc GET, from nothing: once',
+        'empty: svc GET, once',
         'viaConst: svc GET, from q',
         'viaFrozenExport: svc GET, from q',
         'viaFrozenLocal: svc GET, from q',
@@ -1889,10 +1895,10 @@ export const s = net<Shape, never>()({
         'objAfterDynamic: svc PING, every poll, first after',
         'constObj: svc PING, every 2000ms, first after',
         'typedObj: svc PING, every 2000ms, first after',
-        'perKey: svc GET, one for each key of ids, every 1000ms',
-        'perKeyFrom: svc GET, one for each key of ids, each from rev, every 750ms, first after',
-        'local: its own work, every 250ms',
-        'notPolling: svc PING, from nothing: once',
+        'perKey: svc GET, each ids, every 1000ms',
+        'perKeyFrom: svc GET, each ids, from rev, every 750ms, first after',
+        'local: work, every 250ms',
+        'notPolling: svc PING, once',
       ])
       deepStrictEqual(g!.findings, [])
     },
@@ -2033,8 +2039,8 @@ export const s = net<Shape, never>()({
       deepStrictEqual(g!.findings, [])
       deepStrictEqual(g!.loads, [
         'spreadEvery: svc PING, every 1000ms, first after',
-        'ownSpread: its own work, from q, every 1000ms, first after',
-        'cleared: its own work, from q',
+        'ownSpread: work, from q, every 1000ms, first after',
+        'cleared: work, from q',
       ])
     },
   ],
@@ -2502,10 +2508,10 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
           '  busy',
           '    initial → busy.fetching',
           '    on BACK → busy.fetching',
-          '    arms late: 100ms, one at a time',
+          '    arms late: 100ms, single',
           '      expired → failed',
           '    fetching',
-          '      loads got: its own work, from id',
+          '      loads got: work, from id',
           '        done → busy.saving',
           '    saving',
           '      run ends → idle',
@@ -2574,7 +2580,7 @@ export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
   },
 })
 export const leaf = state<{}>()({ initial: 'a' })`)
-      deepStrictEqual(rich!.starts, ['ping', 'kid (one for each key) in ready'])
+      deepStrictEqual(rich!.starts, ['ping', 'kid (each) in ready'])
       strictEqual(
         rich!.text,
         [
@@ -2588,19 +2594,19 @@ export const leaf = state<{}>()({ initial: 'a' })`)
           '  answers GET',
           '    answering → done',
           '  starts ping',
-          '  follows watch: svc v, from nothing: once',
+          '  follows watch: svc v, once',
           '    updated → done',
-          '  loads got: its own work, from v',
+          '  loads got: work, from v',
           '    done → done',
           '    progress: data only',
-          '  calls ping: svc PING, one at a time',
+          '  calls ping: svc PING, single',
           '    done → done',
           '    progress: data only',
-          '  arms pulse: 100ms, for each key it is told, ignored while armed',
+          '  arms pulse: 100ms, each, ignored while armed',
           '    expired → ready',
           "  ''",
           '  ready',
-          '    starts kid (one for each key)',
+          '    starts kid (each)',
           '  done',
           "  reaches: arm 'pulse', disarm 'pulse'",
           '  findings: nothing arms drop; could not statically read moves of GO: anyNext() is any; give it a type that names the state names it moves to',
@@ -2616,7 +2622,7 @@ export const leaf = state<{}>()({ initial: 'a' })`)
           '    on GO → a',
           '    on BACK: data only',
           '  ghost2',
-          '    follows w: svc v, from nothing: once',
+          '    follows w: svc v, once',
           '  findings: none',
         ].join('\n'),
       )
@@ -2870,17 +2876,11 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
       for (const arm of multiline!.arms) ok(!arm.after.includes('\n'), arm.after)
       ok(!multiline!.unknown.some((u) => u.on === 'u (expired)'), JSON.stringify(multiline!.unknown))
       // Verify table-tagged unknown outcomes nest under their arms/loads entries, hidden state marks only its own timers/loads.
-      ok(nestedUnknowns!.text.includes('  arms t: 10ms, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
-      ok(nestedUnknowns!.text.includes('  arms u: after ?, one at a time\n    expired → b | ?'), nestedUnknowns!.text)
-      ok(nestedUnknowns!.text.includes('    arms sub: 50ms, one at a time\n      expired → ?'), nestedUnknowns!.text)
-      ok(
-        nestedUnknowns!.text.includes('  loads getDone: its own work, from nothing: once\n    done → b | ?'),
-        nestedUnknowns!.text,
-      )
-      ok(
-        nestedUnknowns!.text.includes('  loads overDone: its own work, from ?\n    done → b | ?'),
-        nestedUnknowns!.text,
-      )
+      ok(nestedUnknowns!.text.includes('  arms t: 10ms, single\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('  arms u: after ?, single\n    expired → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('    arms sub: 50ms, single\n      expired → ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('  loads getDone: work, once\n    done → b | ?'), nestedUnknowns!.text)
+      ok(nestedUnknowns!.text.includes('  loads overDone: work, from ?\n    done → b | ?'), nestedUnknowns!.text)
       ok(
         nestedUnknowns!.unknown.some((u) => u.from === 'a' && u.on === 'hiddenLoad (done)'),
         JSON.stringify(nestedUnknowns!.unknown),
@@ -2939,9 +2939,9 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
           '  initial → a',
           '  on (its work ends) → b',
           '  on (its work fails) → c',
-          '  loads ping: svc PING, from nothing: once',
+          '  loads ping: svc PING, once',
           '    done → b',
-          '  calls ping: svc PING, one at a time',
+          '  calls ping: svc PING, single',
           '    done → c',
           '  a',
           '  b',
@@ -2992,9 +2992,9 @@ export const s = state<S, { type: '(its work ends)' }>()({
         ],
         placed: [
           { path: '', kind: 'starts', name: 'bare', detail: '' },
-          { path: '', kind: 'loads', name: 'xdone', detail: 'its own work, from nothing: once' },
-          { path: '', kind: 'loads', name: 'bare', detail: 'its own work, from nothing: once' },
-          { path: '', kind: 'loads', name: '', detail: 'its own work, from nothing: once' },
+          { path: '', kind: 'loads', name: 'xdone', detail: 'work, once' },
+          { path: '', kind: 'loads', name: 'bare', detail: 'work, once' },
+          { path: '', kind: 'loads', name: '', detail: 'work, once' },
         ],
         arms: [],
         reaches: [],
@@ -3009,9 +3009,9 @@ export const s = state<S, { type: '(its work ends)' }>()({
           '  bare (doneX → a',
           '  bare (done) → a',
           '  starts bare',
-          '  loads xdone: its own work, from nothing: once',
-          '  loads bare: its own work, from nothing: once',
-          '  loads : its own work, from nothing: once',
+          '  loads xdone: work, once',
+          '  loads bare: work, once',
+          '  loads : work, once',
           '    done → a',
           '  a',
           '  orphan',
@@ -3238,6 +3238,99 @@ export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
   states: { a: { async run({ reload }) { await ext(); notify(reload) }, failed: () => {} } },
 })`)
       deepStrictEqual(passedThrough!.findings, [])
+    },
+  ],
+  [
+    'graph.txt surfaces whenPending: restart and concurrency policies on calls and loads, omitting defaults and handling dynamic or unread options',
+    () => {
+      const [policies, edgeCases] = graphsIn(`
+declare const flag: boolean
+declare const maybeIgnore: 'ignore' | undefined
+declare const dynPolicy: 'restart' | 'ignore'
+declare const maxJobs: number
+declare const extra: Record<string, never>
+const CAP = 3
+export const policies = state<{
+  data: { ids: readonly string[] }
+  loads: { item: 'each' }
+  calls: {
+    save: 'single'
+    ignoreDefault: 'single'
+    maybeIgnore: 'single'
+    undefPolicy: 'single'
+    syncItem: 'each'
+    upload: 'many'
+    dynPolicy: 'single'
+    condPolicy: 'single'
+    dynCap: 'many'
+    undefCap: 'many'
+  }
+}>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    item: load({ each: 'ids', concurrency: 2, work: () => 'ok', done: () => {} }),
+  }),
+  calls: (call) => ({
+    save: call.single({ whenPending: 'restart', work: () => 'ok', done: () => {} }),
+    ignoreDefault: call.single({ whenPending: 'ignore', work: () => 'ok', done: () => {} }),
+    maybeIgnore: call.single({ whenPending: maybeIgnore, work: () => 'ok', done: () => {} }),
+    undefPolicy: call.single({ whenPending: undefined, work: () => 'ok', done: () => {} }),
+    syncItem: call.each({ whenPending: 'restart', concurrency: CAP, work: () => 'ok', done: () => {} }),
+    upload: call.many({ concurrency: 4, work: () => 'ok', done: () => {} }),
+    dynPolicy: call.single({ whenPending: dynPolicy, work: () => 'ok', done: () => {} }),
+    condPolicy: call.single({ whenPending: flag ? 'restart' : 'ignore', work: () => 'ok', done: () => {} }),
+    dynCap: call.many({ concurrency: maxJobs, work: () => 'ok', done: () => {} }),
+    undefCap: call.many({ concurrency: undefined, work: () => 'ok', done: () => {} }),
+  }),
+})
+export const edgeCases = state<{
+  data: { ids: readonly string[] }
+  loads: { spreadLoad: 'each' }
+  calls: {
+    spreadCall: 'each'
+    accessorCall: 'each'
+    besideGetter: 'each'
+  }
+}>()({
+  data: { ids: [] },
+  loads: (load) => ({
+    spreadLoad: load({ concurrency: 2, ...extra, each: 'ids', work: () => 'ok', done: () => {} }),
+  }),
+  calls: (call) => ({
+    spreadCall: call.each({ whenPending: 'restart', concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
+    accessorCall: call.each({
+      get whenPending(): 'restart' { return 'restart' },
+      get concurrency(): number { return 2 },
+      work: () => 'ok',
+      done: () => {},
+    }),
+    besideGetter: call.each({
+      whenPending: 'restart',
+      concurrency: 2,
+      get work() { return () => 'ok' },
+      done: () => {},
+    }),
+  }),
+})`)
+      deepStrictEqual(policies!.loads, ['item: work, each ids, concurrency 2'])
+      deepStrictEqual(policies!.calls, [
+        'save: work, single, restart',
+        'ignoreDefault: work, single',
+        'maybeIgnore: work, single',
+        'undefPolicy: work, single',
+        'syncItem: work, each, restart, concurrency 3',
+        'upload: work, many, concurrency 4',
+        'dynPolicy: work, single, whenPending dynPolicy',
+        "condPolicy: work, single, whenPending flag ? 'restart' : 'ignore'",
+        'dynCap: work, many, concurrency maxJobs',
+        'undefCap: work, many',
+      ])
+      deepStrictEqual(edgeCases!.loads, ['spreadLoad: work, each ids, concurrency ?'])
+      deepStrictEqual(edgeCases!.calls, [
+        'spreadCall: work, each, whenPending ?, concurrency ?',
+        'accessorCall: work, each, whenPending ?, concurrency ?',
+        'besideGetter: work, each, whenPending ?, concurrency ?',
+      ])
     },
   ],
 ])

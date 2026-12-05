@@ -13,13 +13,13 @@ Commit
     done: data only
   loads diff: code commit.GET_GIT_DIFF, from selectedGitFile
     done: data only
-  calls stage: code commit.STAGE_FILES, for each key it is told
+  calls stage: code commit.STAGE_FILES, each
     done: data only
-  calls unstage: code commit.UNSTAGE_FILES, for each key it is told
+  calls unstage: code commit.UNSTAGE_FILES, each
     done: data only
-  calls revert: code commit.REVERT_FILES, many at once
+  calls revert: code commit.REVERT_FILES, many
     done: data only
-  calls push: code commit.PUBLISH_BRANCH, one at a time
+  calls push: code commit.PUBLISH_BRANCH, single
     done: data only
     progress: data only
   reaches: call 'stage', call 'unstage', call 'revert', call 'push', cancel 'push'

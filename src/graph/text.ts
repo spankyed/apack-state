@@ -49,7 +49,7 @@ const HEARS: Partial<Record<PlacedEntry['kind'], readonly string[]>> = {
 }
 
 const armDetail = (arm: StateGraph['arms'][number]): string =>
-  `${arm.after}, ${arm.kind === 'each' ? 'for each key it is told' : 'one at a time'}${arm.whenArmed === 'ignore' ? ', ignored while armed' : ''}`
+  `${arm.after}, ${arm.kind}${arm.whenArmed === 'ignore' ? ', ignored while armed' : ''}`
 
 const outcome = (label: string, each: HandledEntry): string =>
   each.to.size || each.unknown

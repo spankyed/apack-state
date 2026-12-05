@@ -40,6 +40,7 @@ export {
   waitFor,
   type Defect,
   type DefectGuard,
+  type DefectGuardOptions,
   type ExploreStateOptions,
   type ExploreStateResult,
   type ManualClock,
