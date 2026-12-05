@@ -207,6 +207,7 @@ export interface InspectedStep {
 
 // @public
 export interface Inspector {
+    assertGraphsUsed(): void;
     bind(systemName: string, sys: {
         snapshot(): Record<string, unknown>;
     }): () => void;

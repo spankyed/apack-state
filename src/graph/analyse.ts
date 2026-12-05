@@ -98,11 +98,13 @@ const computeReachability = (
   initialOf: ReadonlyMap<string, readonly string[] | 'any'>,
   working: ReadonlySet<string>,
   sites: ReadonlyMap<string, Site>,
-): { liveStates: Set<string>; liveTimers: Set<string> } => {
+  followAnywhere = true,
+): { liveStates: Set<string>; liveTimers: Set<string>; usedAnywhere: Site[] } => {
   // The least set closed under what can happen, from the state everything is in and what it starts at. A state is
   // live when it can be the case, and a timer when it can be armed.
   const liveStates = new Set<string>()
   const liveTimers = new Set<string>()
+  const usedAnywhere: Site[] = []
   /** The states entered themselves, whose `initial` has been followed. One live only as a state around another is not among them. */
   const begun = new Set<string>()
   /**
@@ -142,7 +144,8 @@ const computeReachability = (
       if (ran.has(at) || !canRun(at)) continue
       ran.add(at)
       more = true
-      for (const target of at.anywhere ? declared : at.moves) enter(target)
+      if (at.anywhere) usedAnywhere.push(at)
+      for (const target of at.anywhere && followAnywhere ? declared : at.moves) enter(target)
       for (const key of at.arms) liveTimers.add(key)
       for (const timer of declaredTimers) {
         if ((at.armsAround && around(timer.within, at.state)) || (at.armsWithin && around(at.state, timer.within)))
@@ -150,7 +153,7 @@ const computeReachability = (
       }
     }
   }
-  return { liveStates, liveTimers }
+  return { liveStates, liveTimers, usedAnywhere }
 }
 
 const computeDeadCauses = (
@@ -424,7 +427,7 @@ const analyseState = (
     const started = of.getProperty('starts')
     if (started) {
       for (const each of typeOf(env, started).getProperties()) {
-        const forEach = typeOf(env, each).getProperty('_each') ? ' (one for each key)' : ''
+        const forEach = typeOf(env, each).getProperty('_each') ? ' (each)' : ''
         startsStates.push(`${each.name}${forEach}${within ? ` in ${within}` : ''}`)
         placed.push({ path: within, kind: 'starts', name: `${each.name}${forEach}`, detail: '' })
       }
@@ -1487,6 +1490,30 @@ const analyseState = (
     return `from what ${nodeText(ts, resolved.display)} names`
   }
 
+  const readWhenPendingLabel = (found: FlattenedEntry | '?' | undefined, besideGetter: boolean): string | undefined => {
+    if (!found) return undefined
+    if (found === '?' || besideGetter) return 'whenPending ?'
+    const raw = unwrapTransparentOrFreeze(env, propValue(found.node))!
+    const types = heldTypes(raw)
+    if (types.length) {
+      if (types.every((m) => m.isStringLiteral() && m.value === 'restart')) return 'restart'
+      if (
+        types.every((m) => Boolean(m.flags & ts.TypeFlags.Undefined) || (m.isStringLiteral() && m.value === 'ignore'))
+      )
+        return undefined
+    }
+    return `whenPending ${shown(raw)}`
+  }
+
+  const readConcurrencyLabel = (found: FlattenedEntry | '?' | undefined, besideGetter: boolean): string | undefined => {
+    if (!found) return undefined
+    if (found === '?' || besideGetter) return 'concurrency ?'
+    const raw = unwrapTransparentOrFreeze(env, propValue(found.node))!
+    if (isNothing(raw)) return undefined
+    const limit = numberOf(raw)
+    return `concurrency ${limit ?? shown(raw)}`
+  }
+
   const readArmEntry = (
     entry: TS.PropertyAssignment & { initializer: TS.CallExpression },
     entryName: string,
@@ -1698,29 +1725,35 @@ const analyseState = (
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
     const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
+    const concurrencyOption = optionOf(entries, 'concurrency')
     const named = readFromLabel(fromOption, where(path, `${name}.${entryName}`), hasAccessor)
     const interval = readEveryLabel(everyOption, hasAccessor)
-    const hasUnknownOption = eachOption === '?' || fromOption === '?' || everyOption === '?'
+    const concurrency = readConcurrencyLabel(concurrencyOption, hasAccessor)
+    const hasUnknownOption =
+      eachOption === '?' || fromOption === '?' || everyOption === '?' || concurrencyOption === '?'
     const parts = [
-      eachOption === '?' ? 'each ?' : eachKey ? `one for each key of ${nodeText(ts, eachKey)}` : undefined,
-      named && eachKey ? `each ${named}` : named,
+      eachOption === '?' ? 'each ?' : eachKey ? `each ${nodeText(ts, eachKey)}` : undefined,
+      named,
       interval,
+      concurrency,
     ].filter((part): part is string => part !== undefined)
     const depends =
       name === 'calls'
-        ? helper === 'each'
-          ? 'for each key it is told'
-          : helper === 'many'
-            ? 'many at once'
-            : 'one at a time'
+        ? [
+            helper === 'each' ? 'each' : helper === 'many' ? 'many' : 'single',
+            readWhenPendingLabel(optionOf(entries, 'whenPending'), hasAccessor),
+            concurrency,
+          ]
+            .filter((part): part is string => part !== undefined)
+            .join(', ')
         : parts.length
           ? anyUnread(entries) && !hasUnknownOption
             ? `${parts.join(', ')}, ?`
             : parts.join(', ')
           : anyUnread(entries)
             ? 'from ?'
-            : 'from nothing: once'
-    const detail = `${own ? 'its own work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
+            : 'once'
+    const detail = `${own ? 'work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
     if (!own) {
       const edgeTarget = staticString(first)
       const edgeName = staticString(second)
@@ -1916,8 +1949,9 @@ const analyseState = (
     }
   }
 
-  if (literal && ts.isObjectLiteralExpression(literal)) {
-    declarations(literal, '')
+  const inlineDef = Boolean(literal && ts.isObjectLiteralExpression(literal))
+  if (inlineDef) {
+    declarations(literal as TS.ObjectLiteralExpression, '')
   } else {
     noteUncertain(
       'definition is not an inline object literal; reaches, follows, loads, calls, and arms could not be scanned',
@@ -1960,6 +1994,39 @@ const analyseState = (
     stateNodes,
     timerNodes,
   )
+  const collectHeldBack = (): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
+    if (!inlineDef) return []
+    const { liveStates: knownLiveStates, usedAnywhere: frontier } = computeReachability(
+      declared,
+      declaredTimers,
+      initialOf,
+      working,
+      sites,
+      false,
+    )
+    const suppressed = new Set(declared.filter((name) => liveStates.has(name) && !knownLiveStates.has(name)))
+    const sources = new Set<string>()
+    for (const at of frontier) {
+      let matched = false
+      if (at.timer === undefined && !at.ofWork) {
+        for (const each of handled) {
+          if (each.unknown && each.path === at.state && each.table !== 'arms' && each.on !== '(its work fails)') {
+            sources.add(where(each.path, each.on))
+            matched = true
+          }
+        }
+      }
+      if (!matched) sources.add(siteLabel(at))
+    }
+    const by = [...sources].join(', ')
+    return [...suppressed]
+      .filter((name) => !suppressed.has(name.slice(0, Math.max(0, name.lastIndexOf('.')))))
+      .map((name) => ({
+        message: `${name} may be entered by ${by}, which could not be read`,
+        node: stateNodes.get(name),
+      }))
+  }
+  const heldBack = collectHeldBack()
 
   const moves = handled
     .filter((each) => each.to.size)
@@ -1990,6 +2057,7 @@ const analyseState = (
   for (const entry of caused) addFinding('defect', entry.message, entry.node)
   for (const entry of unowned) addFinding('defect', entry.message, entry.node)
   for (const [note, node] of uncertain) addFinding('uncertain', note, node)
+  for (const entry of heldBack) addFinding('uncertain', entry.message, entry.node)
   for (const entry of nudges.finish()) {
     if (liveStates.has(entry.path)) addFinding('advisory', entry.message, entry.node)
   }

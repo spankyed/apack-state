@@ -5,9 +5,9 @@ ThreadsSurface
   on SHOW_LIST → list
   on VIEW_THREAD → detail
   on TABS_CHANGED: data only
-  follows list: threads list, from nothing: once
+  follows list: threads list, once
     updated: data only
-  follows tab: threads tab, one for each key of openTabs
+  follows tab: threads tab, each openTabs
     updated: data only
   list
   detail

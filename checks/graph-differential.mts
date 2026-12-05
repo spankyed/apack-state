@@ -65,7 +65,7 @@ try {
     return {
       name,
       in: scope,
-      kind: parts[1] === 'for each key it is told' ? 'each' : 'single',
+      kind: parts[1] === 'each' ? 'each' : 'single',
       after: parts[0] ?? 'ms at arm',
       whenArmed: parts.includes('ignored while armed') ? 'ignore' : 'restart',
     }

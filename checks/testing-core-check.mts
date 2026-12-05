@@ -998,6 +998,77 @@ await run([
     },
   ],
   [
+    'defectGuard requireGraphsUsed enforces assertGraphsUsed on assertNone and dispose without breaking minimal stubs or default behavior',
+    () => {
+      const g: StateGraph = {
+        title: 'Simple',
+        states: ['a'],
+        initials: { '': ['a'] },
+        moves: [],
+        stays: [],
+        unknown: [],
+        answers: [],
+        starts: [],
+        follows: [],
+        loads: [],
+        calls: [],
+        arms: [],
+        unreadArms: [],
+        reaches: [],
+        findings: [],
+        complete: true,
+        text: 'Simple',
+      }
+      const simple = state<{ states: { a: {} } }, never>()({ initial: 'a', states: { a: {} } })
+
+      // Default (omitted / false) does not call assertGraphsUsed even when a graph key goes unused.
+      const unusedDefault = createInspector({ graphs: { typo: g } })
+      {
+        using _guard = defectGuard(unusedDefault)
+        using _guardFalse = defectGuard(unusedDefault, { requireGraphsUsed: false })
+        using sys = system({ side: 'backend', ...unusedDefault.hooks('b') })
+        sys.start('actual', simple)
+      }
+
+      // requireGraphsUsed: true throws on assertNone() and [Symbol.dispose]() when a key is unused,
+      // and still unsubscribes on dispose.
+      const unusedStrict = createInspector({ graphs: { typo: g } })
+      const strictGuard = defectGuard(unusedStrict, { requireGraphsUsed: true })
+      {
+        using sys = system({ side: 'backend', ...unusedStrict.hooks('b') })
+        sys.start('actual', simple)
+      }
+      throws(
+        () => strictGuard.assertNone(),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'Unused graph key in inspector graphs: typo (observed refs: actual)',
+      )
+      throws(
+        () => strictGuard[Symbol.dispose](),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'Unused graph key in inspector graphs: typo (observed refs: actual)',
+      )
+      // Disposed guard is no longer subscribed.
+      unusedStrict.hooks('b').onDefect({ message: 'after dispose' })
+      strictEqual(strictGuard.defects.length, 0)
+
+      // Passes when every graph key was used (including via guard.watch).
+      const matched = createInspector({ graphs: { okRef: g } })
+      {
+        using guard = defectGuard(undefined, { requireGraphsUsed: true })
+        guard.watch(matched)
+        using sys = system({ side: 'backend', ...matched.hooks('b') })
+        sys.start('okRef', simple)
+      }
+
+      // Minimal stub without assertGraphsUsed still works cleanly under requireGraphsUsed: true.
+      const minimal = fakeInspector()
+      {
+        using _guard = defectGuard(minimal, { requireGraphsUsed: true })
+      }
+    },
+  ],
+  [
     'exploreState runs deterministic seeded sequences, checks invariants, and supports given, setup, and window side',
     async () => {
       const peer = state<{ data: { n: number } }, { type: 'PING' }>()({

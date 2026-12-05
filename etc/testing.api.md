@@ -53,11 +53,16 @@ export interface DefectGuard {
     readonly defects: readonly Defect[];
     readonly onDefect: (defect: Defect) => void;
     // Warning: (ae-forgotten-export) The symbol "Inspector" needs to be exported by the entry point testing.d.ts
-    watch(inspector: Pick<Inspector, 'subscribe'>): () => void;
+    watch(inspector: Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>): () => void;
 }
 
 // @public
-export function defectGuard(forward?: ((defect: Defect) => void) | Pick<Inspector, 'subscribe'>): DefectGuard;
+export function defectGuard(forward?: ((defect: Defect) => void) | (Pick<Inspector, 'subscribe'> & Partial<Pick<Inspector, 'assertGraphsUsed'>>), options?: DefectGuardOptions): DefectGuard;
+
+// @public
+export interface DefectGuardOptions {
+    readonly requireGraphsUsed?: boolean;
+}
 
 export { everyOrder }
 
@@ -211,11 +216,11 @@ export interface WaitForOptions {
 
 // Warnings were encountered during analysis:
 //
-// .temp/api-types/testing-core.d.ts:97:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing-core.d.ts:110:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing-core.d.ts:121:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing.d.ts
-// .temp/api-types/testing-core.d.ts:142:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:105:5 - (ae-forgotten-export) The symbol "State" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:118:5 - (ae-forgotten-export) The symbol "Value" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:129:5 - (ae-forgotten-export) The symbol "StateGraph" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:129:5 - (ae-forgotten-export) The symbol "InspectorOptions" needs to be exported by the entry point testing.d.ts
+// .temp/api-types/testing-core.d.ts:150:5 - (ae-forgotten-export) The symbol "RootGiven" needs to be exported by the entry point testing.d.ts
 // .temp/api-types/testing.d.ts:33:5 - (ae-forgotten-export) The symbol "Lane" needs to be exported by the entry point testing.d.ts
 
 // (No @packageDocumentation comment for this package)

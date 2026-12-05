@@ -19,6 +19,7 @@ switched over yet; releases are installed by GitHub tarball URL (`pkg-<commit>`)
   it replaced, what is proven, what is not built, and the order of work.
 - [docs/files.md](docs/files.md): what each file is.
 - [docs/errors.md](docs/errors.md): what a compile error means, and what to write instead.
+- [docs/vue-router.md](docs/vue-router.md): syncing `vue-router` params and history with `@apackdev/state/vue`.
 
 ## Layout
 

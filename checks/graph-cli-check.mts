@@ -34,9 +34,9 @@ await run([
     () => {
       const { out, err, status } = graph('checks/graphs/keyed-from.mts')
       strictEqual(status, 0, err)
-      ok(out.includes('loads diff: repo DIFF, one for each key of open, each from rev, depth'), out)
-      ok(out.includes('once: repo DIFF, one for each key of open\n'), out)
-      ok(out.includes('follows blame: repo blame, one for each key of open, each from rev'), out)
+      ok(out.includes('loads diff: repo DIFF, each open, from rev, depth'), out)
+      ok(out.includes('once: repo DIFF, each open\n'), out)
+      ok(out.includes('follows blame: repo blame, each open, from rev'), out)
       ok(out.includes('findings: none'), out)
     },
   ],

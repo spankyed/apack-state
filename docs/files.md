@@ -8,6 +8,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 |---|---|
 | `docs/api.md` | Terse API reference for every entry point and its exports, every `Def` key and `load` option, and every `apack-state-graph` CLI flag |
 | `docs/guarantees.md` | The four lifetimes, atomicity, cancellation, handle semantics, and the trusted-host boundary |
+| `docs/vue-router.md` | Tested recipe for syncing `vue-router` params and history with `@apackdev/state/vue` without echo loops |
 | `docs/planned/` | Planned architectural follow-ups (pack fault containment/drain, deterministic flight recorder, and `run` combinators waiting on call sites) |
 | `docs/archived/` | Completed architectural plans that have shipped on `master` (local work streaming/policies, state invariants, wire correlation IDs, and whole-app graph verification) |
 | `docs/deferred/` | What is left out of the plan on purpose, each with what it is, what it would take, and what would make it worth starting |
