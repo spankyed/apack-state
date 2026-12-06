@@ -21,7 +21,7 @@ const WAITS = new Set(['ask', 'sleep', 'outside'])
 
 /**
  * Exhaustive classification of every `Scope` member: `true` for kernel-guarded actions/waits (ignored after state exit),
- * `false` for read-only properties/accessors (`data`, `snapshot`, `now`, `signal`, `read`, `child`). Adding a new member
+ * `false` for read-only properties/accessors (`data`, `snapshot`, `now`, `signal`, `rootSignal`, `read`, `child`). Adding a new member
  * to `Scope` fails `typecheck` until it is classified here.
  */
 const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
@@ -29,6 +29,7 @@ const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
   snapshot: false,
   now: false,
   signal: false,
+  rootSignal: false,
   read: false,
   child: false,
   raise: true,
@@ -54,6 +55,7 @@ const SCOPE_ACTIONS = new Set(
 )
 
 const SIGNAL_ONLY = new Set(['signal'])
+const ROOT_SIGNAL_ONLY = new Set(['rootSignal'])
 
 /** Promise combinators that preserve rejection (`all`, `any`, `race`) or settle all (`allSettled`). */
 const COMBINATORS = new Set(['all', 'allSettled', 'any', 'race'])
@@ -167,7 +169,7 @@ const leaves = (ts: GraphEnv['ts'], statement: TS.Statement | undefined): boolea
 
 /**
  * Whether what is handed this says what it says through the scope: the scope itself, or one of its kernel-guarded
- * action/wait members (excluding read-only members like `signal`, `data`, `now`, `snapshot`, `read`, `child`).
+ * action/wait members (excluding read-only members like `signal`, `rootSignal`, `data`, `now`, `snapshot`, `read`, `child`).
  */
 const speaksThrough = (env: GraphEnv, given: TS.Node): boolean => {
   const unwrapped = bare(env.ts, given)
@@ -178,6 +180,7 @@ const isSignalExpr = (env: GraphEnv, expr: TS.Node): boolean => {
   const e = bare(env.ts, expr)
   return Boolean(
     e &&
+    !memberOf(env, e, ROOT_SIGNAL_ONLY) &&
     (memberOf(env, e, SIGNAL_ONLY) === 'signal' || env.checker.getTypeAtLocation(e).symbol?.name === 'AbortSignal'),
   )
 }

@@ -142,3 +142,39 @@ netState<Shape, Event, { READ: { args: {}; answer: number } }>()({
   loads(this: { a: number }) { void this.a; return {} },
   states: { a: {}, b: {} },
 })
+
+// `scope.rootSignal` is readonly AbortSignal on EventScope, Scope, and AskScope, absent on WorkScope,
+// and `afterTransact` is accepted on `system(...)`.
+void system({ side: 'backend', afterTransact() {} })
+netState<Shape, Event, { READ: { args: {}; answer: number } }>()({
+  data: { count: 0 },
+  initial: 'a',
+  setup(scope) {
+    const _rs: AbortSignal = scope.rootSignal
+    void _rs
+    // @ts-expect-error rootSignal is readonly on EventScope
+    scope.rootSignal = scope.signal
+  },
+  run(scope) {
+    const _rs: AbortSignal = scope.rootSignal
+    void _rs
+  },
+  answers: {
+    READ(_, scope) {
+      const _rs: AbortSignal = scope.rootSignal
+      void _rs
+      return 0
+    },
+  },
+  loads: (load) => ({
+    item: load({
+      work: async (_, workScope) => {
+        // @ts-expect-error WorkScope carries only signal (and optional progress), not rootSignal
+        void workScope.rootSignal
+        return 'ok'
+      },
+      done: () => {},
+    }),
+  }),
+  states: { a: {}, b: {} },
+})

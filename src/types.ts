@@ -406,6 +406,12 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    * normal completion: outside work handed `signal` and not awaited is not stopped when `run` or an ask returns.
    */
   readonly signal: AbortSignal
+  /**
+   * Aborted only when this running state stops (via `sys.stop()`, `sys.stop(handle)`, or its starter stopping it).
+   * Unlike `signal`, it does not abort on substate transitions or when an asking client disconnects, and does not
+   * abort on normal completion of `run` or an ask handler.
+   */
+  readonly rootSignal: AbortSignal
 
   /**
    * Raises an event in this running state: one only it raises itself, which its `internal` handlers take, or one that

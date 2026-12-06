@@ -193,6 +193,7 @@ type HostEvent =
   | { type: 'ENRICH_WITH_DATA' }
   | { type: 'ENRICH_WITH_SNAPSHOT' }
   | { type: 'ENRICH_WITH_NOW' }
+  | { type: 'ENRICH_WITH_ROOT_SIGNAL' }
   | { type: 'MULTI_DECL_CHILD' }
   | { type: 'PEER_TELL' }
   | { type: 'LOCAL_TELL' }
@@ -255,6 +256,9 @@ export const host = state<HostShape, HostEvent>()({
     },
     ENRICH_WITH_NOW: (_, { now, tell, child }) => {
       tell(child('editor', 't1'), { type: 'A', payload: now })
+    },
+    ENRICH_WITH_ROOT_SIGNAL: (_, { rootSignal, tell, child }) => {
+      tell(child('editor', 't1'), { type: 'A', payload: rootSignal })
     },
     MULTI_DECL_CHILD: (_, { tell, child }) => {
       const ed = child('editor', 't1'), _extra = 1

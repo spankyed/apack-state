@@ -1392,6 +1392,11 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         [`await client.all(); if (!signal.aborted) { void seen } note('y')`, `note('y')`],
         [`const save = (_: unknown): void => {}; await client.all(); save(signal)`, 'save(signal)'],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.signal)`, 'save(scope.signal)'],
+        [`const save = (_: unknown): void => {}; await client.all(); save(rootSignal)`, 'save(rootSignal)'],
+        [`const save = (_: unknown): void => {}; await client.all(); save(scope.rootSignal)`, 'save(scope.rootSignal)'],
+        [`await client.all(); if (rootSignal.aborted) return; note('y')`, `note('y')`],
+        [`await client.all(); if (scope.rootSignal.aborted) return; note('y')`, `note('y')`],
+        [`await client.all(); rootSignal.throwIfAborted(); note('y')`, `rootSignal.throwIfAborted()`],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.data)`, 'save(scope.data)'],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.now)`, 'save(scope.now)'],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.snapshot)`, 'save(scope.snapshot)'],
@@ -3406,7 +3411,7 @@ let seen = ''
 const ext: { k?: number; n: number } = { n: 0 }
 export const s = state<{ states: { a: {} } }>()({
   initial: 'a',
-  states: { a: { async run(scope) { const { ask, sleep, outside, signal, onExit, defer } = scope; void ask; void sleep; void outside; void signal; void onExit; void defer; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
+  states: { a: { async run(scope) { const { ask, sleep, outside, signal, rootSignal, onExit, defer } = scope; void ask; void sleep; void outside; void signal; void rootSignal; void onExit; void defer; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
 })`)[0]!
 }
 function goesOn(waited: string, to: string): string {

@@ -756,6 +756,17 @@ export function system<N extends Net = Net>(host: {
    */
   transact?: Transact
   /**
+   * Called once on every committed step (including when `transact` is omitted, and on committed `stop()` and `'halted'`
+   * steps) right after `transact` returns, `stepping` clears, and committed snapshots are installed — before
+   * subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`, `tell`,
+   * `send`, `ask`, or `start` cleanly for the next step in the same pump turn without re-entrancy. Not called when
+   * `transact` throws (rolled back as `lost`) or an internal kernel error aborts the step. Sync throws and returned
+   * rejected promises are reported as a `Defect` with `step` set to the committing step's number. Note: a `raise`
+   * captured in `setup` carries the `start` step as its causal `since` edge; use `sys.send` or a `raise` captured from
+   * the committing handler when exact causal attribution to the committing step matters.
+   */
+  afterTransact?(): void
+  /**
    * Runs something later, after whatever is ahead of it in its lane. The default is the next turn of the event loop.
    * A check gives a schedule here, which decides the order between lanes and can run every one of them. It is a later
    * turn and never a microtask: what `outside` gives is given by it, so that nothing is queued behind a wait's ending
@@ -1510,6 +1521,7 @@ export function system<N extends Net = Net>(host: {
         return stepNow ?? readNow()
       },
       signal: mine.controller.signal,
+      rootSignal: mine.top.root.controller.signal,
       raise: (event: AnyEvent) => {
         if (alive()) enqueue({ kind: 'event', ref, event, own: true }, began)
       },
@@ -3738,6 +3750,7 @@ export function system<N extends Net = Net>(host: {
     let handled = false
     let told: typeof logging
     let flush: (() => void) | undefined
+    let stepCommitted = false
     const all = (): void => {
       first()
       let count = 0
@@ -3827,7 +3840,10 @@ export function system<N extends Net = Net>(host: {
         }
         flush = lost(error, told)
       }
-      if (!flush) flush = prepareCommit(told)
+      if (!flush) {
+        stepCommitted = true
+        flush = prepareCommit(told)
+      }
     } finally {
       stepping = false
       stepNow = undefined
@@ -3837,6 +3853,7 @@ export function system<N extends Net = Net>(host: {
     }
     flushing = true
     try {
+      if (stepCommitted && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       flush()
     } finally {
       const number = ++logged

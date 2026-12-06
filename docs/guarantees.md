@@ -120,6 +120,12 @@ network) that already ran.
 - **Late `onExit()` while work is still in flight.** If the state is left *while* async `run()` is still running (before
   `run()` returns), any subsequent `onExit(release)` registered before `run()` exits executes `release()` immediately under
   exception isolation so acquired resources are not leaked.
+- **`scope.rootSignal`.** Available on all scopes (`EventScope`, `Scope`, `AskScope`), backed by the running state's
+  root `AbortController`. Unlike `scope.signal`, `rootSignal` does not abort on substate transitions, asking client
+  disconnects, or normal `run`/`answers` completion — it aborts only when that running state itself stops (`sys.stop()`,
+  `sys.stop(handle)`, or its starter stopping it). Each `starts`-managed child state has its own `rootSignal` distinct
+  from its starter's. Because `rootSignal` survives substate transitions, static graph analysis does not accept
+  `rootSignal.aborted` as a cancellation guard for unowned awaits in `run()` (use `signal.aborted`).
 - **`setup` vs. `run()`.** `setup` runs synchronously on entry (before `run()`) with a state-lifetime `EventScope` (no
   `ask`, `sleep`, `outside`, or `defer`) and does not block `sys.idle()`. If it returns a cleanup function, that function is registered with
   `onExit` and runs LIFO on exit (returning a non-function non-`undefined` value reports a `Defect`). Any late callback
@@ -276,6 +282,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
 | `Port.ask` / `Port.tell` | Yes (`safely` → defect / failure outcome) | Ask settles as `failed`; system continues running |
 | `forNet(resolve)` | Yes (`try/catch` + non-empty string check → defect) | Reported as a defect before mutating `following`/`awaiting`/`pending`; `ask()` resolves to `failed`; valid results memoized per running state |
 | `transact(fn)` | Atomic boundary | Inner throw rolls back one handler; outer commit throw stops the system (`status: 'lost'`) and settles pending asks |
+| `afterTransact()` | Yes (`safely` → defect with `step`) | Fires once on every committed step (including without `transact`, and on committed `stop()` / `'halted'` steps) after `transact` returns and before `flush()` / `log()`, while `flushing` queues any follow-up `raise`/`tell`/`send`/`ask`/`start` for the next step without re-entrancy. Skipped on rolled-back (`lost`) or aborted steps. A `raise` captured in `setup` stamps the `start` step as its causal `since` edge; use `sys.send` or a committing handler's `raise` when exact `since` attribution matters. |
 | `clock.now()` / `clock.after()` | `after` throw rejects `sleep()` or reports a `Defect` for `arms` (preserving any prior armed timer on re-arm); `cancel` isolated (`safely`); `now` during `stop()` falls back to last timestamp | A healthy clock must not throw from `now()` during normal steps; `clock.now()` is assumed monotonic and clamped if it moves backward |
 
 ## Cycle and deadlock boundaries
