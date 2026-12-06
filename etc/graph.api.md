@@ -66,7 +66,7 @@ export interface GraphOptions {
         getSourceFile(fileName: string): unknown;
         getSourceFiles(): readonly unknown[];
         getTypeChecker(): unknown;
-        getCompilerOptions(): object;
+        isSourceFileDefaultLibrary(file: never): boolean;
     };
     readonly strict?: boolean;
     readonly tsconfig?: string;

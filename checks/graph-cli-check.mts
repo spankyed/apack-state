@@ -2,9 +2,11 @@
 //
 //   npx vitest run checks/graph-cli-check.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+// Direct import bypasses `./analyser.mts` worker threads because `ts.Program` cannot be structured-cloned.
 import { analyseGraphs as analyseGraphsDirect, type GraphFinding } from '../src/graph.ts'
 import { loadTs, readConfigOptions } from '../src/graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
@@ -640,10 +642,10 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
     },
   ],
   [
-    'analyseGraphs accepts a pre-built ts.Program, ignores tsconfig, resolves symlinked paths, and rejects files absent from the program',
+    'analyseGraphs reuses a pre-built ts.Program, ignores tsconfig, and rejects files absent from it',
     () => {
       const ts = loadTs(root)
-      const configOptions = readConfigOptions(ts, join(root, 'tsconfig.json'), true) ?? {}
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
       written(
         `
 type Shape = { states: { idle: {}; done: {}; dead: {} } }
@@ -653,10 +655,8 @@ export const machine = state<Shape, { type: 'GO' }>()({
 })`,
         {},
         (file) => {
-          const canonical = realpathSync(file)
-          const program = ts.createProgram([canonical], { ...configOptions, noEmit: true })
+          const program = ts.createProgram([file], configOptions)
           const expected = analyseGraphsDirect([file], { tsconfig: join(root, 'tsconfig.json') }).get(file)!
-          // Reusing `program` yields identical graphs even when an invalid tsconfig is passed alongside it.
           const shared = analyseGraphsDirect([file], {
             program,
             tsconfig: join(root, 'does-not-exist.tsconfig.json'),
@@ -667,8 +667,6 @@ export const machine = state<Shape, { type: 'GO' }>()({
             shared[0]!.findings.map((f) => [f.kind, f.message]),
             [['defect', 'dead is never entered']],
           )
-
-          // Files not present in the caller's program are refused with the standard error.
           const missing = join(root, 'not-in-program.ts')
           throws(
             () => analyseGraphsDirect([missing], { program }),
@@ -679,11 +677,95 @@ export const machine = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'analyseGraphs accepts an in-memory virtual ts.Program and empty file lists',
+    'analyseGraphs with a pre-built ts.Program resolves symlinked paths in both directions',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const base = mkdtempSync(join(tmpdir(), 'apack-state-sym-'))
+      try {
+        const realDir = join(base, 'real')
+        const linkDir = join(base, 'link')
+        mkdirSync(realDir)
+        symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+        const realFile = join(realpathSync(realDir), 'machine.ts')
+        const linkFile = join(linkDir, 'machine.ts')
+        writeFileSync(
+          realFile,
+          `import { state } from ${JSON.stringify(join(root, 'src', 'index.ts'))}\n` +
+            `type Shape = { states: { idle: {}; done: {}; dead: {} } }\n` +
+            `export const m = state<Shape, { type: 'GO' }>()({\n` +
+            `  initial: 'idle',\n` +
+            `  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, dead: {} },\n` +
+            `})\n`,
+        )
+        // Direction 1: program holds canonical path, caller passes symlinked path.
+        const canonicalProg = ts.createProgram([realFile], configOptions)
+        const fromLink = analyseGraphsDirect([linkFile], { program: canonicalProg }).get(resolve(linkFile))!
+        strictEqual(fromLink.length, 1)
+        deepStrictEqual(
+          fromLink[0]!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+        )
+        // Direction 2: program holds symlinked path, caller passes canonical path.
+        const linkProg = ts.createProgram([linkFile], configOptions)
+        const fromReal = analyseGraphsDirect([realFile], { program: linkProg }).get(resolve(realFile))!
+        strictEqual(fromReal.length, 1)
+        deepStrictEqual(
+          fromReal[0]!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+        )
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    'analyseGraphs supports strict mode, onSkipped, and Object.freeze with a pre-built ts.Program',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      written(
+        `
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
+export const machine = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 },
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: () => Object.freeze({ at: 'done' as const }) } },
+    done: {},
+    dead: {},
+  },
+})
+// @ts-expect-error deliberate skip
+export const skipped = state<{ states: { a: {} } }>()({ initial: 'z', states: { a: {} } })`,
+        {},
+        (file) => {
+          const program = ts.createProgram([file], configOptions)
+          const skipped: GraphFinding[] = []
+          const graphs = analyseGraphsDirect([file], {
+            program,
+            strict: true,
+            onSkipped: (finding) => skipped.push(finding),
+          }).get(file)!
+          strictEqual(graphs.length, 1)
+          strictEqual(graphs[0]!.complete, true)
+          deepStrictEqual(
+            graphs[0]!.findings.map((f) => [f.kind, f.message]),
+            [['defect', 'dead is never entered']],
+          )
+          strictEqual(skipped.length, 1)
+          ok(skipped[0]!.message.includes('@ts-expect-error'))
+        },
+      )
+    },
+  ],
+  [
+    'analyseGraphs accepts an in-memory virtual ts.Program (including raw virtual paths) and empty file lists',
     () => {
       const ts = loadTs(root)
       const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
       const virtualFile = join(root, '__virtual__', 'in-memory-machine.ts')
+      const virtualPosix = virtualFile.replaceAll('\\', '/')
       const sourceText = `
 import { state } from '../src/index.ts'
 type Shape = { states: { idle: {}; done: {}; unreachable: {} } }
@@ -693,29 +775,52 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
 })
 `
       const baseHost = ts.createCompilerHost(configOptions, true)
+      const isVirtual = (name: string) => name.replaceAll('\\', '/') === virtualPosix || name === 'in-memory-machine.ts'
       const host = {
         ...baseHost,
-        fileExists: (name: string) => name === virtualFile || baseHost.fileExists(name),
-        readFile: (name: string) => (name === virtualFile ? sourceText : baseHost.readFile(name)),
+        getCurrentDirectory: () => dirname(virtualFile),
+        fileExists: (name: string) => isVirtual(name) || baseHost.fileExists(name),
+        readFile: (name: string) => (isVirtual(name) ? sourceText : baseHost.readFile(name)),
         getSourceFile: (
           name: string,
           langOrOpts: Parameters<typeof baseHost.getSourceFile>[1],
           onError?: Parameters<typeof baseHost.getSourceFile>[2],
           shouldCreateNew?: boolean,
         ) =>
-          name === virtualFile
+          isVirtual(name)
             ? ts.createSourceFile(name, sourceText, langOrOpts, true)
             : baseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew),
       }
       const program = ts.createProgram([virtualFile], configOptions, host)
-      const graphs = analyseGraphsDirect([virtualFile], { program }).get(virtualFile)!
+      const graphs = analyseGraphsDirect([virtualFile], { program }).get(resolve(virtualFile))!
       strictEqual(graphs.length, 1)
       strictEqual(graphs[0]!.complete, true)
       deepStrictEqual(
         graphs[0]!.findings.map((f) => [f.kind, f.message]),
         [['defect', 'unreachable is never entered']],
       )
+      // Raw relative virtual path held in a program with custom getCurrentDirectory().
+      const rawProgram = ts.createProgram(['in-memory-machine.ts'], configOptions, host)
+      const rawGraphs = analyseGraphsDirect(['in-memory-machine.ts'], { program: rawProgram }).get(
+        resolve('in-memory-machine.ts'),
+      )!
+      strictEqual(rawGraphs.length, 1)
       strictEqual(analyseGraphsDirect([], { program }).size, 0)
+      strictEqual(analyseGraphsDirect([]).size, 0)
+    },
+  ],
+  [
+    'analyseGraphs rejects a pre-built ts.Program created by a different TypeScript version',
+    () => {
+      const req = createRequire(join(root, 'package.json'))
+      const ts57 = req('typescript-5.7') as ReturnType<typeof loadTs>
+      const configOptions = { ...readConfigOptions(ts57, join(root, 'tsconfig.json'), true), noEmit: true }
+      const entry = join(root, 'checks', 'graphs', 'entered.mts')
+      const program57 = ts57.createProgram([entry], configOptions)
+      throws(
+        () => analyseGraphsDirect([entry], { program: program57 }),
+        /options\.program was created with a different TypeScript version/,
+      )
     },
   ],
 ])
