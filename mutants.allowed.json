@@ -503,5 +503,25 @@
     "key": "src/graph.ts | StringLiteral | if (!graph.complete && !blocking) err(`Incomplete graph: ${graph.title} in ${file}\\n`) | ``",
     "original": "`Incomplete graph: ${graph.title} in ${file}\\n`",
     "why": "analyseState always emits at least one uncertain finding whenever complete is false, so !graph.complete && !blocking is a defensive fallback that is never reached by current analysis paths"
+  },
+  {
+    "key": "src/execution.ts | BlockStatement | void child.closed.then(() => { | {}",
+    "original": "{ children.delete(child as OwnedExecution<unknown>) }",
+    "why": "Forgetting an already-closed child from the private children set only frees memory on long-lived executions; when the parent later closes, calling interrupt() on an already-closed child is a no-op and awaiting its resolved closed promise finishes immediately"
+  },
+  {
+    "key": "src/kernel.ts | BlockStatement | cleanups.push(() => { | {}",
+    "original": "{ owner.closingWaiters.delete(doneOne) if (owner.closingWaiters.size === 0) closingOwners.delete(owner) }",
+    "why": "Removing an aborted drain waiter from owner.closingWaiters and closingOwners only frees memory before the owner finishes closing; calling doneOne() later resolves an already-rejected promise, which is a no-op"
+  },
+  {
+    "key": "src/kernel.ts | ConditionalExpression | if (owner.closingWaiters.size === 0) closingOwners.delete(owner) | false",
+    "original": "owner.closingWaiters.size === 0",
+    "why": "Leaving an owner with zero remaining waiters in closingOwners only retains the set entry until checkDrains() removes it when owner.closing reaches 0, which has no observable effect"
+  },
+  {
+    "key": "src/kernel.ts | ConditionalExpression | if (liveOwner.closingWaiters.size === 0) closingOwners.delete(liveOwner) | false",
+    "original": "liveOwner.closingWaiters.size === 0",
+    "why": "Leaving an owner with zero remaining waiters in closingOwners only retains the set entry until checkDrains() removes it when liveOwner.closing reaches 0, which has no observable effect"
   }
 ]

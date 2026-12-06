@@ -64,6 +64,19 @@ const validRoot = netState<Shape, Event, { READ: { args: {}; answer: number } }>
   // @ts-expect-error child handles belong to their starter; change the starter's data to stop them
   sys.stop(hChild)
   sys.stop()
+
+  const _idleAll: boolean = sys.idle()
+  const _idleTop: boolean = sys.idle(hParent)
+  // @ts-expect-error child handles belong to their starter; check idle on the top-level starter instead
+  sys.idle(hChild)
+  const _draining: Promise<void> = sys.drain(hParent, { signal: new AbortController().signal })
+  const _drainingBare: Promise<void> = sys.drain(hBare)
+  // @ts-expect-error child handles belong to their starter; drain the top-level starter instead
+  sys.drain(hChild)
+  void _idleAll
+  void _idleTop
+  void _draining
+  void _drainingBare
 }
 
 // What must not compile in `setup`:

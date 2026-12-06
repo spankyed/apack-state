@@ -487,7 +487,12 @@ automatically).
   for the next step synchronously without re-entrancy or microtask deferral, and never runs on a `lost` rollback.
 - **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state
-  and everything it started without touching sibling top-level states; `stop()` ends them all. In `@apackdev/state/vue`,
+  and everything it started without touching sibling top-level states; `stop()` ends them all. Before hot-reload,
+  disable, or uninstall, `drain(handle, { signal? })` gracefully drains one top-level subtree — refusing new external
+  work, stopping standing `follows`/`loads`/`arms` (aborting `loads` `signal` and detaching them) and interrupting
+  `run` work, letting already-in-flight `calls` and open `answers` finish naturally, and awaiting `run` bodies and
+  async `defer`/`onExit`/`outside` cleanups in that subtree (`idle(handle)` queries per-subtree quiescence). In
+  `@apackdev/state/vue`,
   each top-level `useState(name)` retains its own last committed snapshot in `src/vue.ts` across a synchronous stop
   (including through Vue teardown hooks) until a new state starts under the same ref, while a `Started` child handle
   still transitions to `undefined`. `setup` keeps a

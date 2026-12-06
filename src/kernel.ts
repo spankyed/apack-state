@@ -22,6 +22,7 @@
 // Those are standing: while the data says so, they go on. An imperative call is not, and is fired by saying so.
 
 import { freeze, produce, put } from './draft.ts'
+import { startOwnedExecution, type OwnedExecution } from './execution.ts'
 import { nextTurn } from './turn.ts'
 import {
   ANSWERED,
@@ -318,6 +319,7 @@ interface Armed {
 }
 interface SlotTask {
   readonly start: () => () => void
+  readonly discard: () => void
   stopInner?: () => void
 }
 interface SlotPool {
@@ -351,6 +353,8 @@ interface Active {
   readonly armed: Map<string, Armed>
   /** Concurrency slot pools for capped `loads.each`, `calls.each`, and `calls.many` declarations. */
   readonly slots: Map<string, SlotPool>
+  /** Per-`run` owned executions so `sys.drain(handle)` interrupts `run` work and awaits its structured `closed` drain. */
+  readonly runs: Set<OwnedExecution<unknown>>
 }
 /**
  * One view being followed or one ask or own work loaded: the values of the fields it named when it was asked, how to
@@ -362,6 +366,8 @@ interface Live {
   readonly because: ReadonlySet<string>
   stop: () => void
   done?: () => void
+  /** Whether a standing load currently has an in-flight request or queued concurrency slot. */
+  inFlight?: boolean
   /** Releases this entry's concurrency slot after `done` finishes, draining the next queued task. */
   release?: () => void
   /**
@@ -379,6 +385,17 @@ interface Poll {
   readonly ms: number
   readonly after: boolean
 }
+interface Owner {
+  readonly ref: string
+  draining: boolean
+  stopped: boolean
+  closing: number
+  readonly closingWaiters: Set<() => void>
+  drain?: {
+    readonly waiters: Set<() => void>
+    started: boolean
+  }
+}
 interface Running {
   /** Each polling load its states declare, with its `every` as it was read when the state started. */
   readonly polls: ReadonlyMap<LooseLoad, Poll>
@@ -392,6 +409,8 @@ interface Running {
   readonly resolved: Map<string, string>
   /** Fields of this running state already traced as `LARGE`, freed when the state stops. */
   readonly reported: Set<string>
+  /** Top-level root lifecycle owner shared across this state and every child/descendant it starts. */
+  readonly owner: Owner
   ref: string
   data: Plain
   root: Active
@@ -419,6 +438,7 @@ type Item = Led &
         ref: string
         event: AnyEvent
         /** Sent by the state to itself. */ own?: true
+        /** Reported by a started child state to its starter. */ fromChild?: true
         /** Came through this system's port. */ across?: true
         /** Sender origin carried across the port, when the sender attached one. */ origin?: WireOrigin
       }
@@ -722,10 +742,25 @@ export interface System<N extends Net = Net> {
     >,
   ): () => void
   /**
-   * Whether nothing is under way here: no work a state is doing, no ask being answered or waited on, nothing put off
-   * and nothing gathered. For a check, to wait until what it did has come to rest and not for a count of turns.
+   * Whether nothing is under way here — or, when given a top-level handle, within that running state and its started
+   * subtree: no work in flight, no open asks, nothing queued, and no async cleanups still closing.
    */
-  idle(): boolean
+  idle(of?: Handle<unknown, never, Asks, any> & { readonly _started?: never }): boolean
+  /**
+   * Gracefully drains a top-level running state and its started subtree before hot-reload, disable, or uninstall:
+   * marks the subtree draining (turning away new external `send`/`tell`/`ask` — asks answered `unavailable`, events
+   * ignored), stops standing reads (`follows`, `loads` — aborting `loads` `signal` and detaching them), armed timers
+   * (`arms`), and state-lifetime `run` work, allows already-in-flight `calls` and open `answers` to finish naturally,
+   * and resolves once `run` bodies, in-flight `calls`/open `answers`, and async `defer`/`onExit`/`outside` cleanups
+   * in the subtree have settled.
+   *
+   * Refuses child handles started via `starts` at compile time and runtime. Idempotent on already-draining or
+   * already-stopped handles. Rejects with `Cancelled` if `options.signal` aborts before draining finishes.
+   */
+  drain(
+    of: Handle<unknown, never, Asks, any> & { readonly _started?: never },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<void>
   /**
    * Stops every running state in reverse start order, or, when given a top-level handle, stops only that state and
    * everything it started. Stopping a handle that is not running is a no-op; child handles started via `starts` are
@@ -817,7 +852,7 @@ export function system<N extends Net = Net>(host: {
   // ── System state (lifetime of this system) ───────────────────────────────────
   const running = new Map<string, Running>()
   /** Refs whose `start()` is queued behind an active flush, until `begin()` runs. */
-  const starting = new Set<string>()
+  const starting = new Map<string, Owner>()
   const committed = new Map<string, unknown>()
   const listeners: Array<
     (
@@ -911,7 +946,7 @@ export function system<N extends Net = Net>(host: {
   // ── Reentrancy flags ─────────────────────────────────────────────────────────
   let stepping = false
   let settling = false
-  let flushing = false
+  let pumping = false
 
   const trace = (line: string): void => {
     try {
@@ -960,12 +995,53 @@ export function system<N extends Net = Net>(host: {
     })
   }
   const frame = host.frame ?? ((run: () => void): void => later(frames, run))
+  const makeOwner = (ref: string): Owner => ({
+    ref,
+    draining: false,
+    stopped: false,
+    closing: 0,
+    closingWaiters: new Set(),
+  })
+  let totalClosing = 0
+  const liveDrains = new Set<Owner>()
+  const closingOwners = new Set<Owner>()
+  const closingOwnersByRef = new Map<string, Set<Owner>>()
+  let checkDrains = (): void => {}
+  const registerClosingOwner = (owner: Owner): void => {
+    let set = closingOwnersByRef.get(owner.ref)
+    if (!set) {
+      set = new Set()
+      closingOwnersByRef.set(owner.ref, set)
+    }
+    set.add(owner)
+  }
+  const beginClosing = (owner: Owner): void => {
+    owner.closing++
+    totalClosing++
+    registerClosingOwner(owner)
+  }
+  const endClosing = (owner: Owner): void => {
+    owner.closing--
+    totalClosing--
+    if (owner.closing === 0) {
+      const set = closingOwnersByRef.get(owner.ref)!
+      set.delete(owner)
+      if (set.size === 0) closingOwnersByRef.delete(owner.ref)
+    }
+    checkDrains()
+  }
+  const trackClosing = (owner: Owner, promise: PromiseLike<unknown>): void => {
+    beginClosing(owner)
+    const done = (): void => endClosing(owner)
+    Promise.resolve(promise).then(done, done)
+  }
   /** Code that is not the kernel's, called where its throwing must not stop the step it is in. */
-  const safely = (what: string, call: () => unknown, ref?: string): void => {
+  const safely = (what: string, call: () => unknown, ref?: string, owner?: Owner): void => {
     const atStep = activeStep
     try {
       const result = call()
       if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
+        if (owner) trackClosing(owner, result as PromiseLike<unknown>)
         ;(result as PromiseLike<unknown>).then(undefined, (error) => {
           defect(`${what} threw: ${said(error)}`, ref, error, undefined, atStep)
         })
@@ -1510,8 +1586,8 @@ export function system<N extends Net = Net>(host: {
     return target
   }
 
-  const eventScopeOf = (mine: Active, key?: string, own?: AbortSignal) => {
-    const alive = (): boolean => !mine.controller.signal.aborted && !own?.aborted
+  const eventScopeOf = (mine: Active, key?: string, own?: AbortSignal, revoked?: AbortSignal) => {
+    const alive = (): boolean => !mine.controller.signal.aborted && !own?.aborted && !revoked?.aborted
     const ref = mine.top.ref
     // What this scope sends once its step is over was led to by that step.
     const began = activeStep
@@ -1594,7 +1670,10 @@ export function system<N extends Net = Net>(host: {
           trace(`${ref} was started by nothing, so it has nobody to report ${event.type} to`)
           return
         }
-        enqueue({ kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent }, began)
+        enqueue(
+          { kind: 'event', ref: starter.ref, event: { ...event, from: starter.from } as AnyEvent, fromChild: true },
+          began,
+        )
       },
       read: (target: { ref: string }) => {
         const found = running.get(target.ref)
@@ -1603,7 +1682,7 @@ export function system<N extends Net = Net>(host: {
       child: (name: string, k?: string) => ({ ref: k === undefined ? `${ref}/${name}` : `${ref}/${name}/${k}` }),
       onExit: (release: () => void | PromiseLike<void>) => {
         if (alive()) mine.releases.add(() => release())
-        else if (mine.controller.signal.aborted && !own?.aborted) safely(`a release of ${ref}`, release, ref)
+        else if (!own?.aborted) safely(`a release of ${ref}`, release, ref, mine.top.owner)
       },
     }
     return key === undefined ? scope : Object.assign(scope, { key })
@@ -1614,12 +1693,13 @@ export function system<N extends Net = Net>(host: {
     own: AbortSignal,
     workSignal: AbortSignal,
     chain?: readonly string[],
+    revoked?: AbortSignal,
   ) => {
     const began = activeStep
-    const base = eventScopeOf(mine, undefined, own)
+    const base = eventScopeOf(mine, undefined, own, revoked)
     const deferred = new Set<() => unknown>()
     const runRelease = (fn: () => unknown): void => {
-      safely(`a release of ${mine.top.ref}`, fn, mine.top.ref)
+      safely(`a release of ${mine.top.ref}`, fn, mine.top.ref, mine.top.owner)
     }
     // On state exit, `exit()` drains `mine.releases` (both `onExit` and `defer`) in reverse registration order after
     // aborting `active.controller`. When work ends or an asker leaves while the state stays, drain only its `defer`s.
@@ -1693,7 +1773,12 @@ export function system<N extends Net = Net>(host: {
           const release =
             cleanup &&
             ((with_: unknown): void => {
-              safely(`releasing outside work of ${where}`, () => cleanup(with_ as Awaited<T>), mine.top.ref)
+              safely(
+                `releasing outside work of ${where}`,
+                () => cleanup(with_ as Awaited<T>),
+                mine.top.ref,
+                mine.top.owner,
+              )
             })
           // It is always taken, so that work failing after its owner has gone is not a failure of the process.
           const onLate = (failed: boolean, with_: unknown): void => {
@@ -1710,27 +1795,32 @@ export function system<N extends Net = Net>(host: {
                 onLate(failed, with_)
                 return
               }
+              beginClosing(mine.top.owner)
               later(waits, () => {
-                if (workSignal.aborted) {
-                  onLate(failed, with_)
-                  return
-                }
-                workSignal.removeEventListener(...left)
-                if (!failed && release) {
-                  if (onDefer) defer(() => release(with_))
-                  else if (onLeave) base.onExit(() => release(with_))
-                  else if (!waiting.heard)
+                try {
+                  if (workSignal.aborted) {
+                    onLate(failed, with_)
+                    return
+                  }
+                  workSignal.removeEventListener(...left)
+                  if (!failed && release) {
+                    if (onDefer) defer(() => release(with_))
+                    else if (onLeave) base.onExit(() => release(with_))
+                    else if (!waiting.heard)
+                      workSignal.addEventListener('abort', () => {
+                        if (!waiting.heard) release(with_)
+                      })
+                  }
+                  settle(with_)
+                  // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
+                  if (failed && !waiting.heard)
                     workSignal.addEventListener('abort', () => {
-                      if (!waiting.heard) release(with_)
+                      if (!waiting.heard)
+                        trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`)
                     })
+                } finally {
+                  endClosing(mine.top.owner)
                 }
-                settle(with_)
-                // A failure nothing has waited for yet may still be: it is said when its work ends with nothing having.
-                if (failed && !waiting.heard)
-                  workSignal.addEventListener('abort', () => {
-                    if (!waiting.heard)
-                      trace(`${where} did not wait for outside work it started, which failed: ${said(with_)}`)
-                  })
               })
             }
           if (workSignal.aborted) {
@@ -1782,6 +1872,7 @@ export function system<N extends Net = Net>(host: {
       pending: new Map(),
       armed: new Map(),
       slots: new Map(),
+      runs: new Set(),
     }
     if (around) around.inside = active
     else top.root = active
@@ -1804,51 +1895,78 @@ export function system<N extends Net = Net>(host: {
         unsay(before)
         const list = [...active.releases].reverse()
         active.releases.clear()
-        for (const cleanup of list) safely(`a release of ${top.ref}`, cleanup, top.ref)
+        for (const cleanup of list) safely(`a release of ${top.ref}`, cleanup, top.ref, top.owner)
         inside.push({ kind: 'failure', of: active, error })
         return active
       }
       if (typeof release === 'function') {
         const cleanup = release as () => void
-        if (active.controller.signal.aborted) safely(`a release of ${top.ref}`, cleanup, top.ref)
+        if (active.controller.signal.aborted) safely(`a release of ${top.ref}`, cleanup, top.ref, top.owner)
         else active.releases.add(() => cleanup())
       } else if (release !== undefined) {
         defect(`${top.ref}${path ? ` in ${path}` : ''}'s setup returned a non-function value`, top.ref)
       }
     }
     const work = part(def, 'run')
-    if (work && !active.controller.signal.aborted) {
+    if (work && !active.controller.signal.aborted && !top.owner.draining) {
       const own = new AbortController()
       const began = activeStep
-      const workSignal = AbortSignal.any([active.controller.signal, own.signal])
-      let made: unknown
+      let syncMade: unknown
+      let syncThrew = false
+      let syncError: unknown
+      let isAsync = false
       // What `run` throws synchronously rolls back its writes and everything it said, and queues a failure taken up
       // when the entering it is part of is done. Whatever it returns — sync or async — is applied at its turn.
-      const runNow = (): void => {
-        made = work(workScopeOf(active, active.controller.signal, own.signal, workSignal))
-      }
-      const before = sayings()
-      try {
-        if (host.transact) host.transact(runNow)
-        else runNow()
-      } catch (error) {
-        unsay(before)
-        abortAfterUnsay(own)
-        if (!(error instanceof Cancelled)) inside.push({ kind: 'failure', of: active, error })
+      const exec = startOwnedExecution(
+        (ctx) => {
+          const workSignal = AbortSignal.any([ctx.signal, own.signal])
+          const runNow = (): void => {
+            syncMade = work(workScopeOf(active, ctx.signal, own.signal, workSignal, undefined, ctx.signal))
+          }
+          const before = sayings()
+          try {
+            if (host.transact) host.transact(runNow)
+            else runNow()
+          } catch (error) {
+            unsay(before)
+            abortAfterUnsay(own)
+            syncThrew = true
+            syncError = error
+            return
+          }
+          if (syncMade instanceof Promise) {
+            isAsync = true
+            return syncMade
+          }
+          return
+        },
+        { parentSignal: active.controller.signal },
+      )
+      if (syncThrew) {
+        if (!(syncError instanceof Cancelled)) inside.push({ kind: 'failure', of: active, error: syncError })
         return active
       }
-      if (made instanceof Promise) {
+      if (isAsync) {
+        active.runs.add(exec)
+        if (active.controller.signal.aborted) trackClosing(top.owner, exec.closed)
         under(
-          made,
+          syncMade as Promise<unknown>,
           (value) => {
+            active.runs.delete(exec)
             own.abort()
-            if (!active.controller.signal.aborted) arrive({ kind: 'result', of: active, value, since: began })
+            if (!exec.signal.aborted) arrive({ kind: 'result', of: active, value, since: began })
+            else checkDrains()
           },
           (error) => {
+            active.runs.delete(exec)
             own.abort()
-            if (error instanceof Cancelled) return
-            if (active.controller.signal.aborted) {
+            if (error instanceof Cancelled) {
+              checkDrains()
+              return
+            }
+            if (exec.signal.aborted) {
               leftFailed(active, error)
+              checkDrains()
               return
             }
             arrive({ kind: 'failure', of: active, error, since: began })
@@ -1856,9 +1974,9 @@ export function system<N extends Net = Net>(host: {
         )
       } else {
         own.abort()
-        if (!active.controller.signal.aborted && made !== undefined && made !== null) {
-          if ((made as { at?: string }).at === undefined) apply(active, made)
-          else inside.push({ kind: 'result', of: active, value: made })
+        if (!active.controller.signal.aborted && syncMade !== undefined && syncMade !== null) {
+          if ((syncMade as { at?: string }).at === undefined) apply(active, syncMade)
+          else inside.push({ kind: 'result', of: active, value: syncMade })
         }
       }
     }
@@ -1869,9 +1987,11 @@ export function system<N extends Net = Net>(host: {
     if (active.inside) exit(active.inside)
     if (active.path) trace(`${active.top.ref} left ${active.path}`)
     active.controller.abort()
-    for (const live of [...active.following.values(), ...active.awaiting.values()]) live.stop()
+    for (const exec of active.runs) trackClosing(active.top.owner, exec.closed)
+    const liveStopped = [...active.following.values(), ...active.awaiting.values()]
     active.following.clear()
     active.awaiting.clear()
+    for (const live of liveStopped) live.stop()
     if (active.pending.size) {
       for (const live of active.pending.values()) live.stop()
       active.pending.clear()
@@ -1905,7 +2025,8 @@ export function system<N extends Net = Net>(host: {
       )
     }
     for (const release of [...active.releases].reverse()) {
-      if (active.releases.delete(release)) safely(`a release of ${active.top.ref}`, release, active.top.ref)
+      if (active.releases.delete(release))
+        safely(`a release of ${active.top.ref}`, release, active.top.ref, active.top.owner)
     }
     const { ...rest } = active.top.data
     for (const field of Object.keys(part(active.def, 'data') ?? {})) delete rest[field]
@@ -2016,7 +2137,7 @@ export function system<N extends Net = Net>(host: {
         const stopPoll = (): void => {
           live.cancelPoll = undefined
           live.stop = () => {}
-          safely(`cancelling ${top.ref}'s poll ${id}`, cancel, top.ref)
+          safely(`cancelling ${top.ref}'s poll ${id}`, cancel, top.ref, top.owner)
         }
         live.stop = stopPoll
         live.cancelPoll = stopPoll
@@ -2125,13 +2246,20 @@ export function system<N extends Net = Net>(host: {
       drainSlots(pool)
     }
   }
-  const runCapped = (at: Active, poolKey: string, limit: number, live: Live, start: () => () => void): (() => void) => {
+  const runCapped = (
+    at: Active,
+    poolKey: string,
+    limit: number,
+    live: Live,
+    start: () => () => void,
+    discard: () => void,
+  ): (() => void) => {
     let pool = at.slots.get(poolKey)
     if (!pool) {
       pool = { limit, active: 0, queue: new Set() }
       at.slots.set(poolKey, pool)
     }
-    const task: SlotTask = { start }
+    const task: SlotTask = { start, discard }
     live.release = () => {
       pool.active--
       dirtyPools.add(pool)
@@ -2139,10 +2267,12 @@ export function system<N extends Net = Net>(host: {
     pool.queue.add(task)
     dirtyPools.add(pool)
     return () => {
-      if (pool.queue.delete(task)) return
+      if (pool.queue.delete(task) || !task.stopInner) return
+      const stop = task.stopInner
+      task.stopInner = undefined
       pool.active--
       dirtyPools.add(pool)
-      task.stopInner!()
+      stop()
     }
   }
   const beginLoad = (
@@ -2155,6 +2285,7 @@ export function system<N extends Net = Net>(host: {
     what: unknown,
     live: Live,
   ): (() => void) => {
+    live.inFlight = true
     const start = (): (() => void) => {
       const opId = ++causalSeq
       const given = new AbortController()
@@ -2200,7 +2331,9 @@ export function system<N extends Net = Net>(host: {
       return () => given.abort()
     }
     if (declared.concurrency !== undefined) {
-      return runCapped(at, `load/${name}`, declared.concurrency, live, start)
+      return runCapped(at, `load/${name}`, declared.concurrency, live, start, () => {
+        live.inFlight = false
+      })
     }
     return start()
   }
@@ -2246,6 +2379,7 @@ export function system<N extends Net = Net>(host: {
           given: () => Plain,
           resolve?: (name: string) => string,
         ): void => {
+          if (at.controller.signal.aborted) return
           let entering: Plain
           try {
             entering = given()
@@ -2253,13 +2387,14 @@ export function system<N extends Net = Net>(host: {
             defect(`${top.ref} could not say what to give ${ref}: ${said(error)}`, top.ref, error)
             return
           }
+          if (at.controller.signal.aborted) return
           const check = cannotBegin(def as LooseDef, entering)
           if (check.problem !== undefined) {
             defect(`${ref} ${check.problem}`, ref, check.error)
             return
           }
           at.started.add(ref)
-          begin(ref, def as LooseDef, check.initials, check.polls, entering, { ref: top.ref, from }, resolve)
+          begin(ref, def as LooseDef, check.initials, check.polls, entering, { ref: top.ref, from }, resolve, top.owner)
         }
         // A state is `{ def }`, with its resolver where it has one, and what `start` makes always holds `state`.
         if (!('state' in declared)) {
@@ -2431,7 +2566,7 @@ export function system<N extends Net = Net>(host: {
                 defect(`${top.ref} could not follow ${id}: ${said(error)}`, top.ref, error)
                 return undefined
               }
-              return () => safely(`stopping ${top.ref}'s view ${id}`, runningView, top.ref)
+              return () => safely(`stopping ${top.ref}'s view ${id}`, runningView, top.ref, top.owner)
             })
           }
           const from = declared.from ?? []
@@ -2506,7 +2641,7 @@ export function system<N extends Net = Net>(host: {
       for (const [ref, touched] of [...stale]) {
         stale.delete(ref)
         const top = running.get(ref)
-        if (top) match(top, touched)
+        if (top && !top.owner.draining) match(top, touched)
       }
     }
     reloads.clear()
@@ -2829,6 +2964,7 @@ export function system<N extends Net = Net>(host: {
     entering: Plain = {},
     starter?: Running['starter'],
     resolve?: (name: string) => string,
+    rootOwner?: Owner,
   ): void => {
     const calls = new Map<string, 'single' | 'each' | 'many'>()
     const arms = new Map<string, 'single' | 'each'>()
@@ -2840,11 +2976,13 @@ export function system<N extends Net = Net>(host: {
     survey(def)
     restarted.add(ref)
     mark(ref)
+    const owner = rootOwner ?? makeOwner(ref)
     const top: Running = {
       ref,
       data: Object.freeze({}),
       root: undefined as unknown as Active,
       starter,
+      owner,
       calls,
       arms,
       polls,
@@ -2864,6 +3002,16 @@ export function system<N extends Net = Net>(host: {
     exit(top.root)
     running.delete(ref)
     changed.add(ref)
+    if (!top.starter) {
+      const { owner } = top
+      owner.stopped = true
+      liveDrains.delete(owner)
+      if (owner.drain) {
+        for (const wake of owner.drain.waiters) owner.closingWaiters.add(wake)
+        owner.drain = undefined
+        closingOwners.add(owner)
+      }
+    }
   }
 
   const large = (top: Running, field: string): void => {
@@ -3186,9 +3334,12 @@ export function system<N extends Net = Net>(host: {
     const askId = askedOf.get(question)?.id ?? ++causalSeq
     askedOf.set(question, { ref: item.ref, name, id: askId })
     note(item)
-    const found = top && taker(top, 'answers', name)
+    const found = top && !top.owner.draining && taker(top, 'answers', name)
     if (!found) {
-      answer(question, refusal('unavailable', `${item.ref} does not take ${name}`))
+      answer(
+        question,
+        refusal('unavailable', top?.owner.draining ? `${item.ref} is draining` : `${item.ref} does not take ${name}`),
+      )
       return MADE
     }
     const signal = gone ? AbortSignal.any([found.of.controller.signal, gone]) : found.of.controller.signal
@@ -3229,6 +3380,7 @@ export function system<N extends Net = Net>(host: {
       if (made instanceof Promise) {
         found.of.questions.add(question)
         answeringOf.set(question, found.of)
+        trackClosing(found.of.top.owner, made)
         under(
           made,
           (value) => {
@@ -3312,6 +3464,7 @@ export function system<N extends Net = Net>(host: {
         const top = at.top
         const declared = declaredBy(at.def).calls[name]!
         if (item.kind === 'cancel') return cancelCall(at, top, declared.kind, name, key)
+        if (top.owner.draining) return MADE
         if (declared.kind === 'each' && typeof key !== 'string') {
           defect(`${top.ref} cannot call ${name} without a string key`, top.ref)
           return NOT_MADE
@@ -3394,7 +3547,9 @@ export function system<N extends Net = Net>(host: {
         }
         live.stop =
           declared.concurrency !== undefined
-            ? runCapped(at, `call/${name}`, declared.concurrency, live, start)
+            ? runCapped(at, `call/${name}`, declared.concurrency, live, start, () => {
+                at.pending.delete(id)
+              })
             : start()
         return MADE
       }
@@ -3411,6 +3566,7 @@ export function system<N extends Net = Net>(host: {
         const top = at.top
         const declared = declaredBy(at.def).arms[name]!
         if (item.kind === 'disarm') return disarmTimer(at, top, declared.kind, name, key)
+        if (top.owner.draining) return MADE
         if (declared.kind === 'each' && typeof key !== 'string') {
           defect(`${top.ref} cannot arm ${name} without a string key`, top.ref)
           return NOT_MADE
@@ -3442,7 +3598,7 @@ export function system<N extends Net = Net>(host: {
           return NOT_MADE
         }
         if (prev) prev.stop!()
-        live.stop = () => safely(`disarming ${top.ref}'s timer ${id}`, cancel, top.ref)
+        live.stop = () => safely(`disarming ${top.ref}'s timer ${id}`, cancel, top.ref, top.owner)
         if (!prev) armedChanged(top)
         note(item)
         return MADE
@@ -3512,6 +3668,7 @@ export function system<N extends Net = Net>(host: {
         // A read that has ended stays as what was asked, so that it is not asked again until its fields change. There
         // is nothing left of it to give up: stopping it later tells nobody.
         else {
+          item.live.inFlight = false
           item.live.stop = () => {}
           const poll = item.of.top.polls.get(declared as LooseLoad)
           if (poll) schedulePoll(item.of, item.name, item.id, item.key, item.live, poll.ms, activeStep)
@@ -3544,6 +3701,11 @@ export function system<N extends Net = Net>(host: {
         }
         switch (item.kind) {
           case 'event': {
+            if (!item.own && !item.fromChild && top?.owner.draining) {
+              if (logging) logging.handled.push({ ...handledOf(item), ignored: 'unhandled' })
+              trace(`${item.ref} ignored ${item.event.type} while draining`)
+              return MADE
+            }
             // What a state raises is looked for among what only it raises, and then among what anyone may. What
             // comes from outside is looked for among what anyone may send, and nowhere else.
             const found =
@@ -3588,9 +3750,16 @@ export function system<N extends Net = Net>(host: {
    * steps, so that nobody is left waiting on one.
    */
   const turnAway = (items: readonly Work[], why: string): void => {
-    for (const item of items)
-      if (item.kind === 'ask')
+    for (const item of items) {
+      if (item.kind === 'ask' || item.kind === 'answer') {
+        answeringOf.get(item.question)?.questions.delete(item.question)
         safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
+      } else if (item.kind === 'done') {
+        item.live.done?.()
+        if (item.made) item.of.pending.delete(item.id)
+        else item.live.inFlight = false
+      }
+    }
   }
   const STOPPED = 'It stopped when it could not keep what a step wrote'
   const HALTED = 'The step was halted after running away'
@@ -3610,6 +3779,30 @@ export function system<N extends Net = Net>(host: {
    * that was waiting to be taken is told there is nothing to take it, and every state ends, which ends the work it
    * was doing and the asks it was answering. Nothing is left that somebody could be waiting on.
    */
+  const discardStarting = (): void => {
+    for (const owner of starting.values()) {
+      owner.stopped = true
+      liveDrains.delete(owner)
+      if (owner.drain) {
+        for (const wake of owner.drain.waiters) owner.closingWaiters.add(wake)
+        owner.drain = undefined
+        closingOwners.add(owner)
+      }
+    }
+    starting.clear()
+  }
+  const clearQueuedPools = (): void => {
+    for (const top of running.values()) {
+      for (let active: Active | undefined = top.root; active; active = active.inside) {
+        for (const pool of active.slots.values()) {
+          for (const task of [...pool.queue]) {
+            pool.queue.delete(task)
+            task.discard()
+          }
+        }
+      }
+    }
+  }
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
     defect(
@@ -3628,6 +3821,7 @@ export function system<N extends Net = Net>(host: {
     turnAway(inside.drain(), STOPPED)
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
+    discardStarting()
     const refs = [...changed]
     clearScratch()
     committed.clear()
@@ -3856,7 +4050,6 @@ export function system<N extends Net = Net>(host: {
       logging = undefined
       if (!flush) activeStep = undefined
     }
-    flushing = true
     try {
       if (stepCommitted && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       flush()
@@ -3864,7 +4057,6 @@ export function system<N extends Net = Net>(host: {
       const number = ++logged
       if (log && told) safely('the step log', () => log({ number, systemId, ...told }))
       activeStep = undefined
-      flushing = false
     }
   }
   /**
@@ -3887,37 +4079,46 @@ export function system<N extends Net = Net>(host: {
     return true
   }
   const pump = (): void => {
-    while (!stepping && !flushing && outside.any) {
-      const next = outside.peek()
-      // A delivery only ever arrives from outside a step, so this is where each has its turn: one that is stale by
-      // then takes no step, is not logged, and counts for nothing against the limit.
-      if ('live' in next && isStale(next)) {
-        outside.shift()
-        continue
-      }
-      if (next.kind === 'stop') {
-        outside.shift()
-        // A system that could not keep a step's rows has ended every state already, and has nothing left to stop.
-        if (!broken) step(next.fn, true)
-        continue
-      }
-      // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
-      const why = refusing()
-      if (why !== undefined) {
-        turnAway(inside.drain(), why)
-        outside.shift()
-        turnAway([next], why)
-        continue
-      }
-      if (next.kind === 'run') {
-        outside.shift()
-        step(next.fn)
-      } else {
-        step(() => {
+    if (pumping) return
+    pumping = true
+    try {
+      while (outside.any) {
+        const next = outside.peek()
+        // A delivery only ever arrives from outside a step, so this is where each has its turn: one that is stale by
+        // then takes no step, is not logged, and counts for nothing against the limit.
+        if ('live' in next && isStale(next)) {
           outside.shift()
-          handle(next)
-        })
+          continue
+        }
+        if (next.kind === 'stop') {
+          outside.shift()
+          // A system that could not keep a step's rows has ended every state already, and has nothing left to stop.
+          if (!broken) step(next.fn, true)
+          continue
+        }
+        // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
+        const why = refusing()
+        if (why !== undefined) {
+          discardStarting()
+          clearQueuedPools()
+          turnAway(inside.drain(), why)
+          outside.shift()
+          turnAway([next], why)
+          continue
+        }
+        if (next.kind === 'run') {
+          outside.shift()
+          step(next.fn)
+        } else {
+          step(() => {
+            outside.shift()
+            handle(next)
+          })
+        }
       }
+      checkDrains()
+    } finally {
+      pumping = false
     }
   }
   const run = (fn: () => void, stopping = false): void => {
@@ -3994,6 +4195,87 @@ export function system<N extends Net = Net>(host: {
     },
   }
 
+  const collectSubtree = (rootRef: string, out = new Set<string>()): Set<string> => {
+    out.add(rootRef)
+    const top = running.get(rootRef)
+    if (!top) return out
+    for (let active: Active | undefined = top.root; active; active = active.inside) {
+      for (const childRef of active.started) collectSubtree(childRef, out)
+    }
+    return out
+  }
+  const drainRefNow = (ref: string): void => {
+    const top = running.get(ref)
+    if (!top) return
+    for (let active: Active | undefined = top.root; active; active = active.inside) {
+      const liveStopped = [...active.following.values(), ...active.awaiting.values()]
+      active.following.clear()
+      active.awaiting.clear()
+      for (const live of liveStopped) live.stop()
+      if (active.armed.size) {
+        const armed = [...active.armed.values()]
+        active.armed.clear()
+        for (const live of armed) live.stop!()
+        armedChanged(top)
+      }
+      for (const exec of [...active.runs]) {
+        trackClosing(top.owner, exec.closed)
+        exec.interrupt()
+      }
+    }
+  }
+  const isOwnerIdle = (owner: Owner): boolean => {
+    if (owner.closing > 0) return false
+    for (const ref of collectSubtree(owner.ref)) {
+      const cur = running.get(ref)!
+      for (let active: Active | undefined = cur.root; active; active = active.inside) {
+        if (active.pending.size || active.questions.size || active.runs.size) return false
+        for (const live of active.awaiting.values()) if (live.inFlight) return false
+      }
+    }
+    return true
+  }
+  const awaitClosing = (owners: readonly Owner[], ref: string, signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      let remaining = owners.length
+      const cleanups: Array<() => void> = []
+      const onAbort = (): void => {
+        for (const clean of cleanups) clean()
+        reject(new Cancelled(`drain ${ref}`))
+      }
+      const doneOne = (): void => {
+        if (--remaining > 0) return
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      for (const owner of owners) {
+        owner.closingWaiters.add(doneOne)
+        closingOwners.add(owner)
+        cleanups.push(() => {
+          owner.closingWaiters.delete(doneOne)
+          if (owner.closingWaiters.size === 0) closingOwners.delete(owner)
+        })
+      }
+      signal?.addEventListener('abort', onAbort)
+    })
+  checkDrains = (): void => {
+    for (const owner of liveDrains) {
+      const drain = owner.drain!
+      if (!drain.started || !isOwnerIdle(owner)) continue
+      const { waiters } = drain
+      owner.drain = undefined
+      liveDrains.delete(owner)
+      for (const wake of waiters) wake()
+    }
+    for (const owner of closingOwners) {
+      if (owner.closing > 0) continue
+      const waiters = [...owner.closingWaiters]
+      owner.closingWaiters.clear()
+      closingOwners.delete(owner)
+      for (const wake of waiters) wake()
+    }
+  }
+
   const self: System = {
     port,
     start: (ref, made, ...entering) => {
@@ -4006,11 +4288,12 @@ export function system<N extends Net = Net>(host: {
       const check = cannotBegin(def, initial)
       if (check.problem !== undefined)
         throw new Error(`${ref} ${check.problem}`, check.error !== undefined ? { cause: check.error } : undefined)
-      starting.add(ref)
+      const owner = makeOwner(ref)
+      starting.set(ref, owner)
       try {
         run(() => {
           starting.delete(ref)
-          begin(ref, def, check.initials, check.polls, initial, undefined, made.resolve)
+          begin(ref, def, check.initials, check.polls, initial, undefined, made.resolve, owner)
         })
       } catch (error) {
         starting.delete(ref)
@@ -4065,7 +4348,73 @@ export function system<N extends Net = Net>(host: {
         }
       }
     },
-    idle: () => pending === 0 && !due && !stepping && !flushing && !outside.any,
+    idle: (of) => {
+      if (of === undefined) return pending === 0 && !due && !pumping && !outside.any && totalClosing === 0
+      const existing = running.get(of.ref)
+      if (existing?.starter)
+        throw new Error(
+          `${called} cannot check idle on ${of.ref}: it was started by ${existing.starter.ref}; check its top-level starter instead`,
+        )
+      if (pumping || starting.has(of.ref)) return false
+      if (existing) return isOwnerIdle(existing.owner)
+      return !closingOwnersByRef.has(of.ref)
+    },
+    drain: (of, options) => {
+      const existing = running.get(of.ref)
+      if (existing?.starter)
+        throw new Error(
+          `${called} cannot drain ${of.ref}: it was started by ${existing.starter.ref}; drain its top-level starter instead`,
+        )
+      if (options?.signal?.aborted) return Promise.reject(new Cancelled(`drain ${of.ref}`))
+      const liveOwner = existing?.owner ?? starting.get(of.ref)
+      if (!liveOwner) {
+        const prior = [...(closingOwnersByRef.get(of.ref) ?? [])]
+        if (!prior.length && !pumping) return Promise.resolve()
+        const targets = prior.length ? prior : [makeOwner(of.ref)]
+        return awaitClosing(targets, of.ref, options?.signal)
+      }
+      if (!liveOwner.drain) {
+        liveOwner.drain = { waiters: new Set(), started: liveOwner.draining }
+        liveDrains.add(liveOwner)
+        if (!liveOwner.draining) {
+          outside.push({
+            kind: 'stop',
+            fn: () => {
+              if (liveOwner.stopped) return
+              liveOwner.drain!.started = true
+              liveOwner.draining = true
+              for (const ref of collectSubtree(of.ref)) drainRefNow(ref)
+            },
+          })
+          pump()
+        }
+      }
+      if (liveOwner.stopped) {
+        if (liveOwner.closing === 0) return Promise.resolve()
+        return awaitClosing([liveOwner], of.ref, options?.signal)
+      }
+      if (!liveOwner.drain) return Promise.resolve()
+      if (liveOwner.drain.started && !pumping && isOwnerIdle(liveOwner)) {
+        liveDrains.delete(liveOwner)
+        liveOwner.drain = undefined
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve, reject) => {
+        const signal = options?.signal
+        const onAbort = (): void => {
+          liveOwner.drain?.waiters.delete(onDone)
+          liveOwner.closingWaiters.delete(onDone)
+          if (liveOwner.closingWaiters.size === 0) closingOwners.delete(liveOwner)
+          reject(new Cancelled(`drain ${of.ref}`))
+        }
+        const onDone = (): void => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }
+        liveOwner.drain!.waiters.add(onDone)
+        signal?.addEventListener('abort', onAbort)
+      })
+    },
     stop: (of) => {
       if (of === undefined) {
         run(() => {
