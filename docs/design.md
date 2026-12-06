@@ -481,6 +481,9 @@ automatically).
   `run` on `start`, and cleanup work on `stop`, inside their step's `transact`, a write conflict in `setup`, in `run`
   (even when `failed` is declared), or in an `onExit` cleanup at `stop` poisons that unit, ends the start or stop step
   as `lost`, stops the entire system (sibling states included), leaves nothing sent or written, and refuses further work.
+  An optional `afterTransact()` hook on `system(host)` runs once per committed step after `transact` returns, `stepping`
+  clears, outputs flush, and `log` runs — while `flushing` still queues any follow-up `raise`/`tell`/`send`/`ask` for
+  the next step synchronously without re-entrancy or microtask deferral, and never runs on a `lost` rollback.
 - **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state
   and everything it started without touching sibling top-level states; `stop()` ends them all. In `@apackdev/state/vue`,
@@ -492,7 +495,9 @@ automatically).
   the kernel cancels any `ask`, `sleep` or `outside` it started and ignores any later calls on its scope (`raise`, `tell`,
   `progress`, etc.). Public `scope.signal` means cancellation only (the state was left, the asker left, or the system
   stopped): it does not abort on normal completion, so outside work handed `scope.signal` and not awaited is not stopped
-  when `run` or an ask returns.
+  when `run` or an ask returns. Public `scope.rootSignal` aborts only when the outermost running state stops (surviving
+  substate transitions and asking client disconnects), giving long-lived systems an actor-lifetime cancellation token
+  without closure-scoped active flags.
 - **An answer and the change it makes are one thing.** Whoever asked is never told of a change that was not made.
 - **An ask, a `sleep` or an `outside` whose owner has gone throws `Cancelled` where it is awaited**, so `finally` runs and what was held is let go.
 - **Work waits through its scope.** Work the kernel did not start is waited for with `outside((signal) => …)` (an

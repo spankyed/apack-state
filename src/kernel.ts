@@ -756,6 +756,13 @@ export function system<N extends Net = Net>(host: {
    */
   transact?: Transact
   /**
+   * Called once after each committed step's `transact` returns, `stepping` is cleared, subscribers and outgoing
+   * deliveries have flushed, and `log` has run — while `flushing` still queues any follow-up `raise`, `tell`, `send`,
+   * or `ask` cleanly for the next step in the same pump turn without re-entrancy. Not called when `transact` throws
+   * (rolled back) or an internal kernel error aborts the step. Exceptions are reported as a `Defect`.
+   */
+  afterTransact?(): void
+  /**
    * Runs something later, after whatever is ahead of it in its lane. The default is the next turn of the event loop.
    * A check gives a schedule here, which decides the order between lanes and can run every one of them. It is a later
    * turn and never a microtask: what `outside` gives is given by it, so that nothing is queued behind a wait's ending
@@ -1510,6 +1517,7 @@ export function system<N extends Net = Net>(host: {
         return stepNow ?? readNow()
       },
       signal: mine.controller.signal,
+      rootSignal: mine.top.root.controller.signal,
       raise: (event: AnyEvent) => {
         if (alive()) enqueue({ kind: 'event', ref, event, own: true }, began)
       },
@@ -3738,6 +3746,7 @@ export function system<N extends Net = Net>(host: {
     let handled = false
     let told: typeof logging
     let flush: (() => void) | undefined
+    let committed = false
     const all = (): void => {
       first()
       let count = 0
@@ -3827,7 +3836,10 @@ export function system<N extends Net = Net>(host: {
         }
         flush = lost(error, told)
       }
-      if (!flush) flush = prepareCommit(told)
+      if (!flush) {
+        committed = true
+        flush = prepareCommit(told)
+      }
     } finally {
       stepping = false
       stepNow = undefined
@@ -3842,6 +3854,7 @@ export function system<N extends Net = Net>(host: {
       const number = ++logged
       if (log && told) safely('the step log', () => log({ number, systemId, ...told }))
       activeStep = undefined
+      if (committed && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       flushing = false
     }
   }

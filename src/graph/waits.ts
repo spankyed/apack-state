@@ -29,6 +29,7 @@ const SCOPE_SPEAKS: Record<keyof Scope<{}, '', AnyEvent, Net>, boolean> = {
   snapshot: false,
   now: false,
   signal: false,
+  rootSignal: false,
   read: false,
   child: false,
   raise: true,

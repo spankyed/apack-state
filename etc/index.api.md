@@ -760,6 +760,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
     reload<K extends keyof DataAt<R, H, 'loads'> & string>(name: K, ...key: DataAt<R, H, 'loads'>[K] extends 'each' ? [key?: string] : []): void;
     // Warning: (ae-forgotten-export) The symbol "ReportsOf" needs to be exported by the entry point index.d.ts
     report(event: Read<ReportsOf<R>>): void;
+    readonly rootSignal: AbortSignal;
     readonly signal: AbortSignal;
     sleep(ms: number): Promise<void>;
     readonly snapshot: Value<R>;
@@ -914,6 +915,7 @@ export function system<N extends Net = Net>(host: {
     name?: string;
     views?: ViewHost;
     transact?: Transact;
+    afterTransact?(): void;
     later?(lane: Lane, run: () => void): void;
     frame?(run: () => void): void;
     trace?(line: string): void;
