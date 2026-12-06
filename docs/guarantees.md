@@ -221,7 +221,7 @@ incarnation token:
 
 ## Name resolution (`forNet(resolve)` / `vueBinding(resolve)`)
 
-`resolve` is a static namespace prefixing hook (e.g., mapping bare own-pack names to `<packId>/<name>`), **not** a
+`resolve` is a static namespace prefixing hook (e.g., mapping bare local names to `<namespace>/<name>`), **not** a
 dynamic service locator:
 
 - **Purity and stability.** `resolve` must be pure, deterministic, and return a non-empty string. At runtime the kernel

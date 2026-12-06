@@ -79,7 +79,7 @@ export interface SystemLink {
 
 /** Options for `composeGraphs`. */
 export interface ComposeOptions {
-  /** Optional ref-to-graph-title mapping (e.g. `{ notes: 'Notes' }` or `{ 'pack:git/notes': 'Notes' }`). */
+  /** Optional ref-to-graph-title mapping (e.g. `{ notes: 'Notes' }` or `{ 'app/notes': 'Notes' }`). */
   readonly wiring?: Readonly<Record<string, string>>
   /** When `true`, flag `tell`/`ask`/`broadcast`/`load`/`call` targets not registered in the composed graph set. */
   readonly closed?: boolean

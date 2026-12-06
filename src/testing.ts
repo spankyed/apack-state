@@ -1,5 +1,5 @@
 /// <reference lib="esnext.disposable" preserve="true" />
-// What a pack's checks are written with: the schedule of `@apackdev/orderings`, which runs a scenario under every
+// What state checks are written with: the schedule of `@apackdev/orderings`, which runs a scenario under every
 // order, a system on it, and scenarios made from the events a state declares. `@apackdev/state/testing`.
 //
 // A scenario builds systems on the schedule it is handed and returns what must hold once everything has come to rest.
