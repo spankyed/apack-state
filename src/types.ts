@@ -622,6 +622,89 @@ type NextAfterAwait<R, H extends string> =
         : { at: T; data: Givable<Gained<R, H, T>> }
     }[Paths<R>]
 
+/** @internal Brand marking a two-phase `{ prepare?, work, done }` ask descriptor built by `answers: (answer) => ...`. */
+export const TWO_PHASE_ANSWER = Symbol()
+declare const ANSWER_FOR: unique symbol
+
+/** Synchronous read-only scope passed to `prepare` in a two-phase `answers` entry (runs inside the arriving step). */
+type AnswerPrepareScope<R, H extends string, A extends AskShape> = {
+  readonly data: Read<DataAt<R, H>>
+  readonly snapshot: Value<R>
+  readonly now: number
+  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): Error
+}
+
+/** Synchronous committing scope passed to `done` in a two-phase `answers` entry (runs inside a fresh step transaction). */
+type AnswerDoneScope<R, H extends string, E extends AnyEvent, A extends AskShape, N extends Net> = EventScope<
+  R,
+  H,
+  E,
+  N
+> & {
+  /** The deeply frozen arguments passed to this ask. */
+  readonly args: Read<A['args']>
+  /**
+   * `throw refuse(kind, message)` rolls back this committing step and answers with one of the refusals the ask
+   * declares.
+   */
+  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): Error
+}
+
+/** Synchronous return allowed from an `answers` handler or two-phase `done` callback. */
+type AnswerReturn<R, H extends string, A extends AskShape> =
+  | Read<A['answer']>
+  | Answered<Read<A['answer']>, Next<R, H> | undefined>
+
+/** Branded two-phase ask handler returned by the `answer` builder in `answers: (answer) => ({ ... })`. */
+interface TwoPhaseAnswer<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net, Q extends string> {
+  readonly [ANSWER_FOR]: Q
+  readonly _?: (scope: [R, H, E, A, N]) => [R, H, E, A, N]
+}
+
+/** Builder handed to `answers: (answer) => ({ ... })` for declaring two-phase `{ prepare?, work, done }` ask handlers. */
+interface AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> {
+  /**
+   * Declares a two-phase asynchronous ask handler: `work` runs off-transaction with `WorkScope`, and `done` runs
+   * synchronously in a fresh committing step inside `host.transact` with `EventScope`, `args`, and `refuse`.
+   */
+  <Q extends keyof A & string, T>(
+    name: Q,
+    spec: {
+      readonly prepare?: undefined
+      readonly work: (
+        this: void,
+        args: Read<A[Q]['args']>,
+        scope: WorkScope<Read<ProgressOf<A[Q]>>>,
+      ) => T | PromiseLike<T>
+      readonly done: (
+        this: void,
+        outcome: Outcome<Awaited<T>, WorkFailure>,
+        scope: AnswerDoneScope<R, H, E, A[Q], N>,
+      ) => AnswerReturn<R, H, A[Q]>
+    },
+  ): TwoPhaseAnswer<R, H, E, A, N, Q>
+  /**
+   * Declares a two-phase asynchronous ask handler with a synchronous `prepare` pre-step (runs inside the arriving step
+   * with `data`/`snapshot`/`now`/`refuse` before launching off-transaction `work`), followed by synchronous `done`.
+   */
+  <Q extends keyof A & string, I, T>(
+    name: Q,
+    spec: {
+      readonly prepare: (
+        this: void,
+        args: Read<A[Q]['args']>,
+        scope: AnswerPrepareScope<R, H, A[Q]>,
+      ) => I extends PromiseLike<unknown> ? never : I
+      readonly work: (this: void, input: I, scope: WorkScope<Read<ProgressOf<A[Q]>>>) => T | PromiseLike<T>
+      readonly done: (
+        this: void,
+        outcome: Outcome<Awaited<T>, WorkFailure>,
+        scope: AnswerDoneScope<R, H, E, A[Q], N>,
+      ) => AnswerReturn<R, H, A[Q]>
+    },
+  ): TwoPhaseAnswer<R, H, E, A, N, Q>
+}
+
 /**
  * Asks: may be async. What a handler returns is the answer. Return `answered(answer)` to mark an answer with no
  * change (disambiguating `unknown`/`{}`/record/generic types for static graph analysis), or `answered(answer, next)`
@@ -633,9 +716,13 @@ type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extend
     args: A[Q]['args'],
     scope: AskScope<R, H, E, N, A[Q]>,
   ) =>
-    | Read<A[Q]['answer']>
-    | Answered<Read<A[Q]['answer']>, Next<R, H> | undefined>
+    | AnswerReturn<R, H, A[Q]>
     | Promise<Read<A[Q]['answer']> | Answered<Read<A[Q]['answer']>, NextAfterAwait<R, H> | undefined>>
+}
+
+/** Built asks table returned by `answers: (answer) => ({ ... })`, allowing both plain and two-phase ask handlers. */
+type BuiltAnswering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
+  [Q in keyof A]?: Answering<R, H, E, A, N>[Q] | TwoPhaseAnswer<R, H, E, A, N, Q & string>
 }
 
 /**
@@ -667,8 +754,13 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * sent to it from outside is looked for in `on` alone.
    */
   internal?: On<R, H, InternalOf<R>, E, N>
-  /** The asks it answers while it is the case. An ask goes to the innermost state that answers it. */
-  answers?: Answering<R, H, E, A, N>
+  /**
+   * The asks it answers while it is the case. An ask goes to the innermost state that answers it. Accepts either an
+   * object map of handlers or a builder `(answer) => ({ ... })` for two-phase `{ prepare?, work, done }` asks.
+   */
+  answers?:
+    | Answering<R, H, E, A, N>
+    | ((this: void, answer: AnswerBuilder<R, H, E, A, N>) => BuiltAnswering<R, H, E, A, N>)
   /**
    * Synchronous, state-scoped setup hook held for as long as this state is the case (e.g. subscriptions, resource
    * acquisition, cleanup registration, timer arming, and communication). Runs synchronously on entry before `run` with
@@ -2185,6 +2277,7 @@ export const freezeDefinition = <T>(value: T): T => {
  * @internal
  */
 export interface Tables {
+  readonly answers: Readonly<Record<string, unknown>>
   readonly follows: Readonly<Record<string, unknown>>
   readonly loads: Readonly<Record<string, unknown>>
   readonly calls: Readonly<Record<string, unknown>>
@@ -2223,6 +2316,21 @@ const armEntry = (kind: 'single' | 'each', options?: unknown): object => {
   }
   return { kind, after, whenArmed, expired }
 }
+/**
+ * A two-phase ask handler as its builder was called. Validates the name and spec functions eagerly so broken
+ * definitions fail at `state()(def)` construction time instead of post-commit.
+ */
+const answerEntry = (name: unknown, spec: unknown): object => {
+  if (typeof name !== 'string' || !name) throw new Error('answer() requires a non-empty ask name')
+  if (typeof spec !== 'object' || spec === null)
+    throw new Error(`answer('${name}') requires a { prepare?, work, done } spec`)
+  const { prepare, work, done } = spec as { prepare?: unknown; work?: unknown; done?: unknown }
+  if (prepare !== undefined && typeof prepare !== 'function')
+    throw new Error(`answer('${name}').prepare must be a function`)
+  if (typeof work !== 'function') throw new Error(`answer('${name}').work must be a function`)
+  if (typeof done !== 'function') throw new Error(`answer('${name}').done must be a function`)
+  return { [TWO_PHASE_ANSWER]: true, name, prepare, work, done }
+}
 /** Calls a definition's table builder under `key` with what makes its entries, and freezes them. */
 const called = (def: object, key: string, helpers: unknown): Readonly<Record<string, unknown>> => {
   const builder = declares(def, key)
@@ -2233,17 +2341,34 @@ const calledOf =
   (of: unknown, ask?: string, options?: object): object => ({ kind, ...entryOf(of, ask, options) })
 
 /**
- * The `follows`, `loads`, `calls` and `arms` tables `def` declares, made once and frozen with everything plain they
- * hold: each entry, and what its builder closes over and hands back, a `from` list or an `every` among them. A
- * definition built by `state()(def)` has them made and frozen as it is built; one that was not, the first time they
+ * The `answers`, `follows`, `loads`, `calls` and `arms` tables `def` declares, made once and frozen with everything
+ * plain they hold: each entry, and what its builder closes over and hands back, a `from` list or an `every` among them.
+ * A definition built by `state()(def)` has them made and frozen as it is built; one that was not, the first time they
  * are read.
  * @internal
  */
 export const tablesOf = (def: object): Tables => {
   let made = tables.get(def)
   if (!made) {
+    const rawAnswers = declares(def, 'answers')
+    let builtAnswers: Readonly<Record<string, unknown>>
+    if (typeof rawAnswers === 'function') {
+      builtAnswers = called(def, 'answers', answerEntry)
+      for (const [key, entry] of Object.entries(builtAnswers)) {
+        const declared = (entry as { [TWO_PHASE_ANSWER]?: boolean; name?: string } | null | undefined)?.[
+          TWO_PHASE_ANSWER
+        ]
+          ? (entry as { name: string }).name
+          : undefined
+        if (declared !== undefined && declared !== key)
+          throw new Error(`answers.${key} was built with answer('${declared}'), expected answer('${key}')`)
+      }
+    } else {
+      builtAnswers = freezeDefinition((rawAnswers as Record<string, unknown> | undefined) ?? {})
+    }
     // Each table is frozen through as it is made; what holds them is the kernel's alone.
     made = Object.freeze({
+      answers: builtAnswers,
       follows: called(def, 'follows', (feature: string, view: string, options?: object) => ({
         feature,
         view,

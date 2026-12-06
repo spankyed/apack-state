@@ -19,6 +19,11 @@ applying `run()`'s return value or `failed()`) is its own transactional step. Ca
 kernel work; it does not roll back database rows committed by earlier steps or undo external side effects (files, git,
 network) that already ran.
 
+**A two-phase `answers` handler (`answer(name, { prepare?, work, done })`) spans two separate transactions.**
+- `prepare(args, scope)` runs synchronously inside the **arriving** step with a read-only scope (`data`, `snapshot`, `now`, `refuse`). It must not perform database writes or side effects: if `prepare` refuses or throws, `work` never launches; if the arriving step's `transact` throws (`lost`), the ask settles as failed with unknown outcome (matching `#184`) and `work` never launches.
+- `work(prepared, scope)` launches after the arriving step commits, completely **outside** `host.transact`, with only `{ signal, progress }` (no state or DB authority). `progress(update)` delivers updates without opening transactions or counting against `host.limit` (frame-batched on `sys.ask` / `scope.ask` callers).
+- `done(outcome, scope)` runs synchronously in a **fresh committing step** inside `host.transact` with full `EventScope` authority (`data`, `tell`, `broadcast`, `arm`, `call`, `rootSignal`, `refuse`, `args`). Because `prepare` and `done` are separate transactions, any state invariant that could change while `work` was in flight must be re-checked against fresh `data` in `done`. If the answering state exits or the caller cancels before `done` commits, `done` never runs.
+
 ## Atomicity and delivery
 
 - **One step, whole or none.** Inside a step, a handler that throws or returns a refused data/transition update rolls back

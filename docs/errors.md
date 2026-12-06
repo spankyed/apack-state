@@ -20,6 +20,11 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `const _emptyAnswered = answered()` | TS2554: Expected 1-2 arguments, but got 0. | answered() requires at least an answer argument |
 | `const _wrongEvent: EventsOf<typeof listMachine> = { type: 'NOPE' }` | TS2322: Type '"NOPE"' is not assignable to type '"RESET"'. | `EventsOf` extracts only the declared event union, not arbitrary event types |
 | `const _wrongAsks: AsksOf<typeof listMachine> = { FINISH: { args: {}, answer: 42 } }` | TS2322: Type 'number' is not assignable to type '"done"'. | `AsksOf` preserves the exact ask answer type |
+| `answers: (answer) => ({` | TS2322: Type '(this: void, answer: AnswerBuilder&lt;Counter, "open", CounterEvent, CounterAsks, Nothing>) => { READ: TwoPhaseAnswer&lt;Counter, ... 4 more ..., "ADD">; }' is not assignable to… | two-phase answer name must match the property key |
+| `done: async () => 'added' as const,` | TS2769: No overload matches this call. | two-phase `done` must be synchronous and return the declared answer type |
+| `ADD_LATER: answer('ADD_LATER', {` | TS2769: No overload matches this call. | two-phase `prepare` must be synchronous and cannot return a Promise |
+| `answers: () => ({ READ: entry }),` | TS2322: Type '() => { READ: TwoPhaseAnswer&lt;from.Counter, "open", from.CounterEvent, from.CounterAsks, Nothing, "READ">; }' is not assignable to type 'Answering&lt;OtherShape, "", never, { … | two-phase answer from another machine cannot be reused across incompatible state shapes |
+| `READ: entry,` | TS2322: Type 'TwoPhaseAnswer&lt;Counter, "open", CounterEvent, CounterAsks, Nothing, "READ">' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Counter, "open", CounterEven… | plain object `answers` rejects two-phase entries; use `(answer) => ({ ... })` |
 
 ## The timers a state arms: where one may be armed or disarmed, its duration, and its armed record.
 
@@ -210,7 +215,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `TICK: () => ({ data: { ticks: 1 } }),` | TS2353: Object literal may only specify known properties, and 'TICK' does not exist in type 'On&lt;List, "", ListEvent, ListEvent, App>'. | a tick is what it raises, and is taken under `internal` |
 | `PICK: (_, { tell }) => { tell({ surface: 'detail' }, { type: 'HIDE' }) },` | TS2769: No overload matches this call. | the detail surface takes no such event |
 | `REFRESH: (_, { tell }) => { tell({ surface: 'sidebar' }, { type: 'SHOW', id: 'a' }) },` | TS2769: No overload matches this call. | there is no such surface |
-| `PICK_AGAIN: (_, { raise }) => { raise({ type: 'TOCK' }) },` | TS2322: Type '"TOCK"' is not assignable to type '"PICK" \| "REFRESH" \| "PICK_AGAIN" \| "TELL_THE_STORE" \| "TICK"'. | it raises a tick, or what others may send it, and nothing else |
+| `PICK_AGAIN: (_, { raise }) => { raise({ type: 'TOCK' }) },` | TS2322: Type '"TOCK"' is not assignable to type '"TICK" \| "PICK" \| "REFRESH" \| "PICK_AGAIN" \| "TELL_THE_STORE"'. | it raises a tick, or what others may send it, and nothing else |
 | `PICK: () => ({ data: { picked: null } }),` | TS2353: Object literal may only specify known properties, and 'PICK' does not exist in type 'On&lt;List, "", { type: "TICK"; }, ListEvent, App>'. | what others may send it is taken under `on` |
 
 ## Per-state invariants (`Def.invariants`): pure predicates over the frozen committed snapshot narrowed to the state.
@@ -360,7 +365,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `tell({ peer: 'runHistory' }, { type: 'STEP_RECORDED', id: '1' })` | TS2769: No overload matches this call. | missing required field on the peer's event |
 | `tell({ peer: 'runHistory' }, { type: 'ANY' })` | TS2769: No overload matches this call. | this Net declares no peers at all |
 | `event.detail = 'mutated'` | TS2540: Cannot assign to 'detail' because it is a read-only property. | peer events are readonly |
-| `typedSys.peer('unknown', () => {})` | TS2345: Argument of type '"unknown"' is not assignable to parameter of type '"runHistory" \| "audit"'. | unknown peer name is rejected where the peer is named |
+| `typedSys.peer('unknown', () => {})` | TS2345: Argument of type '"unknown"' is not assignable to parameter of type '"audit" \| "runHistory"'. | unknown peer name is rejected where the peer is named |
 | `typedSys.peer('audit', (_event: { type: 'STEP_RECORDED'; id: string; detail: string }) …` | TS2345: Argument of type '(_event: { type: "STEP_RECORDED"; id: string; detail: string; }) => void' is not assignable to parameter of type 'TypedPeer&lt;{ type: "NOTE"; text: string; }>'. | wrong event union for the named peer |
 | `noPeersSys.peer('runHistory', () => {})` | TS2345: Argument of type '"runHistory"' is not assignable to parameter of type 'never'. | Net with no peers rejects every peer name |
 | `optionalPeersSys.peer('unknown', () => {})` | TS2345: Argument of type '"unknown"' is not assignable to parameter of type '"audit"'. | optional peers still reject unknown peer names |
@@ -399,7 +404,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `failed(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type 'Failed&lt;Shape, "", Event, Net>'. | `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver |
 | `GO(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: Event, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `TICK(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: { type: "TICK"; }, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => number \| Answ… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => Promise&lt;numbe… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net, "single" \| "each">>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `scope.rootSignal = scope.signal` | TS2540: Cannot assign to 'rootSignal' because it is a read-only property. | rootSignal is readonly on EventScope |
 | `void workScope.rootSignal` | TS2339: Property 'rootSignal' does not exist on type '{ readonly signal: AbortSignal; readonly progress?: undefined; }'. | WorkScope carries only signal (and optional progress), not rootSignal |

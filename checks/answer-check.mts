@@ -5,7 +5,8 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { explore, type Schedule } from '@apackdev/orderings'
 import { rest, run, system } from './checks.mts'
-import { answered, Cancelled, given, forNet, isRefusal, type WorkFailure } from '../src/index.ts'
+import { answered, Cancelled, given, forNet, isRefusal, type StepLog, type WorkFailure } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { nextTurn } from '../src/turn.ts'
 
 export type CounterAsks = {
@@ -266,6 +267,38 @@ const checks: Array<[string, () => Promise<void>]> = [
       await rest()
       strictEqual(now().data.count, 0)
       sys.stop()
+
+      // A plain async answer that rejects after its answering state left must not burn a spurious post-exit step.
+      let rejectLater!: (err: Error) => void
+      const logs: StepLog[] = []
+      const sys2 = system({ side: 'backend', log: (l) => logs.push(l) })
+      const svc = sys2.start(
+        'svc',
+        state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, { FAIL_LATER: { args: {}; answer: string } }>()({
+          initial: 'open',
+          states: {
+            open: {
+              on: { CLOSE: () => ({ at: 'closed' }) },
+              answers: {
+                FAIL_LATER: () =>
+                  new Promise<string>((_res, rej) => {
+                    rejectLater = rej
+                  }),
+              },
+            },
+            closed: {},
+          },
+        }),
+      )
+      const pending = sys2.ask(svc, 'FAIL_LATER', {})
+      sys2.send(svc, { type: 'CLOSE' })
+      const out = await pending
+      strictEqual(!out.ok && out.failure.kind, 'abandoned')
+      const stepsBeforeReject = logs.length
+      rejectLater(new Error('late boom'))
+      await rest()
+      strictEqual(logs.length, stepsBeforeReject)
+      sys2.stop()
     },
   ],
   [
@@ -540,6 +573,1124 @@ const checks: Array<[string, () => Promise<void>]> = [
       sys.stop()
     },
   ],
+  [
+    'two-phase answer runs work off-transaction and done inside host.transact with tell, broadcast, progress, and single inspector edge',
+    async () => {
+      type Net = {
+        systems: {}
+        surfaces: { packs: { events: { type: 'INSTALLED'; id: string } } }
+        views: {}
+        peers: { bus: { events: { type: 'PACK_STARTED'; id: string } } }
+      }
+      type Asks = {
+        INSTALL: { args: { slug: string }; answer: { slug: string; id: string }; progress: string }
+        PING: { args: {}; answer: string }
+      }
+      const inspector = createInspector()
+      let txDepth = 0
+      const observed: string[] = []
+      const busEvents: unknown[] = []
+      const progressSeen: string[] = []
+      const sys = system<Net>({
+        side: 'backend',
+        ...inspector.hooks('backend'),
+        transact: (fn) => {
+          txDepth++
+          try {
+            return fn()
+          } finally {
+            txDepth--
+          }
+        },
+      })
+      sys.peer('bus', (ev) => busEvents.push(ev))
+      let savedProgress!: (u: string) => void
+      const svc = forNet<Net>()<{ data: { installed: string[] } }, never, Asks>()({
+        data: { installed: [] },
+        answers: (answer) => ({
+          PING: () => 'pong',
+          INSTALL: answer('INSTALL', {
+            work: async ({ slug }, { progress }) => {
+              savedProgress = progress
+              observed.push(`work:tx=${txDepth}`)
+              progress(`downloading:${slug}`)
+              await new Promise<void>((resolve) => nextTurn(resolve))
+              return { id: `pack-${slug}` }
+            },
+            done: (outcome, { data, tell, broadcast, args }) => {
+              observed.push(`done:tx=${txDepth}`)
+              ok(outcome.ok)
+              tell({ peer: 'bus' }, { type: 'PACK_STARTED', id: outcome.value.id })
+              broadcast('packs', { type: 'INSTALLED', id: outcome.value.id })
+              return answered(
+                { slug: args.slug, id: outcome.value.id },
+                { data: { installed: [...data.installed, outcome.value.id] } },
+              )
+            },
+          }),
+        }),
+      })
+      const h = sys.start('svc', svc)
+      deepStrictEqual(await sys.ask(h, 'PING', {}), { ok: true, value: 'pong' })
+      const out = await sys.ask(h, 'INSTALL', { slug: 'git' }, (u) => progressSeen.push(...u))
+      deepStrictEqual(out, { ok: true, value: { slug: 'git', id: 'pack-git' } })
+      deepStrictEqual(observed, ['work:tx=0', 'done:tx=2'])
+      deepStrictEqual(sys.read(h).data.installed, ['pack-git'])
+      deepStrictEqual(busEvents, [{ type: 'PACK_STARTED', id: 'pack-git' }])
+      deepStrictEqual(progressSeen, ['downloading:git'])
+      // Late progress after settlement is ignored, and progress works when caller passes no `hears` callback —
+      // without opening any extra transactions or empty progress StepLogs.
+      savedProgress('after-done')
+      await rest()
+      deepStrictEqual(progressSeen, ['downloading:git'])
+      strictEqual(
+        inspector.steps.some((s) => s.log.sent.some((m) => m.kind === 'progress')),
+        false,
+      )
+      deepStrictEqual(await sys.ask(h, 'INSTALL', { slug: 'bare' }), {
+        ok: true,
+        value: { slug: 'bare', id: 'pack-bare' },
+      })
+      deepStrictEqual(inspector.defects, [])
+      // Exactly one causal `answer` edge per ask (no duplicate `since` + `opId` edge) and zero leaked in-flight asks.
+      const answerEdges = inspector.edges.filter((e) => e.kind === 'answer' && e.name === 'INSTALL')
+      strictEqual(answerEdges.length, 2)
+      ok(answerEdges[0]!.opId !== undefined)
+      deepStrictEqual(inspector.inFlight(), [])
+      await rest()
+      strictEqual(sys.idle(), true)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase prepare receives frozen args, snapshot, and step-stamped now, and refuses before launching work',
+    async () => {
+      type Asks = {
+        RUN: { args: { nested: { id: string } }; answer: string; refuses: 'busy' }
+      }
+      let workCalls = 0
+      const seen: Array<{ blocked: string; now: number; frozen: boolean }> = []
+      const sys = system({ side: 'backend', clock: { now: () => 42, after: () => () => {} } })
+      const svc = state<{ data: { blocked: string } }, never, Asks>()({
+        data: { blocked: 'locked' },
+        answers: (answer) => ({
+          RUN: answer('RUN', {
+            prepare: (args, { data, snapshot, now, refuse }) => {
+              seen.push({
+                blocked: snapshot.data.blocked,
+                now,
+                frozen: Object.isFrozen(args) && Object.isFrozen(args.nested),
+              })
+              if (args.nested.id === data.blocked) throw refuse('busy', 'id is locked')
+              return `${args.nested.id}@${now}`
+            },
+            work: async (input) => {
+              workCalls++
+              return input
+            },
+            done: (outcome, { args }) => {
+              strictEqual(Object.isFrozen(args), true)
+              strictEqual(Object.isFrozen(args.nested), true)
+              return `${outcome.ok ? outcome.value : 'err'}:${args.nested.id}`
+            },
+          }),
+        }),
+      })
+      const h = sys.start('svc', svc)
+      const locked = await sys.ask(h, 'RUN', { nested: { id: 'locked' } })
+      strictEqual(!locked.ok && locked.failure.kind, 'busy')
+      strictEqual(workCalls, 0)
+      const callerArg = { nested: { id: 'a' } }
+      const pending = sys.ask(h, 'RUN', callerArg)
+      // Mutating the caller's object does not leak into done, and caller's own object stays unfrozen.
+      callerArg.nested.id = 'mutated'
+      deepStrictEqual(await pending, { ok: true, value: 'a@42:a' })
+      strictEqual(Object.isFrozen(callerArg), false)
+      deepStrictEqual(seen, [
+        { blocked: 'locked', now: 42, frozen: true },
+        { blocked: 'locked', now: 42, frozen: true },
+      ])
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase prepare throws when reading now without a clock and rejects async prepare or done with defects',
+    async () => {
+      type Asks = {
+        NO_CLOCK: { args: {}; answer: number }
+        ASYNC_PREP: { args: {}; answer: string }
+        ASYNC_DONE: { args: {}; answer: string }
+      }
+      const defects: string[] = []
+      const sys = system({ side: 'backend', onDefect: (d) => defects.push(d.message) })
+      const svc = state<{}, never, Asks>()({
+        answers: (answer) => ({
+          NO_CLOCK: answer('NO_CLOCK', {
+            prepare: (_, { now }) => now,
+            work: async (n) => n,
+            done: (o) => (o.ok ? o.value : 0),
+          }),
+          ASYNC_PREP: answer('ASYNC_PREP', {
+            prepare: (async () => {
+              throw new Error('async prep boom')
+            }) as unknown as () => string,
+            work: async () => 'never',
+            done: () => 'never',
+          }),
+          ASYNC_DONE: answer('ASYNC_DONE', {
+            work: async () => 'ok',
+            done: (async () => {
+              throw new Error('async done boom')
+            }) as unknown as () => string,
+          }),
+        }),
+      })
+      const h = sys.start('svc', svc)
+      const noClock = await sys.ask(h, 'NO_CLOCK', {})
+      strictEqual(!noClock.ok && noClock.failure.kind, 'failed')
+      const badPrep = await sys.ask(h, 'ASYNC_PREP', {})
+      strictEqual(!badPrep.ok && badPrep.failure.kind, 'failed')
+      const badDone = await sys.ask(h, 'ASYNC_DONE', {})
+      strictEqual(!badDone.ok && badDone.failure.kind, 'failed')
+      ok(defects.some((m) => m.includes('prepare returned a Promise')))
+      ok(defects.some((m) => m.includes('done returned a Promise')))
+      await rest()
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase done handles sync and async work failures and rolls back refusals, throws, and failed changes atomically',
+    async () => {
+      type Net = { systems: {}; surfaces: {}; views: {}; peers: { audit: { events: { type: 'LOG'; id: string } } } }
+      type Asks = {
+        RUN: {
+          args: { mode: 'sync-throw' | 'async-reject' | 'done-refuse' | 'done-throw' | 'bad-change' }
+          answer: string
+          refuses: 'bad'
+        }
+      }
+      const peerSeen: unknown[] = []
+      const traces: string[] = []
+      const sys = system<Net>({ side: 'backend', trace: (line) => traces.push(line) })
+      sys.peer('audit', (ev) => peerSeen.push(ev))
+      const svc = forNet<Net>()<{ data: { n: number } }, never, Asks>()({
+        data: { n: 0 },
+        answers: (answer) => ({
+          RUN: answer('RUN', {
+            work: ({ mode }) => {
+              if (mode === 'sync-throw') throw new Error('sync boom')
+              if (mode === 'async-reject') return Promise.reject(new Error('async boom'))
+              return Promise.resolve(mode)
+            },
+            done: (outcome, { tell, refuse }) => {
+              tell({ peer: 'audit' }, { type: 'LOG', id: 'attempt' })
+              if (!outcome.ok) {
+                strictEqual(outcome.failure.kind, 'failed')
+                throw refuse('bad', outcome.failure.message)
+              }
+              if (outcome.value === 'done-refuse') throw refuse('bad', 'rejected in done')
+              if (outcome.value === 'done-throw') throw new Error('unexpected crash')
+              if (outcome.value === 'bad-change') return answered('ok', { at: 'nonexistent' } as never)
+              return 'ok'
+            },
+          }),
+        }),
+      })
+      const h = sys.start('svc', svc)
+      const syncFail = await sys.ask(h, 'RUN', { mode: 'sync-throw' })
+      strictEqual(!syncFail.ok && syncFail.failure.kind, 'bad')
+      strictEqual(!syncFail.ok && syncFail.failure.message, 'sync boom')
+      const asyncFail = await sys.ask(h, 'RUN', { mode: 'async-reject' })
+      strictEqual(!asyncFail.ok && asyncFail.failure.kind, 'bad')
+      strictEqual(!asyncFail.ok && asyncFail.failure.message, 'async boom')
+      traces.length = 0
+      const doneRefuse = await sys.ask(h, 'RUN', { mode: 'done-refuse' })
+      strictEqual(!doneRefuse.ok && doneRefuse.failure.kind, 'bad')
+      strictEqual(
+        traces.some((t) => t.includes('failed answering')),
+        false,
+      )
+      const doneThrow = await sys.ask(h, 'RUN', { mode: 'done-throw' })
+      strictEqual(!doneThrow.ok && doneThrow.failure.kind, 'failed')
+      strictEqual(
+        traces.some((t) => t.includes('failed answering RUN in done: unexpected crash')),
+        true,
+      )
+      const badChange = await sys.ask(h, 'RUN', { mode: 'bad-change' })
+      strictEqual(!badChange.ok && badChange.failure.kind, 'failed')
+      // Every failed/refused/bad-change done rolled back its peer tell!
+      deepStrictEqual(peerSeen, [])
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase port cancel aborts hanging work, clears pending/inspector inFlight, records cancel origin, and ignores late progress',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string; progress: string } }
+      const inspector = createInspector()
+      let sendProgress!: (u: string) => void
+      let release!: () => void
+      let workSignal: AbortSignal | undefined
+      let doneCalls = 0
+      const progressSeen: unknown[] = []
+      const sys = system({ side: 'backend', ...inspector.hooks('backend') })
+      const svc = state<{}, never, Asks>()({
+        answers: (answer) => ({
+          SLOW: answer('SLOW', {
+            work: (_, { signal, progress }) => {
+              workSignal = signal
+              sendProgress = progress
+              return new Promise<string>((resolve) => {
+                release = () => resolve('late')
+              })
+            },
+            done: () => {
+              doneCalls++
+              return 'done'
+            },
+          }),
+        }),
+      })
+      sys.start('svc', svc)
+      let portOutcome: { ok: boolean; failure?: { kind: string; message: string } } | undefined
+      const cancelPort = sys.port.ask(
+        'svc',
+        'SLOW',
+        {},
+        (u) => progressSeen.push(u),
+        (o) => {
+          portOutcome = o as typeof portOutcome
+        },
+        { origin: { from: 'window', step: 1 } },
+      )
+      ok(workSignal)
+      strictEqual(workSignal.aborted, false)
+      strictEqual(sys.idle(), false)
+      cancelPort({ origin: { from: 'window', step: 2 } })
+      strictEqual(workSignal.aborted, true)
+      // Even while `work` is STILL hanging (never resolved), pending drops to 0 and inspector inFlight clears!
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(inspector.inFlight(), [])
+      strictEqual(portOutcome?.ok, false)
+      strictEqual(portOutcome?.failure?.kind, 'abandoned')
+      strictEqual(portOutcome?.failure?.message, 'Whoever asked has gone')
+      ok(
+        inspector.steps.some((s) =>
+          s.log.handled.some(
+            (h) => h.kind === 'answer' && h.cancelled === true && h.origin?.from === 'window' && h.origin.step === 2,
+          ),
+        ),
+      )
+      // Progress after cancel is ignored, and late settlement does not run done or drop pending negative.
+      sendProgress('too-late')
+      release()
+      await rest()
+      strictEqual(doneCalls, 0)
+      deepStrictEqual(progressSeen, [])
+      strictEqual(sys.idle(), true)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase answer cancels on state exit without burning an empty step',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string } }
+      let release!: () => void
+      let doneCalls = 0
+      const logs: Array<{ number: number; handled: readonly unknown[] }> = []
+      const sys = system({ side: 'backend', log: (l) => logs.push({ number: l.number, handled: l.handled }) })
+      const svc = state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+        initial: 'open',
+        states: {
+          open: {
+            on: { CLOSE: () => ({ at: 'closed' }) },
+            answers: (answer) => ({
+              SLOW: answer('SLOW', {
+                work: () =>
+                  new Promise<string>((resolve) => {
+                    release = () => resolve('ok')
+                  }),
+                done: () => {
+                  doneCalls++
+                  return 'ok'
+                },
+              }),
+            }),
+          },
+          closed: {},
+        },
+      })
+      const h = sys.start('svc', svc)
+      const asked = sys.ask(h, 'SLOW', {})
+      const stepsBeforeClose = logs.length
+      sys.send(h, { type: 'CLOSE' })
+      // Only the single CLOSE step ran (no extra `answer` step queued by cancelAsk on state exit).
+      strictEqual(logs.length, stepsBeforeClose + 1)
+      const out = await asked
+      strictEqual(!out.ok && out.failure.kind, 'abandoned')
+      const stepsBeforeRelease = logs.length
+      release()
+      await rest()
+      strictEqual(doneCalls, 0)
+      strictEqual(logs.length, stepsBeforeRelease)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase answer turns away queued answer-done on host.limit and clears active.questions',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string } }
+      let releaseLimited!: () => void
+      const limitedLogs: Array<{ sent: readonly { kind: string }[] }> = []
+      const limited = system({ side: 'backend', limit: 2, log: (l) => limitedLogs.push({ sent: l.sent }) })
+      const lh = limited.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              work: () =>
+                new Promise<string>((resolve) => {
+                  releaseLimited = () => resolve('ok')
+                }),
+              done: () => 'ok',
+            }),
+          }),
+        }),
+      )
+      const limitedAsk = limited.ask(lh, 'SLOW', {})
+      releaseLimited()
+      const limitedOut = await limitedAsk
+      strictEqual(!limitedOut.ok && limitedOut.failure.kind, 'unavailable')
+      limited.stop()
+      // Because turnAway removed the question from active.questions, stop emits no bogus `abandoned` sent entry.
+      strictEqual(
+        limitedLogs.some((l) => l.sent.some((s) => s.kind === 'abandoned')),
+        false,
+      )
+    },
+  ],
+  [
+    'two-phase answer skips launching work when the answering state exits later in the same arriving step',
+    async () => {
+      type Asks = { FAST: { args: {}; answer: string } }
+      let workCalls = 0
+      let doneCalls = 0
+      const sys = system({ side: 'backend' })
+      const svc = sys.start(
+        'svc',
+        state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+          initial: 'open',
+          states: {
+            open: {
+              on: { CLOSE: () => ({ at: 'closed' }) },
+              answers: (answer) => ({
+                FAST: answer('FAST', {
+                  work: async () => {
+                    workCalls++
+                    return 'v'
+                  },
+                  done: () => {
+                    doneCalls++
+                    return 'v'
+                  },
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      sys.start(
+        'driver',
+        state<{}>()({
+          run: async ({ ask, tell }) => {
+            const p = ask(svc, 'FAST', {})
+            tell(svc, { type: 'CLOSE' })
+            await p
+          },
+          failed: () => {},
+        }),
+      )
+      await rest()
+      strictEqual(workCalls, 0)
+      strictEqual(doneCalls, 0)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase answer skips stale answer-done without burning a step when state exits during progress handover',
+    async () => {
+      type Asks = { FAST: { args: {}; answer: string; progress: string } }
+      let workCalls = 0
+      let doneCalls = 0
+      const logs: Array<{ handled: readonly unknown[]; sent: readonly unknown[] }> = []
+      const sys = system({ side: 'backend', log: (l) => logs.push({ handled: l.handled, sent: l.sent }) })
+      const svc = sys.start(
+        'svc',
+        state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+          initial: 'open',
+          states: {
+            open: {
+              on: { CLOSE: () => ({ at: 'closed' }) },
+              answers: (answer) => ({
+                FAST: answer('FAST', {
+                  work: async (_, { progress }) => {
+                    workCalls++
+                    progress('tick')
+                    return 'v'
+                  },
+                  done: () => {
+                    doneCalls++
+                    return 'v'
+                  },
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      const out = await sys.ask(svc, 'FAST', {}, () => {
+        sys.send(svc, { type: 'CLOSE' })
+      })
+      strictEqual(!out.ok && out.failure.kind, 'abandoned')
+      strictEqual(workCalls, 1)
+      strictEqual(doneCalls, 0)
+      strictEqual(logs.length, 3)
+      ok(logs.every((l) => l.handled.length > 0 || l.sent.length > 0))
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase answer cancels cleanly inside case answer-done when port caller aborts during progress handover',
+    async () => {
+      type Asks = {
+        FAST: { args: {}; answer: string; progress: string }
+        HOLD: { args: {}; answer: string }
+      }
+      const inspector = createInspector()
+      const frameQueue: Array<() => void> = []
+      let releaseFast!: () => void
+      let releaseHold!: () => void
+      let doneCalls = 0
+      const sys = system({
+        side: 'backend',
+        frame: (fn) => frameQueue.push(fn),
+        ...inspector.hooks('backend'),
+      })
+      const svc = sys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            FAST: answer('FAST', {
+              work: async (_, { progress }) => {
+                progress('tick')
+                await new Promise<void>((r) => {
+                  releaseFast = r
+                })
+                return 'v'
+              },
+              done: () => {
+                doneCalls++
+                return 'v'
+              },
+            }),
+            HOLD: answer('HOLD', {
+              work: () =>
+                new Promise<string>((resolve) => {
+                  releaseHold = () => resolve('held')
+                }),
+              done: () => {
+                doneCalls++
+                return 'held'
+              },
+            }),
+          }),
+        }),
+      )
+      let portOutcome: { ok: boolean; failure?: { kind: string; message: string } } | undefined
+      const cancelPort = sys.port.ask(
+        'svc',
+        'HOLD',
+        {},
+        () => {},
+        (o) => {
+          portOutcome = o as typeof portOutcome
+        },
+        { origin: { from: 'window', step: 1 } },
+      )
+      const fastAsk = sys.ask(svc, 'FAST', {}, () => {
+        cancelPort({ origin: { from: 'window', step: 2 } })
+      })
+      releaseHold()
+      await new Promise<void>((r) => nextTurn(r))
+      releaseFast()
+      await fastAsk
+      for (const fn of frameQueue.splice(0)) fn()
+      await rest()
+      strictEqual(doneCalls, 1)
+      strictEqual(portOutcome?.ok, false)
+      strictEqual(portOutcome?.failure?.kind, 'abandoned')
+      strictEqual(portOutcome?.failure?.message, 'Whoever asked has gone')
+      ok(
+        inspector.steps.some((s) =>
+          s.log.handled.some(
+            (h) =>
+              h.kind === 'answer' &&
+              h.name === 'HOLD' &&
+              h.cancelled === true &&
+              h.origin?.from === 'window' &&
+              h.origin.step === 2,
+          ),
+        ),
+      )
+      deepStrictEqual(inspector.inFlight(), [])
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase done supports single-arg answered(v), rootSignal, afterTransact, and rejects custom thenables in prepare and done',
+    async () => {
+      type Asks = {
+        RAW: { args: {}; answer: unknown }
+        RAW_PREP: { args: { k: string }; answer: unknown }
+        VOID_PREP: { args: {}; answer: number }
+        THEN_PREP: { args: {}; answer: number }
+        THEN_DONE: { args: {}; answer: number }
+      }
+      const defects: string[] = []
+      let notifications = 0
+      let afterTxCalls = 0
+      let sawRootSignal = false
+      const thenKey = 'th' + 'en'
+      const makeThenable = (v: number) =>
+        Object.fromEntries([[thenKey, (res: (x: number) => void) => res(v)]]) as unknown as number
+      const svc = state<{ data: { n: number } }, never, Asks>()({
+        data: { n: 5 },
+        answers: (answer) => ({
+          RAW: answer('RAW', {
+            work: async () => ({ raw: 1 }) as unknown,
+            done: (out, { rootSignal }) => {
+              sawRootSignal = !rootSignal.aborted
+              return answered(out.ok ? out.value : null)
+            },
+          }),
+          RAW_PREP: answer('RAW_PREP', {
+            prepare: (args, { data }) => `${args.k}:${data.n}`,
+            work: async (s) => ({ s }) as unknown,
+            done: (out) => answered(out.ok ? out.value : null),
+          }),
+          VOID_PREP: answer('VOID_PREP', {
+            prepare: () => undefined,
+            work: async () => 7,
+            done: (out) => (out.ok ? out.value : 0),
+          }),
+          THEN_PREP: answer('THEN_PREP', {
+            prepare: () => makeThenable(1),
+            work: async (v) => v,
+            done: (out) => (out.ok ? out.value : 0),
+          }),
+          THEN_DONE: answer('THEN_DONE', {
+            work: async () => 1,
+            done: () => makeThenable(2),
+          }),
+        }),
+      })
+      const steps: StepLog[] = []
+      const sys = system({
+        side: 'backend',
+        onDefect: (d) => defects.push(d.message),
+        afterTransact: () => {
+          afterTxCalls++
+        },
+        log: (entry) => steps.push(entry),
+      })
+      const h = sys.start('svc', svc)
+      sys.subscribe(() => {
+        notifications++
+      })
+      const beforeTx = afterTxCalls
+      const r1 = await sys.ask(h, 'RAW', {})
+      const r2 = await sys.ask(h, 'RAW_PREP', { k: 'a' })
+      const r3 = await sys.ask(h, 'VOID_PREP', {})
+      strictEqual(r1.ok, true)
+      deepStrictEqual(r1.value, { raw: 1 })
+      strictEqual(r2.ok, true)
+      deepStrictEqual(r2.value, { s: 'a:5' })
+      strictEqual(r3.ok, true)
+      strictEqual(r3.value, 7)
+      strictEqual(sawRootSignal, true)
+      strictEqual(notifications, 0)
+      ok(afterTxCalls >= beforeTx + 3)
+      ok(steps.slice(1).every((s) => Object.keys(s.changed).length === 0))
+
+      const tp = await sys.ask(h, 'THEN_PREP', {})
+      strictEqual(tp.ok, false)
+      const td = await sys.ask(h, 'THEN_DONE', {})
+      strictEqual(td.ok, false)
+      ok(defects.some((m) => m.includes('prepare returned a Promise')))
+      ok(defects.some((m) => m.includes('done returned a Promise')))
+      sys.stop()
+    },
+  ],
+  [
+    'sys.stop() with second-started local caller in-flight on two-phase ask causes no re-entrant handOver or spurious post-stop step',
+    async () => {
+      type Net = {
+        systems: { svc: { events: never; asks: { SLOW: { args: {}; answer: string; progress: string } } } }
+        surfaces: {}
+        views: {}
+      }
+      let inTx = false
+      let txCount = 0
+      let reentrantProgress = false
+      const frameQueue: Array<() => void> = []
+      const logged: StepLog[] = []
+      const sys = system<Net>({
+        side: 'backend',
+        frame: (fn) => frameQueue.push(fn),
+        transact: (fn) => {
+          txCount++
+          inTx = true
+          try {
+            return fn()
+          } finally {
+            inTx = false
+          }
+        },
+        log: (s) => logged.push(s),
+      })
+      const emitters: Array<(v: string) => void> = []
+      const svc = forNet<Net>()<{}, never, { SLOW: { args: {}; answer: string; progress: string } }>()({
+        answers: (answer) => ({
+          SLOW: answer('SLOW', {
+            work: async (_args, { progress }) => {
+              emitters.push(progress)
+              return await new Promise<string>(() => {})
+            },
+            done: () => 'never',
+          }),
+        }),
+      })
+      const caller = forNet<Net>()<{ states: { asking: {} } }, never>()({
+        initial: 'asking',
+        states: {
+          asking: {
+            run: async ({ ask }) => {
+              await ask('svc', 'SLOW', {}, () => {
+                if (inTx) reentrantProgress = true
+              })
+            },
+            failed: () => {},
+          },
+        },
+      })
+      // Start svc FIRST, then caller SECOND so sys.stop() ends caller before svc!
+      const svcH = sys.start('svc', svc)
+      sys.start('caller', caller)
+      const extAsk = sys.ask(svcH, 'SLOW', {}, () => {
+        if (inTx) reentrantProgress = true
+      })
+      await new Promise<void>((r) => nextTurn(r))
+      // Buffer progress via host.frame right before sys.stop(): because extAsk's signal is not aborted when caller
+      // ends, a re-entrant handOver() inside host.transact would flush extAsk's progress and set reentrantProgress!
+      for (const emit of emitters) emit('pending-before-stop')
+      const txBeforeStop = txCount
+      const stepsBeforeStop = logged.length
+      sys.stop()
+      await extAsk
+      for (const flushFrame of frameQueue.splice(0)) flushFrame()
+      await new Promise<void>((r) => nextTurn(r))
+      strictEqual(reentrantProgress, false)
+      // Exactly 1 stop step/transaction — NO spurious extra answer step after sys.stop()!
+      strictEqual(txCount - txBeforeStop, 1)
+      strictEqual(logged.length - stepsBeforeStop, 1)
+      strictEqual(sys.idle(), true)
+    },
+  ],
+  [
+    'two-phase work progress streams 100 ticks with zero extra transactions, stays under host.limit, and isolates throwing progress callbacks',
+    async () => {
+      type Asks = {
+        STREAM: { args: { ticks: number }; answer: number; progress: number }
+      }
+      let txDepth = 0
+      let outerTx = 0
+      const defects: string[] = []
+      const sys = system({
+        side: 'backend',
+        limit: 10,
+        transact: (fn) => {
+          txDepth++
+          if (txDepth === 1) outerTx++
+          try {
+            return fn()
+          } finally {
+            txDepth--
+          }
+        },
+        onDefect: (d) => defects.push(d.message),
+      })
+      const svc = sys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            STREAM: answer('STREAM', {
+              work: async ({ ticks }, { progress }) => {
+                for (let i = 0; i < ticks; i++) progress(i)
+                return ticks
+              },
+              done: (out) => (out.ok ? out.value : 0),
+            }),
+          }),
+        }),
+      )
+      const txBefore = outerTx
+      const heard: number[] = []
+      const r1 = await sys.ask(svc, 'STREAM', { ticks: 100 }, (u) => heard.push(...u))
+      strictEqual(r1.ok && r1.value, 100)
+      strictEqual(heard.length, 100)
+      // Exactly 2 steps (ask arrive + answer-done) — 100 progress ticks opened ZERO transactions!
+      strictEqual(outerTx - txBefore, 2)
+      // Also with no `hears` callback: zero transactions burned and zero defects.
+      const r2 = await sys.ask(svc, 'STREAM', { ticks: 100 })
+      strictEqual(r2.ok && r2.value, 100)
+      strictEqual(outerTx - txBefore, 4)
+      // Throwing port progress callback is isolated as a Defect with ref attribution.
+      const portOut = await new Promise<unknown>((resolve) => {
+        sys.port.ask(
+          'svc',
+          'STREAM',
+          { ticks: 1 },
+          () => {
+            throw new Error('progress boom')
+          },
+          (o) => resolve(o),
+        )
+      })
+      deepStrictEqual(portOut, { ok: true, value: 1 })
+      ok(defects.some((m) => m.includes('what hears progress threw: progress boom')))
+      await rest()
+      strictEqual(sys.idle(), true)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase arriving step lost() settles ask with #184 unknown-outcome failed refusal and never launches work; same-step exit avoids handOver during flush; host.limit turns away answer-cancel',
+    async () => {
+      type Asks = {
+        SLOW: { args: {}; answer: string; progress: string }
+        TICK: { args: {}; answer: string }
+      }
+      // 1. `host.transact` throws in the arriving step after `prepare`: settles as `#184` unknown-outcome `failed` (never `abandoned`)!
+      let lostTxDepth = 0
+      let lostOuterTx = 0
+      let workCalls = 0
+      const lostLogs: StepLog[] = []
+      const lostSys = system({
+        side: 'backend',
+        log: (l) => lostLogs.push(l),
+        onDefect: () => {},
+        transact: (fn) => {
+          lostTxDepth++
+          if (lostTxDepth === 1) lostOuterTx++
+          try {
+            const out = fn()
+            if (lostTxDepth === 1 && lostOuterTx === 2) throw new Error('disk io error')
+            return out
+          } finally {
+            lostTxDepth--
+          }
+        },
+      })
+      const lostSvc = lostSys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              prepare: () => 'prepared',
+              work: async () => {
+                workCalls++
+                return 'never'
+              },
+              done: () => 'never',
+            }),
+          }),
+        }),
+      )
+      const lostOut = await lostSys.ask(lostSvc, 'SLOW', {})
+      strictEqual(workCalls, 0)
+      strictEqual(!lostOut.ok && lostOut.failure.kind, 'failed')
+      ok(!lostOut.ok && lostOut.failure.message.includes('whether its rows were kept is unknown'))
+      const lostEntry = lostLogs.find((l) => l.status === 'lost')
+      ok(lostEntry)
+      ok(lostEntry.sent.some((s) => s.kind === 'answer' && s.outcome === 'failed'))
+      // Same lost path with no `log` callback configured: no secondary defect from logging.
+      const noLogDefects: string[] = []
+      let noLogDepth = 0
+      let noLogOuter = 0
+      const lostNoLogSys = system({
+        side: 'backend',
+        onDefect: (d) => noLogDefects.push(d.message),
+        transact: (fn) => {
+          noLogDepth++
+          if (noLogDepth === 1) noLogOuter++
+          try {
+            const out = fn()
+            if (noLogDepth === 1 && noLogOuter === 2) throw new Error('boom-no-log')
+            return out
+          } finally {
+            noLogDepth--
+          }
+        },
+      })
+      const lostNoLogSvc = lostNoLogSys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', { work: async () => 'never', done: () => 'never' }),
+          }),
+        }),
+      )
+      const lostNoLogOut = await lostNoLogSys.ask(lostNoLogSvc, 'SLOW', {})
+      strictEqual(!lostNoLogOut.ok && lostNoLogOut.failure.kind, 'failed')
+      strictEqual(noLogDefects.length, 1)
+
+      // 2. Answering state exits later in the same arriving step with host.frame buffered progress:
+      // `if (found.of.controller.signal.aborted) return` prevents `cancelAsk()` -> `handOver()` inside `flush()`.
+      type SameStepNet = {
+        systems: {}
+        surfaces: {}
+        views: {}
+        peers: { mark: { events: { type: 'BETWEEN' } } }
+      }
+      const frameQueue: Array<() => void> = []
+      const sameStepSys = system<SameStepNet>({
+        side: 'backend',
+        frame: (fn) => frameQueue.push(fn),
+      })
+      let sameStepFlush = false
+      let handOverInFlush = false
+      let emitPeer!: (v: string) => void
+      sameStepSys.peer('mark', () => {
+        sameStepFlush = false
+      })
+      const peerSvc = sameStepSys.start(
+        'peer',
+        forNet<SameStepNet>()<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              work: async (_, { progress }) => {
+                emitPeer = progress
+                return await new Promise<string>(() => {})
+              },
+              done: () => 'never',
+            }),
+          }),
+        }),
+      )
+      const closingSvc = sameStepSys.start(
+        'closing',
+        forNet<SameStepNet>()<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+          initial: 'open',
+          states: {
+            open: {
+              on: {
+                CLOSE: (_event, { tell }) => {
+                  // Buffer progress inside CLOSE; `leaving` order is:
+                  // [0] two-phase launch callback, [1] `mark` peer tell (`sameStepFlush = false`), [2] exit's question.end.
+                  // So `handOverInFlush` ONLY fires if [0] failed to early-return and called `cancelAsk()` -> `handOver()`!
+                  emitPeer('buffered-during-close')
+                  sameStepFlush = true
+                  tell({ peer: 'mark' }, { type: 'BETWEEN' })
+                  return { at: 'closed' }
+                },
+              },
+              answers: (answer) => ({
+                SLOW: answer('SLOW', {
+                  work: async () => 'never',
+                  done: () => 'never',
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      const peerAsk = sameStepSys.ask(peerSvc, 'SLOW', {}, () => {
+        if (sameStepFlush) handOverInFlush = true
+      })
+      await new Promise<void>((r) => nextTurn(r))
+      sameStepSys.start(
+        'd',
+        forNet<SameStepNet>()<{}>()({
+          run: async ({ ask, tell }) => {
+            const p = ask(closingSvc, 'SLOW', {})
+            tell(closingSvc, { type: 'CLOSE' })
+            await p
+          },
+          failed: () => {},
+        }),
+      )
+      strictEqual(handOverInFlush, false)
+      sameStepSys.stop()
+      await peerAsk
+
+      // 3. Port caller aborts after `host.limit` is reached: `turnAway` sees `item.kind === 'answer-cancel'`,
+      // removes `question` from `active.questions`, and settles as `'unavailable'`.
+      const limLogs: StepLog[] = []
+      const limSys = system({
+        side: 'backend',
+        limit: 2,
+        log: (l) => limLogs.push(l),
+        onDefect: () => {},
+      })
+      limSys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              work: async () => await new Promise<string>(() => {}),
+              done: () => 'never',
+            }),
+          }),
+        }),
+      )
+      let limOutcome: unknown
+      const cancelPort = limSys.port.ask(
+        'svc',
+        'SLOW',
+        {},
+        () => {},
+        (o) => {
+          limOutcome = o
+        },
+      )
+      await new Promise<void>((r) => nextTurn(r))
+      // Step 1 = start, Step 2 = ask arrive (limit: 2 reached!). Now abort port -> `answer-cancel` hits `refusing()` -> `turnAway`!
+      cancelPort()
+      await new Promise<void>((r) => nextTurn(r))
+      strictEqual((limOutcome as { ok: boolean; failure?: { kind: string } }).ok, false)
+      strictEqual((limOutcome as { failure: { kind: string } }).failure.kind, 'unavailable')
+      limSys.stop()
+      strictEqual(
+        limLogs.some((l) => l.sent.some((s) => s.kind === 'abandoned')),
+        false,
+      )
+
+      // 4. Caller exits later in the SAME arriving step while answering state stays live:
+      // `signal.aborted` is true at commit flush while `found.of.controller.signal.aborted` is false,
+      // so `work` never starts and `cancelAsk()` removes the question cleanly leaving `sys.idle() === true`.
+      let callerCancelWorkCalls = 0
+      const callerCancelSys = system({ side: 'backend' })
+      const liveSvc = callerCancelSys.start(
+        'svc',
+        state<{}, never, Asks>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              work: async () => {
+                callerCancelWorkCalls++
+                return 'never'
+              },
+              done: () => 'never',
+            }),
+          }),
+        }),
+      )
+      callerCancelSys.start(
+        'caller',
+        state<{ states: { open: {}; left: {} } }, { type: 'GO' | 'LEAVE' }>()({
+          initial: 'open',
+          states: {
+            open: {
+              run: async ({ ask, raise }) => {
+                const p = ask(liveSvc, 'SLOW', {})
+                raise({ type: 'LEAVE' })
+                await p
+              },
+              failed: () => {},
+              on: { LEAVE: () => ({ at: 'left' }) },
+            },
+            left: {},
+          },
+        }),
+      )
+      await new Promise<void>((r) => nextTurn(r))
+      strictEqual(callerCancelWorkCalls, 0)
+      strictEqual(callerCancelSys.idle(), true)
+      callerCancelSys.stop()
+
+      // 5. Same-step exit of answering state + outer `host.transact` throws (`lost()`):
+      // `if (abandoned.has(question)) return` prevents contradictory duplicate `StepLog.sent` entries
+      // (`answer: failed` + `abandoned`) and settles cleanly as `'abandoned'` once.
+      const lostExitLogs: StepLog[] = []
+      let lostExitDepth = 0
+      let lostExitOuter = 0
+      let lostExitWorkCalls = 0
+      const lostExitSys = system({
+        side: 'backend',
+        log: (l) => lostExitLogs.push(l),
+        onDefect: () => {},
+        transact: (fn) => {
+          lostExitDepth++
+          if (lostExitDepth === 1) lostExitOuter++
+          try {
+            const out = fn()
+            if (lostExitDepth === 1 && lostExitOuter === 2) throw new Error('disk io error after exit')
+            return out
+          } finally {
+            lostExitDepth--
+          }
+        },
+      })
+      const lostExitSvc = lostExitSys.start(
+        'svc',
+        state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+          initial: 'open',
+          states: {
+            open: {
+              on: { CLOSE: () => ({ at: 'closed' }) },
+              answers: (answer) => ({
+                SLOW: answer('SLOW', {
+                  work: async () => {
+                    lostExitWorkCalls++
+                    return 'never'
+                  },
+                  done: () => 'never',
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      let lostExitEndCount = 0
+      let lostExitOutcome: unknown
+      // Trigger both `ask(lostExitSvc, 'SLOW')` and `tell(lostExitSvc, { type: 'CLOSE' })` in step 2.
+      lostExitSys.start(
+        'driver',
+        state<{}>()({
+          run: async ({ ask, tell }) => {
+            const p = ask(lostExitSvc, 'SLOW', {})
+            tell(lostExitSvc, { type: 'CLOSE' })
+            lostExitOutcome = await p
+            lostExitEndCount++
+          },
+          failed: () => {},
+        }),
+      )
+      await new Promise<void>((r) => nextTurn(r))
+      strictEqual(lostExitWorkCalls, 0)
+      strictEqual(lostExitEndCount, 1)
+      strictEqual((lostExitOutcome as { ok: boolean }).ok, false)
+      strictEqual((lostExitOutcome as { failure: { kind: string } }).failure.kind, 'abandoned')
+      const lostExitEntry = lostExitLogs.find((l) => l.status === 'lost')
+      ok(lostExitEntry)
+      const askSent = lostExitEntry.sent.filter((s) => s.kind === 'answer' || s.kind === 'abandoned')
+      strictEqual(askSent.length, 1)
+      strictEqual(askSent[0]!.kind, 'abandoned')
+    },
+  ],
 ]
 
 /** Three asks that each add one after work of their own, and one that closes, under every ordering. */
@@ -567,10 +1718,109 @@ const racing = (schedule: Schedule): (() => void) => {
   }
 }
 
+/** Concurrent two-phase asks, caller cancel (`gone`), state exit (`CLOSE`), and `work` settling under every ordering. */
+const racingTwoPhase = (schedule: Schedule): (() => void) => {
+  type Asks = {
+    ADD: { args: { after: string }; answer: number }
+    HOLD: { args: { after: string }; answer: number }
+  }
+  let closedAt = false
+  let doneAfterClose = 0
+  let doneForCancelled = 0
+  const sys = system({ side: 'backend', later: schedule.later })
+  const it = sys.start(
+    'counter',
+    state<{ data: { count: number }; states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
+      data: { count: 0 },
+      initial: 'open',
+      states: {
+        open: {
+          on: {
+            CLOSE: () => {
+              closedAt = true
+              return { at: 'closed' }
+            },
+          },
+          answers: (answer) => ({
+            ADD: answer('ADD', {
+              prepare: ({ after }) => after,
+              work: async (after) => {
+                await schedule.work(after, null)
+                return 1
+              },
+              done: (out, { data }) => {
+                if (closedAt) doneAfterClose++
+                const next = data.count + (out.ok ? out.value : 0)
+                return answered(next, { data: { count: next } })
+              },
+            }),
+            HOLD: answer('HOLD', {
+              work: async ({ after }) => {
+                await schedule.work(after, null)
+                return 1
+              },
+              done: (_out, { data }) => {
+                if (closedAt) doneAfterClose++
+                doneForCancelled++
+                const next = data.count + 1
+                return answered(next, { data: { count: next } })
+              },
+            }),
+          }),
+        },
+        closed: {},
+      },
+    }),
+  )
+  const outcomes: Array<{ ok: boolean }> = []
+  for (const each of ['one', 'two'])
+    void sys.ask(it, 'ADD', { after: each }).then((outcome) => {
+      outcomes.push(outcome)
+    })
+  const cancelOutcomes: Array<{ ok: boolean }> = []
+  let cancelled = false
+  const cancelHold = sys.port.ask(
+    'counter',
+    'HOLD',
+    { after: 'hold' },
+    () => {},
+    (o) => {
+      cancelOutcomes.push(o)
+    },
+  )
+  schedule.does('canceller', [
+    'cancel',
+    () => {
+      cancelled = true
+      cancelHold()
+    },
+  ])
+  schedule.does('the user', [
+    'closes',
+    () => {
+      sys.send(it, { type: 'CLOSE' })
+    },
+  ])
+  return () => {
+    strictEqual(outcomes.length, 2)
+    strictEqual(cancelOutcomes.length, 1)
+    strictEqual(doneAfterClose, 0)
+    // If HOLD was answered ok, done ran before cancel/close; if not ok, done never ran.
+    strictEqual(doneForCancelled, cancelOutcomes[0]!.ok ? 1 : 0)
+    strictEqual(cancelled, true)
+    strictEqual(sys.read(it).data.count, outcomes.filter((o) => o.ok).length + (cancelOutcomes[0]!.ok ? 1 : 0))
+    strictEqual(sys.idle(), true)
+  }
+}
+
 await run(checks, async (tally) => {
   await tally.every(
     'under every ordering of three such asks and a close, the count is exactly the answers that said they added',
     () => explore(racing),
+  )
+  await tally.every(
+    'under every ordering of concurrent two-phase asks, caller cancel, and close, every ask settles once, done never runs after exit/cancel, and sys.idle() is true',
+    () => explore(racingTwoPhase),
   )
   const seen = new Set<string>()
   await tally.every(
