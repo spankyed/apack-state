@@ -103,8 +103,8 @@ A **declaration** describes a resource family and the fields or keys on which it
 For an evaluable declaration function $\mathcal D$, desired logical resources are
 
 $$
-L^{*}=\mathcal D(V),\qquad
-(L',A)=\mathrm{reconcile}(L,L^{*}),
+L^{\ast}=\mathcal D(V),\qquad
+(L',A)=\mathrm{reconcile}(L,L^{\ast}),
 $$
 
 where $A$ is an ordered sequence of activation, revocation or replacement actions. The runtime specifies this order because entry, exit and resulting local messages can interact. Identity includes the owner, declaration name and optional key. A retained identity with unchanged dependencies preserves its generation. Replacement allocates a fresh one. For a failed declaration, $\mathcal D$ is partial: an implementation must specify whether to retain the previous resource, remove it, reject an update or stop. Total convergence cannot be promised while declarations fail.
