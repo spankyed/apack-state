@@ -118,6 +118,7 @@ export interface GraphJson {
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
+    readonly cancelled?: true;
     readonly from?: string;
     readonly id?: number;
     readonly ignored?: 'unhandled' | 'internal';

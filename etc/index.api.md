@@ -427,6 +427,7 @@ export interface Handle<V, E extends AnyEvent, A extends Asks, C = {}> {
 export interface Handled {
     readonly across?: 'window' | 'backend';
     readonly at?: string;
+    readonly cancelled?: true;
     readonly from?: string;
     readonly id?: number;
     readonly ignored?: 'unhandled' | 'internal';
