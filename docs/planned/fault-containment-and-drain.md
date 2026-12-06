@@ -4,9 +4,9 @@ Status: planned, 2026-11-28. Priority: P3.
 
 ## Problem
 
-Modular applications and plugin hosts dynamically load, reload, and unload independent feature modules inside a shared
-backend `system()`. Two system-wide behaviors in `src/kernel.ts` become host-stability risks once untrusted or buggy
-modules share a `system()`:
+Modular applications and plugin hosts (such as `apack` dynamically loading, reloading, and uninstalling third-party /
+community packs) run independent feature modules inside a shared backend `system()`. Two system-wide behaviors in
+`src/kernel.ts` become host-stability risks once untrusted or buggy modules share a `system()`:
 
 1. **System-wide runaway circuit breaker (`host.limit`):** Today `steps` and `spent` are global to the entire
    `system()`. A single buggy root state caught in a `raise()` / `loads` loop increments `steps` past `host.limit`,

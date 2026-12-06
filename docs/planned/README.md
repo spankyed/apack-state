@@ -26,7 +26,7 @@ in `#105` — see [api.md](../api.md), [design.md](../design.md), and [guarantee
 
 ## Sequencing Rationale
 
-1. **Before running untrusted or dynamically loaded plugins in a shared host, [fault-containment-and-drain.md](fault-containment-and-drain.md) and [deterministic-flight-recorder.md](deterministic-flight-recorder.md):**
+1. **Before running untrusted or dynamically loaded plugins (e.g., third-party community packs in `apack`), [fault-containment-and-drain.md](fault-containment-and-drain.md) and [deterministic-flight-recorder.md](deterministic-flight-recorder.md):**
    - Fault containment and graceful drain protect the host from buggy modules and make hot-reload predictable.
    - The flight recorder closes the loop between production/DevTools bugs and deterministic tests.
 2. **On demand, [run-combinators.md](run-combinators.md) and [vue-router.md](vue-router.md):**
