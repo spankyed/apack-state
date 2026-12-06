@@ -8,7 +8,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 |---|---|
 | `docs/api.md` | Terse API reference for every entry point and its exports, every `Def` key and `load` option, and every `apack-state-graph` CLI flag |
 | `docs/guarantees.md` | The four lifetimes, atomicity, cancellation, handle semantics, and the trusted-host boundary |
-| `docs/planned/` | Planned architectural follow-ups (pack fault containment/drain, deterministic flight recorder, `run` combinators, and `vue-router` sync) |
+| `docs/planned/` | Planned architectural follow-ups (per-handle fault containment/drain, deterministic flight recorder, `run` combinators, and `vue-router` sync) |
 | `docs/archived/` | Completed architectural plans that have shipped on `master` (local work streaming/policies, state invariants, wire correlation IDs, and whole-app graph verification) |
 | `docs/deferred/` | What is left out of the plan on purpose, each with what it is, what it would take, and what would make it worth starting |
 | `docs/wont-do/` | What was reviewed or tried and declined on purpose, with why it is not built and what would bring it back |
@@ -118,7 +118,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `vitest.config.mts`, `vitest.mutants.mts` | Vitest configurations for the Node and Chromium browser projects and for Stryker mutation runs: the graph analyser is held to the graph checks, read on the check's own thread, and the rest of `src/` to every other check |
 | `stryker.config.mjs` | Stryker mutation testing configuration (`MUTATE` sharding, `perTest` coverage analysis, timeouts) |
 | `checks/link-check.mts` | A backend and a window joined directly by `@apackdev/link` on their ports with no adapter and one hold owned by the link, held to what a window is promised: answered and told after its view shows the step, under a seed's worth of orderings of the two packages; a link that goes ends what was asked as disconnected, and the backend goes on |
-| `measure/compile-cost.mts` | What TypeScript takes to check 10, 100 and 300 generated states, each as a pack writes one: check time, wall time, types and memory. A measurement |
+| `measure/compile-cost.mts` | What TypeScript takes to check 10, 100 and 300 generated states, representative of modular applications: check time, wall time, types and memory. A measurement |
 | `measure/record.mts` | What a measurement records beside what it prints, for `npm run bench` |
 | `scripts/mutants.mjs` | Reads a mutants run's reports and fails on a survivor not in `mutants.allowed.json`, or (`--all`) an entry they judge that survives in none: outside the graph analyser every entry, where they are of the parts mutated whole, and of the analyser one whose line they mutated or no longer have |
 | `scripts/mutants-changed.mjs` | What a pull request changed, for the mutants workflow: which of its runs it needs (`--scope`), and the analyser's lines it adds or rewrites, dealt whole to the graph shards |

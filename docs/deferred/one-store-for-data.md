@@ -6,7 +6,7 @@ and what would make it worth starting. It is left out of [the plan](../plan.md) 
 A state's `data` could be kept in memory or in the database behind one interface, so that a backend state's data
 were rows and a window followed them by view. It is worth having for exactly that, a backend state with data
 several windows show. It is not a way to make everything a row: a window has no database, a row is typed by a
-pack's manifest where data is typed by the state, and a write a second is what a draft of text costs in memory and
+store schema where data is typed by the state, and a write a second is what a draft of text costs in memory and
 far more in a log. A step is now a transaction, which is what it needed first; nothing in the plan needs it.
 
 ## What would make it worth starting

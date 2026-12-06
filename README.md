@@ -38,14 +38,14 @@ It works with three siblings: [elmdb](https://github.com/spankyed/elmdb) keeps t
 [apack-link](https://github.com/spankyed/apack-link) carries what states say between a backend and its windows, and
 [apack-orderings](https://github.com/spankyed/apack-orderings) drives exhaustive interleaving schedules.
 
-## Checking a pack's states
+## Testing states
 
 `@apackdev/state/testing/core` offers zero-peer testing helpers (`waitFor`, `manualClock` with synchronous `advance(ms)` and async `run(ms)`, `defectGuard`, which also watches an `Inspector` from `@apackdev/state/inspect`, and seeded deterministic `exploreState()` with live graph enforcement, coverage aggregation, and 1-minimal failing trace shrinking) with no dependency on `@apackdev/orderings` or `@apackdev/link`.
 `waitFor`'s `timeout` is a finite number of milliseconds, 0 or more, and any other is refused with a `RangeError`
 whichever clock schedules it; without a `clock` it is `setTimeout`, and a timeout longer than a timer holds is waited out
 in full.
 
-`@apackdev/state/testing` re-exports those helpers and adds what a pack's checks are written with, over the schedule of
+`@apackdev/state/testing` re-exports those helpers and adds deterministic interleaving tools for writing state checks, over the schedule of
 [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) and the in-memory link of
 [`@apackdev/link`](https://github.com/spankyed/apack-link), which whoever uses this entry installs beside
 it (`connect(window, backend, schedule?)` joins two systems across a real link). A scenario builds systems on a

@@ -21,7 +21,7 @@ different from starting it fresh:
   does **not** re-run one-shot writes (`calls`) or unasked `run()` work, and invokes a declared `restored` handler
   so the state decides what happens next.
 - **Structural Standard Schema boundary validation.** Accept an optional structural `StandardSchemaV1`-shaped
-  validator (`~standard.validate`) at persistence and untrusted wire boundaries so packs can plug in Zod, Valibot,
+  validator (`~standard.validate`) at persistence and untrusted wire boundaries so applications can plug in Zod, Valibot,
   or ArkType without `@apackdev/state` taking any runtime dependency — the same zero-dep pattern already used for
   `Clock` and `Transact`.
 

@@ -2112,8 +2112,8 @@ type NoConflictingKinds<S> = [ConflictingNames<CallEntries<S>> | ConflictingName
     >
 
 /**
- * `state`, bound to the network `N` it can reach by name. In the app this is what a pack's generated facade exports.
- * Pass `resolve` to map bare own-pack names to qualified runtime refs (applied to string `tell`, `{ surface }`,
+ * `state`, bound to the network `N` it can reach by name (for example, exported by a typed application facade).
+ * Pass `resolve` to map bare local names to qualified runtime refs (applied to string `tell`, `{ surface }`,
  * `broadcast`, string `ask`, `loads`, `calls`, and `follows`; never to handles or `{ peer }`).
  *
  * `resolve` must be a pure, deterministic function returning a non-empty string. At runtime the kernel memoizes each
