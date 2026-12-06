@@ -66,14 +66,14 @@ export interface Connected {
 
 /** Resolves `true` once both drains succeed, or short-circuits to `false` as soon as either side reports closed. */
 const drainBoth = (a: Promise<boolean>, b: Promise<boolean>): Promise<boolean> =>
-  new Promise<boolean>((resolve) => {
+  new Promise<boolean>((resolve, reject) => {
     let remaining = 2
     const onResult = (ok: boolean): void => {
       if (!ok) resolve(false)
       else if (--remaining === 0) resolve(true)
     }
-    void a.then(onResult)
-    void b.then(onResult)
+    a.then(onResult, reject)
+    b.then(onResult, reject)
   })
 
 /**

@@ -1117,6 +1117,14 @@ await run(
           explained.steps.some((s) => s.system === 'win' && s.log.number === stopLog.number),
           'explain() must trace backend abandonment back to the cancelling window step',
         )
+        ok(explained.text.includes('(cancelled)'), `expected (cancelled) in explain().text:\n${explained.text}`)
+        ok(insp.format().includes('(cancelled)'), `expected (cancelled) in format():\n${insp.format()}`)
+        const cancelStepLine = explained.text.split('\n').find((line) => line.includes('answer threads CREATE'))
+        ok(cancelStepLine?.includes('(cancelled)'), `expected (cancelled) on answer line, got ${cancelStepLine}`)
+        ok(
+          !cancelStepLine?.includes('(from a window)'),
+          `must not overload (from a window) on answer line: ${cancelStepLine}`,
+        )
 
         // Cross-system `cancel` edge survives `inspector.clear()` (when `ops` was wiped while `byId` stays intact),
         // and a domain Refusal thrown after `left` arrived does NOT get misattributed as a `cancel` edge.
@@ -1137,51 +1145,136 @@ await run(
           `expected post-clear cross-system cancel edge, got ${JSON.stringify(insp.edges)}`,
         )
 
-        // Domain Refusal thrown after `left` arrived is not stamped with the remote cancel origin.
-        const refusalInsp = createInspector()
-        let onRefusalStart: (() => void) | undefined
-        const refusalStarted = new Promise<void>((resolve) => {
-          onRefusalStart = resolve
-        })
-        const refusalBackend = system({ side: 'backend', ...refusalInsp.hooks('backend') })
-        type RefusingAsks = {
-          CREATE: { args: { id: string }; answer: { id: string }; refuses: 'conflict' }
-        }
-        refusalBackend.start(
-          'threads',
-          state<{}, never, RefusingAsks>()({
-            answers: {
-              CREATE: async (_args, { outside, refuse }) => {
-                try {
-                  return await outside(
-                    (signal) =>
-                      new Promise<{ id: string }>((_resolve, reject) => {
-                        onRefusalStart?.()
-                        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-                      }),
-                  )
-                } catch {
-                  throw refuse('conflict', 'domain refusal after abort')
-                }
+        // Domain Refusals (both `'conflict'` and an explicit `'abandoned'` refusal) thrown after `left` arrived
+        // must not be misattributed as a remote cancel edge or marked `cancelled: true`.
+        for (const refusalKind of ['conflict', 'abandoned'] as const) {
+          const refusalInsp = createInspector()
+          let onRefusalStart: (() => void) | undefined
+          const refusalStarted = new Promise<void>((resolve) => {
+            onRefusalStart = resolve
+          })
+          const refusalBackend = system({ side: 'backend', ...refusalInsp.hooks('backend') })
+          type RefusingAsks = {
+            CREATE: { args: { id: string }; answer: { id: string }; refuses: 'conflict' }
+          }
+          refusalBackend.start(
+            'threads',
+            state<{}, never, RefusingAsks>()({
+              answers: {
+                CREATE: async (_args, { outside, refuse }) => {
+                  try {
+                    return await outside(
+                      (signal) =>
+                        new Promise<{ id: string }>((_resolve, reject) => {
+                          onRefusalStart?.()
+                          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+                        }),
+                    )
+                  } catch {
+                    throw refuse(refusalKind as 'conflict', `domain ${refusalKind} after abort`)
+                  }
+                },
               },
+            }),
+          )
+          const refusalWin = system({ side: 'window', name: WINDOW, ...refusalInsp.hooks('win') })
+          using _refusalConn = connect(refusalWin, refusalBackend)
+          const rh = refusalWin.start('c', caller)
+          await rest()
+          refusalWin.send(rh, { type: 'GO' })
+          await refusalStarted
+          refusalWin.send(rh, { type: 'STOP' })
+          await rest()
+          strictEqual(
+            refusalInsp.edges.some((e) => e.kind === 'cancel' && e.fromSystem === 'win' && e.toSystem === 'backend'),
+            false,
+            `domain Refusal(${refusalKind}) after left must not be attributed as a cancel edge`,
+          )
+          strictEqual(
+            refusalInsp.steps.some((s) => s.log.handled.some((h) => h.cancelled)),
+            false,
+            `domain Refusal(${refusalKind}) after left must not set Handled.cancelled`,
+          )
+          refusalWin.stop()
+          refusalBackend.stop()
+        }
+
+        // `port.ask` cancel handle is strictly write-once: a second call after `gone` has aborted cannot overwrite
+        // `cancelOriginOf` (neither adding an origin after a bare cancel nor replacing origin A with origin B).
+        {
+          const woLogs: StepLog[] = []
+          let releaseWo: (() => void) | undefined
+          const woBackend = system({
+            side: 'backend',
+            log: (step) => woLogs.push(step),
+          })
+          let onWoStart: (() => void) | undefined
+          const woState = state<{}, never, { SLOW: { args: {}; answer: string } }>()({
+            answers: {
+              SLOW: async (_args, { outside }) =>
+                outside(
+                  (signal) =>
+                    new Promise<string>((_resolve, reject) => {
+                      onWoStart?.()
+                      signal.addEventListener(
+                        'abort',
+                        () => {
+                          releaseWo = () => reject(new Error('aborted'))
+                        },
+                        { once: true },
+                      )
+                    }),
+                ),
             },
-          }),
-        )
-        const refusalWin = system({ side: 'window', name: WINDOW, ...refusalInsp.hooks('win') })
-        using _refusalConn = connect(refusalWin, refusalBackend)
-        const rh = refusalWin.start('c', caller)
-        await rest()
-        refusalWin.send(rh, { type: 'GO' })
-        await refusalStarted
-        refusalWin.send(rh, { type: 'STOP' })
-        await rest()
-        strictEqual(
-          refusalInsp.edges.some((e) => e.kind === 'cancel' && e.fromSystem === 'win' && e.toSystem === 'backend'),
-          false,
-          'domain Refusal after left must not be attributed as a cancel edge',
-        )
-        refusalWin.stop()
-        refusalBackend.stop()
+          })
+          woBackend.start('threads', woState)
+
+          // Case 1: bare cancel() first, then cancel({ origin: ... }) — must stay unattributed.
+          const woStarted1 = new Promise<void>((resolve) => {
+            onWoStart = resolve
+          })
+          const cancel1 = woBackend.port.ask(
+            'threads',
+            'SLOW',
+            {},
+            () => {},
+            () => {},
+          )
+          await woStarted1
+          cancel1()
+          cancel1({ origin: { from: 'win', step: 99, opId: 1, ref: 'threads' } })
+          releaseWo!()
+          await rest()
+          const ans1 = woLogs.flatMap((s) => s.handled).find((h) => h.kind === 'answer')
+          ok(ans1, 'expected backend answer step after bare cancel')
+          strictEqual(ans1.cancelled, undefined, 'repeat cancel({ origin }) after bare cancel() must not set cancelled')
+          strictEqual(ans1.origin, undefined, 'repeat cancel({ origin }) after bare cancel() must not set origin')
+
+          // Case 2: cancel({ origin: A }) first, then cancel({ origin: B }) — must preserve origin A.
+          woLogs.length = 0
+          const woStarted2 = new Promise<void>((resolve) => {
+            onWoStart = resolve
+          })
+          const originA = { from: 'win', step: 11, opId: 2, ref: 'threads' }
+          const originB = { from: 'win', step: 22, opId: 2, ref: 'threads' }
+          const cancel2 = woBackend.port.ask(
+            'threads',
+            'SLOW',
+            {},
+            () => {},
+            () => {},
+          )
+          await woStarted2
+          cancel2({ origin: originA })
+          cancel2({ origin: originB })
+          releaseWo!()
+          await rest()
+          const ans2 = woLogs.flatMap((s) => s.handled).find((h) => h.kind === 'answer')
+          ok(ans2, 'expected backend answer step after attributed cancel')
+          strictEqual(ans2.cancelled, true)
+          deepStrictEqual(ans2.origin, originA, 'repeat cancel({ origin: B }) must preserve first origin A')
+          woBackend.stop()
+        }
 
         // Cancelling a nested upstream ask outside a step — including inside a `subscribe()` callback while `flushing`
         // (and `activeStep` is still set) — sends `left` cleanly with `origin === undefined`.
@@ -1385,12 +1478,12 @@ await run(
         strictEqual(syncAbortLeaveCalls, 1, 'sync abort inside peer.ask() must still invoke leave()')
         syncAbortWin.stop()
 
-        // A custom Port whose cancel handle throws outside a step reports a defect via `safely('leaving an ask', ...)`.
-        const throwDefects: string[] = []
+        // A custom Port whose cancel handle throws outside a step reports a defect with `ref` via `safely('leaving an ask', ...)`.
+        const throwDefects: Array<{ readonly message: string; readonly ref?: string }> = []
         const throwWin = system({
           side: 'window',
           name: WINDOW,
-          onDefect: (d) => throwDefects.push(d.message),
+          onDefect: (d) => throwDefects.push({ message: d.message, ref: d.ref }),
         })
         let onThrowStart: (() => void) | undefined
         const throwStarted = new Promise<void>((resolve) => {
@@ -1417,7 +1510,11 @@ await run(
         await throwStarted
         abortThrowProxy()
         await rest()
-        ok(throwDefects.some((m) => m.includes('leaving an ask') && m.includes('cancel boom')))
+        ok(
+          throwDefects.some(
+            (d) => d.ref === 'proxy' && d.message.includes('leaving an ask') && d.message.includes('cancel boom'),
+          ),
+        )
         throwWin.stop()
 
         cancelWin.stop()

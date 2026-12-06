@@ -590,6 +590,7 @@ const formatHandled = (h: Handled): string => {
   if (h.id !== undefined) parts.push(`#${h.id}`)
   if (h.own) parts.push('(own)')
   if (h.across) parts.push(`(from ${h.across === 'window' ? 'a window' : 'the backend'})`)
+  if (h.cancelled) parts.push('(cancelled)')
   if (h.ignored) parts.push('(ignored)')
   return parts.join(' ')
 }
@@ -812,7 +813,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         }
       } else {
         const from = originPending(h.origin)
-        if (from) cause(h.across ? 'cancel' : (h.kind as CausalEdge['kind']), from, h)
+        if (from) cause(h.cancelled ? 'cancel' : (h.kind as CausalEdge['kind']), from, h)
       }
     }
 
