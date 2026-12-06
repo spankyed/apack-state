@@ -175,15 +175,11 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
   }
 
   const isPureAnswered = (node: TS.CallExpression): boolean =>
-    isAnswered(env, node.expression, library) && node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0]!)
+    isAnswered(env, node.expression, library) &&
+    (node.arguments.length === 1 || Boolean(node.arguments[1] && isUndefined(env, node.arguments[1])))
 
-  const unwrapAnswered = (expr: TS.Expression): TS.Expression => {
+  const isSimpleFallbackExpr = (expr: TS.Expression): boolean => {
     const inner = unwrapParens(ts, expr)!
-    return ts.isCallExpression(inner) && isPureAnswered(inner) ? inner.arguments[0]! : expr
-  }
-
-  const isSimpleFallback = (expr: TS.Expression): boolean => {
-    const inner = unwrapParens(ts, unwrapAnswered(expr))!
     return (
       inner.kind === ts.SyntaxKind.NullKeyword ||
       boolLiteral(inner) !== undefined ||
@@ -226,6 +222,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
    */
   const passThroughSlot = (body: TS.ConciseBody, table: 'on' | 'answers'): string | undefined => {
     const isAnswers = table === 'answers'
+    const answeredCalls = new Set<TS.CallExpression>()
     let forward: ChildForward | undefined
     let pure = true
 
@@ -236,7 +233,9 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
         if (memberOf(env, callee, isAnswers ? ASK_ONLY : TELL_ONLY)) {
           if (forward) pure = false
           else forward = { slot: childSlotOf(node.arguments[0]), call: node }
-        } else if (!(memberOf(env, callee, ALLOWED_INNER_CALLS) || (isAnswers && isPureAnswered(node)))) {
+        } else if (isAnswers && isPureAnswered(node)) {
+          answeredCalls.add(node)
+        } else if (!memberOf(env, callee, ALLOWED_INNER_CALLS)) {
           pure = false
         }
       }
@@ -266,11 +265,24 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       return checkOnStmt(body) ? forward.slot : undefined
     }
 
+    const usedAnswered = new Set<TS.CallExpression>()
+    const peelAnswered = (expr: TS.Expression): TS.Expression => {
+      const inner = unwrapParens(ts, expr)!
+      if (ts.isCallExpression(inner) && answeredCalls.has(inner)) {
+        usedAnswered.add(inner)
+        return inner.arguments[0]!
+      }
+      return expr
+    }
+
+    const isSimpleFallback = (raw: TS.Expression, allowAnswered: boolean): boolean =>
+      isSimpleFallbackExpr(allowAnswered ? peelAnswered(raw) : raw)
+
     let askBinding: { readonly symbol: TS.Symbol } | undefined
     let returnsAsk = false
 
-    const isAskReturnExpr = (raw: TS.Expression): boolean => {
-      const expr = unwrapAnswered(raw)
+    const isAskReturnExpr = (raw: TS.Expression, allowAnswered: boolean): boolean => {
+      const expr = allowAnswered ? peelAnswered(raw) : raw
       if (matchesForward(expr)) return true
       const inner = unwrapParens(ts, expr)!
       if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'ok' && matchesForward(inner.expression))
@@ -279,8 +291,9 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
     }
 
     const checkAnswerExpr = (raw: TS.Expression): boolean => {
-      const expr = unwrapAnswered(raw)
-      if (isAskReturnExpr(expr)) {
+      const expr = peelAnswered(raw)
+      const peeled = expr !== raw
+      if (isAskReturnExpr(expr, false)) {
         returnsAsk = true
         return true
       }
@@ -289,7 +302,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       const polarity = okConditionPolarity(inner.condition, askBinding.symbol)
       if (polarity === undefined) return false
       const [okBranch, failBranch] = polarity ? [inner.whenTrue, inner.whenFalse] : [inner.whenFalse, inner.whenTrue]
-      if (!isAskReturnExpr(okBranch) || !isSimpleFallback(failBranch)) return false
+      if (!isAskReturnExpr(okBranch, !peeled) || !isSimpleFallback(failBranch, !peeled)) return false
       returnsAsk = true
       return true
     }
@@ -314,7 +327,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
         if (ts.isReturnStatement(stmt)) {
           if (!stmt.expression) return false
           if (curMode === 'fail') {
-            if (!isSimpleFallback(stmt.expression)) return false
+            if (!isSimpleFallback(stmt.expression, true)) return false
           } else if (!checkAnswerExpr(stmt.expression)) {
             return false
           }
@@ -342,8 +355,8 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       return true
     }
 
-    if (!ts.isBlock(body)) return checkAnswerExpr(body) ? forward.slot : undefined
-    return checkAnswerStmts(body.statements, 'any') && returnsAsk ? forward.slot : undefined
+    const matched = !ts.isBlock(body) ? checkAnswerExpr(body) : checkAnswerStmts(body.statements, 'any') && returnsAsk
+    return matched && usedAnswered.size === answeredCalls.size ? forward.slot : undefined
   }
 
   const collectCancelledCalls = (body: TS.ConciseBody): string[] => {

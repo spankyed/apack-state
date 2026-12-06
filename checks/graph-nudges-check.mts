@@ -473,6 +473,14 @@ type HostAsks = {
   PURE_B: { args: {}; answer: number | null }
   PURE_C: { args: {}; answer: number | null }
   PURE_D: { args: {}; answer: number | null }
+  PURE_E: { args: {}; answer: Outcome<number> }
+  NESTED_A: { args: {}; answer: unknown }
+  NESTED_B: { args: {}; answer: unknown }
+  NESTED_C: { args: {}; answer: unknown }
+  NESTED_D: { args: {}; answer: unknown }
+  ARG_ANSWERED: { args: {}; answer: Outcome<number> }
+  TOO_MANY_ARGS: { args: {}; answer: number }
+  SPREAD_SECOND: { args: {}; answer: number }
   STATEFUL: { args: {}; answer: number }
   SPREAD: { args: {}; answer: number }
   EMPTY: { args: {}; answer: unknown }
@@ -506,6 +514,30 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       if (!res.ok) return answered(null)
       return answered(res.value)
     },
+    PURE_E: async (_, { ask, child }) => answered(await ask(child('editor'), 'Q2', {}), undefined),
+    NESTED_A: async (_, { ask, child }) => answered(answered(await ask(child('editor'), 'Q2', {}))),
+    NESTED_B: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return answered(res.ok ? answered(res.value) : answered(null))
+    },
+    NESTED_C: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return answered(res.ok ? answered(res.value) : null)
+    },
+    NESTED_D: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return answered(res.ok ? res.value : answered(null))
+    },
+    ARG_ANSWERED: async (_, { ask, child }) => await ask(child('editor'), 'Q2', answered({}) as never),
+    TOO_MANY_ARGS: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return (answered as (a: number, b: undefined, c: number) => number)(res.ok ? res.value : 0, undefined, 1)
+    },
+    SPREAD_SECOND: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      const rest = [undefined] as const
+      return answered(res.ok ? res.value : 0, ...rest)
+    },
     STATEFUL: async (_, { ask, child }) => {
       const res = await ask(child('editor'), 'Q2', {})
       return answered(res.ok ? res.value : 0, { data: { count: 1 } })
@@ -525,7 +557,7 @@ export const host = state<HostShape, HostEvent, HostAsks>()({
       strictEqual(advisories.length, 1)
       strictEqual(
         advisories[0]!.message,
-        "4 handlers forward directly to child 'editor' (PURE_A (answering), PURE_B (answering), PURE_C (answering), PURE_D (answering)): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
+        "5 handlers forward directly to child 'editor' (PURE_A (answering), PURE_B (answering), PURE_C (answering), PURE_D (answering), PURE_E (answering)): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
       )
     },
   ],

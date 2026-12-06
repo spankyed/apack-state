@@ -483,7 +483,7 @@ automatically).
   as `lost`, stops the entire system (sibling states included), leaves nothing sent or written, and refuses further work.
   An optional `afterTransact()` hook on `system(host)` runs once on every committed step (including without `transact`,
   and on committed `stop()` or `'halted'` steps) right after `transact` returns and `stepping` clears — before
-  subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`/`tell`/`send`/`ask`
+  subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`/`tell`/`send`/`ask`/`start`/`stop`
   for the next step synchronously without re-entrancy or microtask deferral, and never runs on a `lost` rollback.
 - **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state

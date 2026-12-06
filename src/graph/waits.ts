@@ -13,6 +13,7 @@ import {
   namedFunction,
   resolveAlias,
   shown,
+  unwrapConst,
   type GraphEnv,
 } from './types.ts'
 
@@ -55,7 +56,6 @@ const SCOPE_ACTIONS = new Set(
 )
 
 const SIGNAL_ONLY = new Set(['signal'])
-const ROOT_SIGNAL_ONLY = new Set(['rootSignal'])
 
 /** Promise combinators that preserve rejection (`all`, `any`, `race`) or settle all (`allSettled`). */
 const COMBINATORS = new Set(['all', 'allSettled', 'any', 'race'])
@@ -178,11 +178,8 @@ const speaksThrough = (env: GraphEnv, given: TS.Node): boolean => {
 
 const isSignalExpr = (env: GraphEnv, expr: TS.Node): boolean => {
   const e = bare(env.ts, expr)
-  return Boolean(
-    e &&
-    !memberOf(env, e, ROOT_SIGNAL_ONLY) &&
-    (memberOf(env, e, SIGNAL_ONLY) === 'signal' || env.checker.getTypeAtLocation(e).symbol?.name === 'AbortSignal'),
-  )
+  const resolved = e && bare(env.ts, unwrapConst(env, e))
+  return Boolean(resolved && memberOf(env, resolved, SIGNAL_ONLY))
 }
 
 const isSignalAborted = (env: GraphEnv, expr: TS.Node): boolean => {

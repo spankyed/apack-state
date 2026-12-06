@@ -706,13 +706,52 @@ export const machine = state<Shape, { type: 'GO' }>()({
           fromLink[0]!.findings.map((f) => [f.kind, f.message]),
           [['defect', 'dead is never entered']],
         )
-        // Direction 2: program holds symlinked path, caller passes canonical path.
+        // Direction 2: program holds symlinked path, caller passes canonical path (both real ts.Program and minimal structural wrapper without getCurrentDirectory).
         const linkProg = ts.createProgram([linkFile], configOptions)
         const fromReal = analyseGraphsDirect([realFile], { program: linkProg }).get(resolve(realFile))!
         strictEqual(fromReal.length, 1)
         deepStrictEqual(
           fromReal[0]!.findings.map((f) => [f.kind, f.message]),
           [['defect', 'dead is never entered']],
+        )
+        const minimalLinkProg = {
+          getSourceFile: (f: string) => linkProg.getSourceFile(f),
+          getSourceFiles: () => linkProg.getSourceFiles(),
+          getTypeChecker: () => linkProg.getTypeChecker(),
+          isSourceFileDefaultLibrary: (sf: never) => linkProg.isSourceFileDefaultLibrary(sf),
+        }
+        strictEqual(analyseGraphsDirect([realFile], { program: minimalLinkProg }).get(resolve(realFile))!.length, 1)
+        // Direction 2 with relative symlinked root path (`link/machine.ts`) resolved via `program.getCurrentDirectory()`.
+        const relBaseHost = ts.createCompilerHost(configOptions, true)
+        const relPath = (name: string) => (name === 'link/machine.ts' ? join(base, name) : name)
+        const relLinkProg = ts.createProgram(['link/machine.ts'], configOptions, {
+          ...relBaseHost,
+          getCurrentDirectory: () => base,
+          fileExists: (name) => relBaseHost.fileExists(relPath(name)),
+          readFile: (name) => relBaseHost.readFile(relPath(name)),
+          getSourceFile: (name, langOrOpts, onError, shouldCreateNew) => {
+            const text = name === 'link/machine.ts' ? relBaseHost.readFile(join(base, name)) : undefined
+            return text !== undefined
+              ? ts.createSourceFile(name, text, langOrOpts, true)
+              : relBaseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew)
+          },
+        })
+        const fromRelReal = analyseGraphsDirect([realFile], { program: relLinkProg }).get(resolve(realFile))!
+        strictEqual(fromRelReal.length, 1)
+        deepStrictEqual(
+          fromRelReal[0]!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+        )
+        // Minimal wrapper without getCurrentDirectory ignores relative virtual source files safely.
+        const minimalRelProg = {
+          getSourceFile: () => undefined,
+          getSourceFiles: () => relLinkProg.getSourceFiles(),
+          getTypeChecker: () => relLinkProg.getTypeChecker(),
+          isSourceFileDefaultLibrary: (sf: never) => relLinkProg.isSourceFileDefaultLibrary(sf),
+        }
+        throws(
+          () => analyseGraphsDirect([realFile], { program: minimalRelProg }),
+          /machine\.ts is not a file TypeScript reads as source under its compiler options/,
         )
       } finally {
         rmSync(base, { recursive: true, force: true })
@@ -829,6 +868,59 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
       strictEqual(analyseGraphsDirect([], { program }).size, 0)
       strictEqual(analyseGraphsDirect([], { program: ts.createProgram([], { ...configOptions, noLib: true }) }).size, 0)
       strictEqual(analyseGraphsDirect([]).size, 0)
+      // Slashless virtual library `.d.ts` (and directory-scoped `.d.ts`) stay trusted under `--strict` while untrusted user `declare` is flagged.
+      const bareLibText = `export declare const ANSWERED: unique symbol
+export interface Answered<V, X = undefined> { readonly [ANSWERED]: true; readonly answer: V; readonly next: X }
+export declare function answered<V>(answer: V): Answered<V, undefined>
+export declare function answered<V, X>(answer: V, next: X): Answered<V, X>
+export declare const libStay: { at: undefined }
+export interface State<S, E, A, G> { readonly def: unknown; readonly _: { readonly shape: S; readonly events: E; readonly asks: A; readonly given: G } }
+export declare function state<S, E = never, A = {}>(): (def: unknown) => State<S, E, A, never>
+`
+      const bareUserText = `import { libStay, state } from './state.d.ts'
+declare const extStay: { at: undefined }
+type Shape = { states: { idle: {} } }
+export const trusted = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => libStay } } },
+})
+export const untrusted = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => extStay } } },
+})
+`
+      for (const libName of ['state.d.ts', 'pkg/state.d.ts']) {
+        const bareHost = {
+          ...baseHost,
+          fileExists: (name: string) => name === libName || name === 'machine.ts' || baseHost.fileExists(name),
+          readFile: (name: string) =>
+            name === libName ? bareLibText : name === 'machine.ts' ? bareUserText : baseHost.readFile(name),
+          resolveModuleNames: (names: string[]) =>
+            names.map((n) =>
+              n === './state.d.ts'
+                ? { resolvedFileName: libName, extension: ts.Extension.Dts, isExternalLibraryImport: false }
+                : undefined,
+            ),
+          getSourceFile: (
+            name: string,
+            langOrOpts: Parameters<typeof baseHost.getSourceFile>[1],
+            onError?: Parameters<typeof baseHost.getSourceFile>[2],
+            shouldCreateNew?: boolean,
+          ) =>
+            name === libName
+              ? ts.createSourceFile(name, bareLibText, langOrOpts, true)
+              : name === 'machine.ts'
+                ? ts.createSourceFile(name, bareUserText, langOrOpts, true)
+                : baseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew),
+        }
+        const bareProg = ts.createProgram(['machine.ts'], configOptions, bareHost)
+        const bareGraphs = analyseGraphsDirect(['machine.ts'], { program: bareProg, strict: true }).get(
+          resolve('machine.ts'),
+        )!
+        strictEqual(bareGraphs.length, 2, libName)
+        strictEqual(bareGraphs[0]!.complete, true, `${libName}: ${JSON.stringify(bareGraphs[0]!.findings)}`)
+        strictEqual(bareGraphs[1]!.complete, false, libName)
+      }
     },
   ],
   [
@@ -860,7 +952,10 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
         const program = ts.createProgram([aFile, bFile], configOptions)
         let checkerCalls = 0
         const trackedProgram = {
-          getSourceFile: (f: string) => program.getSourceFile(f),
+          getSourceFile: (f: string) => {
+            strictEqual(typeof f, 'string')
+            return program.getSourceFile(f)
+          },
           getSourceFiles: () => program.getSourceFiles(),
           getTypeChecker: () => {
             checkerCalls += 1
@@ -884,6 +979,9 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
             return true
           },
         )
+        strictEqual(checkerCalls, 0)
+        // Empty file list returns early before initializing the TypeChecker.
+        strictEqual(analyseGraphsDirect([], { program: trackedProgram }).size, 0)
         strictEqual(checkerCalls, 0)
         // Reusing one program across repeated calls and composing multi-file graphs works cleanly.
         const first = analyseGraphsDirect([aFile, bFile], { program: trackedProgram })
@@ -933,10 +1031,27 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
         () => analyseGraphsDirect([], { program: tracked57 }),
         /options\.program was created with a different TypeScript version/,
       )
+      // Minimal structural wrapper whose getSourceFiles() is empty still validates resolved sources[0] against ts.isSourceFile.
+      const minimal57 = {
+        getSourceFile: (f: string) => program57.getSourceFile(f),
+        getSourceFiles: () => [],
+        getTypeChecker: () => {
+          checkerCalls += 1
+          return program57.getTypeChecker()
+        },
+        isSourceFileDefaultLibrary: (sf: never) => program57.isSourceFileDefaultLibrary(sf),
+      }
+      throws(
+        () => analyseGraphsDirect([entry], { program: minimal57 }),
+        /options\.program was created with a different TypeScript version/,
+      )
       strictEqual(checkerCalls, 0)
       // Monorepo subpackage with its own older `node_modules/typescript` (TS 5.7):
-      // both a subpackage TS 5.7 program (primary loadTs) and a root TS program (cwd fallback) succeed.
+      // subpackage TS 5.7 program (primary), root TS program from root cwd (cwd fallback), and root TS program
+      // while cwd is inside the TS 5.7 subpackage (package-own `import.meta.url` fallback) all succeed.
       const base = mkdtempSync(join(tmpdir(), 'apack-state-monorepo-'))
+      const bareTmp = mkdtempSync(join(tmpdir(), 'apack-state-no-ts-'))
+      const origCwd = process.cwd
       try {
         const nmDir = join(base, 'node_modules')
         mkdirSync(nmDir)
@@ -957,8 +1072,16 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
         const subProgRoot = tsRoot.createProgram([subFile], configRoot)
         strictEqual(analyseGraphsDirect([subFile], { program: subProg57 }).get(resolve(subFile))!.length, 1)
         strictEqual(analyseGraphsDirect([subFile], { program: subProgRoot }).get(resolve(subFile))!.length, 1)
+        process.cwd = () => base
+        strictEqual(analyseGraphsDirect([subFile], { program: subProgRoot }).get(resolve(subFile))!.length, 1)
+        // Directory with no ancestor node_modules/typescript falls back to package-own TS cleanly (even with empty program).
+        process.cwd = () => bareTmp
+        const emptyProg = tsRoot.createProgram([], { ...configRoot, noLib: true })
+        strictEqual(analyseGraphsDirect([], { program: emptyProg }).size, 0)
       } finally {
+        process.cwd = origCwd
         rmSync(base, { recursive: true, force: true })
+        rmSync(bareTmp, { recursive: true, force: true })
       }
     },
   ],

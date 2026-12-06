@@ -1421,7 +1421,7 @@ await run(
       },
     ],
     [
-      'afterTransact sync throws and async rejections report a Defect (with step attached for sync throws) and keep the system healthy',
+      'afterTransact sync throws and async rejections both preserve defect.step and attach to inspector steps while keeping the system healthy',
       async () => {
         const defects: Defect[] = []
         const inspector = createInspector()
@@ -1463,11 +1463,62 @@ await run(
         strictEqual(sys.read(h).data.n, 1)
         strictEqual(defects.length, 2)
         strictEqual(defects[1]!.error, asyncBoom)
+        strictEqual(defects[1]!.step, 2)
         ok(defects[1]!.message.includes('afterTransact'), defects[1]!.message)
+        strictEqual(inspector.steps[1]!.defects.length, 1)
+        strictEqual(inspector.steps[1]!.defects[0]!.error, 'after hook rejected')
         sys.send(h, { type: 'INC' })
         strictEqual(sys.read(h).data.n, 2)
         strictEqual(defects.length, 2)
         sys.stop()
+      },
+    ],
+    [
+      'afterTransact fires on halted steps and safely queues sys.start() and sys.stop() without re-entrancy',
+      async () => {
+        const order: string[] = []
+        let afterCount = 0
+        let queueAction: 'start' | 'stop' | undefined
+        const leaf = state<{ data: { tag: string } }>()({ data: { tag: 'spawned' } })
+        const looper = state<{}, { type: 'LOOP' }>()({
+          on: {
+            LOOP: (_, { raise }) => {
+              raise({ type: 'LOOP' })
+            },
+          },
+        })
+        const defects: Defect[] = []
+        const sys = system({
+          side: 'backend',
+          onDefect: (d) => defects.push(d),
+          afterTransact: () => {
+            afterCount++
+            const act = queueAction
+            queueAction = undefined
+            if (act === 'start') {
+              order.push('after:start')
+              sys.start('spawned', leaf)
+            } else if (act === 'stop') {
+              order.push('after:stop')
+              sys.stop()
+            }
+          },
+        })
+        const h = sys.start('looper', looper)
+        strictEqual(afterCount, 1)
+        // Runaway step halts and still commits -> afterTransact runs.
+        queueAction = 'start'
+        sys.send(h, { type: 'LOOP' })
+        strictEqual(defects.length, 1)
+        strictEqual(afterCount, 3) // step 2 (halted) + step 3 (spawned start)
+        strictEqual(sys.read({ ref: 'spawned' } as never), sys.snapshot().spawned)
+        // Queueing sys.stop() inside afterTransact finishes cleanly in the next pump turn.
+        queueAction = 'stop'
+        const h2 = sys.start('trigger', leaf)
+        void h2
+        strictEqual(afterCount, 5) // step 4 (trigger start) + step 5 (stop)
+        deepStrictEqual(order, ['after:start', 'after:stop'])
+        deepStrictEqual(Object.keys(sys.snapshot()), [])
       },
     ],
     [

@@ -1377,6 +1377,7 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         `for (const id of ['x', 'y']) { await sleep(1); note(id); await client.find(id) }`,
         `await client.all(); if (!signal.aborted) note('y')`,
         `await client.all(); if (signal.aborted) return; else note('y')`,
+        `const sig = scope.signal; await client.all(); if (sig.aborted) return; note('y')`,
         `const tell = (to: (release: () => void) => void): void => { to(() => {}) }; await client.all(); tell(onExit)`,
         `const tell = (to: { onExit(release: () => void): void }): void => { to.onExit(() => {}) }; await client.all(); tell(scope)`,
       ])
@@ -1397,6 +1398,9 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
         [`await client.all(); if (rootSignal.aborted) return; note('y')`, `note('y')`],
         [`await client.all(); if (scope.rootSignal.aborted) return; note('y')`, `note('y')`],
         [`await client.all(); rootSignal.throwIfAborted(); note('y')`, `rootSignal.throwIfAborted()`],
+        [`const rs = scope.rootSignal; await client.all(); if (rs.aborted) return; note('y')`, `note('y')`],
+        [`const rs = rootSignal; await client.all(); rs.throwIfAborted(); note('y')`, `rs.throwIfAborted()`],
+        [`const c = new AbortController(); await client.all(); if (c.signal.aborted) return; note('y')`, `note('y')`],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.data)`, 'save(scope.data)'],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.now)`, 'save(scope.now)'],
         [`const save = (_: unknown): void => {}; await client.all(); save(scope.snapshot)`, 'save(scope.snapshot)'],
