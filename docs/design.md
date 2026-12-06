@@ -372,8 +372,8 @@ system({ side: 'window', log: (step) => timeline.push(step) })
   before what it sent itself.
 - **A step the kernel threw out of is in no log, and keeps its number.** A defect reported in it names that number
   (`Defect.step`), and the next step is given the one after.
-- **How it finished (`status`)**: `committed`; `lost`, when its rows could not be kept and the system stopped; `halted`, when it
-  ran away.
+- **How it finished (`status`)**: `committed`; `lost`, when the step's `transact` threw and the system stopped (whether
+  its rows were kept is unknown); `halted`, when it ran away.
 - **Never what any of it carried.** An event's fields, a call's input, an ask's arguments, an answer, progress, a refusal's message and
   data are none of them in a log. A log that throws is its own to answer for, and the system goes on.
 - **Structured defects (`onDefect`) and `using` cleanup.** `system({ onDefect })` receives each kernel defect as a
@@ -465,26 +465,30 @@ automatically).
   half-made change, and what runs is matched to the data once, as the step ends.
 - **A step is one database transaction.** A handler's rows, its data and what it sends are kept together, a handler
   that changes nothing has written nothing and said nothing, a link is written to rows that are there, and a write outside a step is
-  refused. A window hears of a step after its views show it. Rows that cannot be kept stop the system, and every ask
-  is answered. Nothing outside the database is part of it: git, files and models are
+  refused. A window hears of a step after its views show it. A thrown outer `transact` stops the system as `lost`
+  without claiming nothing changed (a post-commit failure such as a failed sync can leave rows committed while
+  `transact` throws), and every ask is answered. Nothing outside the database is part of it: git, files and models are
   done first, and the row that records one is written in the step its result arrives in.
 - **A write conflict stops the system as `lost`, with no retry.** A host's `transact` may refuse a unit because a key
   or range the step read changed in another process since the unit's snapshot began (poisoning the unit so every later
-  write and its commit also refuse). That arrives as a thrown `transact`, and the kernel treats it as rows that could
-  not be kept (`lost`): the system stops, nothing leaves, and it does not retry or replay
-  ([deferred/step-replay-on-write-conflict.md](deferred/step-replay-on-write-conflict.md)). That holds under the premise
+  write and its commit also refuse). That arrives as a thrown `transact`, and the kernel stops the system as `lost`
+  (nothing from the kernel leaves, and it does not retry or replay;
+  [deferred/step-replay-on-write-conflict.md](deferred/step-replay-on-write-conflict.md)). That holds under the premise
   that a system's rows are written only by the running app's process (kept in `apack` by routing live CLI writes through
   the running app, owed in `monorepo`), so a write conflict is a broken invariant rather than a race to retry. The
-  kernel stays agnostic of database error codes and stops as `lost` on both a write conflict (`WRITE_CONFLICT`) and a
-  database replacement (`DATA_REPLACED`); the distinction is host-level — the host adopts a replacement on restart,
-  whereas a write conflict reports an unexpected external writer. Because the kernel also wraps `setup` and synchronous
-  `run` on `start`, and cleanup work on `stop`, inside their step's `transact`, a write conflict in `setup`, in `run`
-  (even when `failed` is declared), or in an `onExit` cleanup at `stop` poisons that unit, ends the start or stop step
-  as `lost`, stops the entire system (sibling states included), leaves nothing sent or written, and refuses further work.
+  kernel stays agnostic of database error codes and stops as `lost` on any outer `transact` throw — a write conflict
+  (`WRITE_CONFLICT`), a database replacement (`DATA_REPLACED`), or a post-commit durability error (`NOT_DURABLE`, where
+  the rows were committed before the throw); the raw error is preserved in `Defect.error`, and the distinction is
+  host-level (for example, adopting a replacement on restart vs. reporting an unexpected external writer). Because the
+  kernel also wraps `setup` and synchronous `run` on `start`, and cleanup work on `stop`, inside their step's
+  `transact`, a write conflict in `setup`, in `run` (even when `failed` is declared), or in an `onExit` cleanup at
+  `stop` poisons that unit, ends the start or stop step as `lost`, stops the entire system (sibling states included),
+  leaves nothing sent or written, and refuses further work.
   An optional `afterTransact()` hook on `system(host)` runs once on every committed step (including without `transact`,
   and on committed `stop()` or `'halted'` steps) right after `transact` returns and `stepping` clears — before
   subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`/`tell`/`send`/`ask`/`start`/`stop`
-  for the next step synchronously without re-entrancy or microtask deferral, and never runs on a `lost` rollback.
+  for the next step synchronously without re-entrancy or microtask deferral, and never runs whenever `transact` throws
+  (`lost`).
 - **Work has one owner and stops when its owner does.** A state's `setup` and `run` are the state's. An ask is the asker's. What a
   state starts, follows, loads or calls is that state's. Stopping a top-level state with `stop(handle)` ends that state
   and everything it started without touching sibling top-level states; `stop()` ends them all. In `@apackdev/state/vue`,

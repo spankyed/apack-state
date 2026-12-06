@@ -603,7 +603,7 @@ export interface StepLog {
   readonly systemId?: string
   /** When this step began, in milliseconds since 1970, if the system was given a clock. */
   readonly now?: number
-  /** `committed`; `lost`, when its rows could not be kept and the system stopped; `halted`, when it ran away. */
+  /** `committed`; `lost`, when the step's `transact` threw and the system stopped (whether its rows were kept is unknown); `halted`, when it ran away. */
   readonly status: 'committed' | 'lost' | 'halted'
   /** Everything it handled and every state placement (`kind: 'start'`), in exact chronological order. */
   readonly handled: readonly Handled[]
@@ -760,8 +760,9 @@ export function system<N extends Net = Net>(host: {
    * steps) right after `transact` returns, `stepping` clears, and committed snapshots are installed — before
    * subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`, `tell`,
    * `send`, `ask`, `start`, or `stop` cleanly for the next step in the same pump turn without re-entrancy. Not called
-   * when `transact` throws (rolled back as `lost`) or an internal kernel error aborts the step. Sync throws and
-   * returned rejected promises are reported as a `Defect` with `step` set to the committing step's number.
+   * whenever `transact` throws (`lost`, whether the database rolled back or threw after committing) or an internal
+   * kernel error aborts the step. Sync throws and returned rejected promises are reported as a `Defect` with `step`
+   * set to the committing step's number.
    *
    * Causal attribution for follow-up events: a `raise` captured in root `setup` stays alive while the root state runs
    * but stamps the `start` step as `since`; a `raise` captured from a committing `EventScope` handler stamps the
@@ -847,7 +848,7 @@ export function system<N extends Net = Net>(host: {
   let logged = 0
   let steps = 0
   let lastNow: number | undefined
-  /** Set when a step's rows could not be kept. The states are ahead of the rows then, and no more steps are taken. */
+  /** Set when a step's `transact` threw. Whether the states match the rows is unknown, and no more steps are taken. */
   let broken = false
   let spent = false
 
@@ -1031,7 +1032,7 @@ export function system<N extends Net = Net>(host: {
     }
     return { origin: base }
   }
-  /** An answer leaves when the step's rows are kept. If they cannot be, whoever asked is told that it failed. */
+  /** An answer leaves when the step's transaction returns. If it throws, whoever asked is told that it failed. */
   const answer = (question: Question, outcome: AnyOutcome): void => {
     const asked = askedOf.get(question)!
     const said: Sent = {
@@ -1045,7 +1046,10 @@ export function system<N extends Net = Net>(host: {
       Object.assign(() => question.end(outcome, wireHow(asked.id, asked.ref)), {
         lost: () =>
           question.end(
-            refusal('failed', 'What this step wrote could not be kept, so nothing was changed'),
+            refusal(
+              'failed',
+              "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
+            ),
             wireHow(asked.id, asked.ref),
           ),
         said,
@@ -3592,7 +3596,7 @@ export function system<N extends Net = Net>(host: {
       if (item.kind === 'ask')
         safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
   }
-  const STOPPED = 'It stopped when it could not keep what a step wrote'
+  const STOPPED = "It stopped after a step's transaction failed"
   const HALTED = 'The step was halted after running away'
   const LIMIT_REACHED = 'It has taken every step it is allowed'
   const clearScratch = (): void => {
@@ -3605,15 +3609,16 @@ export function system<N extends Net = Net>(host: {
     reloads.clear()
   }
   /**
-   * A step's rows could not be kept. Nothing has left yet, so nobody was told of a change that was not made. The
-   * states are ahead of the rows now, and the system stops, all of it: an ask in the step is told it failed, one
-   * that was waiting to be taken is told there is nothing to take it, and every state ends, which ends the work it
-   * was doing and the asks it was answering. Nothing is left that somebody could be waiting on.
+   * A step's `transact` threw. Nothing from the kernel has left yet (though database-native watches may already have
+   * been notified if the throw followed a commit). Whether the states match the rows is unknown, so the system stops,
+   * all of it: an ask in the step is told it failed without claiming nothing changed, one that was waiting to be taken
+   * is told there is nothing to take it, and every state ends, which ends the work it was doing and the asks it was
+   * answering. Nothing is left that somebody could be waiting on.
    */
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
     defect(
-      `${called} could not keep what a step wrote, and has stopped: its states were ahead of its rows. ${said(error)}`,
+      `${called}'s step transaction failed, and it has stopped: whether its states match its rows is unknown. ${said(error)}`,
       undefined,
       error,
     )
@@ -3733,8 +3738,8 @@ export function system<N extends Net = Net>(host: {
   }
 
   /**
-   * Why work is no longer taken, if it is not: the system could not keep a step's rows, or has taken every step it may.
-   * A stop is not work, and is not asked.
+   * Why work is no longer taken, if it is not: the system stopped after a step's transaction failed, or has taken every
+   * step it may. A stop is not work, and is not asked.
    */
   const refusing = (): string | undefined => {
     if (broken) return STOPPED
@@ -3751,7 +3756,7 @@ export function system<N extends Net = Net>(host: {
   const step = (first: () => void, stopping = false): void => {
     stepping = true
     const log = host.log
-    // Whether everything was handled. A throw before that is the kernel's own; one after is the database not keeping it.
+    // Whether everything was handled. A throw before that is the kernel's own; one after is `transact` failing.
     let handled = false
     let told: typeof logging
     let flush: (() => void) | undefined
@@ -3897,7 +3902,7 @@ export function system<N extends Net = Net>(host: {
       }
       if (next.kind === 'stop') {
         outside.shift()
-        // A system that could not keep a step's rows has ended every state already, and has nothing left to stop.
+        // A system that stopped after a step's transaction failed has ended every state already, and has nothing left to stop.
         if (!broken) step(next.fn, true)
         continue
       }

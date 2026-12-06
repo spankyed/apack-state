@@ -5,7 +5,7 @@
 // Run from a checkout with its dependencies installed.
 import { createEarsEngine } from '@elmdb/ears'
 import { createTemporaryDatabases } from '@elmdb/ears/database'
-import { WROTE_OUTSIDE_A_STEP, type Row, type Rows, type Table } from './store.mts'
+import { injectTransactFault, WROTE_OUTSIDE_A_STEP, type Row, type Rows, type Table } from './store.mts'
 
 const databases = createTemporaryDatabases()
 const TYPES = { thread: 'Thread', link: 'Link', import: 'Import' } as const satisfies Record<Table, string>
@@ -40,47 +40,34 @@ export function elmdb(): ElmdbRows {
   })
   let taken = 0
   let open = false
-  let failing: string | undefined
-  // The database, with its units counted: when one is begun the writer is taken, and it is held until it ends.
-  const through = <T extends object>(target: T, over: Partial<Record<string, (...given: never[]) => unknown>>): T =>
-    new Proxy(target, {
-      get: (of, key) => {
-        const mine = typeof key === 'string' ? over[key] : undefined
-        if (mine) return mine
-        const value = Reflect.get(of, key, of) as unknown
-        return typeof value === 'function' ? (value as (...given: unknown[]) => unknown).bind(of) : value
-      },
-    })
-  const database = through(opened.database, {
-    begin: () => {
-      const unit = opened.database.begin()
-      taken++
-      open = true
-      return through(unit, {
-        commit: (durable?: boolean | null) => {
-          open = false
-          if (failing !== undefined) {
-            const why = failing
-            failing = undefined
-            unit.abort()
-            throw new Error(why)
-          }
-          return unit.commit(durable)
-        },
-        abort: () => {
-          open = false
-          unit.abort()
-        },
-      })
-    },
-  })
-  const engine = createEarsEngine({ database }) as unknown as Engine
-  const started = engine.lastCommit()
   let depth = 0
+  let wrote = false
+  const engine = createEarsEngine({ database: opened.database }) as unknown as Engine
+  const started = engine.lastCommit()
   const idOf = (table: Table, id: string): string => `${TYPES[table]}-${id}`
   const inUnit = (): void => {
     if (depth === 0) throw new Error(WROTE_OUTSIDE_A_STEP)
+    if (!wrote) {
+      wrote = true
+      taken++
+      open = true
+    }
   }
+  const rawTransact = <T,>(run: () => T): T => {
+    const outer = depth === 0
+    if (outer) wrote = false
+    depth++
+    try {
+      return engine.transact(run)
+    } finally {
+      depth--
+      if (outer) {
+        open = false
+        wrote = false
+      }
+    }
+  }
+  const fault = injectTransactFault(rawTransact, () => wrote)
   const plain = (row: Record<string, unknown> | undefined): Row | undefined => {
     if (!row) return undefined
     const { id: _id, entityType: _type, createdAt: _made, updatedAt: _changed, ...fields } = row
@@ -88,14 +75,7 @@ export function elmdb(): ElmdbRows {
   }
   return {
     engine,
-    transact: (run) => {
-      depth++
-      try {
-        return engine.transact(run)
-      } finally {
-        depth--
-      }
-    },
+    transact: fault.transact,
     put: (table, id, row) => {
       inUnit()
       engine.upsert(TYPES[table], { id: idOf(table, id), ...row })
@@ -121,9 +101,7 @@ export function elmdb(): ElmdbRows {
     get writing() {
       return open
     },
-    failNext: (why) => {
-      failing = why
-    },
+    failNext: fault.failNext,
     watch: (read, heard) => {
       const watching = engine.watch(read, (value) => heard(value))
       return {

@@ -6,14 +6,14 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { rest, run, system } from './checks.mts'
 import { explore, type Schedule } from '@apackdev/orderings'
-import { answered, given, forNet } from '../src/index.ts'
-import { memory, WROTE_OUTSIDE_A_STEP, type Rows } from './store.mts'
+import { answered, given, forNet, type Defect, type StepLog } from '../src/index.ts'
+import { memory, WROTE_OUTSIDE_A_STEP, type CommitFault, type Rows } from './store.mts'
 import { elmdb } from './store-elmdb.mts'
 import { nextTurn } from '../src/turn.ts'
 
 type Asks = {
   CREATE: {
-    args: { id: string; topic: string; parent?: string }
+    args: { id: string; topic: string; parent?: string; notify?: boolean }
     answer: { id: string }
     refuses: 'no-parent' | 'taken'
   }
@@ -40,7 +40,12 @@ type Events =
   | { type: 'BACK' }
   | { type: 'JOIN'; from: string; to: string }
   | { type: 'JOIN_AHEAD'; from: string; to: string }
-const state = forNet()
+const state = forNet<{
+  systems: {}
+  surfaces: {}
+  views: {}
+  peers: { audit: { events: { type: 'CREATED'; id: string } } }
+}>()
 
 type Threads = {
   data: { count: number; touched: number; problem: string | null }
@@ -100,13 +105,14 @@ const threads = (store: Rows, read: (path: string) => Promise<string> = async (p
     },
     answers: {
       // The thread and its parent's link, and then the refusal: the link is looked for after the thread is written.
-      CREATE: ({ id, topic, parent }, { data, refuse }) => {
+      CREATE: ({ id, topic, parent, notify }, { data, refuse, tell }) => {
         if (store.get('thread', id)) throw refuse('taken', `There is a thread ${id}`)
         store.put('thread', id, { topic })
         if (parent !== undefined) {
           if (!store.get('thread', parent)) throw refuse('no-parent', `No thread ${parent}`)
           store.put('link', `${parent}>${id}`, { kind: 'parent_of' })
         }
+        if (notify) tell({ peer: 'audit' }, { type: 'CREATED', id })
         return answered({ id }, { data: { count: data.count + 1 } })
       },
       // Writes as it answers, and checks in the change that came with the answer, which is where it can still refuse.
@@ -285,16 +291,39 @@ const made = (open: () => Rows, later?: Schedule['later'], read?: (path: string)
   before?.close()
   const store = (before = open())
   const traced: string[] = []
+  const logs: StepLog[] = []
+  const rawDefects: Defect[] = []
+  const peerSent: unknown[] = []
   const sys = system({
     side: 'backend',
     transact: store.transact,
+    log: (step) => {
+      logs.push(step)
+    },
+    onDefect: (d) => {
+      rawDefects.push(d)
+    },
     trace: (line) => {
       traced.push(line)
     },
     ...(later ? { later } : {}),
   })
+  sys.peer('audit', {
+    tell: (_ref, event) => {
+      peerSent.push(event)
+    },
+  })
   const handle = sys.start('threads', threads(store, read))
-  return { store, sys, handle, traced, defects: () => traced.filter((line) => line.startsWith('DEFECT')) }
+  return {
+    store,
+    sys,
+    handle,
+    traced,
+    logs,
+    rawDefects,
+    peerSent,
+    defects: () => traced.filter((line) => line.startsWith('DEFECT')),
+  }
 }
 
 const checks = ([, open]: Kept): Array<readonly [string, () => void | Promise<void>]> => [
@@ -472,87 +501,144 @@ const checks = ([, open]: Kept): Array<readonly [string, () => void | Promise<vo
       strictEqual(sys.read(handle).data.count, 0)
     },
   ],
-  [
-    'rows that cannot be kept: whoever asked is told it failed, nobody is told of the change, and the system stops with every state ended',
-    async () => {
-      const { store, sys, handle, defects } = made(open)
-      // Two more states, each saying when it ends.
-      const ended: string[] = []
-      for (const name of ['first', 'second']) sys.start(name, noting(name, ended))
-      const told: Array<{ count: number | undefined }> = []
-      const changed: string[] = []
-      sys.subscribe((refs) => {
-        told.push({ count: sys.read(handle)?.data.count })
-        changed.push(...refs)
-      })
-      store.failNext('the disk is full')
-      const outcome = await sys.ask(handle, 'CREATE', { id: 'a', topic: 'lost' })
-      ok(
-        !outcome.ok && outcome.failure.kind === 'failed' && /could not be kept/.test(outcome.failure.message),
-        JSON.stringify(outcome),
-      )
-      strictEqual(store.get('thread', 'a'), undefined)
-      // What subscribers hear is that the states are gone, and never the count the lost step had made.
-      deepStrictEqual(told, [{ count: undefined }])
-      deepStrictEqual(changed.sort(), ['first', 'second', 'threads'])
-      // The last started ended first.
-      deepStrictEqual(ended, ['second', 'first'])
-      deepStrictEqual(defects().length, 1)
-      ok(defects().some((line) => line.includes('the disk is full')))
-      sys.send(handle, { type: 'TOUCH' })
-      strictEqual(sys.read(handle), undefined)
-    },
-  ],
-  [
-    'rows that cannot be kept: an ask that was being answered, one waiting to be taken, and one made after are each told, and none waits',
-    async () => {
-      let finish!: (text: string) => void
-      const { store, sys, handle } = made(
-        open,
-        undefined,
-        () =>
-          new Promise((resolve) => {
-            finish = resolve
-          }),
-      )
-      // Being answered: its handler wrote, and is waiting on a file.
-      const importing = sys.ask(handle, 'IMPORT', { id: 'a', path: 'a.md' })
-      deepStrictEqual(store.get('import', 'a'), { state: 'reading' })
-      store.failNext('the disk is full')
-      const lost = await sys.ask(handle, 'CREATE', { id: 'b', topic: 'lost' })
-      ok(!lost.ok && lost.failure.kind === 'failed')
-      const answering = await importing
-      ok(!answering.ok && answering.failure.kind === 'abandoned')
-      // Its file arrives after the system stopped: nothing takes it, and nothing is written.
-      finish('late')
-      await rest()
-      strictEqual(store.get('thread', 'a'), undefined)
-      const after = await sys.ask(handle, 'CREATE', { id: 'c', topic: 'after' })
-      ok(
-        !after.ok && after.failure.kind === 'unavailable' && /stopped/.test(after.failure.message),
-        JSON.stringify(after),
-      )
-      // Nor does it start anything more.
-      throws(() => sys.start('later', noting('later', [])), /stopped/)
-      strictEqual('later' in sys.snapshot(), false)
-      strictEqual(store.get('thread', 'c'), undefined)
-      strictEqual(store.writing, false)
-    },
-  ],
-  [
-    'rows that cannot be kept in a step that said something before its answer: none of it is heard, and the one defect is the rows',
-    async () => {
-      const { store, sys, handle, defects } = made(open, undefined, () => new Promise(() => {}))
-      store.failNext('the disk is full')
-      const heard: unknown[] = []
-      const importing = await sys.ask(handle, 'IMPORT', { id: 'a', path: 'a.md' }, (updates) => {
-        heard.push(...updates)
-      })
-      ok(!importing.ok, JSON.stringify(importing))
-      deepStrictEqual(heard, [])
-      strictEqual(defects().length, 1)
-    },
-  ],
+  ...(['abort', 'commit'] as const satisfies readonly CommitFault[]).flatMap(
+    (mode): Array<readonly [string, () => Promise<void>]> => [
+      [
+        `transact throws (${mode}): stops with status lost, releases nothing for the step, refuses without claiming nothing changed, preserves Defect.error, and a restarted system reads whatever the rows hold`,
+        async () => {
+          const { store, sys, handle, logs, rawDefects, peerSent, defects } = made(open)
+          // Two more states, each saying when it ends.
+          const ended: string[] = []
+          for (const name of ['first', 'second']) sys.start(name, noting(name, ended))
+          const told: Array<{ count: number | undefined }> = []
+          const changed: string[] = []
+          sys.subscribe((refs) => {
+            told.push({ count: sys.read(handle)?.data.count })
+            changed.push(...refs)
+          })
+          const commitsBefore = store.commits
+          const cause =
+            mode === 'commit'
+              ? Object.assign(new Error('sync failed'), { code: 'NOT_DURABLE' })
+              : new Error('the disk is full')
+          store.failNext(cause, mode)
+          const outcome = await sys.ask(handle, 'CREATE', { id: 'a', topic: 'lost', notify: true })
+          // Fixture sanity check only: confirm the fault hook exercised the intended commit/abort path.
+          strictEqual(store.commits, mode === 'commit' ? commitsBefore + 1 : commitsBefore)
+          strictEqual(logs.at(-1)?.status, 'lost')
+          ok(
+            !outcome.ok &&
+              outcome.failure.kind === 'failed' &&
+              !/nothing was changed/i.test(outcome.failure.message) &&
+              /unknown/i.test(outcome.failure.message),
+            JSON.stringify(outcome),
+          )
+          // Nothing normal left for the step: no peer send, and subscribers hear only that the states ended.
+          deepStrictEqual(peerSent, [])
+          deepStrictEqual(told, [{ count: undefined }])
+          deepStrictEqual(changed.sort(), ['first', 'second', 'threads'])
+          // The last started ended first.
+          deepStrictEqual(ended, ['second', 'first'])
+          strictEqual(defects().length, 1)
+          strictEqual(rawDefects.length, 1)
+          strictEqual(rawDefects[0]!.error, cause)
+          ok(rawDefects[0]!.message.includes(cause.message), rawDefects[0]!.message)
+          ok(/unknown/i.test(rawDefects[0]!.message), rawDefects[0]!.message)
+          ok(!/ahead of its rows/i.test(rawDefects[0]!.message), rawDefects[0]!.message)
+          sys.send(handle, { type: 'TOUCH' })
+          strictEqual(sys.read(handle), undefined)
+          // A system started again on the same rows reads whatever the rows hold, without assuming persistence.
+          const restarted = system({ side: 'backend', transact: store.transact })
+          const expectedCount = store.count('thread')
+          const expectedTopic = (store.get('thread', 'a')?.topic as string | undefined) ?? null
+          const reHandle = restarted.start(
+            'threads',
+            state<{ data: { count: number; topic: string | null } }, { type: 'NOTE'; id: string }>()({
+              data: {
+                count: store.count('thread'),
+                topic: (store.get('thread', 'a')?.topic as string | undefined) ?? null,
+              },
+              on: {
+                NOTE: ({ id }, { data }) => {
+                  store.put('thread', id, { topic: 'after-restart' })
+                  return { data: { count: data.count + 1 } }
+                },
+              },
+            }),
+          )
+          strictEqual(restarted.read(reHandle).data.count, expectedCount)
+          strictEqual(restarted.read(reHandle).data.topic, expectedTopic)
+          restarted.send(reHandle, { type: 'NOTE', id: 'after-restart' })
+          strictEqual(restarted.read(reHandle).data.count, expectedCount + 1)
+          strictEqual(store.count('thread'), expectedCount + 1)
+        },
+      ],
+      [
+        `transact throws (${mode}): an ask that was being answered, one waiting to be taken, and one made after are each told, and none waits`,
+        async () => {
+          let finish!: (text: string) => void
+          const { store, sys, handle, logs, rawDefects } = made(
+            open,
+            undefined,
+            () =>
+              new Promise((resolve) => {
+                finish = resolve
+              }),
+          )
+          // Being answered: its handler wrote, and is waiting on a file.
+          const importing = sys.ask(handle, 'IMPORT', { id: 'a', path: 'a.md' })
+          deepStrictEqual(store.get('import', 'a'), { state: 'reading' })
+          const cause =
+            mode === 'commit'
+              ? Object.assign(new Error('sync failed'), { code: 'NOT_DURABLE' })
+              : new Error('the disk is full')
+          store.failNext(cause, mode)
+          const lost = await sys.ask(handle, 'CREATE', { id: 'b', topic: 'lost' })
+          strictEqual(logs.at(-1)?.status, 'lost')
+          ok(!lost.ok && lost.failure.kind === 'failed' && !/nothing was changed/i.test(lost.failure.message))
+          strictEqual(rawDefects.length, 1)
+          strictEqual(rawDefects[0]!.error, cause)
+          const answering = await importing
+          ok(!answering.ok && answering.failure.kind === 'abandoned')
+          // Its file arrives after the system stopped: nothing takes it, and nothing is written.
+          finish('late')
+          await rest()
+          strictEqual(store.get('thread', 'a'), undefined)
+          const after = await sys.ask(handle, 'CREATE', { id: 'c', topic: 'after' })
+          ok(
+            !after.ok && after.failure.kind === 'unavailable' && /stopped/.test(after.failure.message),
+            JSON.stringify(after),
+          )
+          // Nor does it start anything more.
+          throws(() => sys.start('later', noting('later', [])), /stopped/)
+          strictEqual('later' in sys.snapshot(), false)
+          strictEqual(store.get('thread', 'c'), undefined)
+          strictEqual(store.writing, false)
+        },
+      ],
+      [
+        `transact throws (${mode}) in a step that said something before its answer: none of it is heard, and Defect.error is the original error`,
+        async () => {
+          const { store, sys, handle, logs, rawDefects, defects } = made(open, undefined, () => new Promise(() => {}))
+          const cause =
+            mode === 'commit'
+              ? Object.assign(new Error('sync failed'), { code: 'NOT_DURABLE' })
+              : new Error('the disk is full')
+          store.failNext(cause, mode)
+          const heard: unknown[] = []
+          const importing = await sys.ask(handle, 'IMPORT', { id: 'a', path: 'a.md' }, (updates) => {
+            heard.push(...updates)
+          })
+          strictEqual(logs.at(-1)?.status, 'lost')
+          ok(!importing.ok && !/nothing was changed/i.test(importing.failure.message), JSON.stringify(importing))
+          deepStrictEqual(heard, [])
+          strictEqual(defects().length, 1)
+          strictEqual(rawDefects.length, 1)
+          strictEqual(rawDefects[0]!.error, cause)
+        },
+      ],
+    ],
+  ),
   [
     'a command that is a unit of its own joins the step: two of them and the count are kept in one keeping',
     async () => {

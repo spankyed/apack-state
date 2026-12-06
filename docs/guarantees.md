@@ -23,9 +23,12 @@ network) that already ran.
 
 - **One step, whole or none.** Inside a step, a handler that throws or returns a refused data/transition update rolls back
   its own data edits, savepointed database rows, and everything it said (`unsay`), leaving the rest of the system intact.
-- **Database commit failure.** If the outer `transact` throws at commit, previously captured frozen snapshots are
-  untouched while live state is cleared during shutdown, nothing normal leaves to windows or peers, outstanding asks
-  are settled as failed, the step is logged with `status: 'lost'`, and the system stops.
+- **Database transaction failure (`status: 'lost'`).** If the outer `transact` throws, previously captured frozen
+  snapshots are untouched while live state is cleared during shutdown, nothing normal leaves from the kernel to windows
+  or peers, outstanding asks are settled as failed without claiming nothing changed (whether the database rolled back
+  or threw after committing — e.g., a post-commit durability error — is unknown to the kernel; database-native watches
+  may already have seen a committed write), `Defect.error` preserves the original thrown error, `afterTransact` is
+  skipped, the step is logged with `status: 'lost'`, and the system stops.
 - **Runaway step halt.** If synchronous local propagation within one step hits the runaway queue budget (`RUNAWAY`),
   the kernel reports a defect, logs the step with `status: 'halted'`, and commits the accepted prefix processed so far
   (subsequent outside inputs remain accepted).
@@ -222,8 +225,8 @@ incarnation token:
   teardown hooks) until the ref starts again, while `Started` child bindings still transition cleanly to `undefined`.
 - **A stop is never turned away.** A system that has taken every step `limit` allows refuses work — events, asks,
   starts, deliveries — and still takes `stop()` and `stop(handle)`, whether called then or queued behind a step it
-  refuses. A queued stop is a kind of its own that nothing which turns work away accepts. A system that could not keep
-  a step's rows has ended every state already, and a stop sent to it takes no step.
+  refuses. A queued stop is a kind of its own that nothing which turns work away accepts. A system that stopped after a
+  step's transaction failed has ended every state already, and a stop sent to it takes no step.
 
 ## Name resolution (`forNet(resolve)` / `vueBinding(resolve)`)
 

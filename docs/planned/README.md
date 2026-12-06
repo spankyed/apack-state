@@ -19,6 +19,7 @@ in `#105` — see [api.md](../api.md), [design.md](../design.md), and [guarantee
 
 | Priority | Plan | What it unlocks | Depends on |
 |---|---|---|---|
+| **P3** | [durability-gate.md](durability-gate.md) | `seq`-ordered in-memory output gate releasing step answers, sends, and subscriber word at the database durability watermark `D`, splitting `lost` into definite pre-commit refusal vs. definite post-commit durability loss | `elmdb` v3 (`spankyed/elmdb#299`: `transactWithReceipt` + `durable(seq)` / `waitDurable(seq)`) |
 | **P3** | [fault-containment-and-drain.md](fault-containment-and-drain.md) | Per-root-handle step budgets and fault isolation so a runaway module or plugin cannot halt the host system, plus `drain(handle)` for clean hot-reload and teardown | Current kernel |
 | **P3** | [deterministic-flight-recorder.md](deterministic-flight-recorder.md) | Opt-in boundary input recorder that turns any live bug report or DevTools session into a deterministic replayable test and time-travel trace | `#69`, `#105`, `Clock` (landed) |
 | Waits on call sites | [run-combinators.md](run-combinators.md) | `race`, `all({ concurrency })`, `timeout`, `retry` and `stream` over branches that each get a scope of their own, so a branch given up has its asks and sleeps ended at once | Three real call sites (`#105` landed) |

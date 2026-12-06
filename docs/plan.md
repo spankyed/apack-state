@@ -865,15 +865,22 @@ one inside it, and a repository's command, which is a `transact` of its own, joi
    "created" has the thing in its list already. Convex makes the same promise: a mutation resolves once the
    client's queries reflect it. What a step sends a state on the same backend is not held: that state reads the
    rows.
-8. **Rows that cannot be kept stop the system, all of it.** Nothing has left yet. Whoever asked in that step is
-   told it failed, an ask that was waiting to be taken is told there is nothing to take it, every state ends, which
-   ends the work it was doing and the asks it was answering, and an ask made after is told the same. Nothing is
-   left that somebody could be waiting on. What fails a commit is the disk, a database replacement (`DATA_REPLACED`,
+8. **A thrown outer `transact` stops the system, all of it, with the database outcome unknown.** Nothing from the kernel
+   has left yet, though elmdb's own watches may already have been told if `transact` threw after committing (for
+   example, elmdb v2's `NOT_DURABLE` throws after the commit is made and its change set delivered). Whoever asked in
+   that step is told it failed without claiming nothing changed — whether its rows were kept is unknown, so it must not
+   be retried as though refused — an ask that was waiting to be taken is told there is nothing to take it, every state
+   ends, which ends the work it was doing and the asks it was answering, and an ask made after is told the same.
+   Nothing is left that somebody could be waiting on, and the original error is preserved in `Defect.error`. What fails
+   a `transact` is the disk (before or after commit, including `NOT_DURABLE`), a database replacement (`DATA_REPLACED`,
    which the host adopts on restart), or a write conflict from another process (`WRITE_CONFLICT`, refused and
    poisoned by the store under lazy writer acquisition). Under the premise that a system's rows are written only by
    the running app's process (held in `apack` by routing live CLI writes through the app, owed in `monorepo`), a write
    conflict is a broken invariant rather than a race to retry, so the kernel stays agnostic of database error codes
-   and stops as `lost` without replaying the step ([deferred](deferred/step-replay-on-write-conflict.md)).
+   and stops as `lost` without replaying the step ([deferred](deferred/step-replay-on-write-conflict.md)). Once elmdb
+   v3 exposes commit receipts and `durable(seq)`, the planned durability output gate
+   ([planned](planned/durability-gate.md)) splits `lost` back into definite pre-commit refusal vs. definite post-commit
+   durability loss and makes "nothing has left yet" literally true.
 
 #### What it costs
 
