@@ -4,6 +4,7 @@
 import type * as TS from 'typescript'
 import {
   bare,
+  isAnswered,
   isDeclName,
   isScopeBinding,
   isUndefined,
@@ -41,7 +42,7 @@ interface CancelFlow {
   readonly continued: CancelSets
 }
 
-export const createNudgeCollector = (env: GraphEnv) => {
+export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | undefined) => {
   const keyOf = (set: ReadonlySet<string>): string => [...set].join('\0')
   const EMPTY: CancelSets = new Map()
   const UNIT: CancelSets = new Map([[keyOf(new Set()), new Set()]])
@@ -173,8 +174,16 @@ export const createNudgeCollector = (env: GraphEnv) => {
     return undefined
   }
 
-  const isSimpleFallback = (expr: TS.Node): boolean => {
+  const isPureAnswered = (node: TS.CallExpression): boolean =>
+    isAnswered(env, node.expression, library) && node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0]!)
+
+  const unwrapAnswered = (expr: TS.Expression): TS.Expression => {
     const inner = unwrapParens(ts, expr)!
+    return ts.isCallExpression(inner) && isPureAnswered(inner) ? inner.arguments[0]! : expr
+  }
+
+  const isSimpleFallback = (expr: TS.Expression): boolean => {
+    const inner = unwrapParens(ts, unwrapAnswered(expr))!
     return (
       inner.kind === ts.SyntaxKind.NullKeyword ||
       boolLiteral(inner) !== undefined ||
@@ -227,7 +236,7 @@ export const createNudgeCollector = (env: GraphEnv) => {
         if (memberOf(env, callee, isAnswers ? ASK_ONLY : TELL_ONLY)) {
           if (forward) pure = false
           else forward = { slot: childSlotOf(node.arguments[0]), call: node }
-        } else if (!memberOf(env, callee, ALLOWED_INNER_CALLS)) {
+        } else if (!(memberOf(env, callee, ALLOWED_INNER_CALLS) || (isAnswers && isPureAnswered(node)))) {
           pure = false
         }
       }
@@ -260,7 +269,8 @@ export const createNudgeCollector = (env: GraphEnv) => {
     let askBinding: { readonly symbol: TS.Symbol } | undefined
     let returnsAsk = false
 
-    const isAskReturnExpr = (expr: TS.Expression): boolean => {
+    const isAskReturnExpr = (raw: TS.Expression): boolean => {
+      const expr = unwrapAnswered(raw)
       if (matchesForward(expr)) return true
       const inner = unwrapParens(ts, expr)!
       if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'ok' && matchesForward(inner.expression))
@@ -268,7 +278,8 @@ export const createNudgeCollector = (env: GraphEnv) => {
       return Boolean(askBinding && isDirectResult(inner, askBinding.symbol))
     }
 
-    const checkAnswerExpr = (expr: TS.Expression): boolean => {
+    const checkAnswerExpr = (raw: TS.Expression): boolean => {
+      const expr = unwrapAnswered(raw)
       if (isAskReturnExpr(expr)) {
         returnsAsk = true
         return true

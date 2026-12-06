@@ -455,6 +455,77 @@ export const host = state<HostShape, never, HostAsks>()({
     },
   ],
   [
+    'single-arg answered(...) pass-throughs count while stateful, empty, spread, or `on`-side answered(...) calls do not',
+    () => {
+      const gs = graphsIn(`
+${childDecl}
+type HostShape = {
+  data: { count: number }
+  starts: { editor: typeof childState }
+}
+type HostEvent = { type: 'E1' } | { type: 'E2' } | { type: 'E3' }
+type HostAsks = {
+  PURE_A: { args: {}; answer: Outcome<number> }
+  PURE_B: { args: {}; answer: number | null }
+  PURE_C: { args: {}; answer: number | null }
+  PURE_D: { args: {}; answer: number | null }
+  STATEFUL: { args: {}; answer: number }
+  SPREAD: { args: {}; answer: number }
+  EMPTY: { args: {}; answer: unknown }
+}
+export const host = state<HostShape, HostEvent, HostAsks>()({
+  data: { count: 0 },
+  starts: (start) => ({ editor: start(childState) }),
+  on: {
+    E1: (_, { tell, child }) => {
+      tell(child('editor'), answered({ type: 'A' }) as never)
+    },
+    E2: (_, { tell, child }) => {
+      tell(child('editor'), answered({ type: 'B' }) as never)
+    },
+    E3: (_, { tell, child }) => {
+      tell(child('editor'), answered({ type: 'C' }) as never)
+    },
+  },
+  answers: {
+    PURE_A: async (_, { ask, child }) => answered(await ask(child('editor'), 'Q2', {})),
+    PURE_B: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return res.ok ? (answered(res.value)) : answered(null)
+    },
+    PURE_C: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return answered(res.ok ? res.value : null)
+    },
+    PURE_D: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      if (!res.ok) return answered(null)
+      return answered(res.value)
+    },
+    STATEFUL: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      return answered(res.ok ? res.value : 0, { data: { count: 1 } })
+    },
+    SPREAD: async (_, { ask, child }) => {
+      const res = await ask(child('editor'), 'Q2', {})
+      const args = [res.ok ? res.value : 0] as const
+      return answered(...args)
+    },
+    EMPTY: async (_, { ask, child }) => {
+      await ask(child('editor'), 'Q2', {})
+      return (answered as () => unknown)()
+    },
+  },
+})`)
+      const advisories = gs[1]!.findings.filter((f) => f.kind === 'advisory')
+      strictEqual(advisories.length, 1)
+      strictEqual(
+        advisories[0]!.message,
+        "4 handlers forward directly to child 'editor' (PURE_A (answering), PURE_B (answering), PURE_C (answering), PURE_D (answering)): address child 'editor' directly (e.g. via a direct child handle or useState) or register it as its own system instead of forwarding through this state",
+      )
+    },
+  ],
+  [
     'mixed `on` and `answers` pass-throughs combine into one cluster while non-pure, transforming, or stateful `answers` shapes do not count',
     () => {
       const gs = graphsIn(`

@@ -250,7 +250,8 @@ dynamic service locator:
   `complete: false`, with a finding that names the value, its type and one fix: a `let` without an annotation, a
   dynamic key, a spread that is not a `const` literal nothing writes, a result typed `void`, one whose `at` is optional
   or only an index signature's (`at?: never` included) or not declared at all (fix: an `at` its type requires,
-  `at: undefined` where it stays, or an object written out), an answer of a type `answered(...)` is assignable to, and
+  `at: undefined` where it stays, or an object written out), an answer of a type `answered(...)` is assignable to
+  (fix: wrap in `answered(answer)` or `answered(answer, next)`), and
   what `Object.assign` or a merge of type parameters makes where a source says nothing of `at`. A definition held in a
   name is not read where it is written, and each handler, event, ask and timer it may hear is unknown.
 - **Under `strict`, nothing unchecked is relied on.** A value computed, through any name, parameter, return, property

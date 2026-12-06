@@ -359,6 +359,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       const neither = ['dead is never entered, so nothing arms keep', 'gone is never entered']
       // The change is typed as what `answered` is given, which may say less than the value given does.
       for (const next of [
+        `Object.assign({ data: { n: 0 } }, going as Data)`,
         `going`,
         `flag ? going : plain`,
         `going as Data`,
@@ -382,6 +383,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       for (const bad of [
         `answers: { GET: () => answered(...([1, going] as const)) }`,
         `answers: { GET: () => answered(...([1] as [number]), plain) }`,
+        `answers: { GET: () => answered(1, ...([going] as const)) }`,
       ]) {
         const graph = read(bad)
         deepStrictEqual(dead(messages(graph)), [], bad)

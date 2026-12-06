@@ -940,11 +940,10 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
   }
   if (ts.isCallExpression(e)) {
     if (isAnswered(r.env, e.expression, r.library) && mode === 'answer') {
-      const first = e.arguments[0]
+      const [first, next] = e.arguments
       if (first && !ts.isSpreadElement(first)) {
-        if (e.arguments.length === 1) return NONE
-        const next = e.arguments[1]
-        if (next && !ts.isSpreadElement(next)) return movesOf(deeper(r), next, 'next', 0)
+        if (!next) return NONE
+        if (!ts.isSpreadElement(next)) return movesOf(deeper(r), next, 'next', 0)
       }
       return {
         why: `${shown(e)} is ${checker.typeToString(checker.getTypeAtLocation(e))}, given no change to read; write answered(answer) or answered(answer, next)`,
