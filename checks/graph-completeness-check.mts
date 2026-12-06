@@ -1567,6 +1567,346 @@ export const plainUnknown = state<Shape, never, { GET: { args: {}; answer: unkno
     },
   ],
   [
+    'Object.assign, type-parameter merges, spreads/computed keys overwriting next on answered(...), and ambient Answered under --strict are caught',
+    () => {
+      const source = `
+import type { Answered } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
+declare const extraRec: Record<string, unknown>
+declare const extraObj: object
+declare const extraEmpty: {}
+declare const extraOpt: { next?: { at: 'done' } }
+declare const extraSpread: [{ next: { at: 'done' } }]
+declare const typedPatch: { a: number; next: { at: 'dead' } }
+declare const typedUnknownPatch: { a: number; next: unknown }
+declare const typedNoNextPatch: { a: number }
+declare const primOrPatch: number | { a: number; next: { at: 'dead' } }
+declare const plainData: { count: number }
+declare const dynKey: string
+declare const symKey: symbol
+declare const numOrStr: number | string
+declare const symOrStr: symbol | string
+declare const flag: boolean
+declare function extMerge<A, B>(a: A, b: B): A & B
+declare const sneakyAnswered: () => Answered<number>
+declare const fakeAnswered: () => { answer: number; next: undefined }
+const ANSWERED = Symbol('fake')
+declare const foreignBrand: () => { readonly [ANSWERED]: true; answer: number; next: undefined }
+declare const port: { getUnknown(): unknown }
+declare const tagged: Answered<number, undefined> & { extra?: number }
+type Data = { data: { n: number }; at: undefined }
+const going = { data: { n: 1 }, at: 'dead' as const }
+const deadNext = { at: 'dead' as const }
+
+export const assignRec = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), extraRec) } }, done: {}, dead: {} },
+})
+export const assignObj = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), extraObj) } }, done: {}, dead: {} },
+})
+export const assignEmpty = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), extraEmpty) } }, done: {}, dead: {} },
+})
+export const assignSpread = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), ...extraSpread) } }, done: {}, dead: {} },
+})
+export const assignOpt = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), extraOpt) } }, done: {}, dead: {} },
+})
+export const assignOverrideLit = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1, { at: 'done' as const }), { next: { at: 'dead' as const } }) } }, done: {}, dead: {} },
+})
+export const assignTypedPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), typedPatch) } }, done: {}, dead: {} },
+})
+export const assignPrimOrPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), primOrPatch) } }, done: {}, dead: {} },
+})
+export const assignUnknownPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), typedUnknownPatch) } }, done: {}, dead: {} },
+})
+export const assignNoNextPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), typedNoNextPatch, { a: 1 }) } }, done: {}, dead: {} },
+})
+export const mergeRec = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => extMerge(answered(1), extraRec) } }, done: {}, dead: {} },
+})
+export const mergeConflict = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => extMerge(answered(1, { at: 'done' as const }), { next: { at: 'dead' as const } }) } }, done: {}, dead: {} },
+})
+export const nonMergedTagged = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => tagged } }, done: {}, dead: {} },
+})
+export const spreadRec = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), ...extraRec }) } }, done: {}, dead: {} },
+})
+export const spreadDynKey = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), [dynKey]: { at: 'done' as const } }) } }, done: {}, dead: {} },
+})
+export const spreadNumKey = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), [flag ? 1 : 2]: 3 }) } }, done: {}, dead: {} },
+})
+export const symKeyObj = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ [symKey]: true }) } }, done: {}, dead: {} },
+})
+export const spreadShorthandNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => { const next = deadNext; return { ...answered(1), next } } } }, done: {}, dead: {} },
+})
+export const spreadGetterNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), get next() { return deadNext } }) } }, done: {}, dead: {} },
+})
+export const spreadTypedPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), ...typedPatch }) } }, done: {}, dead: {} },
+})
+export const protoAnswered = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ __proto__: answered(1, { at: 'done' as const }) }) } }, done: {}, dead: {} },
+})
+export const protoPlain = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ __proto__: plainData, extra: 1 }) } }, done: {}, dead: {} },
+})
+export const plainSpreadAndDyn = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...plainData, [dynKey]: 1 }) } }, done: {}, dead: {} },
+})
+export const ambientAns = state<Shape, never, { GET: { args: {}; answer: number } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => sneakyAnswered() } }, done: {}, dead: {} },
+})
+export const promiseAnsweredUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Promise.resolve(answered(port.getUnknown())) } }, done: {}, dead: {} },
+})
+export const promiseAnsweredMove = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Promise.resolve(answered(port.getUnknown(), { at: 'done' as const })) } }, done: {}, dead: {} },
+})
+export const fakeAns = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => fakeAnswered() } }, done: {}, dead: {} },
+})
+export const foreignAns = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => foreignBrand() } }, done: {}, dead: {} },
+})
+export const assignUnionAnswerable = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(flag ? answered(1, going as Data) : plainData, { a: 1 }) } }, done: {}, dead: {} },
+})
+export const assignNestedNext = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { on: { GO: () => Object.assign({ data: { n: 0 } }, Object.assign({ data: { n: 0 } }, going as Data)) } }, done: {}, dead: {} },
+})
+export const spreadCastPatch = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), ...({ a: 1, next: going as Data }) }) } }, done: {}, dead: {} },
+})
+export const spreadStaticComputedNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), ['next']: deadNext }) } }, done: {}, dead: {} },
+})
+export const assignCastLit = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign(answered(1), { next: Object.assign({ data: { n: 0 } }, going as Data) }) } }, done: {}, dead: {} },
+})
+export const spreadShorthandCast = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => { const next = Object.assign({ data: { n: 0 } }, going as Data); return { ...answered(1), next } } } }, done: {}, dead: {} },
+})
+export const plainSpreadWithNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...plainData, ...typedPatch }) } }, done: {}, dead: {} },
+})
+export const plainAssignWithNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => Object.assign({}, plainData, typedPatch) } }, done: {}, dead: {} },
+})
+export const protoPlainWithNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ __proto__: plainData, next: deadNext }) } }, done: {}, dead: {} },
+})
+export const protoAnsweredOverrideNext = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ __proto__: answered(1), next: deadNext }) } }, done: {}, dead: {} },
+})
+export const spreadStaticComputed = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), ['foo']: 1 }) } }, done: {}, dead: {} },
+})
+export const spreadNumOrStr = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), [numOrStr]: 1 }) } }, done: {}, dead: {} },
+})
+export const symOrStrObj = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ [symOrStr]: 1 }) } }, done: {}, dead: {} },
+})
+export const spreadSafeUnionKey = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), [flag ? 'foo' : 'bar']: 1 }) } }, done: {}, dead: {} },
+})
+export const spreadNextUnionKey = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), [flag ? 'next' : 'foo']: deadNext }) } }, done: {}, dead: {} },
+})
+export const spreadOtherProp = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => ({ ...answered(1), other: deadNext }) } }, done: {}, dead: {} },
+})`
+      const names: readonly string[] = [
+        'assignRec',
+        'assignObj',
+        'assignEmpty',
+        'assignSpread',
+        'assignOpt',
+        'assignOverrideLit',
+        'assignTypedPatch',
+        'assignPrimOrPatch',
+        'assignUnknownPatch',
+        'assignNoNextPatch',
+        'mergeRec',
+        'mergeConflict',
+        'nonMergedTagged',
+        'spreadRec',
+        'spreadDynKey',
+        'spreadNumKey',
+        'symKeyObj',
+        'spreadShorthandNext',
+        'spreadGetterNext',
+        'spreadTypedPatch',
+        'protoAnswered',
+        'protoPlain',
+        'plainSpreadAndDyn',
+        'ambientAns',
+        'promiseAnsweredUnknown',
+        'promiseAnsweredMove',
+        'fakeAns',
+        'foreignAns',
+        'assignUnionAnswerable',
+        'assignNestedNext',
+        'spreadCastPatch',
+        'spreadStaticComputedNext',
+        'assignCastLit',
+        'spreadShorthandCast',
+        'plainSpreadWithNext',
+        'plainAssignWithNext',
+        'protoPlainWithNext',
+        'protoAnsweredOverrideNext',
+        'spreadStaticComputed',
+        'spreadNumOrStr',
+        'symOrStrObj',
+        'spreadSafeUnionKey',
+        'spreadNextUnionKey',
+        'spreadOtherProp',
+      ]
+      const byName = (gs: readonly ReturnType<typeof graphsIn>[number][]) => {
+        strictEqual(gs.length, names.length)
+        return new Map(names.map((name, i) => [name, gs[i]!]))
+      }
+      const defMap = byName(graphsIn(source))
+      const strictMap = byName(strictGraphsIn(source))
+      const expectedUnread: ReadonlyArray<readonly [string, string]> = [
+        ['assignRec', 'which may be answered(...) with a move'],
+        ['assignObj', 'which may be answered(...) with a move'],
+        ['assignEmpty', 'which may be answered(...) with a move'],
+        ['assignSpread', 'spread into Object.assign'],
+        ['assignUnknownPatch', 'is unknown; give it a type'],
+        ['mergeRec', 'which may be answered(...) with a move'],
+        ['spreadRec', 'which may be answered(...) with a move'],
+        ['spreadDynKey', 'may set next on answered(...)'],
+        ['spreadNumOrStr', 'may set next on answered(...)'],
+        ['spreadNextUnionKey', 'may set next on answered(...)'],
+        ['symKeyObj', 'which may set answered(...) or next'],
+        ['symOrStrObj', 'which may set answered(...) or next'],
+        ['spreadGetterNext', 'the next of '],
+      ]
+      for (const [name, msg] of expectedUnread) {
+        strictEqual(defMap.get(name)!.complete, false, `${name} (default)`)
+        ok(
+          defMap.get(name)!.findings.some((f) => f.message.includes(msg)),
+          `${name}: ${JSON.stringify(defMap.get(name)!.findings)}`,
+        )
+        strictEqual(strictMap.get(name)!.complete, false, `${name} (strict)`)
+      }
+      // Moves read cleanly without losing overridden targets.
+      deepStrictEqual(defMap.get('assignOpt')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['done'] }])
+      deepStrictEqual(defMap.get('assignUnionAnswerable')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['dead'] },
+      ])
+      deepStrictEqual(defMap.get('assignNestedNext')!.moves, [{ from: 'idle', on: 'GO', to: ['dead'] }])
+      deepStrictEqual(defMap.get('spreadCastPatch')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      strictEqual(defMap.get('spreadStaticComputedNext')!.complete, true)
+      deepStrictEqual(defMap.get('spreadStaticComputedNext')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['dead'] },
+      ])
+      deepStrictEqual(defMap.get('assignOverrideLit')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['done', 'dead'] },
+      ])
+      deepStrictEqual(defMap.get('assignTypedPatch')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('assignPrimOrPatch')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('assignCastLit')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('mergeConflict')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['done', 'dead'] },
+      ])
+      deepStrictEqual(defMap.get('spreadShorthandNext')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('spreadShorthandCast')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('spreadTypedPatch')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['dead'] }])
+      deepStrictEqual(defMap.get('protoAnswered')!.moves, [{ from: 'idle', on: 'GET (answering)', to: ['done'] }])
+      deepStrictEqual(defMap.get('protoAnsweredOverrideNext')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['dead'] },
+      ])
+      // Plain/non-moving answers stay complete: true with no false findings.
+      for (const name of [
+        'assignNoNextPatch',
+        'nonMergedTagged',
+        'spreadNumKey',
+        'protoPlain',
+        'protoPlainWithNext',
+        'plainSpreadAndDyn',
+        'plainSpreadWithNext',
+        'plainAssignWithNext',
+        'spreadStaticComputed',
+        'spreadSafeUnionKey',
+        'spreadOtherProp',
+      ]) {
+        strictEqual(defMap.get(name)!.complete, true, `${name} (default)`)
+        deepStrictEqual(defMap.get(name)!.moves, [], `${name} (default)`)
+      }
+      // Under --strict, ambient declare returning Answered<number> is caught, while unbranded/foreign-branded and Promise.resolve(answered(...)) stay clean.
+      strictEqual(defMap.get('ambientAns')!.complete, true)
+      strictEqual(strictMap.get('ambientAns')!.complete, false)
+      ok(strictMap.get('ambientAns')!.findings.some((f) => f.message.includes('declared without a value')))
+      strictEqual(strictMap.get('fakeAns')!.complete, true)
+      strictEqual(strictMap.get('foreignAns')!.complete, true)
+      strictEqual(strictMap.get('promiseAnsweredUnknown')!.complete, true)
+      strictEqual(strictMap.get('promiseAnsweredMove')!.complete, true)
+      deepStrictEqual(strictMap.get('promiseAnsweredMove')!.moves, [
+        { from: 'idle', on: 'GET (answering)', to: ['done'] },
+      ])
+    },
+  ],
+  [
     'unread handler tables suppress false unhandled defects and mark plain answers unknown',
     () => {
       const [spreadOn, extOn, extAns] = graphsIn(`

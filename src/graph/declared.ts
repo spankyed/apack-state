@@ -275,7 +275,8 @@ const uncheckedIn = (r: Reading, expr: TS.Node): TS.Node | undefined => {
   const library = libraryOf(r.env, r.library)
   const dir = library && library.fileName.slice(0, library.fileName.lastIndexOf('/') + 1)
   const unchecked = (decl: TS.Node | undefined): boolean =>
-    isAmbient(r.env, decl) && !(dir && decl!.getSourceFile().fileName.startsWith(dir))
+    isAmbient(r.env, decl) &&
+    !(dir ? decl!.getSourceFile().fileName.startsWith(dir) : decl!.getSourceFile() === library)
   // Each node once, so a name read many times over, or through itself, is one step.
   const seen = new Set<TS.Node>()
   const first = (nodes: Iterable<TS.Node | undefined>): TS.Node | undefined => {
@@ -296,6 +297,8 @@ const uncheckedIn = (r: Reading, expr: TS.Node): TS.Node | undefined => {
     if (ts.isPropertyAccessExpression(node)) return at(node.expression)
     if (ts.isElementAccessExpression(node)) return first([node.expression, node.argumentExpression])
     if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node)) {
+      if (ts.isCallExpression(node) && isAnswered(r.env, node.expression, library))
+        return node.arguments[1] ? at(node.arguments[1]) : undefined
       const decl = checker.getResolvedSignature(node)?.declaration
       if (unchecked(decl)) return node
       if (decl && 'body' in decl && decl.body) return undefined
@@ -718,11 +721,29 @@ const resultFix = (r: Reading, expr: TS.Node): string => {
   return `${typed} with an at it must have (at: undefined where it stays), or return an object written out`
 }
 
+const answerNextOf = (r: Reading, m: TS.Type, text: string, expr: TS.Node): Names => {
+  const { ts } = r.env
+  const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
+  if (!next || Boolean(next.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))
+    return {
+      why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return answered(answer), an object written out, or answered(answer, next) where it moves`,
+      node: expr,
+    }
+  return movesOfType(r, next, false, 0, expr)
+}
+
 /**
  * Where a result of `type` goes: the `at` of each thing it may be, and for an answer the `next` it may come with.
  * `merged` says the result is a merge of type parameters, which TypeScript types as their intersection.
  */
-const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node, merged = false): Names => {
+const movesOfType = (
+  r: Reading,
+  type: Typed,
+  asAnswer: boolean,
+  mask: number,
+  expr: TS.Node,
+  merged = false,
+): Names => {
   const { ts, checker } = r.env
   let moves: Names = NONE
   for (const m of kept(r.env, type, mask | PRESENT | AWAITED)) {
@@ -731,17 +752,13 @@ const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS
       return { why: `${shown(expr)} is any; give it a type that names the ${r.things} it moves to`, node: expr }
     if (m.flags & ts.TypeFlags.Void)
       return { why: `${shown(expr)} is void, which may be any value; ${resultFix(r, expr)}`, node: expr }
-    if (mode === 'answer') {
+    if (asAnswer) {
       // A value of a type an answer is assignable to may be answered(...), with whatever move it comes with: its
       // `next`. One whose type requires what an answer lacks is the answer it is typed as.
       if (cannotBeAnswered(r, m)) continue
-      const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
-      if (!next || members(next).every((n) => n.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))
-        return {
-          why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return answered(answer), an object written out, or answered(answer, next) where it moves`,
-          node: expr,
-        }
-      moves = union(moves, movesOfType(r, next, 'next', 0, expr))
+      for (const part of merged && m.isIntersection() ? m.types : [m]) {
+        moves = union(moves, answerNextOf(r, part, text, expr))
+      }
       if (isUnread(moves)) return moves
       continue
     }
@@ -780,11 +797,19 @@ const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS
   return moves
 }
 
-/** Whether a result of `type` is read for a move at all: an answer only where it may be `answered(...)` with one. */
+const isBrandedAnswered = (r: Reading, m: TS.Type): boolean => {
+  const library = libraryOf(r.env, r.library)
+  return m
+    .getProperties()
+    .some((prop) => prop.name.startsWith('__@ANSWERED@') && prop.valueDeclaration!.getSourceFile() === library)
+}
+
+/** Whether a result of `type` is read for a move at all: an answer only where it may be `answered(...)`. */
 const carries = (r: Reading, type: Typed, mode: Mode): boolean =>
   mode === 'next' ||
   kept(r.env, type, PRESENT | AWAITED).some((m) => {
     if (cannotBeAnswered(r, m)) return false
+    if (isBrandedAnswered(r, m)) return true
     const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
     return (
       !next ||
@@ -796,7 +821,7 @@ const carries = (r: Reading, type: Typed, mode: Mode): boolean =>
 /** What a result read off `type` goes to, unless under `strict` the value is unchecked. */
 const movesOfChecked = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS.Node, merged = false): Names => {
   const strict = carries(r, type, mode) ? unchecked(r, expr, type) : undefined
-  return strict ?? movesOfType(r, type, mode, mask, expr, merged)
+  return strict ?? movesOfType(r, type, mode === 'answer', mask, expr, merged)
 }
 
 /** Whether a call is the default library's `Object.assign`, which copies what each source holds onto the first. */
@@ -908,6 +933,87 @@ const movesOfGiven = (
   return isUnread(byType) ? byType : union(byType, given)
 }
 
+const mayBeAnsweredExpr = (r: Reading, raw: TS.Expression): boolean => {
+  const { ts, checker } = r.env
+  const expr = unwrapParens(ts, raw)!
+  if (ts.isObjectLiteralExpression(expr) && isPlainAnswer(r, expr)) return false
+  return kept(r.env, checker.getTypeAtLocation(expr), PRESENT).some((m) => !cannotBeAnswered(r, m))
+}
+
+/** Moves from a source copied onto an object that may already carry `[ANSWERED]`. */
+const movesOfAnswerPatch = (r: Reading, raw: TS.Expression): Names => {
+  const { ts, checker } = r.env
+  const expr = unwrapParens(ts, raw)!
+  if (ts.isObjectLiteralExpression(expr)) return movesOfAnswerLiteral(r, expr, true)
+  let moves: Names = NONE
+  for (const m of kept(r.env, checker.getTypeAtLocation(expr), PRESENT)) {
+    const next = typeUnder(r, m, 'next')
+    if (next) moves = union(moves, movesOfType(r, next, false, 0, expr))
+  }
+  return moves
+}
+
+const movesOfAnswerLiteral = (r: Reading, obj: TS.ObjectLiteralExpression, alreadyAnswerable = false): Names => {
+  const { ts, checker } = r.env
+  let answerable = alreadyAnswerable
+  let moves: Names = NONE
+  let ownNext: TS.ObjectLiteralElementLike | undefined
+  let dynNext: TS.ObjectLiteralElementLike | undefined
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      if (mayBeAnsweredExpr(r, prop.expression)) {
+        answerable = true
+        moves = union(moves, movesOf(deeper(r), prop.expression, 'answer', 0))
+      } else if (answerable) {
+        moves = union(moves, movesOfAnswerPatch(r, prop.expression))
+      }
+      continue
+    }
+    if (ts.isPropertyAssignment(prop) && isNonComputedProtoProp(r.env, prop)) {
+      if (mayBeAnsweredExpr(r, prop.initializer)) {
+        answerable = true
+        moves = union(moves, movesOf(deeper(r), prop.initializer, 'answer', 0))
+      }
+      continue
+    }
+    const name = prop.name && propName(r.env, prop.name)
+    if (name === undefined && ts.isComputedPropertyName(prop.name!)) {
+      const keyType = checker.getTypeAtLocation(prop.name.expression)
+      if (members(keyType).every((k) => k.flags & ts.TypeFlags.NumberLike)) continue
+      const maySetSymbol = members(keyType).some((k) =>
+        Boolean(k.flags & (ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Any | ts.TypeFlags.Unknown)),
+      )
+      if (maySetSymbol)
+        return {
+          why: `${shown(prop.name)} is ${said(r.env, keyType)}, which may set answered(...) or next; return answered(answer) or answered(answer, next)`,
+          node: prop,
+        }
+      const keys = namesOf(deeper(r), prop.name.expression, 0)
+      if (isUnread(keys) || keys.has('next')) dynNext = prop
+      continue
+    }
+    if (name === 'next') ownNext = prop
+  }
+  if (!answerable) return moves
+  if (dynNext)
+    return {
+      why: `${shown(dynNext.name!)} may set next on answered(...); return answered(answer) or answered(answer, next)`,
+      node: dynNext,
+    }
+  if (ownNext) {
+    const nextMoves = ts.isPropertyAssignment(ownNext)
+      ? movesOf(deeper(r), ownNext.initializer, 'next', 0)
+      : ts.isShorthandPropertyAssignment(ownNext)
+        ? movesOf(deeper(r), ownNext.name, 'next', 0)
+        : {
+            why: `the next of ${shown(obj)} cannot be read; return answered(answer) or answered(answer, next)`,
+            node: ownNext,
+          }
+    moves = union(moves, nextMoves)
+  }
+  return moves
+}
+
 const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Names => {
   const { ts, checker } = r.env
   if (r.depth > DEEPEST) return tooDeep(r, e)
@@ -921,7 +1027,7 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
   if (ts.isAwaitExpression(e)) return movesOf(deeper(r), e.expression, mode, mask)
   if (ts.isObjectLiteralExpression(e)) {
     if (mode === 'next') return movesOfLiteral(r, e)
-    return isPlainAnswer(r, e) ? NONE : movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e)
+    return isPlainAnswer(r, e) ? NONE : movesOfAnswerLiteral(r, e)
   }
   if (ts.isIdentifier(e)) {
     const symbol = resolveAlias(r.env, symbolOfExpr(r.env, e))
@@ -950,19 +1056,24 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
         node: e,
       }
     }
-    // What `Object.assign` makes takes its `at` from whichever source has one last: each is read for it.
-    if (mode === 'next' && isObjectAssign(r.env, e)) {
+    // What `Object.assign` makes takes its `at` (or `next` in `answers`) from whichever source sets it last.
+    if (isObjectAssign(r.env, e)) {
       let moves: Names = NONE
+      let answerable = false
       for (const source of e.arguments) {
-        moves = union(
-          moves,
-          ts.isSpreadElement(source)
-            ? {
-                why: `${shown(source)} is ${checker.typeToString(checker.getTypeAtLocation(source.expression))}, spread into Object.assign; write each source out`,
-                node: source,
-              }
-            : movesOf(deeper(r), source, 'next', 0),
-        )
+        if (ts.isSpreadElement(source))
+          return {
+            why: `${shown(source)} is ${checker.typeToString(checker.getTypeAtLocation(source.expression))}, spread into Object.assign; write each source out`,
+            node: source,
+          }
+        if (mode === 'next') {
+          moves = union(moves, movesOf(deeper(r), source, 'next', 0))
+        } else if (mayBeAnsweredExpr(r, source)) {
+          answerable = true
+          moves = union(moves, movesOf(deeper(r), source, 'answer', 0))
+        } else if (answerable) {
+          moves = union(moves, movesOfAnswerPatch(r, source))
+        }
         if (isUnread(moves)) return moves
       }
       return moves

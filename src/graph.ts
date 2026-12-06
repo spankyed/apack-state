@@ -1,7 +1,8 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type * as TS from 'typescript'
 import { analyseFile } from './graph/analyse.ts'
 import { composeGraphs } from './graph/compose.ts'
@@ -20,8 +21,8 @@ export interface GraphOptions {
    * paths in either direction), and callers can reuse one `Program` and `TypeChecker` across graph analysis and their
    * own static checks. Typed structurally so consumers without `typescript` in their direct dependencies typecheck
    * cleanly; at run time, `program` must come from a compatible peer `typescript` version (`ts.isSourceFile` rejects
-   * mismatched AST `SyntaxKind` versions, falling back from the file's package directory to `process.cwd()` in
-   * monorepos).
+   * mismatched AST `SyntaxKind` versions, falling back from the file's package directory to `process.cwd()` and this
+   * package's resolved `typescript` in monorepos).
    */
   readonly program?: {
     getSourceFile(fileName: string): unknown
@@ -38,7 +39,7 @@ export interface GraphOptions {
    * and this package) is unknown, with a finding naming that declaration. A property is followed by its name, since a
    * value read off an object may have been written into any object and handed on; a function written against a
    * function type is given what each call through that type passes. In `answers`, only an answer that may be
-   * `answered(...)` with a move is read for it. Without it, every static type is relied on.
+   * `answered(...)` is read for it. Without it, every static type is relied on.
    */
   readonly strict?: boolean
 }
@@ -236,10 +237,12 @@ const realPathIndex = (program: TS.Program): (() => ReadonlyMap<string, TS.Sourc
   return () =>
     (index ??= (() => {
       const next = new Map<string, TS.SourceFile>()
+      const programDir = typeof program.getCurrentDirectory === 'function' ? program.getCurrentDirectory() : undefined
       for (const sf of program.getSourceFiles()) {
-        if (!isAbsolute(sf.fileName)) continue
+        if (!isAbsolute(sf.fileName) && !programDir) continue
+        const candidate = isAbsolute(sf.fileName) ? sf.fileName : resolve(programDir!, sf.fileName)
         try {
-          next.set(realpathSync.native(sf.fileName), sf)
+          next.set(realpathSync.native(candidate), sf)
         } catch {
           // Virtual source file with no on-disk target.
         }
@@ -258,19 +261,26 @@ const findProgramSourceFile = (
     const direct = program.getSourceFile(candidate)
     if (direct) return direct
   }
+  let real: string | undefined
   try {
-    const real = realpathSync.native(file)
-    return program.getSourceFile(real) ?? byRealPath().get(real)
+    real = realpathSync.native(file)
   } catch {
     // Virtual or missing file not present in `program` — reported below.
   }
+  if (real !== undefined) return program.getSourceFile(real) ?? byRealPath().get(real)
 }
 
 const loadMatchingTs = (baseDir: string, sample: TS.SourceFile | undefined): ReturnType<typeof loadTs> => {
-  const primary = loadTs(baseDir)
-  if (!sample || primary.isSourceFile(sample)) return primary
-  const fallback = loadTs(process.cwd())
-  if (fallback.isSourceFile(sample)) return fallback
+  for (const dir of [baseDir, process.cwd()]) {
+    try {
+      const candidate = createRequire(join(dir, 'package.json'))('typescript') as ReturnType<typeof loadTs>
+      if (!sample || candidate.isSourceFile(sample)) return candidate
+    } catch {
+      // Try next TypeScript resolution root.
+    }
+  }
+  const own = createRequire(import.meta.url)('typescript') as ReturnType<typeof loadTs>
+  if (!sample || own.isSourceFile(sample)) return own
   throw new Error(
     'options.program was created with a different TypeScript version than the one loaded by @apackdev/state/graph',
   )
@@ -298,7 +308,11 @@ const analyseWithProgram = (
     throw new Error(
       notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
     )
-  const ts = loadMatchingTs(resolved[0] ? dirname(resolved[0]) : process.cwd(), program.getSourceFiles()[0])
+  const ts = loadMatchingTs(
+    resolved[0] ? dirname(resolved[0]) : process.cwd(),
+    sources[0]?.[1] ?? program.getSourceFiles()[0],
+  )
+  if (!sources.length) return new Map()
   const env = createGraphEnv(ts, program)
   const results = new Map<string, readonly StateGraph[]>()
   for (const [file, sf] of sources) results.set(file, analyseFile(env, file, sf!, options))

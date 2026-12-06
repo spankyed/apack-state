@@ -759,11 +759,15 @@ export function system<N extends Net = Net>(host: {
    * Called once on every committed step (including when `transact` is omitted, and on committed `stop()` and `'halted'`
    * steps) right after `transact` returns, `stepping` clears, and committed snapshots are installed — before
    * subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`, `tell`,
-   * `send`, `ask`, or `start` cleanly for the next step in the same pump turn without re-entrancy. Not called when
-   * `transact` throws (rolled back as `lost`) or an internal kernel error aborts the step. Sync throws and returned
-   * rejected promises are reported as a `Defect` with `step` set to the committing step's number. Note: a `raise`
-   * captured in `setup` carries the `start` step as its causal `since` edge; use `sys.send` or a `raise` captured from
-   * the committing handler when exact causal attribution to the committing step matters.
+   * `send`, `ask`, `start`, or `stop` cleanly for the next step in the same pump turn without re-entrancy. Not called
+   * when `transact` throws (rolled back as `lost`) or an internal kernel error aborts the step. Sync throws and
+   * returned rejected promises are reported as a `Defect` with `step` set to the committing step's number.
+   *
+   * Causal attribution for follow-up events: a `raise` captured in root `setup` stays alive while the root state runs
+   * but stamps the `start` step as `since`; a `raise` captured from a committing `EventScope` handler stamps the
+   * committing step as `since`, provided that handler's state was not exited by the step (not from sync `run` or sync
+   * `answers`, whose per-invocation signal aborts on return before `afterTransact`); `sys.send` dispatches as an
+   * external event with no `since` edge (`on` events only).
    */
   afterTransact?(): void
   /**
@@ -914,14 +918,14 @@ export function system<N extends Net = Net>(host: {
       host.trace?.(line)
     } catch {}
   }
-  const defect = (message: string, ref?: string, error?: unknown, invariant?: string): void => {
+  const defect = (message: string, ref?: string, error?: unknown, invariant?: string, step = activeStep): void => {
     trace(`DEFECT: ${message}`)
     if (!host.onDefect) return
     const entry: Defect = {
       message,
       ...(ref === undefined ? {} : { ref }),
       ...(error === undefined ? {} : { error }),
-      ...(activeStep === undefined ? {} : { step: activeStep }),
+      ...(step === undefined ? {} : { step }),
       ...(invariant === undefined ? {} : { invariant }),
     }
     try {
@@ -958,11 +962,12 @@ export function system<N extends Net = Net>(host: {
   const frame = host.frame ?? ((run: () => void): void => later(frames, run))
   /** Code that is not the kernel's, called where its throwing must not stop the step it is in. */
   const safely = (what: string, call: () => unknown, ref?: string): void => {
+    const atStep = activeStep
     try {
       const result = call()
       if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
         ;(result as PromiseLike<unknown>).then(undefined, (error) => {
-          defect(`${what} threw: ${said(error)}`, ref, error)
+          defect(`${what} threw: ${said(error)}`, ref, error, undefined, atStep)
         })
       }
     } catch (error) {
