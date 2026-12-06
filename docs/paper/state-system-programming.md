@@ -104,7 +104,7 @@ For an evaluable declaration function $\mathcal D$, desired logical resources ar
 
 $$
 L^{*}=\mathcal D(V),\qquad
-(L',A)=\operatorname{reconcile}(L,L^{*}),
+(L',A)=\mathrm{reconcile}(L,L^{*}),
 $$
 
 where $A$ is an ordered sequence of activation, revocation or replacement actions. The runtime specifies this order because entry, exit and resulting local messages can interact. Identity includes the owner, declaration name and optional key. A retained identity with unchanged dependencies preserves its generation. Replacement allocates a fresh one. For a failed declaration, $\mathcal D$ is partial: an implementation must specify whether to retain the previous resource, remove it, reject an update or stop. Total convergence cannot be promised while declarations fail.
@@ -127,8 +127,8 @@ flowchart TD
 A step begins when the system admits an external message, a host operation or a current asynchronous delivery. It must not suspend while holding its transaction. Inputs arriving during a step or its publication flush are queued. A completion carries a token $\tau=(i,o,k,g)$ identifying owner incarnation, operation, key and generation. A managed delivery is eligible only if its exact registration still exists:
 
 $$
-\operatorname{admit}(\tau,K)\iff
-\operatorname{ownerLive}(i,K)\land L[i,o,k].generation=g.
+\mathrm{admit}(\tau,K)\iff
+\mathrm{ownerLive}(i,K)\land L[i,o,k].generation=g.
 $$
 
 This test is made when delivery is taken, not merely when it arrives. Closing an editor while a result waits in the input queue must invalidate it. apack-state drops stale view, load, call, progress, timer and poll deliveries before opening a step. A late answer arriving across a link is a documented exception: it can take an answer step even when no asker remains [7].
@@ -178,7 +178,7 @@ step(input):
 For normal successful termination, evaluation produces $\widehat K,O$, and host commit determines publication:
 
 $$
-\operatorname{step}(K_n,e)=
+\mathrm{step}(K_n,e)=
 \begin{cases}
 (K_{n+1}=\widehat K,O,\text{committed})&\text{commit succeeds},\\
 (\text{no publication of }\widehat K,\varnothing,\text{lost})&\text{commit fails}.
@@ -331,9 +331,9 @@ sequenceDiagram
   participant W as Workspace owner
   participant D as Document d
   participant O as Observer
-  Note over W,D: Committed open set contains d; work generation g is live
+  Note over W,D: Committed open set contains d, work generation g is live
   I->>W: CLOSE(d)
-  W->>D: Reconcile removal; revoke g
+  W->>D: Reconcile removal, revoke g
   Note over W,D: Commit: empty open set and no d
   W->>O: Publish committed configuration
   I->>D: Late completion for g
