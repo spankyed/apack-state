@@ -885,7 +885,14 @@ export interface System<N extends Net = Net> {
     ask<A extends Asks, Q extends keyof A & string>(of: Handle<unknown, never, A>, name: Q, args: Read<A[Q]['args']>, progress?: (this: void, updates: ReadonlyArray<ProgressOf<A[Q]>>) => void): Promise<OutcomeOf<A[Q]>>;
     attach(port: Port): () => void;
     child<C, K extends keyof C & string>(of: Handle<unknown, any, any, C>, name: K, ...key: C[K] extends Each<any> ? [key: string] : []): HandleOf<C[K]>;
-    idle(): boolean;
+    drain(of: Handle<unknown, never, Asks, any> & {
+        readonly _started?: never;
+    }, options?: {
+        readonly signal?: AbortSignal;
+    }): Promise<void>;
+    idle(of?: Handle<unknown, never, Asks, any> & {
+        readonly _started?: never;
+    }): boolean;
     peer<K extends (NonNullable<N['peers']> extends Record<string, {
         events: AnyEvent;
     }> ? keyof NonNullable<N['peers']> & string : never)>(name: K, peer: TypedPeer<NonNullable<N['peers']> extends Record<string, {

@@ -387,6 +387,8 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | What was written | What TypeScript says | Why |
 |---|---|---|
 | `sys.stop(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, AllStarts&lt;{ data: { id: string; }; }>>' is not assignable to parameter of type 'Handle&lt;unknown… | child handles belong to their starter; change the starter's data to stop them |
+| `sys.idle(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, AllStarts&lt;{ data: { id: string; }; }>>' is not assignable to parameter of type 'Handle&lt;unknown… | child handles belong to their starter; check idle on the top-level starter instead |
+| `sys.drain(hChild)` | TS2345: Argument of type 'Started&lt;{ readonly data: { readonly id: string; }; }, never, {}, AllStarts&lt;{ data: { id: string; }; }>>' is not assignable to parameter of type 'Handle&lt;unknown… | child handles belong to their starter; drain the top-level starter instead |
 | `setup: ({ ask }) => { void ask },` | TS2339: Property 'ask' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | asking is for `run` and for an ask's handler, not `setup` |
 | `setup: ({ sleep }) => { void sleep },` | TS2339: Property 'sleep' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | sleeping is for `run` and for an ask's handler, not `setup` |
 | `setup: ({ outside }) => { void outside },` | TS2339: Property 'outside' does not exist on type 'EventScope&lt;Shape, "", Event, Net>'. | waiting for outside work is for `run` and for an ask's handler, not `setup` |
