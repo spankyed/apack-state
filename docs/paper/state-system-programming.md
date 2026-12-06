@@ -20,7 +20,7 @@ Four questions should be separated. **Ownership** determines who may change a va
 
 SSP proposes making that model explicit. States own data and behavior. A system serializes synchronous phases into steps, coordinates local consequences and publishes accepted changes at a commit boundary. Resource declarations relate the application’s state to the components and work it requires. The central proposition is that **independent ownership does not require independent execution, and coordinated execution does not require shared ownership**. States are independent in what they own, not necessarily in how they execute.
 
-This proposition is not historically new by itself. Composed hierarchical machines, E vats and transactional systems already separate these concerns in important ways \[1\], \[2\], \[3\]. The question investigated here is whether a particular integration of path-dependent state, local transactional propagation, declarative existence and lifetime-checked work provides a useful application programming contract. The TypeScript library apack-state supplies a concrete implementation to examine; it does not delimit the model’s possible implementation languages \[4\].
+This proposition is not historically new by itself. Composed hierarchical machines, E vats and transactional systems already separate these concerns in important ways [1], [2], [3]. The question investigated here is whether a particular integration of path-dependent state, local transactional propagation, declarative existence and lifetime-checked work provides a useful application programming contract. The TypeScript library apack-state supplies a concrete implementation to examine; it does not delimit the model’s possible implementation languages [4].
 
 # 2. Scope and contributions
 
@@ -42,7 +42,7 @@ The evidence target is apack-state revision `69b8978d417a764acb05fd9c2013138dd4e
 | Step     | Atomic publication of accepted managed effects | Success of every handler or external effect  |
 | System   | Scope of scheduling and consistency guarantees | Global application consistency or durability |
 
-``` mermaid
+```mermaid
 flowchart TD
   subgraph S["System: local execution and consistency"]
     A["State A: owned path and data"]
@@ -64,7 +64,7 @@ flowchart TD
 
 **Declarative existence.** The application declares what should exist; the kernel reconciles what exists with that declaration. A keyed collection of document identifiers can determine the set of editor instances. Within a surviving owner incarnation, retaining a key retains the child identity; removing it revokes that lifetime. This avoids maintaining both a collection of desired documents and an independently updated collection of started editors. The rule concerns managed logical existence. A remote resource may still take time to start or stop, and a declaration can fail to evaluate.
 
-**State-dependent representation.** A component has one active hierarchical path. The path determines its available fields, handlers and work scopes. An editor in `loading` need not pretend to contain loaded text; in `ready`, text is required. This is a representation discipline, with substantial typestate precedent, rather than simply a naming convention for status flags \[5\], \[6\].
+**State-dependent representation.** A component has one active hierarchical path. The path determines its available fields, handlers and work scopes. An editor in `loading` need not pretend to contain loaded text; in `ready`, text is required. This is a representation discipline, with substantial typestate precedent, rather than simply a naming convention for status flags [5], [6].
 
 **Communication and managed work.** Messages describe dependencies without giving away ownership. A synchronous local message may contribute to the current step; a completion from asynchronous work starts a later step. Work carries an owner and an incarnation token. Revoking that owner prevents obsolete results from changing state. A cancellation request may additionally ask the underlying operation to stop, but the admission check remains necessary when it does not.
 
@@ -109,7 +109,7 @@ $$
 
 where $A$ is an ordered sequence of activation, revocation or replacement actions. The runtime specifies this order because entry, exit and resulting local messages can interact. Identity includes the owner, declaration name and optional key. A retained identity with unchanged dependencies preserves its generation. Replacement allocates a fresh one. For a failed declaration, $\mathcal D$ is partial: an implementation must specify whether to retain the previous resource, remove it, reject an update or stop. Total convergence cannot be promised while declarations fail.
 
-``` mermaid
+```mermaid
 flowchart TD
   O["Existing keys: a, b"] --> R["Compare identity and dependencies"]
   D["Declared keys: b, c"] --> R
@@ -118,7 +118,7 @@ flowchart TD
   R --> C["c: allocate identity and plan activation"]
 ```
 
-**Figure 2.** Reconciling existing keys {a, b} with declared keys {b, c} revokes a, preserves b, and creates a lifetime for c. The managed resource plan is distinct from external operations that realize or release resources.
+**Figure 2.** Reconciling existing keys {a, b} with declared keys {b, c} revokes a, preserves b, and creates a lifetime for c. The managed resource plan is distinct from external operations that realize or release resources.
 
 # 5. Operational semantics
 
@@ -131,7 +131,7 @@ $$
 \operatorname{ownerLive}(i,K)\land L[i,o,k].generation=g.
 $$
 
-This test is made when delivery is taken, not merely when it arrives. Closing an editor while a result waits in the input queue must invalidate it. apack-state drops stale view, load, call, progress, timer and poll deliveries before opening a step. A late answer arriving across a link is a documented exception: it can take an answer step even when no asker remains \[7\].
+This test is made when delivery is taken, not merely when it arrives. Closing an editor while a result waits in the input queue must invalidate it. apack-state drops stale view, load, call, progress, timer and poll deliveries before opening a step. A late answer arriving across a link is a documented exception: it can take an answer step even when no asker remains [7].
 
 During evaluation, use working configuration $W$, local FIFO queue $Q$ and held normal output $O$. Protocol failure answers and terminal teardown notifications are accounted for separately. A handler contributes an accepted update and queued consequences, or rejects locally:
 
@@ -146,7 +146,7 @@ $$
 
 The equation abstracts only managed effects in the handler’s rollback unit. Diagnostics and arbitrary external actions are excluded. Validation precedes destructive lifecycle transitions where possible. A failed dependent handler does not automatically undo an earlier successful handler that sent it a message. Such cascading rollback would be a stronger, different policy.
 
-Local messages are drained and standing resources are reconciled against the resulting data. Reconciliation can start components whose entry behavior queues more work, so evaluation alternates between draining and reconciliation until quiescence. Matching against the final demand of a phase avoids stopping and restarting a keyed child merely because its key was temporarily removed and restored within one step. apack-state also holds local messages for children not yet created until the reconciliation that may create them \[4\], \[8\].
+Local messages are drained and standing resources are reconciled against the resulting data. Reconciliation can start components whose entry behavior queues more work, so evaluation alternates between draining and reconciliation until quiescence. Matching against the final demand of a phase avoids stopping and restarting a keyed child merely because its key was temporarily removed and restored within one step. apack-state also holds local messages for children not yet created until the reconciliation that may create them [4], [8].
 
 ## 5.2. Step algorithm and publication
 
@@ -154,7 +154,7 @@ The following pseudocode specifies the principal phases, not the kernel’s inte
 
 **Listing 1.** Abstract step protocol, parameterized by failure policy.
 
-``` text
+```text
 step(input):
   if obsolete(input): return no_step
   W := working_copy(committed); Q := [input]; O := []
@@ -189,7 +189,7 @@ The second branch is not an assertion that the previous live system continues. T
 
 Committed observation is defined over revision-consistent reads. An observer handling one publication may read all affected components at the installed revision; it does not see their successive working updates. A subscriber that triggers another input must not cause a nested step to overtake the current flush. An application that combines cached snapshots from different revisions can still construct an inconsistent view. Likewise, an unrelated database reader does not acquire an atomic read of in-memory state merely by sharing the same database.
 
-``` mermaid
+```mermaid
 flowchart TD
   I["Admit input"] --> H["Evaluate event handler in savepoint"]
   H -->|"Accepted"| R["Drain queue and reconcile plans"]
@@ -207,7 +207,7 @@ flowchart TD
 
 ## 5.3. Failure is not one outcome
 
-The reference implementation’s policies prevent the shorthand “one event and everything it causes either succeeds or disappears” from serving as an adequate specification \[4\], \[7\].
+The reference implementation’s policies prevent the shorthand “one event and everything it causes either succeeds or disappears” from serving as an adequate specification [4], [7].
 
 **Table 2.** Failure outcomes in the reference implementation.
 
@@ -222,9 +222,9 @@ The reference implementation’s policies prevent the shorthand “one event and
 
 The runaway guard limits queued processing; it cannot preempt a handler containing an infinite loop. A halted step is a degraded outcome, not a successful reconciliation fixed point. An independent SSP implementation could choose whole-step abort instead, but must expose the policy because programs can distinguish the two. A robust application requiring all-or-nothing business success across several handlers must validate or coordinate that success explicitly. The kernel’s optional state `invariants` are post-commit observations, not transaction vetoes.
 
-Previously obtained frozen snapshot objects remain unchanged after a lost commit, but the inspected kernel clears its live committed map during shutdown. Thus “the old snapshot was unchanged” and “the system still serves the previous state” are different claims. The reproduced lost-commit trace shows the former and disproves the latter. This fail-stop policy is needed because the implementation does not restore every running lifecycle structure for continued execution \[9\].
+Previously obtained frozen snapshot objects remain unchanged after a lost commit, but the inspected kernel clears its live committed map during shutdown. Thus “the old snapshot was unchanged” and “the system still serves the previous state” are different claims. The reproduced lost-commit trace shows the former and disproves the latter. This fail-stop policy is needed because the implementation does not restore every running lifecycle structure for continued execution [9].
 
-An unexpected kernel or trusted-host exception before reaction closure is not an ordinary handler rejection. At this revision it can escape without a normal `StepLog` while consuming a step number. The ordinary `lost` path applies after reaction closure when the outer transaction fails \[4\], \[7\].
+An unexpected kernel or trusted-host exception before reaction closure is not an ordinary handler rejection. At this revision it can escape without a normal `StepLog` while consuming a step number. The ordinary `lost` path applies after reaction closure when the outer transaction fails [4], [7].
 
 ## 5.4. Host transactions, external effects and asynchronous work
 
@@ -234,13 +234,13 @@ Not all execution waits for publication. State entry invokes `setup` and `run` d
 
 An asynchronous operation spans multiple steps: launching or scheduling, intermediate progress and eventual result application. No transaction remains open across an `await`. An earlier check can become false while work waits, so a result handler must revalidate business preconditions against current state. Cancellation revokes the result’s authority and requests cooperative termination. It neither undoes an HTTP request nor guarantees that external code has stopped.
 
-apack-state distinguishes state-lifetime `setup`/`onExit` from work-lifetime `run`/`defer`. Cleanup is invoked synchronously in reverse registration order, but a returned promise is not awaited before subsequent entry. Its `outside` helper delays completion to a later turn; an already answered `ask` does not provide exactly the same continuation boundary. Closed-scope sends and returns are suppressed, but arbitrary code between awaits may still execute. An owned-execution RFC in the repository proposes stronger teardown behavior; that proposal is not a current guarantee \[4\], \[7\].
+apack-state distinguishes state-lifetime `setup`/`onExit` from work-lifetime `run`/`defer`. Cleanup is invoked synchronously in reverse registration order, but a returned promise is not awaited before subsequent entry. Its `outside` helper delays completion to a later turn; an already answered `ask` does not provide exactly the same continuation boundary. Closed-scope sends and returns are suppressed, but arbitrary code between awaits may still execute. An owned-execution RFC in the repository proposes stronger teardown behavior; that proposal is not a current guarantee [4], [7].
 
 ## 5.5. Between systems
 
-Each system has its own steps. A sender commits before releasing a managed cross-system message; the receiver admits it into its own step. There is no joint transaction and no global snapshot. Requests that cross this boundary need protocol-specific handling of lost answers, retries, duplicates and uncertain outcomes. The implementation’s in-memory output queue leaves a crash interval between database commit and transport delivery. Its durable outbox is explicitly deferred \[10\].
+Each system has its own steps. A sender commits before releasing a managed cross-system message; the receiver admits it into its own step. There is no joint transaction and no global snapshot. Requests that cross this boundary need protocol-specific handling of lost answers, retries, duplicates and uncertain outcomes. The implementation’s in-memory output queue leaves a crash interval between database commit and transport delivery. Its durable outbox is explicitly deferred [10].
 
-``` mermaid
+```mermaid
 flowchart TD
   subgraph A["System A"]
     A1["Local owners A1 and A2"] --> A2["Commit A step"]
@@ -279,11 +279,11 @@ Publication coherence does not imply an application invariant $I$. Even if $I(K_
 
 # 7. Architectural consequences
 
-**One active path, composition for concurrency.** SSP’s core expresses simultaneous independent concerns as separate component instances. This makes representation and work ownership follow one path per owner. It also avoids introducing a second interaction calculus for parallel regions. This restriction is a design choice, not a theorem derived from atomicity: region syntax could be translated into components. Fixed concurrent branches with common completion are often concise as a parallel statechart, and an SSP coordinator may require more code. Samek’s composed machines provide direct precedent for the alternative \[1\], \[11\].
+**One active path, composition for concurrency.** SSP’s core expresses simultaneous independent concerns as separate component instances. This makes representation and work ownership follow one path per owner. It also avoids introducing a second interaction calculus for parallel regions. This restriction is a design choice, not a theorem derived from atomicity: region syntax could be translated into components. Fixed concurrent branches with common completion are often concise as a parallel statechart, and an SSP coordinator may require more code. Samek’s composed machines provide direct precedent for the alternative [1], [11].
 
-**States need not all be actors.** An actor is a useful abstraction for addressed behavior and autonomous message handling. SSP makes a different default commitment: multiple owners share a local publication boundary. It does not require separate mailboxes, threads or placements for each owner, and it distinguishes work from state. However, actors also need not have dedicated threads, and transactional actor systems can share atomicity. Calling SSP a “state system” identifies its organizing contract, not an incompatibility with actor-based realization \[12\], \[13\].
+**States need not all be actors.** An actor is a useful abstraction for addressed behavior and autonomous message handling. SSP makes a different default commitment: multiple owners share a local publication boundary. It does not require separate mailboxes, threads or placements for each owner, and it distinguishes work from state. However, actors also need not have dedicated threads, and transactional actor systems can share atomicity. Calling SSP a “state system” identifies its organizing contract, not an incompatibility with actor-based realization [12], [13].
 
-**Standing existence is derived; commands remain commands.** If a component’s lifetime is determined by data, an imperative registry duplicates that data’s meaning. Reconciliation removes the duplication. That does not prohibit root creation, explicit shutdown, cancellation, timers or one-shot operations. apack-state exposes host `start`/`stop`, `call`/`cancel`, `arm`/`disarm` and `reload`. Declarative lifetime management should be justified by a real dependency, not imposed on every action \[4\].
+**Standing existence is derived; commands remain commands.** If a component’s lifetime is determined by data, an imperative registry duplicates that data’s meaning. Reconciliation removes the duplication. That does not prohibit root creation, explicit shutdown, cancellation, timers or one-shot operations. apack-state exposes host `start`/`stop`, `call`/`cancel`, `arm`/`disarm` and `reload`. Declarative lifetime management should be justified by a real dependency, not imposed on every action [4].
 
 **Reads, writes and standing resources have different contracts.** A standing read can be replaced when its inputs change. A subscription keeps delivering while its owner exists. A write is requested because an event calls for a mutation; recreating a declaration must not silently repeat that mutation. Distinguishing these contracts helps express refresh, cancellation and restart policies. It is not a purity proof: an implementation cannot guarantee that a developer’s function called a “read” has no external side effects.
 
@@ -299,7 +299,7 @@ The following is **language-independent pseudocode**, not an apack-state API. A 
 
 **Listing 2.** Document workspace in language-independent pseudocode.
 
-``` text
+```text
 Workspace:
   data open, lastEdited
   declare Editor(id) for each id in open
@@ -325,7 +325,7 @@ On `OPEN`, the workspace changes its set; reconciliation creates the editor; the
 
 On `SAVE`, a synchronous coordinator can validate and write database rows in its managed unit. If validation or the write throws within that handler, its own update and notification are rejected. The editor’s preceding change is not automatically rolled back. A product requiring a saved indicator to change only after confirmed acceptance should update it in the successful `SAVED` handler, rather than optimistically infer success from sending the request. A remote save would require an asynchronous pending state and reconciliation of its eventual outcome; it would not share this transaction.
 
-``` mermaid
+```mermaid
 sequenceDiagram
   participant I as Input
   participant W as Workspace owner
@@ -344,9 +344,9 @@ sequenceDiagram
 
 ## 8.2. Comparison with conventional actor coordination
 
-With separate asynchronous actor publication, the workspace may send `STOP` to an editor and remove the identifier while the editor still exists. A protocol can handle this correctly: acknowledgements, a `closing` state, a coordinator publishing an aggregate snapshot, or a transaction layer are legitimate solutions. Statecharts can also invoke children with state-governed lifetimes. The comparison is therefore about which coordination obligations are built into the chosen contract, not what actors can theoretically express \[14\].
+With separate asynchronous actor publication, the workspace may send `STOP` to an editor and remove the identifier while the editor still exists. A protocol can handle this correctly: acknowledgements, a `closing` state, a coordinator publishing an aggregate snapshot, or a transaction layer are legitimate solutions. Statecharts can also invoke children with state-governed lifetimes. The comparison is therefore about which coordination obligations are built into the chosen contract, not what actors can theoretically express [14].
 
-``` mermaid
+```mermaid
 flowchart TD
   subgraph A["Illustrative asynchronous actor baseline"]
     A0["Public: x = 0, y = 0"] -->|"A handles input"| A1["Public: x = 1, y = 0"]
@@ -366,13 +366,13 @@ SSP makes coherent local publication and keyed resource matching default obligat
 
 ## 9.1. Mapping and real APIs
 
-At the inspected revision, `src/types.ts` defines typed values and scopes; `src/kernel.ts` implements steps, queues, lifetimes, transitions and commit flushing; `src/draft.ts` implements restricted data edits. Definitions use `state`, path-required inputs use `given`, and `forNet` supplies communication contracts. `starts`, `follows` and `loads` describe standing relationships; `calls` and `arms` describe operations requested imperatively. `system` supplies the execution boundary and accepts the host transaction, clock and diagnostics, with transport connected through ports and peers \[4\].
+At the inspected revision, `src/types.ts` defines typed values and scopes; `src/kernel.ts` implements steps, queues, lifetimes, transitions and commit flushing; `src/draft.ts` implements restricted data edits. Definitions use `state`, path-required inputs use `given`, and `forNet` supplies communication contracts. `starts`, `follows` and `loads` describe standing relationships; `calls` and `arms` describe operations requested imperatively. `system` supplies the execution boundary and accepts the host transaction, clock and diagnostics, with transport connected through ports and peers [4].
 
 The following excerpt is from the independently typechecked and executed editor example included with this report. `editor` is a real definition in that file; this excerpt is not intended as a standalone program.
 
 **Listing 3.** Keyed child declaration in the checked reference example.
 
-``` typescript
+```typescript
 type Workspace = {
   data: { open: string[]; lastEdited: string | null };
   starts: { editor: Each<typeof editor> };
@@ -392,11 +392,11 @@ export const workspace = state<Workspace, Event>()({
 });
 ```
 
-The child’s real `loads` entry reads through a deterministic mock and enters a path whose text is required. The full source includes types, imports, handlers and assertions \[9\].
+The child’s real `loads` entry reads through a deterministic mock and enters a path whose text is required. The full source includes types, imports, handlers and assertions [9].
 
 **Listing 4.** State-owned read from the same checked example.
 
-``` typescript
+```typescript
 content: load({
   from: ['id'], args: ({ id }) => id,
   work: (id, { signal }) => readDocument(id, signal),
@@ -406,11 +406,11 @@ content: load({
 })
 ```
 
-The reference implementation freezes plain data and definitions, but leaves some non-plain values and aliasing cases outside that protection. Its graph tooling uses declared TypeScript types and runtime inspection; completeness is conditional on runtime values respecting those types. Neither facility is a soundness proof for arbitrary JavaScript \[7\].
+The reference implementation freezes plain data and definitions, but leaves some non-plain values and aliasing cases outside that protection. Its graph tooling uses declared TypeScript types and runtime inspection; completeness is conditional on runtime values respecting those types. Neither facility is a soundness proof for arbitrary JavaScript [7].
 
 ## 9.2. Reproduced and historical evidence
 
-Twelve selected Node test suites were run with Node.js v24.22.3 against the pinned checkout. Of 357 cases attempted, 332 passed. The remaining 25 failed during native elmdb process initialization with `Operation not permitted`, before their kernel assertions. Memory-host transaction cases ran; production elmdb behavior remains unverified in this environment. The full suite, browser checks and mutation testing were not reproduced \[9\].
+Twelve selected Node test suites were run with Node.js v24.22.3 against the pinned checkout. Of 357 cases attempted, 332 passed. The remaining 25 failed during native elmdb process initialization with `Operation not permitted`, before their kernel assertions. Memory-host transaction cases ran; production elmdb behavior remains unverified in this environment. The full suite, browser checks and mutation testing were not reproduced [9].
 
 Seven additional asserted probes exercised the semantic boundaries below. The source archive includes exact scripts, captured JSON, commands and the repository test report. These are scoped behavioral demonstrations, not statistical experiments.
 
@@ -428,47 +428,47 @@ Seven additional asserted probes exercised the semantic boundaries below. The so
 
 The typed editor harness separately asserted one observation containing the child’s edited text and the parent’s corresponding `lastEdited` value. Its read service is a mock. It does not establish persistence or production I/O behavior.
 
-The repository’s plan reports a survey of 49 XState machines at application revision `7a09f823e8`: 33 had one state or none, and 1,175 transitions only ran a handler. Those figures motivate the originating project; the application checkout was not available for reproduction. The plan also describes an earlier actor-versus-step observation experiment whose artifact is explicitly absent. Neither is used here as comparative evidence. The same pinned plan says that no apack application runs on this kernel. Thus this report claims no completed application migration, deployment validation or measured reduction in defects \[8\].
+The repository’s plan reports a survey of 49 XState machines at application revision `7a09f823e8`: 33 had one state or none, and 1,175 transitions only ran a handler. Those figures motivate the originating project; the application checkout was not available for reproduction. The plan also describes an earlier actor-versus-step observation experiment whose artifact is explicitly absent. Neither is used here as comparative evidence. The same pinned plan says that no apack application runs on this kernel. Thus this report claims no completed application migration, deployment validation or measured reduction in defects [8].
 
 # 10. Related work and historical precedents
 
 ## 10.1. Close integrations: Argus, E and Syndicate
 
-Argus already separated **guardians**, which encapsulate data and processing, from **actions**, which supply atomicity and recovery across module interactions. Liskov and Scheifler’s 1983 account is direct precedent for refusing to equate an ownership boundary with a transaction boundary \[15\]. SSP applies that separation to a different application contract, including path-dependent representation and declared lifetimes. It does not originate the separation.
+Argus already separated **guardians**, which encapsulate data and processing, from **actions**, which supply atomicity and recovery across module interactions. Liskov and Scheifler’s 1983 account is direct precedent for refusing to equate an ownership boundary with a transaction boundary [15]. SSP applies that separation to a different application contract, including path-dependent representation and declared lifetimes. It does not originate the separation.
 
-E’s vats are an equally important execution precedent. Multiple objects share a vat’s serial event loop; a turn runs synchronously across accessible objects, while inter-vat communication is asynchronous. The original documentation calls turns micro-transactions but explicitly excludes automatic undo of side effects and does not checkpoint every turn \[2\], \[16\]. SSP’s stronger claim concerns its managed rollback and publication rules, not the invention of a local synchronous execution domain. This also demonstrates why contrasting SSP with “independently threaded actors” would be misleading.
+E’s vats are an equally important execution precedent. Multiple objects share a vat’s serial event loop; a turn runs synchronously across accessible objects, while inter-vat communication is asynchronous. The original documentation calls turns micro-transactions but explicitly excludes automatic undo of side effects and does not checkpoint every turn [2], [16]. SSP’s stronger claim concerns its managed rollback and publication rules, not the invention of a local synchronous execution domain. This also demonstrates why contrasting SSP with “independently threaded actors” would be misleading.
 
-**Among the systems examined here, Syndicate is especially close to the integration of ownership, reactivity and lifetimes.** Its dataspaces combine scoped communication with published, owner-associated assertions. Actors can contain networks of other actors. Its early account includes a word processor whose document components are created in response to demand \[17\]. Facets organize ongoing behavior and cleanup; `during` activates behavior while matching assertions exist. The dissertation describes non-preempted reactions and coalescing assertion patches to hide transient glitches \[18\]. The later journal account develops these ideas as conversational concurrency \[19\].
+**Among the systems examined here, Syndicate is especially close to the integration of ownership, reactivity and lifetimes.** Its dataspaces combine scoped communication with published, owner-associated assertions. Actors can contain networks of other actors. Its early account includes a word processor whose document components are created in response to demand [17]. Facets organize ongoing behavior and cleanup; `during` activates behavior while matching assertions exist. The dissertation describes non-preempted reactions and coalescing assertion patches to hide transient glitches [18]. The later journal account develops these ideas as conversational concurrency [19].
 
 Accordingly, declaring component existence from state while maintaining owned behavior is already a substantial integrated programming approach. SSP’s distinguishing proposal is the specific local contract for path-indexed state, participating database transactions, handler savepoints, abnormal step outcomes and gated publication. The cited Syndicate model organizes these concerns through actors, assertions, networks and facets. This difference in emphasis is not proof of inexpressibility or priority. A translation preserving observable traces and failure behavior would be needed to establish whether SSP adds a useful semantic distinction or packages an existing one for a particular application domain.
 
 ## 10.2. Synchronous reactions and reactive consistency
 
-Esterel and Lustre coordinate reactive behavior through logical instants and synchronous composition \[20\], \[21\]. They supply major precedents for treating a reaction as a coordinated computation rather than unrelated callback executions. Logical synchrony is not a database transaction: causality, signal values and timing are different concerns from savepoint rollback and durable rows. SSP also does not inherit deterministic behavior or a causality analysis merely by calling a step synchronous.
+Esterel and Lustre coordinate reactive behavior through logical instants and synchronous composition [20], [21]. They supply major precedents for treating a reaction as a coordinated computation rather than unrelated callback executions. Logical synchrony is not a database transaction: causality, signal values and timing are different concerns from savepoint rollback and durable rows. SSP also does not inherit deterministic behavior or a causality analysis merely by calling a step synchronous.
 
-Communicating Reactive Processes combines Esterel-like nodes with CSP rendezvous \[22\]. It anticipates the separation of local reaction semantics from inter-node coordination. The broader Globally Asynchronous, Locally Synchronous (GALS) perspective is a useful architectural analogy \[23\], but CRP’s rendezvous and SSP’s asynchronous transport are not interchangeable. The comparison establishes local/global boundary precedent, not semantic equivalence.
+Communicating Reactive Processes combines Esterel-like nodes with CSP rendezvous [22]. It anticipates the separation of local reaction semantics from inter-node coordination. The broader Globally Asynchronous, Locally Synchronous (GALS) perspective is a useful architectural analogy [23], but CRP’s rendezvous and SSP’s asynchronous transport are not interchangeable. The comparison establishes local/global boundary precedent, not semantic equivalence.
 
-Lingua Franca’s reactor model coordinates stateful components through tagged events and dependency-aware reactions, emphasizing deterministic concurrency \[24\]. Céu integrates synchronous reactions with bounded memory, termination analysis and resource finalization \[25\]. Both weaken any claim that component composition plus coordinated execution and managed lifetime is unprecedented. SSP emphasizes transaction participation and committed observation; neither deterministic timing nor Céu’s termination properties are established by its current contract.
+Lingua Franca’s reactor model coordinates stateful components through tagged events and dependency-aware reactions, emphasizing deterministic concurrency [24]. Céu integrates synchronous reactions with bounded memory, termination analysis and resource finalization [25]. Both weaken any claim that component composition plus coordinated execution and managed lifetime is unprecedented. SSP emphasizes transaction participation and committed observation; neither deterministic timing nor Céu’s termination properties are established by its current contract.
 
-Functional reactive programming makes evolving values and dependencies central \[26\]. REScala’s work on thread-safe reactive programming explicitly addresses consistent propagation under concurrency, including strict serializability \[27\]. SSP shares the goal of avoiding externally visible partial propagation, but treats behavioral owners and resource existence as explicit elements alongside values. Its sequential local scheduler is also a different implementation problem from concurrent reactive evaluation. It should not borrow REScala’s stronger concurrency guarantees without an equivalent analysis.
+Functional reactive programming makes evolving values and dependencies central [26]. REScala’s work on thread-safe reactive programming explicitly addresses consistent propagation under concurrency, including strict serializability [27]. SSP shares the goal of avoiding externally visible partial propagation, but treats behavioral owners and resource existence as explicit elements alongside values. Its sequential local scheduler is also a different implementation problem from concurrent reactive evaluation. It should not borrow REScala’s stronger concurrency guarantees without an equivalent analysis.
 
 ## 10.3. States, actors and transactional composition
 
-Harel statecharts supply hierarchy, orthogonality and communication; a statechart’s coordinated reaction already offers more than independent flat transitions \[28\]. Samek’s Orthogonal Component pattern composes separately defined machines within the containing active object’s thread, with synchronous downward dispatch and queued upward communication \[1\]. It is particularly close precedent for SSP’s chosen composition discipline. Neither source proves parallel regions inferior in practice. SSP’s one-path core trades some concise fork/join expression for uniform ownership and lifetime rules.
+Harel statecharts supply hierarchy, orthogonality and communication; a statechart’s coordinated reaction already offers more than independent flat transitions [28]. Samek’s Orthogonal Component pattern composes separately defined machines within the containing active object’s thread, with synchronous downward dispatch and queued upward communication [1]. It is particularly close precedent for SSP’s chosen composition discipline. Neither source proves parallel regions inferior in practice. SSP’s one-path core trades some concise fork/join expression for uniform ownership and lifetime rules.
 
-Typestate-oriented programming and Plaid make representation and available behavior depend on state, with language-level mechanisms richer than a status field \[5\], \[6\]. SSP adopts a related representation discipline and connects it to system steps and resource generations. Its TypeScript implementation is not a replacement for Plaid’s type-system results.
+Typestate-oriented programming and Plaid make representation and available behavior depend on state, with language-level mechanisms richer than a status field [5], [6]. SSP adopts a related representation discipline and connects it to system steps and resource generations. Its TypeScript implementation is not a replacement for Plaid’s type-system results.
 
-The actor tradition establishes modular communicating participants \[12\]. XState combines statecharts with actors, supports observable snapshots and provides invoked-actor lifetimes as well as spawning \[11\], \[14\]. These features are relevant alternatives, not absences for SSP to invent. The difference considered here is a default common transaction/publication boundary across separately owned components.
+The actor tradition establishes modular communicating participants [12]. XState combines statecharts with actors, supports observable snapshots and provides invoked-actor lifetimes as well as spawning [11], [14]. These features are relevant alternatives, not absences for SSP to invent. The difference considered here is a default common transaction/publication boundary across separately owned components.
 
-Composable STM demonstrates atomic composition across abstraction boundaries, including retry and choice \[3\]. Orleans supplies opt-in distributed ACID transactions over participating grain state \[13\]. Transactors combines actors with dependency-aware checkpoints and recovery, but its original paper explicitly excludes isolation and some forms of atomicity from its immediate concern \[29\]. These are distinct consistency contracts. SSP neither invents multi-owner transactions nor provides the distributed recovery semantics of these systems.
+Composable STM demonstrates atomic composition across abstraction boundaries, including retry and choice [3]. Orleans supplies opt-in distributed ACID transactions over participating grain state [13]. Transactors combines actors with dependency-aware checkpoints and recovery, but its original paper explicitly excludes isolation and some forms of atomicity from its immediate concern [29]. These are distinct consistency contracts. SSP neither invents multi-owner transactions nor provides the distributed recovery semantics of these systems.
 
-P and P# are close methodological precedents: interacting state machines are both programming units and objects of systematic concurrency analysis \[30\], \[31\]. Their machines communicate asynchronously; SSP’s particular step boundary changes which interleavings exist. Systematic testing is therefore established prior art, while the relevant question for SSP is which defects its semantics removes, exposes or shifts into its kernel.
+P and P# are close methodological precedents: interacting state machines are both programming units and objects of systematic concurrency analysis [30], [31]. Their machines communicate asynchronously; SSP’s particular step boundary changes which interleavings exist. Systematic testing is therefore established prior art, while the relevant question for SSP is which defects its semantics removes, exposes or shifts into its kernel.
 
 ## 10.4. Lifetimes and reconciliation
 
-Structured concurrency attaches work to lexical or dynamic scopes and makes cleanup and error propagation tractable. Nursery-style designs wait for children before leaving a scope \[32\]. SSP’s owner-scoped work shares the organizing motivation. The current implementation’s cancellation and stale-result suppression are weaker than that join guarantee, particularly for arbitrary promises and asynchronous cleanup.
+Structured concurrency attaches work to lexical or dynamic scopes and makes cleanup and error propagation tractable. Nursery-style designs wait for children before leaving a scope [32]. SSP’s owner-scoped work shares the organizing motivation. The current implementation’s cancellation and stale-result suppression are weaker than that join guarantee, particularly for arbitrary promises and asynchronous cleanup.
 
-React already reconciles component existence and manages synchronization effects according to dependencies \[33\], \[34\]. Kubernetes controllers reconcile desired and actual resource state through ongoing control loops \[35\]. These are substantive existence-management precedents. React commit does not make arbitrary database or effect operations transactional, and Kubernetes reconciliation does not generally complete within one local step. SSP selects a bounded local reconciliation and observation contract while acknowledging that physical external effects remain outside it.
+React already reconciles component existence and manages synchronization effects according to dependencies [33], [34]. Kubernetes controllers reconcile desired and actual resource state through ongoing control loops [35]. These are substantive existence-management precedents. React commit does not make arbitrary database or effect operations transactional, and Kubernetes reconciliation does not generally complete within one local step. SSP selects a bounded local reconciliation and observation contract while acknowledging that physical external effects remain outside it.
 
 This review finds established precedents for every individual mechanism and several close integrations. It does not establish an exact historical equivalent, but absence from a targeted review cannot establish novelty. The defensible contribution is the explicit proposed contract and the evidence enabling it to be compared, implemented and challenged.
 
@@ -494,7 +494,7 @@ Serialization can simplify reasoning while limiting throughput. A step containin
 
 Sharing a transaction also shares part of a failure domain. Handler isolation is narrower than outer commit failure, and halted-prefix publication requires application-specific interpretation. External services, files and nonparticipating databases require separate recovery protocols. In-memory state and output are not a durable workflow log. A successful sender commit followed by a lost message can leave another system behind indefinitely without a repair mechanism.
 
-The abstraction surface is substantial. Developers must understand component versus path lifetime, work versus state lifetime, read versus command, and local rollback versus lost commit. Advanced static types can improve representation while making errors harder to diagnose. The kernel’s graph and step log can aid debugging, but their usefulness for unfamiliar developers is a hypothesis. Logs intentionally omit payloads, and runtime observation covers only executed paths \[4\], \[7\].
+The abstraction surface is substantial. Developers must understand component versus path lifetime, work versus state lifetime, read versus command, and local rollback versus lost commit. Advanced static types can improve representation while making errors harder to diagnose. The kernel’s graph and step log can aid debugging, but their usefulness for unfamiliar developers is a hypothesis. Logs intentionally omit payloads, and runtime observation covers only executed paths [4], [7].
 
 Generalizability remains open. A library designed for one database-backed application can encode valuable local assumptions that do not fit a server cluster, a real-time controller or a distributed workflow. The reference implementation’s unavailable full application migration cannot answer that question. The unexecuted real-database cases also limit conclusions about the transaction adapter, even though memory-host checks isolate several kernel rules.
 
@@ -518,216 +518,38 @@ The mechanisms and several integrations have substantial precedent. The remainin
 
 # References
 
-<div id="refs" class="references csl-bib-body" entry-spacing="0">
-
-<div id="ref-samek" class="csl-entry">
-
-<span class="csl-left-margin">\[1\] </span><span class="csl-right-inline">M. Samek, *Practical UML statecharts in C/C++: Event-driven programming for embedded systems*, 2nd ed. Newnes, 2008. Available: <https://www.state-machine.com/doc/Pattern_Orthogonal.pdf></span>
-
-</div>
-
-<div id="ref-evats" class="csl-entry">
-
-<span class="csl-left-margin">\[2\] </span><span class="csl-right-inline">E language project, “The vat.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://www.erights.org/elib/concurrency/vat.html></span>
-
-</div>
-
-<div id="ref-stm" class="csl-entry">
-
-<span class="csl-left-margin">\[3\] </span><span class="csl-right-inline">T. Harris, S. Marlow, S. Peyton Jones, and M. Herlihy, “Composable memory transactions,” in *Proceedings of the tenth ACM SIGPLAN symposium on principles and practice of parallel programming (PPoPP)*, ACM, 2005, pp. 48–60. doi: [10.1145/1065944.1065952](https://doi.org/10.1145/1065944.1065952).</span>
-
-</div>
-
-<div id="ref-apack" class="csl-entry">
-
-<span class="csl-left-margin">\[4\] </span><span class="csl-right-inline">apack-state contributors, “Apack-state: Source, documentation, examples, and checks.” 2026. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://github.com/spankyed/apack-state/tree/69b8978d417a764acb05fd9c2013138dd4e6b092></span>
-
-</div>
-
-<div id="ref-typestate" class="csl-entry">
-
-<span class="csl-left-margin">\[5\] </span><span class="csl-right-inline">J. Aldrich, J. Sunshine, D. Saini, and Z. Sparks, “Typestate-oriented programming,” in *Companion to the 24th ACM SIGPLAN conference on object-oriented programming, systems, languages, and applications (onward!)*, ACM, 2009, pp. 1015–1022. doi: [10.1145/1639950.1640073](https://doi.org/10.1145/1639950.1640073).</span>
-
-</div>
-
-<div id="ref-plaid" class="csl-entry">
-
-<span class="csl-left-margin">\[6\] </span><span class="csl-right-inline">J. Sunshine, K. Naden, S. Stork, J. Aldrich, and É. Tanter, “First-class state change in Plaid,” in *Proceedings of the ACM international conference on object oriented programming systems languages and applications (OOPSLA)*, ACM, 2011, pp. 713–732. doi: [10.1145/2048066.2048122](https://doi.org/10.1145/2048066.2048122).</span>
-
-</div>
-
-<div id="ref-guarantees" class="csl-entry">
-
-<span class="csl-left-margin">\[7\] </span><span class="csl-right-inline">apack-state contributors, “Guarantees and boundaries.” 2026. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/guarantees.md></span>
-
-</div>
-
-<div id="ref-plan" class="csl-entry">
-
-<span class="csl-left-margin">\[8\] </span><span class="csl-right-inline">apack-state contributors, “Apack-state: One state primitive in place of XState.” 2026. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/plan.md></span>
-
-</div>
-
-<div id="ref-evidence" class="csl-entry">
-
-<span class="csl-left-margin">\[9\] </span><span class="csl-right-inline">“SSP v0.1 reproduction artifacts: Accompanying source archive, evidence/ directory.” 2026.</span>
-
-</div>
-
-<div id="ref-outbox" class="csl-entry">
-
-<span class="csl-left-margin">\[10\] </span><span class="csl-right-inline">apack-state contributors, “An outbox kept on disk.” 2026. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/deferred/durable-outbox.md></span>
-
-</div>
-
-<div id="ref-xstateparallel" class="csl-entry">
-
-<span class="csl-left-margin">\[11\] </span><span class="csl-right-inline">Stately, “Parallel states.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://stately.ai/docs/xstate/v5/parallel-states></span>
-
-</div>
-
-<div id="ref-actor" class="csl-entry">
-
-<span class="csl-left-margin">\[12\] </span><span class="csl-right-inline">C. Hewitt, P. Bishop, and R. Steiger, “A universal modular ACTOR formalism for artificial intelligence,” in *Proceedings of the third international joint conference on artificial intelligence*, 1973, pp. 235–244. Available: <https://ijcai.org/proceedings/1973/31></span>
-
-</div>
-
-<div id="ref-orleans" class="csl-entry">
-
-<span class="csl-left-margin">\[13\] </span><span class="csl-right-inline">Microsoft, “Orleans transactions.” 2025. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://learn.microsoft.com/en-us/dotnet/orleans/grains/transactions></span>
-
-</div>
-
-<div id="ref-xstate" class="csl-entry">
-
-<span class="csl-left-margin">\[14\] </span><span class="csl-right-inline">Stately, “Actors.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://stately.ai/docs/xstate/v5/actors></span>
-
-</div>
-
-<div id="ref-argus" class="csl-entry">
-
-<span class="csl-left-margin">\[15\] </span><span class="csl-right-inline">B. Liskov and R. Scheifler, “Guardians and actions: Linguistic support for robust, distributed programs,” *ACM Transactions on Programming Languages and Systems*, vol. 5, no. 3, pp. 381–404, 1983, doi: [10.1145/2166.357215](https://doi.org/10.1145/2166.357215).</span>
-
-</div>
-
-<div id="ref-eturns" class="csl-entry">
-
-<span class="csl-left-margin">\[16\] </span><span class="csl-right-inline">E language project, “Game turns as MicroTransactions.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://www.erights.org/elib/concurrency/turns.html></span>
-
-</div>
-
-<div id="ref-syndicate2016" class="csl-entry">
-
-<span class="csl-left-margin">\[17\] </span><span class="csl-right-inline">T. Garnock-Jones and M. Felleisen, “Coordinated concurrent programming in Syndicate,” in *Programming languages and systems (ESOP 2016)*, in Lecture notes in computer science, vol. 9632. Springer, 2016, pp. 310–336. doi: [10.1007/978-3-662-49498-1_13](https://doi.org/10.1007/978-3-662-49498-1_13).</span>
-
-</div>
-
-<div id="ref-syndicate2017" class="csl-entry">
-
-<span class="csl-left-margin">\[18\] </span><span class="csl-right-inline">T. Garnock-Jones, “Conversational concurrency,” PhD thesis, Northeastern University, 2017. Available: <https://syndicate-lang.org/tonyg-dissertation/html/></span>
-
-</div>
-
-<div id="ref-syndicate2025" class="csl-entry">
-
-<span class="csl-left-margin">\[19\] </span><span class="csl-right-inline">S. Caldwell, T. Garnock-Jones, and M. Felleisen, “Conversational concurrency with dataspaces and facets,” *The Art, Science, and Engineering of Programming*, vol. 10, no. 1, pp. 2:1–2:37, 2025, doi: [10.22152/programming-journal.org/2025/10/2](https://doi.org/10.22152/programming-journal.org/2025/10/2).</span>
-
-</div>
-
-<div id="ref-esterel" class="csl-entry">
-
-<span class="csl-left-margin">\[20\] </span><span class="csl-right-inline">G. Berry and G. Gonthier, “The Esterel synchronous programming language: Design, semantics, implementation,” *Science of Computer Programming*, vol. 19, no. 2, pp. 87–152, 1992, doi: [10.1016/0167-6423(92)90005-V](https://doi.org/10.1016/0167-6423(92)90005-V).</span>
-
-</div>
-
-<div id="ref-lustre" class="csl-entry">
-
-<span class="csl-left-margin">\[21\] </span><span class="csl-right-inline">N. Halbwachs, P. Caspi, P. Raymond, and D. Pilaud, “The synchronous data flow programming language LUSTRE,” *Proceedings of the IEEE*, vol. 79, no. 9, pp. 1305–1320, 1991, doi: [10.1109/5.97300](https://doi.org/10.1109/5.97300).</span>
-
-</div>
-
-<div id="ref-crp" class="csl-entry">
-
-<span class="csl-left-margin">\[22\] </span><span class="csl-right-inline">G. Berry, S. Ramesh, and R. K. Shyamasundar, “Communicating reactive processes,” in *Proceedings of the 20th ACM SIGPLAN-SIGACT symposium on principles of programming languages*, ACM, 1993, pp. 85–98. doi: [10.1145/158511.158526](https://doi.org/10.1145/158511.158526).</span>
-
-</div>
-
-<div id="ref-gals" class="csl-entry">
-
-<span class="csl-left-margin">\[23\] </span><span class="csl-right-inline">F. Jebali, F. Lang, and R. Mateescu, “GRL: A specification language for globally asynchronous locally synchronous systems,” in *Formal methods and software engineering (ICFEM 2014)*, in Lecture notes in computer science, vol. 8829. Springer, 2014, pp. 219–234. doi: [10.1007/978-3-319-11737-9_15](https://doi.org/10.1007/978-3-319-11737-9_15).</span>
-
-</div>
-
-<div id="ref-lingua" class="csl-entry">
-
-<span class="csl-left-margin">\[24\] </span><span class="csl-right-inline">M. Lohstroh, C. Menard, S. Bateni, and E. A. Lee, “Toward a lingua franca for deterministic concurrent systems,” *ACM Transactions on Embedded Computing Systems*, vol. 20, no. 4, pp. 36:1–36:27, 2021, doi: [10.1145/3448128](https://doi.org/10.1145/3448128).</span>
-
-</div>
-
-<div id="ref-ceu" class="csl-entry">
-
-<span class="csl-left-margin">\[25\] </span><span class="csl-right-inline">R. C. M. Santos, G. F. Lima, F. Sant’Anna, R. Ierusalimschy, and E. H. Haeusler, “A memory-bounded, deterministic and terminating semantics for the synchronous programming language <span class="nocase">C<span class="nocase">é</span>u</span>,” in *Proceedings of the 19th ACM SIGPLAN/SIGBED conference on languages, compilers, and tools for embedded systems*, ACM, 2018, pp. 1–18. doi: [10.1145/3211332.3211334](https://doi.org/10.1145/3211332.3211334).</span>
-
-</div>
-
-<div id="ref-frp" class="csl-entry">
-
-<span class="csl-left-margin">\[26\] </span><span class="csl-right-inline">C. Elliott and P. Hudak, “Functional reactive animation,” in *Proceedings of the second ACM SIGPLAN international conference on functional programming*, ACM, 1997, pp. 263–273. doi: [10.1145/258948.258973](https://doi.org/10.1145/258948.258973).</span>
-
-</div>
-
-<div id="ref-rescala" class="csl-entry">
-
-<span class="csl-left-margin">\[27\] </span><span class="csl-right-inline">J. Drechsler, R. Mogk, G. Salvaneschi, and M. Mezini, “Thread-safe reactive programming,” *Proceedings of the ACM on Programming Languages*, vol. 2, no. OOPSLA, pp. 107:1–107:30, 2018, doi: [10.1145/3276477](https://doi.org/10.1145/3276477).</span>
-
-</div>
-
-<div id="ref-statecharts" class="csl-entry">
-
-<span class="csl-left-margin">\[28\] </span><span class="csl-right-inline">D. Harel, “Statecharts: A visual formalism for complex systems,” *Science of Computer Programming*, vol. 8, no. 3, pp. 231–274, 1987, doi: [10.1016/0167-6423(87)90035-9](https://doi.org/10.1016/0167-6423(87)90035-9).</span>
-
-</div>
-
-<div id="ref-transactors" class="csl-entry">
-
-<span class="csl-left-margin">\[29\] </span><span class="csl-right-inline">J. Field and C. A. Varela, “Transactors: A programming model for maintaining globally consistent distributed state in unreliable environments,” in *Proceedings of the 32nd ACM SIGPLAN-SIGACT symposium on principles of programming languages (POPL)*, ACM, 2005, pp. 195–208. doi: [10.1145/1040305.1040322](https://doi.org/10.1145/1040305.1040322).</span>
-
-</div>
-
-<div id="ref-p" class="csl-entry">
-
-<span class="csl-left-margin">\[30\] </span><span class="csl-right-inline">A. Desai, V. Gupta, E. Jackson, S. Qadeer, S. Rajamani, and D. Zufferey, “P: Safe asynchronous event-driven programming,” in *Proceedings of the 34th ACM SIGPLAN conference on programming language design and implementation (PLDI)*, ACM, 2013. doi: [10.1145/2491956.2462184](https://doi.org/10.1145/2491956.2462184).</span>
-
-</div>
-
-<div id="ref-psharp" class="csl-entry">
-
-<span class="csl-left-margin">\[31\] </span><span class="csl-right-inline">P. Deligiannis, A. F. Donaldson, J. Ketema, A. Lal, and P. Thomson, “Asynchronous programming, analysis and testing with state machines,” in *Proceedings of the 36th ACM SIGPLAN conference on programming language design and implementation (PLDI)*, ACM, 2015, pp. 154–164. doi: [10.1145/2737924.2737996](https://doi.org/10.1145/2737924.2737996).</span>
-
-</div>
-
-<div id="ref-structured" class="csl-entry">
-
-<span class="csl-left-margin">\[32\] </span><span class="csl-right-inline">N. J. Smith, “Notes on structured concurrency, or: Go statement considered harmful.” 2018. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://vorpus.org/blog/notes-on-structured-concurrency-or-go-statement-considered-harmful/></span>
-
-</div>
-
-<div id="ref-react" class="csl-entry">
-
-<span class="csl-left-margin">\[33\] </span><span class="csl-right-inline">React team, “Render and commit.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://react.dev/learn/render-and-commit></span>
-
-</div>
-
-<div id="ref-reacteffects" class="csl-entry">
-
-<span class="csl-left-margin">\[34\] </span><span class="csl-right-inline">React team, “Lifecycle of reactive effects.” Accessed: Dec. 05, 2026. \[Online\]. Available: <https://react.dev/learn/lifecycle-of-reactive-effects></span>
-
-</div>
-
-<div id="ref-kubernetes" class="csl-entry">
-
-<span class="csl-left-margin">\[35\] </span><span class="csl-right-inline">Kubernetes authors, “Controllers.” 2024. Accessed: Dec. 05, 2026. \[Online\]. Available: <https://kubernetes.io/docs/concepts/architecture/controller/></span>
-
-</div>
-
-</div>
+1. M. Samek, *Practical UML statecharts in C/C++: Event-driven programming for embedded systems*, 2nd ed. Newnes, 2008. Available: <https://www.state-machine.com/doc/Pattern_Orthogonal.pdf>
+2. E language project, “The vat.” Accessed: Dec. 05, 2026. [Online]. Available: <https://www.erights.org/elib/concurrency/vat.html>
+3. T. Harris, S. Marlow, S. Peyton Jones, and M. Herlihy, “Composable memory transactions,” in *Proceedings of the tenth ACM SIGPLAN symposium on principles and practice of parallel programming (PPoPP)*, ACM, 2005, pp. 48–60. doi: [10.1145/1065944.1065952](https://doi.org/10.1145/1065944.1065952).
+4. apack-state contributors, “Apack-state: Source, documentation, examples, and checks.” 2026. Accessed: Dec. 05, 2026. [Online]. Available: <https://github.com/spankyed/apack-state/tree/69b8978d417a764acb05fd9c2013138dd4e6b092>
+5. J. Aldrich, J. Sunshine, D. Saini, and Z. Sparks, “Typestate-oriented programming,” in *Companion to the 24th ACM SIGPLAN conference on object-oriented programming, systems, languages, and applications (onward!)*, ACM, 2009, pp. 1015–1022. doi: [10.1145/1639950.1640073](https://doi.org/10.1145/1639950.1640073).
+6. J. Sunshine, K. Naden, S. Stork, J. Aldrich, and É. Tanter, “First-class state change in Plaid,” in *Proceedings of the ACM international conference on object oriented programming systems languages and applications (OOPSLA)*, ACM, 2011, pp. 713–732. doi: [10.1145/2048066.2048122](https://doi.org/10.1145/2048066.2048122).
+7. apack-state contributors, “Guarantees and boundaries.” 2026. Accessed: Dec. 05, 2026. [Online]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/guarantees.md>
+8. apack-state contributors, “Apack-state: One state primitive in place of XState.” 2026. Accessed: Dec. 05, 2026. [Online]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/plan.md>
+9. “SSP v0.1 reproduction artifacts: Accompanying source archive, evidence/ directory.” 2026.
+10. apack-state contributors, “An outbox kept on disk.” 2026. Accessed: Dec. 05, 2026. [Online]. Available: <https://github.com/spankyed/apack-state/blob/69b8978d417a764acb05fd9c2013138dd4e6b092/docs/deferred/durable-outbox.md>
+11. Stately, “Parallel states.” Accessed: Dec. 05, 2026. [Online]. Available: <https://stately.ai/docs/xstate/v5/parallel-states>
+12. C. Hewitt, P. Bishop, and R. Steiger, “A universal modular ACTOR formalism for artificial intelligence,” in *Proceedings of the third international joint conference on artificial intelligence*, 1973, pp. 235–244. Available: <https://ijcai.org/proceedings/1973/31>
+13. Microsoft, “Orleans transactions.” 2025. Accessed: Dec. 05, 2026. [Online]. Available: <https://learn.microsoft.com/en-us/dotnet/orleans/grains/transactions>
+14. Stately, “Actors.” Accessed: Dec. 05, 2026. [Online]. Available: <https://stately.ai/docs/xstate/v5/actors>
+15. B. Liskov and R. Scheifler, “Guardians and actions: Linguistic support for robust, distributed programs,” *ACM Transactions on Programming Languages and Systems*, vol. 5, no. 3, pp. 381–404, 1983, doi: [10.1145/2166.357215](https://doi.org/10.1145/2166.357215).
+16. E language project, “Game turns as MicroTransactions.” Accessed: Dec. 05, 2026. [Online]. Available: <https://www.erights.org/elib/concurrency/turns.html>
+17. T. Garnock-Jones and M. Felleisen, “Coordinated concurrent programming in Syndicate,” in *Programming languages and systems (ESOP 2016)*, in Lecture notes in computer science, vol. 9632. Springer, 2016, pp. 310–336. doi: [10.1007/978-3-662-49498-1_13](https://doi.org/10.1007/978-3-662-49498-1_13).
+18. T. Garnock-Jones, “Conversational concurrency,” PhD thesis, Northeastern University, 2017. Available: <https://syndicate-lang.org/tonyg-dissertation/html/>
+19. S. Caldwell, T. Garnock-Jones, and M. Felleisen, “Conversational concurrency with dataspaces and facets,” *The Art, Science, and Engineering of Programming*, vol. 10, no. 1, pp. 2:1–2:37, 2025, doi: [10.22152/programming-journal.org/2025/10/2](https://doi.org/10.22152/programming-journal.org/2025/10/2).
+20. G. Berry and G. Gonthier, “The Esterel synchronous programming language: Design, semantics, implementation,” *Science of Computer Programming*, vol. 19, no. 2, pp. 87–152, 1992, doi: [10.1016/0167-6423(92)90005-V](https://doi.org/10.1016/0167-6423(92)90005-V).
+21. N. Halbwachs, P. Caspi, P. Raymond, and D. Pilaud, “The synchronous data flow programming language LUSTRE,” *Proceedings of the IEEE*, vol. 79, no. 9, pp. 1305–1320, 1991, doi: [10.1109/5.97300](https://doi.org/10.1109/5.97300).
+22. G. Berry, S. Ramesh, and R. K. Shyamasundar, “Communicating reactive processes,” in *Proceedings of the 20th ACM SIGPLAN-SIGACT symposium on principles of programming languages*, ACM, 1993, pp. 85–98. doi: [10.1145/158511.158526](https://doi.org/10.1145/158511.158526).
+23. F. Jebali, F. Lang, and R. Mateescu, “GRL: A specification language for globally asynchronous locally synchronous systems,” in *Formal methods and software engineering (ICFEM 2014)*, in Lecture notes in computer science, vol. 8829. Springer, 2014, pp. 219–234. doi: [10.1007/978-3-319-11737-9_15](https://doi.org/10.1007/978-3-319-11737-9_15).
+24. M. Lohstroh, C. Menard, S. Bateni, and E. A. Lee, “Toward a lingua franca for deterministic concurrent systems,” *ACM Transactions on Embedded Computing Systems*, vol. 20, no. 4, pp. 36:1–36:27, 2021, doi: [10.1145/3448128](https://doi.org/10.1145/3448128).
+25. R. C. M. Santos, G. F. Lima, F. Sant’Anna, R. Ierusalimschy, and E. H. Haeusler, “A memory-bounded, deterministic and terminating semantics for the synchronous programming language Céu,” in *Proceedings of the 19th ACM SIGPLAN/SIGBED conference on languages, compilers, and tools for embedded systems*, ACM, 2018, pp. 1–18. doi: [10.1145/3211332.3211334](https://doi.org/10.1145/3211332.3211334).
+26. C. Elliott and P. Hudak, “Functional reactive animation,” in *Proceedings of the second ACM SIGPLAN international conference on functional programming*, ACM, 1997, pp. 263–273. doi: [10.1145/258948.258973](https://doi.org/10.1145/258948.258973).
+27. J. Drechsler, R. Mogk, G. Salvaneschi, and M. Mezini, “Thread-safe reactive programming,” *Proceedings of the ACM on Programming Languages*, vol. 2, no. OOPSLA, pp. 107:1–107:30, 2018, doi: [10.1145/3276477](https://doi.org/10.1145/3276477).
+28. D. Harel, “Statecharts: A visual formalism for complex systems,” *Science of Computer Programming*, vol. 8, no. 3, pp. 231–274, 1987, doi: [10.1016/0167-6423(87)90035-9](https://doi.org/10.1016/0167-6423(87)90035-9).
+29. J. Field and C. A. Varela, “Transactors: A programming model for maintaining globally consistent distributed state in unreliable environments,” in *Proceedings of the 32nd ACM SIGPLAN-SIGACT symposium on principles of programming languages (POPL)*, ACM, 2005, pp. 195–208. doi: [10.1145/1040305.1040322](https://doi.org/10.1145/1040305.1040322).
+30. A. Desai, V. Gupta, E. Jackson, S. Qadeer, S. Rajamani, and D. Zufferey, “P: Safe asynchronous event-driven programming,” in *Proceedings of the 34th ACM SIGPLAN conference on programming language design and implementation (PLDI)*, ACM, 2013. doi: [10.1145/2491956.2462184](https://doi.org/10.1145/2491956.2462184).
+31. P. Deligiannis, A. F. Donaldson, J. Ketema, A. Lal, and P. Thomson, “Asynchronous programming, analysis and testing with state machines,” in *Proceedings of the 36th ACM SIGPLAN conference on programming language design and implementation (PLDI)*, ACM, 2015, pp. 154–164. doi: [10.1145/2737924.2737996](https://doi.org/10.1145/2737924.2737996).
+32. N. J. Smith, “Notes on structured concurrency, or: Go statement considered harmful.” 2018. Accessed: Dec. 05, 2026. [Online]. Available: <https://vorpus.org/blog/notes-on-structured-concurrency-or-go-statement-considered-harmful/>
+33. React team, “Render and commit.” Accessed: Dec. 05, 2026. [Online]. Available: <https://react.dev/learn/render-and-commit>
+34. React team, “Lifecycle of reactive effects.” Accessed: Dec. 05, 2026. [Online]. Available: <https://react.dev/learn/lifecycle-of-reactive-effects>
+35. Kubernetes authors, “Controllers.” 2024. Accessed: Dec. 05, 2026. [Online]. Available: <https://kubernetes.io/docs/concepts/architecture/controller/>
