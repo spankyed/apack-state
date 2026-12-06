@@ -407,7 +407,7 @@ const analyseState = (
   }
   /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
   const unowned: UnownedFinding[] = []
-  const nudges = createNudgeCollector(env)
+  const nudges = createNudgeCollector(env, library)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
 
@@ -1197,7 +1197,7 @@ const analyseState = (
                 ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
-          if (changes.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
+          if (nexts.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {

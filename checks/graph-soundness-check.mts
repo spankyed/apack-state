@@ -359,6 +359,7 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       const neither = ['dead is never entered, so nothing arms keep', 'gone is never entered']
       // The change is typed as what `answered` is given, which may say less than the value given does.
       for (const next of [
+        `Object.assign({ data: { n: 0 } }, going as Data)`,
         `going`,
         `flag ? going : plain`,
         `going as Data`,
@@ -376,8 +377,23 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       deepStrictEqual(await ran(`answers: { GET: () => kit.answered(1, going as Data) }`), gone)
       // A change that goes nowhere is still told so, and the answer itself is no change.
       deepStrictEqual(await ran(`answers: { GET: () => answered(1, plain) }`), neither)
-      // One half written, with no change given yet, is read to an end: what it gives back is not known.
-      deepStrictEqual(await ran(`answers: { GET: () => answered(1) }`), [])
+      // Single-arg `answered(answer)` explicitly makes no change, while empty/spread calls stay unread.
+      deepStrictEqual(await ran(`answers: { GET: () => answered(1) }`), neither)
+      deepStrictEqual(await ran(`answers: { GET: () => (answered as () => unknown)() }`), [])
+      for (const bad of [
+        `answers: { GET: () => answered(...([1, going] as const)) }`,
+        `answers: { GET: () => answered(...([1] as [number]), plain) }`,
+        `answers: { GET: () => answered(1, ...([going] as const)) }`,
+      ]) {
+        const graph = read(bad)
+        deepStrictEqual(dead(messages(graph)), [], bad)
+        ok(
+          graph.findings.some((f) =>
+            f.message.includes('given no change to read; write answered(answer) or answered(answer, next)'),
+          ),
+          `${bad}: ${JSON.stringify(graph.findings)}`,
+        )
+      }
       deepStrictEqual(await ran(`answers: { GET: () => answered(going as never, plain) }`), neither)
       // What anything else is given is not what it gives back: another function of that name, and another of this package.
       deepStrictEqual(await ran(`answers: { GET: () => mine(1, going as Data) }`), neither)

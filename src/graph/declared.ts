@@ -738,7 +738,7 @@ const movesOfType = (r: Reading, type: Typed, mode: Mode, mask: number, expr: TS
       const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
       if (!next || members(next).every((n) => n.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))
         return {
-          why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return an object written out, or answered(...) where it moves`,
+          why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return answered(answer), an object written out, or answered(answer, next) where it moves`,
           node: expr,
         }
       moves = union(moves, movesOfType(r, next, 'next', 0, expr))
@@ -940,13 +940,15 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
   }
   if (ts.isCallExpression(e)) {
     if (isAnswered(r.env, e.expression, r.library) && mode === 'answer') {
-      const next = e.arguments[1]
-      return next && !ts.isSpreadElement(next)
-        ? movesOf(deeper(r), next, 'next', 0)
-        : {
-            why: `${shown(e)} is ${checker.typeToString(checker.getTypeAtLocation(e))}, given no change to read; write answered(answer, next)`,
-            node: e,
-          }
+      const [first, next] = e.arguments
+      if (first && !ts.isSpreadElement(first)) {
+        if (!next) return NONE
+        if (!ts.isSpreadElement(next)) return movesOf(deeper(r), next, 'next', 0)
+      }
+      return {
+        why: `${shown(e)} is ${checker.typeToString(checker.getTypeAtLocation(e))}, given no change to read; write answered(answer) or answered(answer, next)`,
+        node: e,
+      }
     }
     // What `Object.assign` makes takes its `at` from whichever source has one last: each is read for it.
     if (mode === 'next' && isObjectAssign(r.env, e)) {

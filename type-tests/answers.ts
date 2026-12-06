@@ -2,7 +2,7 @@
 // Compiled by `npm run typecheck`, never run: each `@ts-expect-error` is a line that must not compile, and one that
 // compiled would fail the check as an unused directive.
 
-import { answered, given } from '../src/index.ts'
+import { answered, given, type Answered } from '../src/index.ts'
 import type * as from from '../checks/answer-check.mts'
 declare const state: typeof from.state
 type Counter = from.Counter
@@ -22,6 +22,49 @@ state<Counter, CounterEvent, CounterAsks>()({
         CLOSE: () => answered('closed' as const, { at: 'closed' }),
         // @ts-expect-error the answer is still checked: this ask answers with a number
         ADD: () => answered('one', { data: { count: 1 } }),
+        // @ts-expect-error single-arg answered() still checks the answer type against the ask declaration
+        READ: () => answered('not-a-number'),
+      },
+    },
+    closed: { data: { reason: given } },
+  },
+})
+
+state<Counter, CounterEvent, CounterAsks>()({
+  data: { count: 0 },
+  initial: 'open',
+  states: {
+    open: {
+      answers: {
+        // @ts-expect-error async single-arg answered() still checks the answer type against the ask declaration
+        ADD_LATER: async () => answered(123),
+      },
+    },
+    closed: { data: { reason: given } },
+  },
+})
+
+// Single-arg `answered(answer)` is valid in both sync and async answers with no state/data change.
+declare const flag: boolean
+const _singleParamAnswered: Answered<number> = answered(1)
+const _conditionalAnswered: Answered<number, { data: { count: number } } | undefined> = answered(
+  1,
+  flag ? { data: { count: 1 } } : undefined,
+)
+// @ts-expect-error answered() requires at least an answer argument
+const _emptyAnswered = answered()
+void _singleParamAnswered
+void _conditionalAnswered
+void _emptyAnswered
+state<Counter, CounterEvent, CounterAsks>()({
+  data: { count: 0 },
+  initial: 'open',
+  states: {
+    open: {
+      answers: {
+        READ: (_, { data }) => answered(data.count),
+        ADD: (_, { data }) => answered(data.count, flag ? { data: { count: data.count + 1 } } : undefined),
+        ADD_LATER: async () => answered('added'),
       },
     },
     closed: { data: { reason: given } },

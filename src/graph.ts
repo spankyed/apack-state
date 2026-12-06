@@ -164,7 +164,8 @@ export interface StateGraph {
    * optional or only an index signature's (`at?: never` included), one that declares no `at`, an answer of a type
    * `answered(...)` is assignable to, and what `Object.assign` or a merge of type parameters makes where a source says
    * nothing of `at`, each leaves the graph incomplete with a finding naming the value, its type and one fix (an `at`
-   * its type requires, `at: undefined` where it stays, or an object written out). So does a definition held in a name,
+   * its type requires, `at: undefined` where it stays, `answered(answer)` for an ambiguous answer, or an object
+   * written out). So does a definition held in a name,
    * which is not read where it is written. A value whose static type is wrong at run time is outside it, whether a lie
    * made it so (a cast that lies, `any`, `eval`, a Proxy, a write through a wider name or one the type does not allow,
    * a getter that writes, `__proto__`) or one of TypeScript's own holes: a narrowing kept past a call that undoes it

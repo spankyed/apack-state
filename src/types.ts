@@ -578,19 +578,25 @@ type On<R, H extends string, Taken extends AnyEvent, E extends AnyEvent, N exten
     scope: EventScope<R, H, E, N>,
   ) => Next<R, H> | void
 }
-/** What marks an answer that also changes something, for the kernel to tell it from an answer alone. */
+/** What marks a branded `answered(...)` return value, for the kernel to tell it from a plain answer. */
 export const ANSWERED = Symbol.for('@apackdev/state/answered')
-/** An answer together with what happens next: what an ask's handler returns when answering also changes something. */
-export interface Answered<V, X> {
+/** An answer together with what happens next: what an ask's handler returns when answering also changes something, or when `answered(answer)` marks an answer with no change. */
+export interface Answered<V, X = undefined> {
   readonly [ANSWERED]: true
   readonly answer: V
   readonly next: X
 }
 /**
+ * Answers without changing state or data: useful when an answer's static type (such as `unknown`, `{}`, or a generic
+ * type parameter) would otherwise be ambiguous to the static graph analyser.
+ */
+export function answered<V>(answer: V): Answered<V, undefined>
+/**
  * Answers, and says what happens next, as one thing. The change is made in the step the answer leaves in, so whoever
  * asked never hears of a change that was not made: if the change is refused, the ask is answered `failed`.
  */
-export function answered<V, X>(answer: V, next: X): Answered<V, X> {
+export function answered<V, X>(answer: V, next: X): Answered<V, X>
+export function answered<V, X = undefined>(answer: V, next?: X): Answered<V, X | undefined> {
   return { [ANSWERED]: true, answer, next }
 }
 
@@ -611,8 +617,9 @@ type NextAfterAwait<R, H extends string> =
     }[Paths<R>]
 
 /**
- * Asks: may be async. What a handler returns is the answer. To change something as well it returns
- * `answered(answer, next)`, where `next` is what any handler returns: where to be, and what data changes.
+ * Asks: may be async. What a handler returns is the answer. Return `answered(answer)` to mark an answer with no
+ * change (disambiguating `unknown`/`{}`/record/generic types for static graph analysis), or `answered(answer, next)`
+ * to change state or data in the same step.
  */
 type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
   [Q in keyof A]?: (
@@ -621,8 +628,8 @@ type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extend
     scope: AskScope<R, H, E, N, A[Q]>,
   ) =>
     | Read<A[Q]['answer']>
-    | Answered<Read<A[Q]['answer']>, Next<R, H>>
-    | Promise<Read<A[Q]['answer']> | Answered<Read<A[Q]['answer']>, NextAfterAwait<R, H>>>
+    | Answered<Read<A[Q]['answer']>, Next<R, H> | undefined>
+    | Promise<Read<A[Q]['answer']> | Answered<Read<A[Q]['answer']>, NextAfterAwait<R, H> | undefined>>
 }
 
 /**
