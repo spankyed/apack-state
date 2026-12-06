@@ -6,7 +6,7 @@ package, `@apackdev/state`.
 **A system is states that reach each other by name. Each runs in steps, and a step is kept whole or not at all:
 its data, the rows it wrote, and what it said.**
 
-Status: packaged as `@apackdev/state` (`.`, `./vue`, `./testing`, `./testing/core`, `./inspect`, `./graph`, and `apack-state-graph` CLI), with zero runtime dependencies, Node and Chromium
+Status: packaged as `@apackdev/state` (`.`, `./vue`, `./vue-router`, `./testing`, `./testing/core`, `./inspect`, `./graph`, and `apack-state-graph` CLI), with zero runtime dependencies, Node and Chromium
 browser specs, TypeScript 5.7+ floor checking, API Extractor reports, and mutation testing. Nothing in apack has
 switched over yet; releases are installed by GitHub tarball URL (`pkg-<commit>`).
 
@@ -24,7 +24,7 @@ switched over yet; releases are installed by GitHub tarball URL (`pkg-<commit>`)
 
 | Folder | Holds |
 |---|---|
-| `src/` | The package: types (`types.ts`), kernel (`kernel.ts`), port/clock contracts (`port.ts`), drafts (`draft.ts`), Vue mirror and binding (`mirror.ts`, `vue.ts`), testing kit (`testing.ts`), window framing (`window-frame.ts`), and turn helper (`turn.ts`) |
+| `src/` | The package: types (`types.ts`), kernel (`kernel.ts`), port/clock contracts (`port.ts`), drafts (`draft.ts`), Vue mirror, binding, and router sync (`mirror.ts`, `vue.ts`, `vue-router.ts`), testing kit (`testing.ts`), window framing (`window-frame.ts`), and turn helper (`turn.ts`) |
 | `checks/` | Vitest specs holding the kernel to what it says (run in Node and Chromium). Rows are checked in memory and on [elmdb](https://github.com/spankyed/elmdb) |
 | `type-tests/` | Compile-time `@ts-expect-error` and positive type checks, including Vue templates checked with `vue-tsc` |
 | `examples/` | Parts of apack ported to it: search, commit, threads, views, the brain slice, and the library system |

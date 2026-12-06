@@ -14,6 +14,10 @@
       "types": "./dist/vue.d.ts",
       "import": "./dist/vue.js"
     },
+    "./vue-router": {
+      "types": "./dist/vue-router.d.ts",
+      "import": "./dist/vue-router.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
@@ -130,6 +134,7 @@
     "typescript-5.7": "npm:typescript@~5.7.3",
     "vitest": "^4.1.12",
     "vue": "^3.5.0",
+    "vue-router": "^4.6.5",
     "vue-tsc": "^3.0.0"
   }
 }

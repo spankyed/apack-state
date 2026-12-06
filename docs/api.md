@@ -32,6 +32,7 @@ Node `>=24.12.0`. All peer dependencies are optional (`peerDependenciesMeta`).
 |---|---|---|
 | `@apackdev/state` | State definition (`state`, `forNet`, `given`, `within`, `answered`, `Cancelled`, `isRefusal`), kernel (`system`), `windowFrame`, port/clock/log types | None |
 | `@apackdev/state/vue` | Vue 3 composable binding (`vueBinding`) over shared shallow mirrors | `@vue/reactivity` `^3.5.0`, `@vue/runtime-core` `^3.5.0` |
+| `@apackdev/state/vue-router` | Superseding latest-wins bidirectional URL ↔ state reconciler (`useRouteSync`, `RouteSyncSpec`, `RouteSyncRouter`, `RouteSyncBound`) structurally typed for `vue-router` 4/5 and custom routers | `@vue/runtime-core` `^3.5.0` |
 | `@apackdev/state/inspect` | Headless multi-system causal inspector (`createInspector`, `formatCausalTrace`), live graph enforcement (`graphs` / `onUndeclared`), and static-vs-runtime coverage (Node & browser) | None |
 | `@apackdev/state/testing/core` | Zero-peer testing helpers (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) and `Defect` / `DefectGuard` / `ManualClock` / `WaitForOptions` / `ExploreStateOptions` / `ExploreStateResult` / `Random` | None |
 | `@apackdev/state/testing` | Deterministic interleaving harness (`onSchedule`, `connect`, `fromEvents`, `inspectOrder`), `@apackdev/orderings` re-exports, and all `@apackdev/state/testing/core` re-exports (`waitFor`, `manualClock`, `defectGuard`, `exploreState`) | `@apackdev/orderings` `*`, `@apackdev/link` `*` |
@@ -352,6 +353,46 @@ const { state: thread } = useState(() => child('thread', props.threadId))
 - **`provide`**: `useState` throws in `setup()` when no system was provided to the app with `provide(app, system)`.
 - **Mirror reactivity**: one ref-counted shallow reactive mirror per running ref is shared across all components reading it (created on first reader, released on Vue scope disposal). `state.value` is Vue's `shallowReadonly` of the mirror (`undefined` while a `Started` child state is not running), so Vue ignores a write to it, with a warning in development. Each top-level string read (`useState(name)`) retains its own last committed snapshot across a synchronous `sys.stop(...)` (including through Vue teardown hooks and child unmounts) until a new state starts under the same ref, so watchers, computeds, renders, and unmount hooks never observe `undefined` during teardown and newly mounted callers while stopped never inherit another component's pre-stop snapshot; `Started` child reads still transition cleanly to `undefined` when stopped. Its `data`, `pending` and `armed`, and each keyed entry of `pending` and `armed`, are not Vue proxies but the mirror's own `Proxy`s over a Vue `shallowReactive` `Map`: `isReactive` is `true` of them and `isReadonly` `false`, and setting or deleting a property of one throws a `TypeError` in strict-mode code (a module, `<script setup>`) and does nothing otherwise. What each `data` field holds is the kernel's own frozen value, neither copied nor wrapped. Reads re-run when `at`, a replaced top-level `data` field, or a specific `pending`/`armed` key changes. For per-item granularity inside a field, use `computed(...)` or give items their own child state via `starts`. Components read and `send`; they do not `ask`.
 - **Exported types**: `Bound<V, E, C>` (composable return `{ state: ComputedRef<V>, send, child }`), `BoundTo<X>` (maps a `State` to its `Bound` return type), and `Child<C>` (typed `child(name, key?)` accessor).
+
+---
+
+## `@apackdev/state/vue-router`
+
+Superseding latest-wins bidirectional URL ↔ state reconciler. Keeps state definitions router-free (booting from `await router.isReady()` via `given` and `initial(data)` so `apack-state-graph` reads them statically with `complete: true`), imports only `@vue/runtime-core` at runtime, and is structurally typed against any router offering `push` / `replace` (including `vue-router` 4/5 and typed `unplugin-vue-router` routes).
+
+```ts
+function useRouteSync<V, const E, const Slice, Route, const To>(
+  router: RouteSyncRouter<To>,
+  route: Route,
+  bound: RouteSyncBound<V, E>,
+  spec: RouteSyncSpec<V, E, Slice, Route, To>,
+): () => void
+
+interface RouteSyncRouter<To = unknown> {
+  push(to: To): Promise<unknown>
+  replace(to: To): Promise<unknown>
+}
+
+interface RouteSyncBound<V, E> {
+  readonly state: Readonly<Ref<V>>
+  send(event: E): void
+}
+
+interface RouteSyncSpec<V, E, Slice, Route, To> {
+  readRoute(route: NoInfer<Route>): Slice
+  readState(value: NoInfer<V>): Slice
+  equal(a: NoInfer<Slice>, b: NoInfer<Slice>): boolean
+  toEvent(slice: NoInfer<Slice>): E
+  toLocation(slice: NoInfer<Slice>, route: NoInfer<Route>): To
+  mode?(next: NoInfer<Slice>, prev: NoInfer<Slice>, value: NoInfer<V>): 'push' | 'replace'
+  onError?(error: unknown): void
+}
+```
+
+- **Superseding latest-wins navigation**: newer state intents dispatch immediately without queueing behind slow async guards (`A → B (slow) → C` commits `C` immediately; `A → B (slow) → A` calls `router.replace(toLocation(A, route))` while in flight so `vue-router` cancels `B` via `pendingLocation` with zero ghost history entry). Unmanaged query parameters or hash fragments can be carried forward from the second `route` argument of `toLocation(slice, route)`.
+- **Equivalence & race safety**: `equal` must be an equivalence relation over `Slice`. Watchers wrap projected slices so Vue never swallows same-tick `A → B → A` round-trips on primitive or cached slices, while suppressing duplicate pushes on equal-slice re-evaluations and same-tick commit echoes of `lastStateSlice` when a newer state intent is already pending.
+- **Aborts, redirects, rejections, and normalization**: reconciles state back to `readRoute(route)` whenever a settled active navigation ends out of sync (covering guard aborts, redirects including redirect-to-current-route, and rejections without inspecting `vue-router` failure bitmasks), invokes `onError` only while active and non-superseded (never clobbering synchronous recovery sends or post-`stop()` teardown), avoids poisoning `lastStateSlice` when `toEvent` is ignored/refused/stopped, defaults same-slice state-transition normalizations (such as `list → notFound`) to `'replace'` (unless `mode` explicitly returns `'push'`), and reconciles on mount if the route and state start out of sync.
+- **Lifecycle**: returns a `stop()` handle that detaches both watchers and suppresses in-flight settlement; when called inside an active Vue effect scope (such as component `setup()`), `stop` is also registered automatically with `onScopeDispose`.
 
 ---
 

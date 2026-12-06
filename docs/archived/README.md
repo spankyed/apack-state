@@ -11,3 +11,4 @@ and API, see [api.md](../api.md), [design.md](../design.md), and [guarantees.md]
 | [state-invariants.md](state-invariants.md) | `#156` | Per-state runtime `invariants` checked after every committed step in dev/test and across every DPOR interleaving in `explore()` / `exploreState()` |
 | [wire-correlation-ids.md](wire-correlation-ids.md) | `spankyed/apack-link#42`, `#161` | Exact cross-system wire `origin` correlation IDs across `@apackdev/link`, `Port`, `StepLog`, and `Inspector` |
 | [whole-app-graph-verification.md](whole-app-graph-verification.md) | `#163` | Cross-system `composeGraphs()` static pass and `--compose` / `--closed` / `--unused` CLI flags |
+| [vue-router.md](vue-router.md) | `feat/vue-router-sync` | `@apackdev/state/vue-router` (`useRouteSync`) superseding latest-wins bidirectional URL ↔ state reconciler structurally typed for `vue-router` 4/5 and custom routers |

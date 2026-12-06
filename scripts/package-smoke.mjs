@@ -149,6 +149,8 @@ try {
     "if (typeof index.isRefusal !== 'function' || index.isRefusal(new Error('nope'))) throw new Error('@apackdev/state isRefusal did not classify non-refusal error')",
     "const vue = await import('@apackdev/state/vue')",
     "if (typeof vue.vueBinding !== 'function') throw new Error('@apackdev/state/vue has no vueBinding')",
+    "const vueRouter = await import('@apackdev/state/vue-router')",
+    "if (typeof vueRouter.useRouteSync !== 'function') throw new Error('@apackdev/state/vue-router has no useRouteSync')",
     "const testingCore = await import('@apackdev/state/testing/core')",
     "for (const name of ['waitFor', 'manualClock', 'defectGuard']) if (typeof testingCore[name] !== 'function') throw new Error(`@apackdev/state/testing/core has no ${name}`)",
     "const testing = await import('@apackdev/state/testing')",
@@ -191,6 +193,7 @@ try {
   const consumerTypes = [
     "import { answered, forNet, given, isRefusal, state, system, type AsksOf, type EventsOf, type ShapeOf } from '@apackdev/state'",
     "import { vueBinding } from '@apackdev/state/vue'",
+    "import { useRouteSync, type RouteSyncBound, type RouteSyncRouter, type RouteSyncSpec } from '@apackdev/state/vue-router'",
     "import { connect, defectGuard, everyOrder, manualClock, onSchedule, type Defect, type ManualClock } from '@apackdev/state/testing'",
     "import { defectGuard as coreDefectGuard, manualClock as coreManualClock, waitFor as coreWaitFor, type WaitForOptions } from '@apackdev/state/testing/core'",
     "import { analyseGraphs, formatGraphs, runGraphCli, type GraphOptions, type StateGraph } from '@apackdev/state/graph'",
@@ -242,7 +245,9 @@ try {
     'const _mc: ManualClock = manualClock(0)',
     'const _wo: WaitForOptions = { timeout: 10, clock: _mc }',
     'const _refusalCheck: (err: unknown) => boolean = isRefusal',
-    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreManualClock; void coreWaitFor; void _wo; void _refusalCheck',
+    'const _routeSync: typeof useRouteSync = useRouteSync',
+    'type _RouteSyncTypes = [RouteSyncRouter<string>, RouteSyncBound<number, string>, RouteSyncSpec<number, string, number, { path: string }, string>]',
+    'void binding; void everyOrder; void onSchedule; void link; void _pendingCount; void _g; void formatGraphs; void runGraphCli; void _cs; void _ce; void _ca; void coreDefectGuard; void coreManualClock; void coreWaitFor; void _wo; void _refusalCheck; void _routeSync; void (0 as unknown as _RouteSyncTypes)',
   ].join('\n')
   fs.writeFileSync(path.join(full, 'check.ts'), consumerTypes)
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], { cwd: full, stdio: 'inherit' })
