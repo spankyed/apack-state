@@ -2,7 +2,7 @@
 
 *Independent State Ownership, Transactional Evolution, and Declarative Resource Lifetimes*
 
-**Angel Justiniano Santiago**
+**Angel J. Santiago**
 
 5 December 2026
 
