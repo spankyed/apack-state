@@ -110,7 +110,7 @@ await run([
         const missing = join(work, 'missing.ts')
         const both = runCli('--tsconfig', tsconfig, '--json', missing, work)
         strictEqual(both.out, '')
-        ok(both.err.includes(`No such file: ${missing}`) && both.err.includes(`${work} is a directory`), both.err)
+        ok(both.err.includes(`No such file: ${missing}\n${work} is a directory`), both.err)
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
