@@ -1066,6 +1066,47 @@ await run([
       {
         using _guard = defectGuard(minimal, { requireGraphsUsed: true })
       }
+
+      // Unexpected kernel defects take precedence over unused graph keys.
+      const bothFail = createInspector({ graphs: { typo: g } })
+      const precedenceGuard = defectGuard(bothFail, { requireGraphsUsed: true })
+      bothFail.hooks('b').onDefect({ message: 'boom defect' })
+      throws(
+        () => precedenceGuard.assertNone(),
+        (err: unknown) =>
+          err instanceof Error && err.message.includes('Unexpected kernel defect(s):\nDEFECT: boom defect'),
+      )
+      precedenceGuard.allow('boom defect')
+      throws(
+        () => precedenceGuard.assertNone(),
+        (err: unknown) => err instanceof Error && err.message === 'Unused graph key in inspector graphs: typo',
+      )
+
+      // Unwatching an inspector skips its assertGraphsUsed() check on assertNone() and dispose.
+      const unwatched = createInspector({ graphs: { typo: g } })
+      {
+        using guard = defectGuard(undefined, { requireGraphsUsed: true })
+        const stopWatching = guard.watch(unwatched)
+        stopWatching()
+        guard.assertNone()
+      }
+
+      // requireGraphsUsed also catches forgotten hooks on a watched GraphJson inspector (including as 2nd watched inspector).
+      const usedFirst = createInspector({ graphs: { okRef: g } })
+      const forgottenJson = createInspector({ graphs: { version: 1, files: [{ file: 's.ts', graphs: [g] }] } })
+      const multiGuard = defectGuard(usedFirst, { requireGraphsUsed: true })
+      multiGuard.watch(forgottenJson)
+      {
+        using sys = system({ side: 'backend', ...usedFirst.hooks('b') })
+        sys.start('okRef', simple)
+      }
+      throws(
+        () => multiGuard[Symbol.dispose](),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (no refs observed; available graph titles: Simple)',
+      )
     },
   ],
   [

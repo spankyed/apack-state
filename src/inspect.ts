@@ -260,9 +260,10 @@ export interface Inspector {
    * Asserts that configured `graphs` actually enforced the running system:
    * - For a `Record<string, StateGraph>`, every key must match at least one running state ref (or defect ref); otherwise
    *   throws an `Error` naming the unused keys and any observed refs.
-   * - For a `GraphJson` envelope or resolver function, if at least one state ran (or had a ref-scoped defect) and none
-   *   resolved to a graph, throws an `Error` naming the observed refs (and available graph titles for `GraphJson`).
-   * - No-op when no `graphs` were configured.
+   * - For a non-empty `GraphJson` envelope or resolver function, at least one running state ref (or defect ref) must
+   *   resolve to a graph (catching both ref/title mismatches and forgotten `inspector.hooks(...)`); an empty `GraphJson`
+   *   is a no-op only when no refs were observed.
+   * - Tracking is unaffected by `limit` LRU eviction and resets on `clear()`. No-op when no `graphs` were configured.
    */
   assertGraphsUsed(): void
   /** Current `snapshot()` of every bound `System`, keyed by attached system name. */
@@ -519,7 +520,7 @@ const parseGraphJson = (version: unknown, files: unknown): ResolvedGraphs => {
       return undefined
     },
     entries: [],
-    titles: [...byTitle.keys()],
+    titles: [...byTitle.keys()].map((t) => t || '(untitled)'),
   }
 }
 
@@ -670,16 +671,37 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   const knownRunning = new Set<string>()
   /** What each state was seen to be in and to do, by `${system}\0${ref}`. */
   const seen = new Map<string, Seen>()
+  /** Unmatched `Record` graph keys, bounded recent observed refs, and match flag for `assertGraphsUsed()`. */
+  const unusedKeys = new Set<string>(configuredGraphs?.entries.map(([ref]) => ref))
+  const recentRefs = new Set<string>()
+  let matchedAnyGraph = false
+  let probeError: { readonly error: unknown } | undefined
+  const probeGraphMatch = (ref: string, systemName: string): void => {
+    if (!configuredGraphs || matchedAnyGraph) return
+    const { resolve } = configuredGraphs
+    try {
+      if (resolve(ref, systemName)) matchedAnyGraph = true
+    } catch (error) {
+      probeError ??= { error }
+    }
+  }
+  const noteObservedRef = (ref: string): void => {
+    recentRefs.delete(ref)
+    recentRefs.add(ref)
+    if (recentRefs.size > limit) recentRefs.delete(recentRefs.values().next().value!)
+    unusedKeys.delete(ref)
+  }
   /** How many systems have been hooked under each name. */
   const hooked = new Map<string, number>()
   /** The name each system was hooked under, by what it is recorded as. */
   const namedFor = new Map<string, string>()
 
   /** Holds a map to so many entries, the oldest going first. */
-  const capMap = <K, V>(map: Map<K, V>, max: number): void => {
-    for (const oldest of map.keys()) {
+  const capMap = <K, V>(map: Map<K, V>, max: number, onEvict?: (value: V) => void): void => {
+    for (const [oldest, value] of map) {
       if (map.size <= max) break
       map.delete(oldest)
+      onEvict?.(value)
     }
   }
   /** Bounds `ops` while preferring to evict already-closed asks (which may never emit `done`) over live in-flight ops. */
@@ -691,17 +713,20 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
     capMap(ops, max)
   }
   /** What a map holds under a key, made if it is not there, and the newest in the map again. */
-  const touch = <V>(map: Map<string, V>, key: string, make: () => V, max: number): V => {
+  const touch = <V>(map: Map<string, V>, key: string, make: () => V, max: number, onEvict?: (value: V) => void): V => {
     const value = map.get(key) ?? make()
     map.delete(key)
     map.set(key, value)
-    capMap(map, max)
+    capMap(map, max, onEvict)
     return value
   }
 
-  const pushBounded = <T>(list: T[], item: T): void => {
+  const pushBounded = <T>(list: T[], item: T, onEvict?: (evicted: T) => void): void => {
     list.push(item)
-    if (list.length > limit) list.shift()
+    if (list.length > limit) {
+      const evicted = list.shift()!
+      onEvict?.(evicted)
+    }
   }
 
   const emit = (update: InspectorUpdate): void => {
@@ -859,13 +884,16 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       for (const key of [...knownRunning]) if (key.startsWith(mine)) knownRunning.delete(key)
     } else {
       // 3. Where each state that changed is now, and each move that took it there, for coverage and live enforcement.
-      const seenOf = (ref: string): Seen =>
-        touch(
+      const seenOf = (ref: string): Seen => {
+        noteObservedRef(ref)
+        return touch(
           seen,
           `${systemName}\0${ref}`,
           () => ({ system: systemName, ref, states: new Set<string>(), initials: [], moves: [], arms: [] }),
           limit,
+          (evicted) => probeGraphMatch(evicted.ref, evicted.system),
         )
+      }
       // In a state, it is in each state that one is inside.
       const visit = (ref: string, at: string): void => {
         if (!at) return
@@ -913,6 +941,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
           errors.push(error)
         }
         graphsOf.set(ref, graph)
+        if (graph) matchedAnyGraph = true
         return graph
       }
       const checkInitial = (ref: string, at: string): void => {
@@ -1041,6 +1070,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
   }
 
   const recordDefect = (systemName: string, d: Defect): void => {
+    if (d.ref !== undefined) noteObservedRef(d.ref)
     const entry: InspectedDefect = {
       seq: ++seq,
       system: systemName,
@@ -1050,7 +1080,9 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       ...(d.error === undefined ? {} : { error: errorText(d.error) }),
       ...(d.invariant === undefined ? {} : { invariant: d.invariant }),
     }
-    pushBounded(defects, entry)
+    pushBounded(defects, entry, (evicted) => {
+      if (evicted.ref !== undefined) probeGraphMatch(evicted.ref, evicted.system)
+    })
     pushBounded(ignored, {
       seq: entry.seq,
       system: systemName,
@@ -1255,15 +1287,10 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
 
     assertGraphsUsed(): void {
       if (!configuredGraphs) return
-      const ran = new Map<string, { system: string; ref: string }>()
-      for (const { system, ref } of seen.values()) ran.set(`${system}\0${ref}`, { system, ref })
-      for (const d of defects)
-        if (d.ref !== undefined) ran.set(`${d.system}\0${d.ref}`, { system: d.system, ref: d.ref })
-      const observed = [...new Set([...ran.values()].map((r) => r.ref))]
+      const observed = [...recentRefs]
       if (configuredGraphs.byKey) {
-        const ranRefs = new Set(observed)
-        const unused = configuredGraphs.entries.map(([ref]) => ref).filter((ref) => !ranRefs.has(ref))
-        if (unused.length) {
+        if (unusedKeys.size) {
+          const unused = [...unusedKeys]
           const hint = observed.length ? ` (observed refs: ${observed.join(', ')})` : ''
           throw new Error(
             `Unused graph key${unused.length === 1 ? '' : 's'} in inspector graphs: ${unused.join(', ')}${hint}`,
@@ -1271,9 +1298,27 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         }
         return
       }
-      if (!ran.size) return
-      for (const { system, ref } of ran.values()) {
-        if (configuredGraphs.resolve(ref, system)) return
+      if (probeError) throw probeError.error
+      if (matchedAnyGraph) return
+      if (!observed.length) {
+        if (configuredGraphs.titles && !configuredGraphs.titles.length) return
+        const titles = configuredGraphs.titles ? `; available graph titles: ${configuredGraphs.titles.join(', ')}` : ''
+        throw new Error(`No running ref matched any graph in inspector graphs (no refs observed${titles})`)
+      }
+      const checked = new Set<string>()
+      const check = (ref: string, system: string): boolean => {
+        const key = `${system}\0${ref}`
+        if (checked.has(key)) return false
+        checked.add(key)
+        if (!configuredGraphs.resolve(ref, system)) return false
+        matchedAnyGraph = true
+        return true
+      }
+      for (const { system, ref } of seen.values()) {
+        if (check(ref, system)) return
+      }
+      for (const d of defects) {
+        if (d.ref !== undefined && check(d.ref, d.system)) return
       }
       const titles = configuredGraphs.titles?.length
         ? `; available graph titles: ${configuredGraphs.titles.join(', ')}`
@@ -1331,7 +1376,11 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       defects.length = 0
       edges.length = 0
       ignored.length = 0
-      for (const kept of [pendingDefects, ops, seen]) kept.clear()
+      matchedAnyGraph = false
+      probeError = undefined
+      unusedKeys.clear()
+      if (configuredGraphs) for (const [ref] of configuredGraphs.entries) unusedKeys.add(ref)
+      for (const kept of [pendingDefects, ops, seen, recentRefs]) kept.clear()
     },
   }
 

@@ -1365,17 +1365,37 @@ await run([
     },
   ],
   [
-    'assertGraphsUsed verifies Record keys, reports observed refs, catches zero-match GraphJson and resolvers, and resets on clear',
+    'assertGraphsUsed verifies Record keys, catches forgotten hooks on GraphJson/resolvers, survives limit eviction, handles root-only states, and resets on clear',
     () => {
       const g = graphOf({ title: 'Notes', states: ['a'], initials: { '': ['a'] } })
       const g2 = graphOf({ title: 'Tasks', states: ['a'], initials: { '': ['a'] } })
+      const gRoot = graphOf({ title: 'RootOnly', states: [], initials: {} })
       const simple = state<{ states: { a: {} } }, never>()({ initial: 'a', states: { a: {} } })
+      const rootOnly = state<{ data: { n: number } }, never>()({ data: { n: 0 } })
 
-      // No graphs, empty record, and GraphJson / resolver with no running refs are no-ops.
+      // No graphs, empty record, and empty GraphJson with no running refs are no-ops.
       createInspector().assertGraphsUsed()
       createInspector({ graphs: {} }).assertGraphsUsed()
-      createInspector({ graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g] }] } }).assertGraphsUsed()
-      createInspector({ graphs: () => g }).assertGraphsUsed()
+      createInspector({ graphs: { version: 1, files: [] } }).assertGraphsUsed()
+
+      // Non-empty GraphJson and resolver functions catch forgotten hooks (zero observed refs), ignoring ref-less defects.
+      const zeroJson = createInspector({ graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g, g2] }] } })
+      zeroJson.hooks('w').onDefect({ message: 'system defect without ref' })
+      throws(
+        () => zeroJson.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (no refs observed; available graph titles: Notes, Tasks)',
+      )
+      const zeroFn = createInspector({ graphs: () => g })
+      zeroFn.hooks('w').onDefect({ message: 'system defect without ref' })
+      throws(
+        () => zeroFn.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'No running ref matched any graph in inspector graphs (no refs observed)',
+      )
 
       // Single unused key with observed refs (including multi-ref) vs multiple unused keys with no observed refs.
       const single = createInspector({ graphs: { notes: g, typo: g } })
@@ -1408,6 +1428,12 @@ await run([
           err.message === 'Unused graph keys in inspector graphs: brokenA, brokenB (observed refs: live)',
       )
       hooks.onDefect({ message: 'failed to start A', ref: 'brokenA' })
+      throws(
+        () => used.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'Unused graph key in inspector graphs: brokenB (observed refs: live, brokenA)',
+      )
       hooks.onDefect({ message: 'failed to start B', ref: 'brokenB' })
       used.assertGraphsUsed()
 
@@ -1418,12 +1444,14 @@ await run([
           err instanceof Error && err.message === 'Unused graph keys in inspector graphs: live, brokenA, brokenB',
       )
 
-      // GraphJson envelope: throws naming observed refs & available graph titles when states ran and none matched.
+      // GraphJson envelope: throws naming observed refs & available graph titles when states ran and none matched; ref-less defects never crash GraphJson fallback; clear() resets match state.
       const jsonMismatch = createInspector({
         graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g, g2] }] },
       })
-      const sysJsonA = system({ side: 'window', ...jsonMismatch.hooks('w1') })
+      const jsonHooksA = jsonMismatch.hooks('w1')
+      const sysJsonA = system({ side: 'window', ...jsonHooksA })
       const sysJsonB = system({ side: 'window', ...jsonMismatch.hooks('w2') })
+      jsonHooksA.onDefect({ message: 'ref-less defect alongside unmatched refs' })
       sysJsonA.start('renamed', simple)
       sysJsonB.start('renamed', simple)
       sysJsonB.start('other', simple)
@@ -1434,9 +1462,16 @@ await run([
           err.message ===
             'No running ref matched any graph in inspector graphs (observed refs: renamed, other; available graph titles: Notes, Tasks)',
       )
-      // Once one running ref matches the GraphJson title, assertGraphsUsed passes.
       sysJsonA.start('Notes', simple)
       jsonMismatch.assertGraphsUsed()
+      jsonMismatch.clear()
+      throws(
+        () => jsonMismatch.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (no refs observed; available graph titles: Notes, Tasks)',
+      )
 
       // Empty GraphJson envelope with a running state also throws (omitting the empty titles suffix).
       const emptyJson = createInspector({ graphs: { version: 1, files: [] } })
@@ -1449,9 +1484,13 @@ await run([
           err.message === 'No running ref matched any graph in inspector graphs (observed refs: orphan)',
       )
 
-      // Resolver function: throws when zero (ref, system) pairs match, passes when a specific (ref, system) matches.
+      // Resolver function: throws when zero (ref, system) pairs match, passes when a specific (ref, system) matches, and does not re-call resolver once matched.
+      let resolveCalls = 0
       const fnMiss = createInspector({
-        graphs: (ref, sysName) => (sysName === 'worker' && ref === 'notes' ? g : undefined),
+        graphs: (ref, sysName) => {
+          resolveCalls++
+          return sysName === 'worker' && ref === 'notes' ? g : undefined
+        },
       })
       const sysApp = system({ side: 'window', ...fnMiss.hooks('app') })
       sysApp.start('notes', simple)
@@ -1463,12 +1502,298 @@ await run([
       )
       const sysWorker = system({ side: 'window', ...fnMiss.hooks('worker') })
       sysWorker.start('notes', simple)
+      const callsBeforeAssert = resolveCalls
       fnMiss.assertGraphsUsed()
+      strictEqual(resolveCalls, callsBeforeAssert)
+      fnMiss.clear()
+      throws(
+        () => fnMiss.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'No running ref matched any graph in inspector graphs (no refs observed)',
+      )
 
-      // Resolver matched solely via a ref-scoped defect also passes.
-      const fnDefect = createInspector({ graphs: (ref) => (ref === 'bad' ? g : undefined) })
+      // LRU eviction at `limit: 1` never causes false failures for Record, GraphJson, or resolvers:
+      // covers start-then-evict, post-clear() data-only steps, root-only non-start steps, defect-only eviction,
+      // ref-less defect eviction, throwing resolvers on eviction, and latch-on-fallback-match.
+      const evictedRecord = createInspector({ limit: 1, graphs: { notes: g } })
+      const sysEvictR = system({ side: 'window', ...evictedRecord.hooks('w') })
+      sysEvictR.start('notes', simple)
+      sysEvictR.start('child-1', simple)
+      sysEvictR.start('child-2', simple)
+      evictedRecord.assertGraphsUsed()
+
+      // Partial Record match followed by clear() preserves original key order.
+      const orderedRecord = createInspector({ graphs: { alpha: g, beta: g, gamma: g } })
+      const sysOrd = system({ side: 'window', ...orderedRecord.hooks('w') })
+      sysOrd.start('alpha', simple)
+      orderedRecord.clear()
+      throws(
+        () => orderedRecord.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'Unused graph keys in inspector graphs: alpha, beta, gamma',
+      )
+
+      // Matched resolver is NOT re-invoked when evicted after matching (`matchedAnyGraph` already true).
+      let evictResolveCalls = 0
+      const evictedFn = createInspector({
+        limit: 1,
+        graphs: (ref) => {
+          evictResolveCalls++
+          return ref === 'notes' ? g : undefined
+        },
+      })
+      const sysEvictF = system({ side: 'window', ...evictedFn.hooks('w') })
+      sysEvictF.start('notes', simple)
+      const callsAfterMatch = evictResolveCalls
+      sysEvictF.start('child-1', simple)
+      strictEqual(evictResolveCalls, callsAfterMatch + 1) // only for child-1's start, NOT re-probing evicted 'notes'
+      evictedFn.assertGraphsUsed()
+
+      // 1A: Post-clear() data-only event on an already-running stateful ref survives `seen` eviction (`limit: 1`).
+      const statefulInc = state<{ data: { n: number }; states: { a: {} } }, { type: 'INC' }>()({
+        data: { n: 0 },
+        initial: 'a',
+        states: { a: {} },
+        on: { INC: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+      })
+      const postClearEvict = createInspector({
+        limit: 1,
+        graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g] }] },
+      })
+      const sysPostClear = system({ side: 'window', ...postClearEvict.hooks('w') })
+      const hPostClear = sysPostClear.start('Notes', statefulInc)
+      postClearEvict.clear()
+      sysPostClear.send(hPostClear, { type: 'INC' })
+      sysPostClear.start('extra', simple)
+      postClearEvict.assertGraphsUsed()
+
+      // 1B: Root-only non-start step survives `seen` eviction (`limit: 1`) and forwards `systemName`.
+      const rootEvict = createInspector({
+        limit: 1,
+        graphs: (ref, sysName) => (ref === 'counter' && sysName === 'w' ? gRoot : undefined),
+      })
+      const rootEvictHooks = rootEvict.hooks('w')
+      rootEvictHooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: { counter: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      rootEvictHooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [],
+        changed: { other: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      rootEvict.assertGraphsUsed()
+
+      // 1C: Defect-only ref survives `defects` eviction (`limit: 1`), forwards `systemName`, and ref-less defect eviction never passes `undefined` to resolver.
+      const seenByDefectResolver: Array<string | undefined> = []
+      const defectEvict = createInspector({
+        limit: 1,
+        graphs: (ref, sysName) => {
+          seenByDefectResolver.push(ref)
+          return ref === 'bad' && sysName === 'w' ? g : undefined
+        },
+      })
+      const defectEvictHooks = defectEvict.hooks('w')
+      defectEvictHooks.onDefect({ message: 'ref-less first' })
+      defectEvictHooks.onDefect({ message: 'failed', ref: 'bad' })
+      defectEvictHooks.onDefect({ message: 'ref-less second' })
+      strictEqual(seenByDefectResolver.includes(undefined), false)
+      defectEvict.assertGraphsUsed()
+
+      // Selective-throwing resolver during defect & step eviction does not abort recording and still surfaces the error in `assertGraphsUsed()`,
+      // while `clear()` resets the latched probe error.
+      const throwEvict = createInspector({
+        limit: 1,
+        graphs: (ref) => {
+          if (ref === 'x') throw new Error('resolver boom')
+          return undefined
+        },
+      })
+      const throwEvictHooks = throwEvict.hooks('w')
+      throwEvictHooks.onDefect({ message: 'd1', ref: 'x' })
+      throwEvictHooks.onDefect({ message: 'd2', ref: 'y' })
+      strictEqual(throwEvict.defects.length, 1)
+      strictEqual(throwEvict.defects[0]!.message, 'd2')
+      throws(() => throwEvict.assertGraphsUsed(), /resolver boom/)
+      throwEvict.clear()
+      throwEvictHooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: { x: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      throwEvictHooks.log({
+        number: 2,
+        status: 'committed',
+        handled: [],
+        changed: { y: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      strictEqual(throwEvict.steps.length, 1)
+      throws(() => throwEvict.assertGraphsUsed(), /resolver boom/)
+      throwEvict.clear()
+      throwEvictHooks.onDefect({ message: 'd3', ref: 'y' })
+      throws(() => throwEvict.assertGraphsUsed(), /No running ref matched any graph.*observed refs: y/)
+
+      // Ambiguous GraphJson title evicted at `limit: 1` still surfaces the disambiguation TypeError even if a later ref matches,
+      // and multiple evicted resolver throws preserve the first error (matching non-evicted insertion order).
+      const dup1 = graphOf({ title: 'Dup', states: ['a'], initials: { '': ['a'] } })
+      const dup2 = graphOf({ title: 'Dup', states: ['b'], initials: { '': ['b'] } })
+      const dupEvict = createInspector({
+        limit: 1,
+        graphs: { version: 1, files: [{ file: 'dup.ts', graphs: [dup1, dup2, g] }] },
+      })
+      const dupEvictHooks = dupEvict.hooks('w')
+      dupEvictHooks.onDefect({ message: 'd1', ref: 'Dup' })
+      dupEvictHooks.onDefect({ message: 'd2', ref: 'Notes' })
+      dupEvictHooks.onDefect({ message: 'd3 without ref' })
+      throws(() => dupEvict.assertGraphsUsed(), /matches 2 graphs titled 'Dup'/)
+
+      const multiThrowEvict = createInspector({
+        limit: 1,
+        graphs: (ref) => {
+          if (ref === 'bad1') throw new Error('first boom')
+          if (ref === 'bad2') throw new Error('second boom')
+          return undefined
+        },
+      })
+      const multiThrowHooks = multiThrowEvict.hooks('w')
+      multiThrowHooks.onDefect({ message: 'd1', ref: 'bad1' })
+      multiThrowHooks.onDefect({ message: 'd2', ref: 'bad2' })
+      multiThrowHooks.onDefect({ message: 'd3', ref: 'ok' })
+      throws(() => multiThrowEvict.assertGraphsUsed(), /first boom/)
+
+      // Ref-less defects evicting a ref-scoped defect never produce an empty `observed refs: ` string (`recentRefs`),
+      // and `recentRefs` keeps the `limit` most recently observed refs in LRU order.
+      const refEvictedByRefless = createInspector({
+        limit: 1,
+        graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g] }] },
+      })
+      const refEvictedHooks = refEvictedByRefless.hooks('w')
+      refEvictedHooks.onDefect({ message: 'd1', ref: 'orphan' })
+      refEvictedHooks.onDefect({ message: 'd2 without ref' })
+      throws(
+        () => refEvictedByRefless.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (observed refs: orphan; available graph titles: Notes)',
+      )
+
+      const recentLru = createInspector({
+        limit: 2,
+        graphs: { version: 1, files: [{ file: 'p.ts', graphs: [g] }] },
+      })
+      const recentLruHooks = recentLru.hooks('w')
+      recentLruHooks.onDefect({ message: 'd1', ref: 'a' })
+      recentLruHooks.onDefect({ message: 'd2', ref: 'b' })
+      recentLruHooks.onDefect({ message: 'd3', ref: 'a' })
+      recentLruHooks.onDefect({ message: 'd4', ref: 'c' })
+      throws(
+        () => recentLru.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (observed refs: a, c; available graph titles: Notes)',
+      )
+
+      // Empty GraphJson with files: [{ file, graphs: [] }] is a no-op with 0 observed refs and throws with a defect ref.
+      const emptyFilesJson = createInspector({ graphs: { version: 1, files: [{ file: 'empty.ts', graphs: [] }] } })
+      emptyFilesJson.assertGraphsUsed()
+      emptyFilesJson.hooks('w').onDefect({ message: 'bad', ref: 'orphan' })
+      throws(
+        () => emptyFilesJson.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'No running ref matched any graph in inspector graphs (observed refs: orphan)',
+      )
+
+      // Untitled GraphJson graph renders `(untitled)` instead of a blank title in diagnostics.
+      const untitled = graphOf({ title: '', states: ['a'], initials: { '': ['a'] } })
+      const untitledJson = createInspector({
+        graphs: { version: 1, files: [{ file: 'u.ts', graphs: [untitled, g] }] },
+      })
+      throws(
+        () => untitledJson.assertGraphsUsed(),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message ===
+            'No running ref matched any graph in inspector graphs (no refs observed; available graph titles: (untitled), Notes)',
+      )
+
+      // Fallback loop deduplicates (system, ref) pairs across seen/defects and latches matchedAnyGraph on hit.
+      let dedupCalls = 0
+      const dedupFn = createInspector({
+        graphs: (ref, sysName) => {
+          dedupCalls++
+          return sysName === 'w2' && ref === 'counter' ? gRoot : undefined
+        },
+      })
+      const dedupHooks = dedupFn.hooks('w1')
+      dedupHooks.log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: { counter: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      dedupHooks.onDefect({ message: 'd1', ref: 'counter' })
+      dedupHooks.onDefect({ message: 'd2', ref: 'counter' })
+      throws(() => dedupFn.assertGraphsUsed(), /observed refs: counter/)
+      strictEqual(dedupCalls, 1)
+
+      // Second system with same ref hits distinct `(w2, counter)` key, latches matchedAnyGraph, and skips future calls.
+      dedupFn.hooks('w2').onDefect({ message: 'd3', ref: 'counter' })
+      dedupFn.assertGraphsUsed()
+      const callsAfterLatch = dedupCalls
+      dedupFn.assertGraphsUsed()
+      strictEqual(dedupCalls, callsAfterLatch)
+
+      // Root-only state (at: '') matches on start AND via non-start changed steps (seen fallback).
+      const rootStart = createInspector({ graphs: { counter: gRoot } })
+      const sysRoot = system({ side: 'window', ...rootStart.hooks('w') })
+      sysRoot.start('counter', rootOnly)
+      rootStart.assertGraphsUsed()
+
+      let rootNonStartCalls = 0
+      const rootNonStart = createInspector({
+        graphs: (ref) => {
+          rootNonStartCalls++
+          return ref === 'counter' ? gRoot : undefined
+        },
+      })
+      rootNonStart.hooks('w').log({
+        number: 1,
+        status: 'committed',
+        handled: [],
+        changed: { counter: { fields: ['n'], moved: false, at: '', pending: false, armed: false } },
+        sent: [],
+      })
+      rootNonStart.assertGraphsUsed()
+      strictEqual(rootNonStartCalls, 1)
+      rootNonStart.assertGraphsUsed()
+      strictEqual(rootNonStartCalls, 1)
+
+      // Resolver matched solely via a ref-scoped defect also passes and latches.
+      let fnDefectCalls = 0
+      const fnDefect = createInspector({
+        graphs: (ref) => {
+          fnDefectCalls++
+          return ref === 'bad' ? g : undefined
+        },
+      })
       fnDefect.hooks('app').onDefect({ message: 'failed', ref: 'bad' })
       fnDefect.assertGraphsUsed()
+      strictEqual(fnDefectCalls, 1)
+      fnDefect.assertGraphsUsed()
+      strictEqual(fnDefectCalls, 1)
 
       sys.stop()
       sys2.stop()
@@ -1477,6 +1802,11 @@ await run([
       sysEmpty.stop()
       sysApp.stop()
       sysWorker.stop()
+      sysEvictR.stop()
+      sysOrd.stop()
+      sysEvictF.stop()
+      sysPostClear.stop()
+      sysRoot.stop()
     },
   ],
 ])
