@@ -756,10 +756,14 @@ export function system<N extends Net = Net>(host: {
    */
   transact?: Transact
   /**
-   * Called once after each committed step's `transact` returns, `stepping` is cleared, subscribers and outgoing
-   * deliveries have flushed, and `log` has run — while `flushing` still queues any follow-up `raise`, `tell`, `send`,
-   * or `ask` cleanly for the next step in the same pump turn without re-entrancy. Not called when `transact` throws
-   * (rolled back) or an internal kernel error aborts the step. Exceptions are reported as a `Defect`.
+   * Called once on every committed step (including when `transact` is omitted, and on committed `stop()` and `'halted'`
+   * steps) right after `transact` returns, `stepping` clears, and committed snapshots are installed — before
+   * subscribers, outgoing deliveries, and `log` flush — while `flushing` still queues any follow-up `raise`, `tell`,
+   * `send`, `ask`, or `start` cleanly for the next step in the same pump turn without re-entrancy. Not called when
+   * `transact` throws (rolled back as `lost`) or an internal kernel error aborts the step. Sync throws and returned
+   * rejected promises are reported as a `Defect` with `step` set to the committing step's number. Note: a `raise`
+   * captured in `setup` carries the `start` step as its causal `since` edge; use `sys.send` or a `raise` captured from
+   * the committing handler when exact causal attribution to the committing step matters.
    */
   afterTransact?(): void
   /**
@@ -3746,7 +3750,7 @@ export function system<N extends Net = Net>(host: {
     let handled = false
     let told: typeof logging
     let flush: (() => void) | undefined
-    let committed = false
+    let stepCommitted = false
     const all = (): void => {
       first()
       let count = 0
@@ -3837,7 +3841,7 @@ export function system<N extends Net = Net>(host: {
         flush = lost(error, told)
       }
       if (!flush) {
-        committed = true
+        stepCommitted = true
         flush = prepareCommit(told)
       }
     } finally {
@@ -3849,12 +3853,12 @@ export function system<N extends Net = Net>(host: {
     }
     flushing = true
     try {
+      if (stepCommitted && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       flush()
     } finally {
       const number = ++logged
       if (log && told) safely('the step log', () => log({ number, systemId, ...told }))
       activeStep = undefined
-      if (committed && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       flushing = false
     }
   }

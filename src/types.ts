@@ -407,9 +407,9 @@ export interface Scope<R, H extends string, E extends AnyEvent, N extends Net> {
    */
   readonly signal: AbortSignal
   /**
-   * Aborted only when the outermost running state stops (via `sys.stop()` or its starter exiting). Unlike `signal`,
-   * it does not abort on substate transitions or when an asking client disconnects, and does not abort on normal
-   * completion of `run` or an ask handler.
+   * Aborted only when this running state stops (via `sys.stop()`, `sys.stop(handle)`, or its starter stopping it).
+   * Unlike `signal`, it does not abort on substate transitions or when an asking client disconnects, and does not
+   * abort on normal completion of `run` or an ask handler.
    */
   readonly rootSignal: AbortSignal
 

@@ -4,6 +4,7 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { createRenderer, defineComponent, h, nextTick } from '@vue/runtime-core'
 import { Cancelled, forNet, given, state, type Defect, type Each, type StepLog } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { mirror } from '../src/mirror.ts'
 import { defectGuard, explore, onSchedule } from '../src/testing.ts'
 import { vueBinding } from '../src/vue.ts'
@@ -1289,12 +1290,13 @@ await run(
     ],
     // ── afterTransact and scope.rootSignal ─────────────────────────────────────────────────────────────────────────────
     [
-      'afterTransact runs once per committed step after flush and log, and queues follow-up raise without re-entrancy',
+      'afterTransact runs once per committed step before flush and log, and queues follow-up raise without re-entrancy',
       async () => {
         const order: string[] = []
         let txDepth = 0
         const pendingAfter: Array<() => void> = []
         let raiseCommitted: (() => void) | undefined
+        let readN: (() => number) | undefined
 
         const sys = system({
           side: 'backend',
@@ -1313,7 +1315,7 @@ await run(
           afterTransact: () => {
             const drained = pendingAfter.splice(0)
             if (!drained.length) return
-            order.push('afterTransact:start')
+            order.push(`afterTransact:start:${readN?.()}`)
             for (const fn of drained) fn()
             order.push('afterTransact:end')
           },
@@ -1341,6 +1343,7 @@ await run(
         })
 
         const h = sys.start('m', machine)
+        readN = () => sys.read(h).data.n
         order.length = 0
         sys.subscribe(() => {
           order.push(`sub:${sys.read(h).data.n}`)
@@ -1350,10 +1353,10 @@ await run(
         strictEqual(sys.idle(), true)
         deepStrictEqual(order, [
           'transact:end',
+          'afterTransact:start:1',
+          'afterTransact:end',
           'sub:1',
           'log:2',
-          'afterTransact:start',
-          'afterTransact:end',
           'handler:COMMITTED',
           'transact:end',
           'sub:11',
@@ -1363,15 +1366,17 @@ await run(
       },
     ],
     [
-      'afterTransact does not run when transact rolls back as lost',
+      'afterTransact skips lost rollbacks and pre-body transact throws, and runs on committed sys.stop()',
       async () => {
         let afterCount = 0
         let txDepth = 0
         let failCommit = false
+        let failBeforeAll = false
         const defects: Defect[] = []
         const sys = system({
           side: 'backend',
           transact: (fn) => {
+            if (failBeforeAll) throw new Error('pre-all failure')
             txDepth++
             try {
               const out = fn()
@@ -1392,27 +1397,55 @@ await run(
         })
         const h = sys.start('m', machine)
         strictEqual(afterCount, 1)
+        // A throw before `all()` runs (`!handled`) aborts without running afterTransact.
+        failBeforeAll = true
+        throws(() => sys.send(h, { type: 'INC' }), /pre-all failure/)
+        failBeforeAll = false
+        strictEqual(afterCount, 1)
+        // A committed stop() runs afterTransact.
+        const stopSys = system({
+          side: 'backend',
+          afterTransact: () => {
+            afterCount++
+          },
+        })
+        stopSys.start('s', machine)
+        strictEqual(afterCount, 2)
+        stopSys.stop()
+        strictEqual(afterCount, 3)
+        // A commit-time transact throw rolls back as lost without running afterTransact.
         failCommit = true
         sys.send(h, { type: 'INC' })
-        strictEqual(afterCount, 1)
+        strictEqual(afterCount, 3)
         strictEqual(defects.length, 1)
       },
     ],
     [
-      'afterTransact exceptions report a Defect and leave the system healthy for subsequent steps',
+      'afterTransact sync throws and async rejections report a Defect (with step attached for sync throws) and keep the system healthy',
       async () => {
         const defects: Defect[] = []
-        let failNext = true
+        const inspector = createInspector()
+        const hooks = inspector.hooks('backend')
+        let mode: 'throw' | 'reject' | 'ok' = 'throw'
         const boom = new Error('after hook failed')
+        const asyncBoom = new Error('after hook rejected')
         const sys = system({
           side: 'backend',
+          ...hooks,
           afterTransact: () => {
-            if (failNext) {
-              failNext = false
+            if (mode === 'throw') {
+              mode = 'reject'
               throw boom
             }
+            if (mode === 'reject') {
+              mode = 'ok'
+              return Promise.reject(asyncBoom) as unknown as void
+            }
           },
-          onDefect: (d) => defects.push(d),
+          onDefect: (d) => {
+            defects.push(d)
+            hooks.onDefect(d)
+          },
         })
         const machine = state<{ data: { n: number } }, { type: 'INC' }>()({
           data: { n: 0 },
@@ -1421,21 +1454,52 @@ await run(
         const h = sys.start('m', machine)
         strictEqual(defects.length, 1)
         strictEqual(defects[0]!.error, boom)
+        strictEqual(defects[0]!.step, 1)
         ok(defects[0]!.message.includes('afterTransact'), defects[0]!.message)
+        strictEqual(inspector.steps[0]!.defects.length, 1)
+        strictEqual(inspector.steps[0]!.defects[0]!.error, 'after hook failed')
         sys.send(h, { type: 'INC' })
+        await rest()
         strictEqual(sys.read(h).data.n, 1)
-        strictEqual(defects.length, 1)
+        strictEqual(defects.length, 2)
+        strictEqual(defects[1]!.error, asyncBoom)
+        ok(defects[1]!.message.includes('afterTransact'), defects[1]!.message)
+        sys.send(h, { type: 'INC' })
+        strictEqual(sys.read(h).data.n, 2)
+        strictEqual(defects.length, 2)
         sys.stop()
       },
     ],
     [
-      'scope.rootSignal survives substate moves and aborts only when the running state stops',
+      'scope.rootSignal survives substate moves and aborts only when the running state stops (including starts children)',
       async () => {
         let setupRoot: AbortSignal | undefined
         let subSignal: AbortSignal | undefined
         let subRoot: AbortSignal | undefined
         let runRoot: AbortSignal | undefined
-        const machine = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({
+        let childSetupRoot: AbortSignal | undefined
+        let childSubSignal: AbortSignal | undefined
+        let childSubRoot: AbortSignal | undefined
+        const childMachine = state<{ states: { c1: {}; c2: {} } }, { type: 'NEXT' }>()({
+          initial: 'c1',
+          setup: ({ rootSignal }) => {
+            childSetupRoot = rootSignal
+          },
+          states: {
+            c1: {
+              run: ({ signal, rootSignal }) => {
+                childSubSignal = signal
+                childSubRoot = rootSignal
+              },
+              on: { NEXT: () => ({ at: 'c2' }) },
+            },
+            c2: {},
+          },
+        })
+        const machine = state<
+          { states: { a: { starts: { kid: typeof childMachine } }; b: {}; done: {} } },
+          { type: 'GO' } | { type: 'STEP_CHILD' } | { type: 'FINISH' }
+        >()({
           initial: 'a',
           setup: ({ signal, rootSignal }) => {
             strictEqual(rootSignal, signal)
@@ -1443,28 +1507,43 @@ await run(
           },
           states: {
             a: {
+              starts: () => ({ kid: childMachine }),
               run: ({ signal, rootSignal }) => {
                 subSignal = signal
                 runRoot = rootSignal
               },
               on: {
+                STEP_CHILD: (_, { tell, child }) => {
+                  tell(child('kid'), { type: 'NEXT' })
+                },
                 GO: (_, { rootSignal }) => {
                   subRoot = rootSignal
                   return { at: 'b' }
                 },
               },
             },
-            b: {},
+            b: { on: { FINISH: () => ({ at: 'done' }) } },
+            done: {},
           },
         })
         const sys = system({ side: 'backend' })
         const h = sys.start('m', machine)
         strictEqual(runRoot, setupRoot)
+        strictEqual(childSubRoot, childSetupRoot)
+        ok(childSetupRoot && childSetupRoot !== setupRoot)
         strictEqual(setupRoot!.aborted, false)
         strictEqual(subSignal!.aborted, false)
+        strictEqual(childSetupRoot.aborted, false)
+        strictEqual(childSubSignal!.aborted, false)
+        // Child substate move aborts child's signal but not child's rootSignal.
+        sys.send(h, { type: 'STEP_CHILD' })
+        strictEqual(childSubSignal!.aborted, true)
+        strictEqual(childSetupRoot.aborted, false)
+        // Parent leaving state `a` stops the `starts` child (aborting child's rootSignal) while parent's rootSignal stays alive.
         sys.send(h, { type: 'GO' })
         strictEqual(subRoot, setupRoot)
         strictEqual(subSignal!.aborted, true)
+        strictEqual(childSetupRoot.aborted, true)
         strictEqual(setupRoot!.aborted, false)
         sys.stop(h)
         strictEqual(setupRoot!.aborted, true)
@@ -1472,7 +1551,7 @@ await run(
       },
     ],
     [
-      'AskScope.rootSignal stays unaborted when an asking client disconnects while scope.signal aborts',
+      'AskScope.rootSignal stays unaborted across client disconnect and substate transitions while scope.signal aborts',
       async () => {
         let askSignal: AbortSignal | undefined
         let askRoot: AbortSignal | undefined
@@ -1480,18 +1559,27 @@ await run(
         const gate = new Promise<void>((resolve) => {
           release = resolve
         })
-        const service = state<{}, never, { WORK: { args: {}; answer: string } }>()({
-          answers: {
-            WORK: async (_, { signal, rootSignal }) => {
-              askSignal = signal
-              askRoot = rootSignal
-              await gate
-              return 'done'
+        const service = state<{ states: { a: {}; b: {} } }, { type: 'MOVE' }, { WORK: { args: {}; answer: string } }>()(
+          {
+            initial: 'a',
+            states: {
+              a: {
+                on: { MOVE: () => ({ at: 'b' }) },
+                answers: {
+                  WORK: async (_, { signal, rootSignal }) => {
+                    askSignal = signal
+                    askRoot = rootSignal
+                    await gate
+                    return 'done'
+                  },
+                },
+              },
+              b: {},
             },
           },
-        })
+        )
         const sys = system({ side: 'backend' })
-        sys.start('svc', service)
+        const h = sys.start('svc', service)
         const cancelAsk = sys.port.ask(
           'svc',
           'WORK',
@@ -1504,6 +1592,8 @@ await run(
         strictEqual(askRoot.aborted, false)
         cancelAsk()
         strictEqual(askSignal.aborted, true)
+        strictEqual(askRoot.aborted, false)
+        sys.send(h, { type: 'MOVE' })
         strictEqual(askRoot.aborted, false)
         release()
         await rest()

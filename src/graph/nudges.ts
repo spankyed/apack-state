@@ -107,7 +107,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
   const CANCEL_ONLY = new Set(['cancel'])
   const CHILD_ONLY = new Set(['child'])
   /** Scope state reads that show the parent is routing or enriching rather than purely forwarding. */
-  const SCOPE_STATE = new Set(['data', 'snapshot', 'now', 'signal'])
+  const SCOPE_STATE = new Set(['data', 'snapshot', 'now', 'signal', 'rootSignal'])
   /** Scope calls allowed inside a pure pass-through handler alongside the forwarded `tell`/`ask`. */
   const ALLOWED_INNER_CALLS = new Set(['child', 'refuse'])
   const LOOP_KINDS = new Set([
