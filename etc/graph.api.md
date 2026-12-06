@@ -62,6 +62,12 @@ export interface GraphJson {
 // @public
 export interface GraphOptions {
     readonly onSkipped?: (skipped: GraphFinding) => void;
+    readonly program?: {
+        getSourceFile(fileName: string): unknown;
+        getSourceFiles(): readonly unknown[];
+        getTypeChecker(): unknown;
+        getCompilerOptions(): object;
+    };
     readonly strict?: boolean;
     readonly tsconfig?: string;
 }

@@ -1,7 +1,8 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import type * as TS from 'typescript'
 import { analyseFile } from './graph/analyse.ts'
 import { composeGraphs } from './graph/compose.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -11,8 +12,20 @@ export { composeGraphs } from './graph/compose.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
-  /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. */
+  /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. Ignored when `program` is provided. */
   readonly tsconfig?: string
+  /**
+   * Pre-built TypeScript `Program` to analyse instead of creating one. When provided, `tsconfig` is ignored, files are
+   * read directly from `program` (including in-memory virtual programs and symlink-canonicalised paths), and callers can
+   * reuse one `Program` and `TypeChecker` across graph analysis and their own static checks. Typed structurally so
+   * consumers without `typescript` in their direct dependencies (or across TypeScript versions) typecheck cleanly.
+   */
+  readonly program?: {
+    getSourceFile(fileName: string): unknown
+    getSourceFiles(): readonly unknown[]
+    getTypeChecker(): unknown
+    getCompilerOptions(): object
+  }
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
@@ -226,43 +239,60 @@ export function analyseGraphs(
   options?: GraphOptions,
 ): ReadonlyMap<string, readonly StateGraph[]> {
   const resolved = [...new Set(files.map((file) => resolve(file)))]
-  // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
-  // pass for one.
-  const unread = resolved.flatMap((file) => {
-    const why = checkReadableFile(file)
-    return why ? [why] : []
-  })
-  if (unread.length) throw new Error(unread.join('\n'))
-
-  const baseDir = options?.tsconfig
-    ? dirname(resolve(options.tsconfig))
-    : resolved[0]
-      ? dirname(resolved[0])
-      : process.cwd()
+  let program = options?.program as TS.Program | undefined
+  const baseDir =
+    !program && options?.tsconfig
+      ? dirname(resolve(options.tsconfig))
+      : resolved[0]
+        ? dirname(resolved[0])
+        : process.cwd()
   const ts = loadTs(baseDir)
 
-  const configPath = options?.tsconfig
-    ? resolve(options.tsconfig)
-    : resolved[0]
-      ? ts.findConfigFile(dirname(resolved[0]), ts.sys.fileExists, 'tsconfig.json')
-      : undefined
-  const explicit = Boolean(options?.tsconfig)
-  if (explicit) {
-    const why = checkReadableFile(configPath!, 'tsconfig')
-    if (why) throw new Error(why)
+  if (!program) {
+    // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
+    // pass for one.
+    const unread = resolved.flatMap((file) => {
+      const why = checkReadableFile(file)
+      return why ? [why] : []
+    })
+    if (unread.length) throw new Error(unread.join('\n'))
+
+    const configPath = options?.tsconfig
+      ? resolve(options.tsconfig)
+      : resolved[0]
+        ? ts.findConfigFile(dirname(resolved[0]), ts.sys.fileExists, 'tsconfig.json')
+        : undefined
+    const explicit = Boolean(options?.tsconfig)
+    if (explicit) {
+      const why = checkReadableFile(configPath!, 'tsconfig')
+      if (why) throw new Error(why)
+    }
+
+    const configOptions = configPath ? readConfigOptions(ts, configPath, explicit) : undefined
+    program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
   }
 
-  const configOptions = configPath ? readConfigOptions(ts, configPath, explicit) : undefined
-  const program = createCachedProgram(ts, resolved, { ...configOptions, noEmit: true })
-  const env = createGraphEnv(ts, program)
+  const sourceFileOf = (file: string) => {
+    const direct = program.getSourceFile(file)
+    if (direct) return direct
+    try {
+      const real = realpathSync(file)
+      if (real !== file) return program.getSourceFile(real)
+    } catch {
+      // Virtual or missing file not present in `program` — reported below.
+    }
+    return undefined
+  }
 
-  const notSource = resolved.filter((file) => !program.getSourceFile(file))
+  const env = createGraphEnv(ts, program)
+  const sources = resolved.map((file) => [file, sourceFileOf(file)] as const)
+  const notSource = sources.filter(([, sf]) => !sf).map(([file]) => file)
   if (notSource.length)
     throw new Error(
       notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
     )
   const results = new Map<string, readonly StateGraph[]>()
-  for (const file of resolved) results.set(file, analyseFile(env, file, program.getSourceFile(file)!, options))
+  for (const [file, sf] of sources) results.set(file, analyseFile(env, file, sf!, options))
   return results
 }
 

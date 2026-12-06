@@ -2,10 +2,10 @@
 //
 //   npx vitest run checks/graph-cli-check.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { GraphFinding } from '../src/graph.ts'
+import { analyseGraphs as analyseGraphsDirect, type GraphFinding } from '../src/graph.ts'
 import { loadTs, readConfigOptions } from '../src/graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
@@ -637,6 +637,85 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
       strictEqual(toolParsed.files.length, 1)
       strictEqual(toolParsed.files[0]!.graphs.length, 1)
       ok(toolParsed.files[0]!.graphs[0]!.title.length > 0)
+    },
+  ],
+  [
+    'analyseGraphs accepts a pre-built ts.Program, ignores tsconfig, resolves symlinked paths, and rejects files absent from the program',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = readConfigOptions(ts, join(root, 'tsconfig.json'), true) ?? {}
+      written(
+        `
+type Shape = { states: { idle: {}; done: {}; dead: {} } }
+export const machine = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, dead: {} },
+})`,
+        {},
+        (file) => {
+          const canonical = realpathSync(file)
+          const program = ts.createProgram([canonical], { ...configOptions, noEmit: true })
+          const expected = analyseGraphsDirect([file], { tsconfig: join(root, 'tsconfig.json') }).get(file)!
+          // Reusing `program` yields identical graphs even when an invalid tsconfig is passed alongside it.
+          const shared = analyseGraphsDirect([file], {
+            program,
+            tsconfig: join(root, 'does-not-exist.tsconfig.json'),
+          }).get(file)!
+          deepStrictEqual(shared, expected)
+          strictEqual(shared.length, 1)
+          deepStrictEqual(
+            shared[0]!.findings.map((f) => [f.kind, f.message]),
+            [['defect', 'dead is never entered']],
+          )
+
+          // Files not present in the caller's program are refused with the standard error.
+          const missing = join(root, 'not-in-program.ts')
+          throws(
+            () => analyseGraphsDirect([missing], { program }),
+            /not-in-program\.ts is not a file TypeScript reads as source under its compiler options/,
+          )
+        },
+      )
+    },
+  ],
+  [
+    'analyseGraphs accepts an in-memory virtual ts.Program and empty file lists',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const virtualFile = join(root, '__virtual__', 'in-memory-machine.ts')
+      const sourceText = `
+import { state } from '../src/index.ts'
+type Shape = { states: { idle: {}; done: {}; unreachable: {} } }
+export const virtualMachine = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, unreachable: {} },
+})
+`
+      const baseHost = ts.createCompilerHost(configOptions, true)
+      const host = {
+        ...baseHost,
+        fileExists: (name: string) => name === virtualFile || baseHost.fileExists(name),
+        readFile: (name: string) => (name === virtualFile ? sourceText : baseHost.readFile(name)),
+        getSourceFile: (
+          name: string,
+          langOrOpts: Parameters<typeof baseHost.getSourceFile>[1],
+          onError?: Parameters<typeof baseHost.getSourceFile>[2],
+          shouldCreateNew?: boolean,
+        ) =>
+          name === virtualFile
+            ? ts.createSourceFile(name, sourceText, langOrOpts, true)
+            : baseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew),
+      }
+      const program = ts.createProgram([virtualFile], configOptions, host)
+      const graphs = analyseGraphsDirect([virtualFile], { program }).get(virtualFile)!
+      strictEqual(graphs.length, 1)
+      strictEqual(graphs[0]!.complete, true)
+      deepStrictEqual(
+        graphs[0]!.findings.map((f) => [f.kind, f.message]),
+        [['defect', 'unreachable is never entered']],
+      )
+      strictEqual(analyseGraphsDirect([], { program }).size, 0)
     },
   ],
 ])
