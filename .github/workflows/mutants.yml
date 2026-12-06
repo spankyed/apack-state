@@ -126,7 +126,7 @@ jobs:
         run: |
           base="${{ hashFiles('checks/**', '!checks/*-check.mts', '!checks/rows-property.mts', '!checks/analyser.mts', '!checks/analyser-in-process.mts', '!checks/graph-helpers.mts', '!checks/graph-oracle.mts', 'examples/**', 'scripts/mutants.mjs', 'scripts/mutants-names.mjs', 'stryker.config.mjs', 'vitest.*.mts', 'package.json', 'package-lock.json', 'tsconfig*.json', '.github/workflows/mutants.yml') }}"
           case "${{ matrix.id }}" in
-            kernel-*) extra="${{ hashFiles('src/draft.ts', 'src/turn.ts') }}" ;;
+            kernel-*) extra="${{ hashFiles('src/draft.ts', 'src/execution.ts', 'src/turn.ts') }}" ;;
             inspect)  extra="${{ hashFiles('src/graph.ts', 'src/graph/**', 'src/kernel.ts') }}" ;;
             other)    extra="${{ hashFiles('src/kernel.ts') }}" ;;
           esac
