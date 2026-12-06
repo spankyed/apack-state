@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 // What joins two systems: the port one offers another across a link, and the lane a schedule orders.
 //
 // `Port`, `Following`, `Failure`, `PortOutcome`, `WireOrigin`, and `PortSending` match `@apackdev/link` structurally
@@ -36,7 +37,9 @@ export type PortOutcome =
   | { readonly ok: false; readonly failure: Failure }
 /** A view being followed across a port. */
 export interface Following {
-  stop(): void
+  stop(how?: PortSending): void
+  /** Stops following this view. Equivalent to `stop()`. */
+  [Symbol.dispose]?(): void
   /**
    * Calls `then` once this view has been shown everything kept before the call. `soon` says something is blocked on
    * it. Offered by a system that runs views; one reached across a link has none.
@@ -55,7 +58,7 @@ export interface Port {
     progress: (update: unknown, how?: PortSending) => void,
     done: (outcome: PortOutcome, how?: PortSending) => void,
     how?: PortSending,
-  ): () => void
+  ): (how?: PortSending) => void
   /** Follows a view. `updated` takes its result and each changed result after it, `failed` that it has failed and why. */
   follow(
     feature: string,

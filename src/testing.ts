@@ -53,6 +53,13 @@ export interface Connected {
   /** Closes the link: both ends see it end, as when a real connection closes. */
   close(): void
   [Symbol.dispose](): void
+  /**
+   * Resolves to `true` once every frame already handed to the link in either direction (including frames waiting in
+   * `join()`'s peer hold) has been acknowledged by the other end, or `false` if the link ends before acknowledgement.
+   * Does not flush pending kernel steps or await future replies; with a `schedule`, settles as the schedule runs the
+   * link lanes.
+   */
+  drain(): Promise<boolean>
   readonly window: Link
   readonly backend: Link
 }
@@ -101,7 +108,11 @@ export function connect(
       windowLink.close()
     },
     [Symbol.dispose]: () => {
-      windowLink.close()
+      windowLink[Symbol.dispose]()
+    },
+    drain: async () => {
+      const [upOk, downOk] = await Promise.all([toBackend.drain(), toWindow.drain()])
+      return upOk && downOk
     },
     window: windowLink,
     backend: backendLink,

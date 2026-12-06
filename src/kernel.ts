@@ -59,7 +59,7 @@ import {
   startsOf,
   tablesOf,
 } from './types.ts'
-import type { Clock, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
+import type { Clock, Failure, Following, Lane, PeerPort, Port, PortOutcome, PortSending, WireOrigin } from './port.ts'
 
 /** Per-process CSPRNG nonce + monotonic counter giving each `system()` a unique opaque id across realms and processes. */
 const PROCESS_NONCE = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(6)), (b) =>
@@ -686,7 +686,16 @@ export interface System<N extends Net = Net> {
     ) => void,
   ): () => void
   /** What this system offers another across a link: pass straight to `@apackdev/link`'s `join`. */
-  readonly port: Port
+  readonly port: Omit<Port, 'follow'> & {
+    follow(
+      feature: string,
+      view: string,
+      args: unknown,
+      updated: (update: unknown, how?: PortSending) => void,
+      failed: (failure: Failure, how?: PortSending) => void,
+      how?: PortSending,
+    ): Following & Disposable
+  }
   /**
    * Attaches another system's port to this one, and returns what detaches it. On a backend, each attached port is a
    * window that `broadcast` reaches; on a window, the attached port is its backend (one at a time).
@@ -991,10 +1000,10 @@ export function system<N extends Net = Net>(host: {
    * `ORIGIN` limit); omits `ref` if including it would exceed the cap, and omitted altogether when uninspected (`!host.log`).
    */
   const wireHow = (opId?: number, ref?: string): PortSending | undefined => {
-    if (!host.log) return undefined
+    if (!host.log || activeStep === undefined) return undefined
     const base: WireOrigin = {
       from: systemId,
-      step: activeStep!,
+      step: activeStep,
       ...(opId === undefined ? {} : { opId }),
     }
     if (ref) {
@@ -1284,9 +1293,11 @@ export function system<N extends Net = Net>(host: {
             // What lets the ask go is only wired once the port returns without already settling: if `peer.ask` throws, the
             // question still settles as `failed` instead of stranding `pending`, and the defect is logged by `safely`.
             let settled = false
-            let leave: () => void
+            let leave: (how?: PortSending) => void
             const gone = (): void => {
-              leave()
+              const cancel = (): void => leave(wireHow(opId, ref))
+              if (stepping) leaving.push(Object.assign(cancel, { lost: cancel }))
+              else safely('leaving an ask', cancel)
             }
             try {
               leave = peer.ask(
@@ -2305,7 +2316,7 @@ export function system<N extends Net = Net>(host: {
               const unfollowed: Sent = { kind: 'unfollow', to: feature, name: view, id: opId }
               // In a step, the port is told as the step commits. Leaving its backend takes no step: the port is told
               // at once, and the next step to be logged says it.
-              if (stepping) out(() => live?.stop(), unfollowed)
+              if (stepping) out(() => live?.stop(wireHow(opId, feature)), unfollowed)
               else {
                 live?.stop()
                 say(unfollowed)
@@ -3844,7 +3855,7 @@ export function system<N extends Net = Net>(host: {
     }
   }
 
-  const port: Port = {
+  const port: System['port'] = {
     tell: (to, event, how) =>
       arrive({
         kind: 'event',
@@ -3871,12 +3882,21 @@ export function system<N extends Net = Net>(host: {
     follow: (feature, view, args, updated, failed) => {
       if (!host.views) {
         failed({ kind: 'unavailable', message: `${called} runs no views` })
-        return { stop: () => {} }
+        return { stop: () => {}, [Symbol.dispose]: () => {} }
       }
       const running = host.views(feature, view, args as object, (update) => updated(update))
       const following: Following = typeof running === 'function' ? { stop: running } : running
+      let stopped = false
+      const stop = (stopHow?: PortSending): void => {
+        if (stopped) return
+        stopped = true
+        safely('stopping a view', () => following.stop(stopHow))
+      }
       return {
-        stop: () => safely('stopping a view', () => following.stop()),
+        stop,
+        [Symbol.dispose]: () => {
+          stop()
+        },
         ...(following.caughtUp ? { caughtUp: following.caughtUp.bind(following) } : {}),
       }
     },
