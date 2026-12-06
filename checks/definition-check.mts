@@ -485,16 +485,20 @@ await run([
         PING: { args: { x: number }; answer: number; progress: number }
       }
       const svc = state<{}, never, SvcAsks>()({
-        answers: {
+        answers: unbound('answers.builder', (answer: any) => ({
           FETCH: unbound('answers.FETCH', (args: { k: string }, scope: { progress: (v: string) => void }) => {
             scope.progress(`p:${args.k}`)
             return `v:${args.k}`
           }),
-          PING: unbound('answers.PING', (args: { x: number }, scope: { progress: (v: number) => void }) => {
-            scope.progress(args.x + 1)
-            return args.x * 2
+          PING: answer('PING', {
+            prepare: unbound('answers.PING.prepare', (args: { x: number }) => args.x),
+            work: unbound('answers.PING.work', async (x: number, scope: { progress: (v: number) => void }) => {
+              scope.progress(x + 1)
+              return x * 2
+            }),
+            done: unbound('answers.PING.done', (out: { ok: boolean; value?: number }) => (out.ok ? out.value! : 0)),
           }),
-        },
+        })),
       })
 
       type Net = {
@@ -715,8 +719,11 @@ await run([
         'arms.builder',
         'arms.beat.expired',
         'arms.keyed.expired',
+        'answers.builder',
         'answers.FETCH',
-        'answers.PING',
+        'answers.PING.prepare',
+        'answers.PING.work',
+        'answers.PING.done',
         'setup',
         'setup.cleanup',
         'onExit',

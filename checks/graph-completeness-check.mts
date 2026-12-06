@@ -1907,6 +1907,344 @@ export const spreadOtherProp = state<Shape, never, { GET: { args: {}; answer: un
     },
   ],
   [
+    'answers: (answer) => ({ ... }) with two-phase answer(name, { prepare?, work, done }) stays complete and reads done moves, arms, and reaches',
+    () => {
+      const [g] = graphsIn(`
+type Net = { systems: { other: { events: { type: 'PING' }; asks: {} } }; surfaces: {}; peers: {} }
+const netState = forNet<Net>()
+type Shape = { data: { n: number }; arms: { t: 'single' }; states: { idle: {}; done: {}; dead: {} } }
+type Asks = {
+  GO: { args: { x: number }; answer: { id: number }; refuses: 'bad' }
+  READ: { args: {}; answer: number }
+}
+export const twoPhase = netState<Shape, never, Asks>()({
+  data: { n: 0 },
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        READ(_, { data }) {
+          return data.n
+        },
+        GO: answer('GO', {
+          prepare: (args, { data, refuse }) => {
+            if (args.x < 0) throw refuse('bad', 'negative')
+            return args.x + data.n
+          },
+          work: async (sum) => sum * 2,
+          done: (outcome, { tell, arm, refuse }) => {
+            if (!outcome.ok) throw refuse('bad', outcome.failure.message)
+            arm('t')
+            tell('other', { type: 'PING' })
+            return answered({ id: outcome.value }, { at: 'done' })
+          },
+        }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})`)
+      strictEqual(g!.complete, true)
+      deepStrictEqual(g!.unknown, [])
+      deepStrictEqual(g!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      ok(g!.reaches.some((r) => r.includes('other')))
+      deepStrictEqual(
+        g!.findings.map((f) => [f.kind, f.message]),
+        [['defect', 'dead is never entered']],
+      )
+    },
+  ],
+  [
+    'two-phase answers handle parenthesized helpers, non-helper calls, and mark non-literal, unread-spread, accessor, or missing-done entries uncertain',
+    () => {
+      const all = graphsIn(`
+type Net = { systems: { s1: { events: { type: 'A' }; asks: {} }; s2: { events: { type: 'B' }; asks: {} } }; surfaces: {}; peers: {} }
+const netState = forNet<Net>()
+type Shape = { states: { idle: {}; done: {}; dead: {} } }
+type Asks = { GO: { args: {}; answer: number } }
+declare const extOpts: { work: () => Promise<number>; done: () => number }
+declare const extra: { work?: () => Promise<number>; done?: () => number }
+declare const otherHelper: (name: string, opts: unknown) => () => number
+export const paren = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: { answers: (answer) => Object.freeze({ GO: (answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }) })) }) },
+    done: {},
+    dead: {},
+  },
+})
+declare const spreadArgs: [string, unknown]
+export const spreadArg0 = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        // @ts-expect-error testing spread argument before opts
+        GO: answer(...spreadArgs, { work: async () => 1, done: () => answered(1, { at: 'done' as const }) }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const spreadMissingDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        // @ts-expect-error testing unread spread without explicit done
+        GO: answer('GO', { work: async () => 1, ...extra }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const nonFnDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        // @ts-expect-error testing non-function done value
+        GO: answer('GO', { work: async () => 1, done: 1 }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+type DataShape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
+declare const unknownVal: unknown
+export const dataOnlyTwoPhase = netState<DataShape, never, Asks>()({
+  data: { n: 0 },
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { work: async () => 1, done: () => answered(1, { data: { n: 2 } }) }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const singleArgTwoPhase = netState<DataShape, never, { GO: { args: {}; answer: unknown } }>()({
+  data: { n: 0 },
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { work: async () => unknownVal, done: (out) => answered(out.ok ? out.value : null) }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const nonLit = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: { answers: (answer) => ({ GO: answer('GO', (() => { const f = (t: (s: 's1', e: { type: 'A' }) => void) => t('s1', { type: 'A' }); void f; return extOpts })()) }) },
+    done: {},
+    dead: {},
+  },
+})
+export const missingOpts = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        // @ts-expect-error testing missing opts argument
+        GO: answer('GO'),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const spreadBeforeDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { ...extra, work: async () => 1, done: () => 1 }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const spreadAfterDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }), ...extra }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const accessorDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { work: async () => 1, get done() { return () => 1 } }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const missingDone = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        // @ts-expect-error testing missing done property
+        GO: answer('GO', { work: async () => 1 }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const nonHelper = netState<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: { answers: (_answer) => ({ GO: otherHelper('GO', { work: async () => 1, done: () => 1 }) }) },
+    done: {},
+    dead: {},
+  },
+})
+export const arrowOn = state<Shape, { type: 'E' }>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      on: () => ({ E: () => ({ at: 'done' }) }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+type TimerShape = { arms: { u: 'single' }; states: { idle: {} } }
+export const doneEscape = netState<TimerShape, never, Asks>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ u: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', {
+          work: async () => 1,
+          done: (..._rest) => 1,
+        }),
+      }),
+    },
+  },
+})
+export const workEscape = netState<TimerShape, never, Asks>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ u: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', {
+          work: async (..._rest) => 1,
+          done: () => 1,
+        }),
+      }),
+    },
+  },
+})`)
+      strictEqual(all.length, 16, all.map((g, i) => `${i}: ${g.findings.map((f) => f.message).join(' | ')}`).join('\n'))
+      const [
+        paren,
+        spreadArg0,
+        spreadMissingDone,
+        nonFnDone,
+        dataOnlyTwoPhase,
+        singleArgTwoPhase,
+        nonLit,
+        missingOpts,
+        spreadBeforeDone,
+        spreadAfterDone,
+        accessorDone,
+        missingDone,
+        nonHelper,
+        arrowOn,
+        doneEscape,
+        workEscape,
+      ] = all
+      strictEqual(paren!.complete, true)
+      deepStrictEqual(paren!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      // Data-only two-phase `answered(1, { data })` records `stays` + `data only`, matching regular answers;
+      // single-arg `answered(unknown)` stays complete with empty `stays` (no false `data only`).
+      strictEqual(dataOnlyTwoPhase!.complete, true)
+      deepStrictEqual(dataOnlyTwoPhase!.stays, ['GO (answering) in idle'])
+      ok(dataOnlyTwoPhase!.text.includes('data only'))
+      strictEqual(singleArgTwoPhase!.complete, true)
+      deepStrictEqual(singleArgTwoPhase!.stays, [])
+      strictEqual(singleArgTwoPhase!.text.includes('data only'), false)
+      for (const g of [
+        spreadArg0!,
+        spreadMissingDone!,
+        nonFnDone!,
+        nonLit!,
+        missingOpts!,
+        spreadBeforeDone!,
+        spreadAfterDone!,
+        accessorDone!,
+        missingDone!,
+      ]) {
+        strictEqual(g.complete, false)
+        ok(g.unknown.some((u) => u.from === 'idle' && u.on === 'GO (answering)'))
+        // `unreadHandler` holds back `dead` rather than reporting a false `dead is never entered` defect!
+        strictEqual(
+          g.findings.some((f) => f.kind === 'defect' && f.message === 'dead is never entered'),
+          false,
+        )
+        ok(
+          g.findings.some(
+            (f) => f.kind === 'uncertain' && f.message.includes('dead may be entered by GO (answering) in idle'),
+          ),
+          `${g.title}: ${JSON.stringify(g.findings)}`,
+        )
+      }
+      // `spreadMissingDone` emits the spread note without a redundant `could not statically read GO (answering) in idle`.
+      strictEqual(
+        spreadMissingDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')),
+        false,
+      )
+      // `spreadAfterDone` keeps known move `idle -> done` and does NOT emit a duplicate `could not statically read` finding!
+      deepStrictEqual(spreadAfterDone!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      strictEqual(
+        spreadAfterDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')),
+        false,
+      )
+      strictEqual(spreadBeforeDone!.stays.includes('GO (answering) in idle'), false)
+      ok(accessorDone!.findings.some((f) => f.message.includes('GO (answering).done in idle')))
+      strictEqual(
+        accessorDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')),
+        false,
+      )
+      ok(nonLit!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
+      ok(missingDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
+      strictEqual(nonHelper!.complete, false)
+      strictEqual(arrowOn!.complete, false)
+      ok(arrowOn!.findings.some((f) => f.message.includes('could not statically read on in idle')))
+      // `done` is scanned as a handler (scope escape suppresses `nothing arms u`), whereas `work` is not.
+      strictEqual(
+        doneEscape!.findings.some((f) => f.message.includes('nothing arms u')),
+        false,
+      )
+      ok(workEscape!.findings.some((f) => f.message.includes('nothing arms u')))
+    },
+  ],
+  [
     'unread handler tables suppress false unhandled defects and mark plain answers unknown',
     () => {
       const [spreadOn, extOn, extAns] = graphsIn(`
