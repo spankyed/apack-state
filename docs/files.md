@@ -12,6 +12,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `docs/archived/` | Completed architectural plans that have shipped on `master` (local work streaming/policies, state invariants, wire correlation IDs, and whole-app graph verification) |
 | `docs/deferred/` | What is left out of the plan on purpose, each with what it is, what it would take, and what would make it worth starting |
 | `docs/wont-do/` | What was reviewed or tried and declined on purpose, with why it is not built and what would bring it back |
+| `docs/paper/` | Working technical report on State System Programming (`state-system-programming.md` and `state-system-programming.pdf`) |
 | `src/index.ts` | The door: every export of the package, by name |
 | `etc/*.api.md` | What each entry offers, as API Extractor reads it: `npm run api:check` holds the source to them, `npm run api:update` writes them |
 | `.github/pull_request_template.md` | What a pull request says: what holds, how it is known, the mutants, and what is the owner's to decide |

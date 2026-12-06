@@ -5,7 +5,11 @@ Patterns that were reviewed or tried and **explicitly declined on architectural 
 [`docs/planned/`](../planned/) (approved next-up work).
 
 Check this directory before proposing new `Def` keys, `Scope` verbs, or top-level exports so declined patterns are not
-re-introduced under a new name.
+re-introduced under a new name. The shared architectural criterion is recorded in
+[#169](https://github.com/spankyed/apack-state/issues/169) and
+[docs/paper/state-system-programming.md](../paper/state-system-programming.md): a state is the unit of ownership, a
+step is the unit of atomicity, and a system is the consistency boundary — evaluate proposals against the state-system
+contract, not feature parity with actor or statechart runtimes.
 
 | Document | Declined patterns | What to use instead |
 |---|---|---|

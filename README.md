@@ -19,6 +19,7 @@ switched over yet; releases are installed by GitHub tarball URL (`pkg-<commit>`)
   it replaced, what is proven, what is not built, and the order of work.
 - [docs/files.md](docs/files.md): what each file is.
 - [docs/errors.md](docs/errors.md): what a compile error means, and what to write instead.
+- [docs/paper/state-system-programming.md](docs/paper/state-system-programming.md) ([PDF](docs/paper/state-system-programming.pdf)): working technical report defining State System Programming (ownership, transactional steps, declarative resource lifetimes, and related work; see also [#169](https://github.com/spankyed/apack-state/issues/169)).
 
 ## Layout
 

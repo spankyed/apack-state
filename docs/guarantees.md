@@ -23,8 +23,12 @@ network) that already ran.
 
 - **One step, whole or none.** Inside a step, a handler that throws or returns a refused data/transition update rolls back
   its own data edits, savepointed database rows, and everything it said (`unsay`), leaving the rest of the system intact.
-- **Database commit failure.** If the outer `transact` throws at commit, committed snapshots are untouched, nothing leaves
-  to windows or peers, outstanding asks are settled as failed, the step is logged with `status: 'lost'`, and the system stops.
+- **Database commit failure.** If the outer `transact` throws at commit, previously captured frozen snapshots are
+  untouched while live state is cleared during shutdown, nothing normal leaves to windows or peers, outstanding asks
+  are settled as failed, the step is logged with `status: 'lost'`, and the system stops.
+- **Runaway step halt.** If synchronous local propagation within one step hits the runaway queue budget (`RUNAWAY`),
+  the kernel reports a defect, logs the step with `status: 'halted'`, and commits the accepted prefix processed so far
+  (subsequent outside inputs remain accepted).
 - **Commit-time ordering.** Nothing leaves until the step commits. Commit flush runs with reentrancy deferred (`flushing`):
   if a subscriber or named peer synchronously calls `send()` or `ask()`, that call queues behind the current flush and runs
   as a separate subsequent step.
