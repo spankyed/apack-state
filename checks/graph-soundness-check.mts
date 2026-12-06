@@ -379,7 +379,19 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
       // Single-arg `answered(answer)` explicitly makes no change, while empty/spread calls stay unread.
       deepStrictEqual(await ran(`answers: { GET: () => answered(1) }`), neither)
       deepStrictEqual(await ran(`answers: { GET: () => (answered as () => unknown)() }`), [])
-      deepStrictEqual(await ran(`answers: { GET: () => answered(...([1, going] as const)) }`), [])
+      for (const bad of [
+        `answers: { GET: () => answered(...([1, going] as const)) }`,
+        `answers: { GET: () => answered(...([1] as [number]), plain) }`,
+      ]) {
+        const graph = read(bad)
+        deepStrictEqual(dead(messages(graph)), [], bad)
+        ok(
+          graph.findings.some((f) =>
+            f.message.includes('given no change to read; write answered(answer) or answered(answer, next)'),
+          ),
+          `${bad}: ${JSON.stringify(graph.findings)}`,
+        )
+      }
       deepStrictEqual(await ran(`answers: { GET: () => answered(going as never, plain) }`), neither)
       // What anything else is given is not what it gives back: another function of that name, and another of this package.
       deepStrictEqual(await ran(`answers: { GET: () => mine(1, going as Data) }`), neither)

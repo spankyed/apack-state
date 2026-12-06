@@ -1197,7 +1197,7 @@ const analyseState = (
                 ),
           )
           const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
-          if (changes.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
+          if (nexts.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {

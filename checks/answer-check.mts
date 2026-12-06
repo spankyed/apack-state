@@ -486,6 +486,8 @@ const checks: Array<[string, () => Promise<void>]> = [
       type ReadOnlyAsks = {
         SYNC: { args: {}; answer: Record<string, unknown> }
         ASYNC: { args: {}; answer: unknown }
+        UNDEF: { args: {}; answer: undefined }
+        NESTED: { args: {}; answer: unknown }
       }
       const reader = state<{ data: { count: number } }, never, ReadOnlyAsks>()({
         data: { count: 7 },
@@ -495,6 +497,8 @@ const checks: Array<[string, () => Promise<void>]> = [
             await new Promise<void>((resolve) => nextTurn(resolve))
             return answered({ ok: true, nested: [1, 2] })
           },
+          UNDEF: () => answered(undefined),
+          NESTED: () => answered(answered(1, { data: { count: 99 } })),
         },
       })
       const sys = system({ side: 'backend' })
@@ -505,6 +509,9 @@ const checks: Array<[string, () => Promise<void>]> = [
       })
       deepStrictEqual(await sys.ask(it, 'SYNC', {}), { ok: true, value: { count: 7 } })
       deepStrictEqual(await sys.ask(it, 'ASYNC', {}), { ok: true, value: { ok: true, nested: [1, 2] } })
+      deepStrictEqual(await sys.ask(it, 'UNDEF', {}), { ok: true, value: undefined })
+      const nestedOut = await sys.ask(it, 'NESTED', {})
+      strictEqual(nestedOut.ok, true)
       strictEqual(sys.read(it).data.count, 7)
       strictEqual(notifications, 0)
       sys.stop()

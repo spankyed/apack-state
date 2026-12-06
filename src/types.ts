@@ -578,7 +578,7 @@ type On<R, H extends string, Taken extends AnyEvent, E extends AnyEvent, N exten
     scope: EventScope<R, H, E, N>,
   ) => Next<R, H> | void
 }
-/** What marks an answer that also changes something, for the kernel to tell it from an answer alone. */
+/** What marks a branded `answered(...)` return value, for the kernel to tell it from a plain answer. */
 export const ANSWERED = Symbol.for('@apackdev/state/answered')
 /** An answer together with what happens next: what an ask's handler returns when answering also changes something, or when `answered(answer)` marks an answer with no change. */
 export interface Answered<V, X = undefined> {
@@ -617,8 +617,9 @@ type NextAfterAwait<R, H extends string> =
     }[Paths<R>]
 
 /**
- * Asks: may be async. What a handler returns is the answer. To change something as well it returns
- * `answered(answer, next)`, where `next` is what any handler returns: where to be, and what data changes.
+ * Asks: may be async. What a handler returns is the answer. Return `answered(answer)` to mark an answer with no
+ * change (disambiguating `unknown`/`{}`/record/generic types for static graph analysis), or `answered(answer, next)`
+ * to change state or data in the same step.
  */
 type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
   [Q in keyof A]?: (

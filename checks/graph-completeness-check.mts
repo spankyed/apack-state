@@ -1455,45 +1455,114 @@ export const ansConcrete = state<Shape, never, { GET: { args: {}; answer: { id: 
     },
   ],
   [
-    'single-arg answered(answer) disambiguates unknown, {}, object, record, and generic answers in sync and async handlers',
+    'single-arg answered(answer) disambiguates unknown, {}, object, record, and generic answers without registering data-only stays',
     () => {
       const source = `
-type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
 declare const port: {
   getUnknown(): unknown
+  getObject(): object
   getRecord(): Promise<Record<string, unknown>>
+  flag: boolean
 }
 const wrap = (v: unknown) => answered(v)
 const unwrap = <T>(v: T): T => v
 export const syncUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
   data: { n: 0 }, initial: 'idle',
-  states: { idle: { answers: { GET: () => answered(port.getUnknown()) } }, dead: {} },
+  states: { idle: { answers: { GET: () => answered(port.getUnknown()) } }, done: {}, dead: {} },
+})
+export const syncObj = state<Shape, never, { GET: { args: {}; answer: object } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => answered(port.getObject()) } }, done: {}, dead: {} },
 })
 export const asyncRec = state<Shape, never, { GET: { args: {}; answer: Record<string, unknown> } }>()({
   data: { n: 0 }, initial: 'idle',
-  states: { idle: { answers: { GET: async () => answered(await port.getRecord()) } }, dead: {} },
+  states: { idle: { answers: { GET: async () => answered(await port.getRecord()) } }, done: {}, dead: {} },
 })
 export const helperTyped = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
   data: { n: 0 }, initial: 'idle',
-  states: { idle: { answers: { GET: () => wrap(port.getUnknown()) } }, dead: {} },
+  states: { idle: { answers: { GET: () => wrap(port.getUnknown()) } }, done: {}, dead: {} },
 })
 export const genericProxy = state<Shape, never, { GET: { args: {}; answer: {} } }>()({
   data: { n: 0 }, initial: 'idle',
-  states: { idle: { answers: { GET: async () => answered(unwrap({} as {})) } }, dead: {} },
+  states: { idle: { answers: { GET: async () => answered(unwrap({} as {})) } }, done: {}, dead: {} },
+})
+export const explicitUndef = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => answered(port.getUnknown(), undefined) } }, done: {}, dead: {} },
+})
+export const nested = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => answered(answered(1, { at: 'dead' })) } }, done: {}, dead: {} },
+})
+export const dataOnly = state<Shape, never, { GET: { args: {}; answer: number } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => answered(1, { data: { n: 2 } }) } }, done: {}, dead: {} },
+})
+export const condMove = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: {
+    idle: { answers: { GET: () => (port.flag ? answered(port.getUnknown()) : answered(1, { at: 'done' as const })) } },
+    done: {},
+    dead: {},
+  },
+})
+export const plainUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => port.getUnknown() } }, done: {}, dead: {} },
 })`
       for (const [mode, graphs] of [
         ['default', graphsIn(source)],
         ['strict', strictGraphsIn(source)],
       ] as const) {
-        for (const g of graphs) {
+        const [
+          syncUnknown,
+          syncObj,
+          asyncRec,
+          helperTyped,
+          genericProxy,
+          explicitUndef,
+          nested,
+          dataOnly,
+          condMove,
+          plainUnknown,
+        ] = graphs
+        for (const g of [syncUnknown!, syncObj!, asyncRec!, helperTyped!, genericProxy!, explicitUndef!, nested!]) {
           strictEqual(g.complete, true, `${g.title} (${mode})`)
           deepStrictEqual(g.unknown, [], `${g.title} (${mode})`)
+          deepStrictEqual(g.stays, [], `${g.title} (${mode})`)
+          ok(!g.text.includes('data only'), `${g.title} (${mode}): ${g.text}`)
           deepStrictEqual(
             g.findings.map((f) => [f.kind, f.message]),
-            [['defect', 'dead is never entered']],
+            [
+              ['defect', 'done is never entered'],
+              ['defect', 'dead is never entered'],
+            ],
             `${g.title} (${mode})`,
           )
         }
+        // Two-arg answered(v, { data }) still records as a data-only stay.
+        strictEqual(dataOnly!.complete, true, `dataOnly (${mode})`)
+        deepStrictEqual(dataOnly!.stays, ['GET (answering) in idle'], `dataOnly (${mode})`)
+        ok(dataOnly!.text.includes('data only'), `dataOnly (${mode}): ${dataOnly!.text}`)
+        // Conditional mixing answered(v) and answered(v, { at: 'done' }) enters done without marking stays.
+        strictEqual(condMove!.complete, true, `condMove (${mode})`)
+        deepStrictEqual(condMove!.stays, [], `condMove (${mode})`)
+        deepStrictEqual(
+          condMove!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+          `condMove (${mode})`,
+        )
+        // Unwrapped unknown answer still reports uncertain (with answered(answer) fix hint in default mode).
+        strictEqual(plainUnknown!.complete, false, `plainUnknown (${mode})`)
+        const expectedHint =
+          mode === 'default'
+            ? 'return answered(answer), an object written out, or answered(answer, next) where it moves'
+            : 'declared without a value'
+        ok(
+          plainUnknown!.findings.some((f) => f.message.includes(expectedHint)),
+          `plainUnknown (${mode}): ${JSON.stringify(plainUnknown!.findings)}`,
+        )
       }
     },
   ],

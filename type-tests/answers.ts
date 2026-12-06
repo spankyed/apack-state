@@ -30,6 +30,20 @@ state<Counter, CounterEvent, CounterAsks>()({
   },
 })
 
+state<Counter, CounterEvent, CounterAsks>()({
+  data: { count: 0 },
+  initial: 'open',
+  states: {
+    open: {
+      answers: {
+        // @ts-expect-error async single-arg answered() still checks the answer type against the ask declaration
+        ADD_LATER: async () => answered(123),
+      },
+    },
+    closed: { data: { reason: given } },
+  },
+})
+
 // Single-arg `answered(answer)` is valid in both sync and async answers with no state/data change.
 state<Counter, CounterEvent, CounterAsks>()({
   data: { count: 0 },
@@ -38,7 +52,7 @@ state<Counter, CounterEvent, CounterAsks>()({
     open: {
       answers: {
         READ: (_, { data }) => answered(data.count),
-        ADD_LATER: async () => answered('added' as const),
+        ADD_LATER: async () => answered('added'),
       },
     },
     closed: { data: { reason: given } },

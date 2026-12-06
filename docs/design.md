@@ -421,7 +421,7 @@ not a `const` literal, and a result whose type does not say which state it names
 more than it does: `void`, which a function returning anything may be given; an `at` its type leaves optional or
 takes only by an index signature (`at?: never` included), which a value of a type that leaves `at` out may carry with
 any name; no `at` at all; an answer of a type `answered(...)` is assignable to (`{ answer: string }`, a record, `Json`),
-which may come with any move; and what `Object.assign` or a merge of type parameters makes, whose later source may
+which may come with any move (return `answered(answer)` when it makes no change); and what `Object.assign` or a merge of type parameters makes, whose later source may
 replace an `at` its type does not declare. A result says where it stays with an `at` its type requires
 (`at: undefined`), or by being written out. A definition held in a name rather than written where `state()` is called
 is not read where it is written: each handler its type names, and each event, ask and timer it may hear, is unknown.
