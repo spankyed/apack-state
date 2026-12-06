@@ -16,6 +16,7 @@ import {
   type StepLog,
   type ViewHost,
 } from '../src/index.ts'
+import { createInspector } from '../src/inspect.ts'
 import { nextTurn } from '../src/turn.ts'
 import { memory, type Rows } from './store.mts'
 
@@ -825,28 +826,105 @@ await run(
           resolved = true
           return value
         })
-        await Promise.resolve()
+        await new Promise<void>(nextTurn)
         strictEqual(resolved, false, 'drain() must wait for held frames behind caughtUp')
         for (const then of waiting.splice(0)) then()
         strictEqual(await drained, true)
         deepStrictEqual(await reached(asked), { ok: true, value: 'made' })
+
+        // Closing while drain() is pending behind caughtUp resolves drain() to false immediately.
+        const held2 = new Promise<void>((resolve) => {
+          onHeld = resolve
+        })
+        void window.ask(asking, 'MAKE', { id: 'drain-2' })
+        await held2
+        const pendingDrain = joined.drain()
         joined.close()
+        strictEqual(await pendingDrain, false)
         strictEqual(await joined.drain(), false)
+
+        // With a manual schedule: drain() waits for in-flight window -> backend frames AND short-circuits to false
+        // if closed while backend holds a frame without pumping the schedule again.
+        const queued: Array<() => void> = []
+        const manualSchedule: Pick<Schedule, 'later'> = {
+          later: (_lane, step) => {
+            queued.push(step)
+          },
+        }
+        const pumpAll = async (): Promise<void> => {
+          for (let i = 0; i < 6; i++) {
+            await Promise.resolve()
+            while (queued.length) queued.shift()!()
+          }
+        }
+        const sStore = memory()
+        const sWaiting: Array<() => void> = []
+        const sBackend = system({
+          side: 'backend',
+          transact: sStore.transact,
+          views: (_f, _v, _a, emit) => {
+            emit({ ok: true, value: sStore.count('thread') })
+            return {
+              stop: () => {},
+              caughtUp: (then) => {
+                sWaiting.push(then)
+              },
+            }
+          },
+        })
+        sBackend.start('threads', threads(sStore))
+        const sWindow = system({ side: 'window', name: WINDOW })
+        using sJoined = connect(sWindow, sBackend, manualSchedule)
+        sWindow.start('panel', panel)
+        const sAsking = sWindow.start('asker', asker)
+        await pumpAll()
+        for (const then of sWaiting.splice(0)) then()
+        await pumpAll()
+
+        // Queue an outbound window -> backend ask on the schedule lane; drain() must wait until the lane pumps.
+        const sAsk1 = sWindow.ask(sAsking, 'MAKE', { id: 'sched-1' })
+        await Promise.resolve()
+        ok(queued.length > 0, 'expected window -> backend ask frame queued on manual schedule')
+        let schedResolved = false
+        const schedDrain = sJoined.drain().then((v) => {
+          schedResolved = true
+          return v
+        })
+        await new Promise<void>(nextTurn)
+        strictEqual(schedResolved, false, 'drain() must wait for in-flight window -> backend frames on schedule')
+        await pumpAll()
+        for (const then of sWaiting.splice(0)) then()
+        await pumpAll()
+        strictEqual(await schedDrain, true)
+        deepStrictEqual(await reached(sAsk1), { ok: true, value: 'made' })
+
+        // Hold a backend frame behind caughtUp, close the link, and do NOT pump the schedule: drain() must short-circuit to false without hanging.
+        void sWindow.ask(sAsking, 'MAKE', { id: 'sched-2' })
+        await pumpAll()
+        ok(sWaiting.length > 0, 'expected backend frame held behind caughtUp under schedule')
+        sJoined.close()
+        strictEqual(await sJoined.drain(), false)
+        sWindow.stop()
+        sBackend.stop()
       },
     ],
     [
-      'port Following supports Symbol.dispose and inspected cancel/unfollow carry wire origin across the link',
+      'port Following supports Symbol.dispose, exact arity, irrevocable cancel/unfollow teardown, and cross-system cancel edges',
       async () => {
         const stoppedHows: Array<PortSending | undefined> = []
+        const stopArgCounts: number[] = []
         let viewStops = 0
+        const insp = createInspector()
         const backend = system({
           side: 'backend',
+          ...insp.hooks('backend'),
           views: (_feature, _view, _args, emit) => {
             emit({ ok: true, value: 1 })
             return {
-              stop: (how) => {
+              stop(...args: [PortSending?]) {
                 viewStops++
-                stoppedHows.push(how)
+                stopArgCounts.push(args.length)
+                stoppedHows.push(args[0])
               },
             }
           },
@@ -874,9 +952,36 @@ await run(
           strictEqual(viewStops, 2)
         }
         strictEqual(viewStops, 2, 'Symbol.dispose after stop() must not double-stop host.views')
+        deepStrictEqual(
+          stopArgCounts,
+          [0, 0],
+          'zero-arg stop/dispose must not pass explicit undefined to Following.stop',
+        )
         strictEqual(stoppedHows.length, 2)
         strictEqual(stoppedHows[0], undefined)
         strictEqual(stoppedHows[1], undefined)
+
+        // Plain `() => void` ViewHost cleanup functions never receive PortSending even when unfollowed by an inspected window.
+        const plainStopArgCounts: number[] = []
+        const plainBackend = system({
+          side: 'backend',
+          views: (_feature, _view, _args, emit) => {
+            emit({ ok: true, value: 1 })
+            return function (...args: unknown[]) {
+              plainStopArgCounts.push(args.length)
+            }
+          },
+        })
+        const plainSub = plainBackend.port.follow(
+          'threads',
+          'count',
+          {},
+          () => {},
+          () => {},
+        )
+        plainSub.stop({ origin: { from: 'w', step: 1 } })
+        deepStrictEqual(plainStopArgCounts, [0], 'bare ViewHost cleanup function must be called with 0 arguments')
+        plainBackend.stop()
 
         const noViews = system({ side: 'window', name: WINDOW })
         {
@@ -890,12 +995,13 @@ await run(
           emptySub.stop()
         }
 
-        // Inspected window sends wire origin on both `left` (cancel) and `unfollow` (stop) across @apackdev/link,
-        // and defers in-step `left` until after `transact` commits.
+        // Inspected window sends exact wire origin on both `left` (cancel) and `unfollow` (stop) across @apackdev/link,
+        // defers in-step `left` until after `transact` commits, and stitches a cross-system `cancel` edge in inspect.ts.
         let onSlowStart: (() => void) | undefined
         const slowStarted = new Promise<void>((resolve) => {
           onSlowStart = resolve
         })
+        const slowAbortReasons: unknown[] = []
         const slowThreads = state<{}, never, ThreadAsks>()({
           answers: {
             CREATE: (_args, { outside }) =>
@@ -903,7 +1009,14 @@ await run(
                 (signal) =>
                   new Promise<{ id: string }>((_resolve, reject) => {
                     onSlowStart?.()
-                    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+                    signal.addEventListener(
+                      'abort',
+                      () => {
+                        slowAbortReasons.push(signal.reason)
+                        reject(new Error('aborted'))
+                      },
+                      { once: true },
+                    )
                   }),
               ),
           },
@@ -911,10 +1024,16 @@ await run(
         backend.start('threads', slowThreads)
         let inTransact = false
         let leftDuringTransact = false
+        const winLogs: StepLog[] = []
+        const winHooks = insp.hooks('win')
         const cancelWin = system({
           side: 'window',
           name: WINDOW,
-          log: () => {},
+          log: (entry) => {
+            winLogs.push(entry)
+            winHooks.log(entry)
+          },
+          onDefect: winHooks.onDefect,
           transact: (run) => {
             inTransact = true
             try {
@@ -962,15 +1081,110 @@ await run(
         cancelWin.send(h, { type: 'STOP' })
         await rest()
         strictEqual(leftDuringTransact, false, 'in-step `left` must flush post-commit, never inside transact()')
+        ok(slowAbortReasons[0] instanceof Error && slowAbortReasons[0].message === 'Whoever asked has gone')
+        const followSent = winLogs.flatMap((l) => l.sent).find((s) => s.kind === 'follow')!
+        const askSent = winLogs.flatMap((l) => l.sent).find((s) => s.kind === 'ask')!
+        const stopLog = winLogs.find((l) => l.handled.some((item) => item.kind === 'event' && item.name === 'STOP'))!
         strictEqual(leftOrigins.length, 1)
-        ok(leftOrigins[0] && typeof (leftOrigins[0] as { from?: unknown }).from === 'string')
+        deepStrictEqual(leftOrigins[0], {
+          from: stopLog.systemId,
+          step: stopLog.number,
+          opId: askSent.id,
+          ref: 'threads',
+        })
         strictEqual(unfollowOrigins.length, 1)
-        ok(unfollowOrigins[0] && typeof (unfollowOrigins[0] as { from?: unknown }).from === 'string')
+        deepStrictEqual(unfollowOrigins[0], {
+          from: stopLog.systemId,
+          step: stopLog.number,
+          opId: followSent.id,
+          ref: 'threads',
+        })
         strictEqual(stoppedHows.length, 3)
-        const stopMeta: PortSending | undefined = stoppedHows.at(2)
-        ok(stopMeta?.origin && typeof stopMeta.origin.step === 'number')
+        strictEqual(stopArgCounts[2], 1)
+        deepStrictEqual(stoppedHows[2], { origin: unfollowOrigins[0] })
 
-        // Cancelling a nested upstream ask outside a step (via port.ask's cancel handle) sends `left` cleanly without an invalid step origin.
+        // Inspector stitches a cross-system `cancel` edge from window's STOP step to backend's abandonment step.
+        const cancelEdge = insp.edges.find(
+          (e) => e.kind === 'cancel' && e.fromSystem === 'win' && e.toSystem === 'backend',
+        )
+        ok(cancelEdge, `expected cross-system cancel edge, got ${JSON.stringify(insp.edges)}`)
+        strictEqual(cancelEdge.fromStep, stopLog.number)
+        strictEqual(cancelEdge.opId, askSent.id)
+        strictEqual(cancelEdge.ref, 'threads')
+        strictEqual(cancelEdge.name, 'CREATE')
+        const explained = insp.explain('threads', { system: 'backend' })
+        ok(
+          explained.steps.some((s) => s.system === 'win' && s.log.number === stopLog.number),
+          'explain() must trace backend abandonment back to the cancelling window step',
+        )
+
+        // Cross-system `cancel` edge survives `inspector.clear()` (when `ops` was wiped while `byId` stays intact),
+        // and a domain Refusal thrown after `left` arrived does NOT get misattributed as a `cancel` edge.
+        let onClearSlow: (() => void) | undefined
+        onSlowStart = () => onClearSlow?.()
+        const clearStarted = new Promise<void>((resolve) => {
+          onClearSlow = resolve
+        })
+        const hClear = cancelWin.start('c2', caller)
+        await rest()
+        cancelWin.send(hClear, { type: 'GO' })
+        await clearStarted
+        insp.clear()
+        cancelWin.send(hClear, { type: 'STOP' })
+        await rest()
+        ok(
+          insp.edges.some((e) => e.kind === 'cancel' && e.fromSystem === 'win' && e.toSystem === 'backend'),
+          `expected post-clear cross-system cancel edge, got ${JSON.stringify(insp.edges)}`,
+        )
+
+        // Domain Refusal thrown after `left` arrived is not stamped with the remote cancel origin.
+        const refusalInsp = createInspector()
+        let onRefusalStart: (() => void) | undefined
+        const refusalStarted = new Promise<void>((resolve) => {
+          onRefusalStart = resolve
+        })
+        const refusalBackend = system({ side: 'backend', ...refusalInsp.hooks('backend') })
+        type RefusingAsks = {
+          CREATE: { args: { id: string }; answer: { id: string }; refuses: 'conflict' }
+        }
+        refusalBackend.start(
+          'threads',
+          state<{}, never, RefusingAsks>()({
+            answers: {
+              CREATE: async (_args, { outside, refuse }) => {
+                try {
+                  return await outside(
+                    (signal) =>
+                      new Promise<{ id: string }>((_resolve, reject) => {
+                        onRefusalStart?.()
+                        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+                      }),
+                  )
+                } catch {
+                  throw refuse('conflict', 'domain refusal after abort')
+                }
+              },
+            },
+          }),
+        )
+        const refusalWin = system({ side: 'window', name: WINDOW, ...refusalInsp.hooks('win') })
+        using _refusalConn = connect(refusalWin, refusalBackend)
+        const rh = refusalWin.start('c', caller)
+        await rest()
+        refusalWin.send(rh, { type: 'GO' })
+        await refusalStarted
+        refusalWin.send(rh, { type: 'STOP' })
+        await rest()
+        strictEqual(
+          refusalInsp.edges.some((e) => e.kind === 'cancel' && e.fromSystem === 'win' && e.toSystem === 'backend'),
+          false,
+          'domain Refusal after left must not be attributed as a cancel edge',
+        )
+        refusalWin.stop()
+        refusalBackend.stop()
+
+        // Cancelling a nested upstream ask outside a step — including inside a `subscribe()` callback while `flushing`
+        // (and `activeStep` is still set) — sends `left` cleanly with `origin === undefined`.
         const proxy = state<{}, never, { PROXY: { args: {}; answer: string } }>()({
           answers: {
             PROXY: async (_args, { ask }) => {
@@ -979,7 +1193,12 @@ await run(
             },
           },
         })
+        const counter = state<{ data: { n: number } }, { type: 'INC' }>()({
+          data: { n: 0 },
+          on: { INC: (_, { data }) => ({ data: { n: data.n + 1 } }) },
+        })
         cancelWin.start('proxy', proxy)
+        const counterHandle = cancelWin.start('counter', counter)
         let onNestedSlow: (() => void) | undefined
         onSlowStart = () => onNestedSlow?.()
         const nestedStarted = new Promise<void>((resolve) => {
@@ -993,12 +1212,19 @@ await run(
           () => {},
         )
         await nestedStarted
-        abortProxy()
+        let cancelledFromSub = false
+        const unsub = cancelWin.subscribe(() => {
+          if (cancelledFromSub) return
+          cancelledFromSub = true
+          abortProxy()
+        })
+        cancelWin.send(counterHandle, { type: 'INC' })
+        unsub()
         await rest()
-        strictEqual(leftOrigins.length, 2)
-        strictEqual(leftOrigins[1], undefined)
+        strictEqual(leftOrigins.length, 3)
+        strictEqual(leftOrigins[2], undefined, 'out-of-step cancel inside subscribe() must never stamp flushing step')
 
-        // When outer `transact` fails to commit during a state exit that cancelled an ask, `lost` still delivers `left` to the backend.
+        // When outer `transact` fails to commit during a state exit that cancelled an ask & view, `lost` still delivers BOTH `left` and `unfollow`.
         let failCommit = false
         let depth = 0
         const lostDefects: string[] = []
@@ -1018,9 +1244,11 @@ await run(
           },
         })
         let lostLeft = 0
+        let lostUnfollow = 0
         using lostConn = connect(lostWin, backend)
         lostConn.backend.onFrame((frame) => {
           if (frame.kind === 'left') lostLeft++
+          if (frame.kind === 'unfollow') lostUnfollow++
         })
         let onLostSlow: (() => void) | undefined
         onSlowStart = () => onLostSlow?.()
@@ -1035,7 +1263,127 @@ await run(
         lostWin.send(lh, { type: 'STOP' })
         await rest()
         strictEqual(lostLeft, 1, 'lost transaction must still cancel in-flight remote asks')
+        strictEqual(lostUnfollow, 1, 'lost transaction must still unfollow active remote views')
         ok(lostDefects.length > 0)
+
+        // When a handler stops a sibling state (with active remote ask + view) and then throws (`unsay()`), BOTH `left`
+        // and `unfollow` still reach the backend and `inspector.inFlight()` does not leak.
+        const unsayInsp = createInspector()
+        const unsayWin = system({ side: 'window', name: WINDOW, ...unsayInsp.hooks('win') })
+        let unsayLeft = 0
+        let unsayUnfollow = 0
+        using unsayConn = connect(unsayWin, backend)
+        unsayConn.backend.onFrame((frame) => {
+          if (frame.kind === 'left') unsayLeft++
+          if (frame.kind === 'unfollow') unsayUnfollow++
+        })
+        let onUnsaySlow: (() => void) | undefined
+        onSlowStart = () => onUnsaySlow?.()
+        const unsayStarted = new Promise<void>((resolve) => {
+          onUnsaySlow = resolve
+        })
+        const uh = unsayWin.start('c', caller)
+        const stopper = state<{}, { type: 'BOOM' }>()({
+          on: {
+            BOOM: () => {
+              unsayWin.stop(uh)
+              throw new Error('handler blew up after stop')
+            },
+          },
+        })
+        const sh = unsayWin.start('stopper', stopper)
+        await rest()
+        unsayWin.send(uh, { type: 'GO' })
+        await unsayStarted
+        unsayWin.send(sh, { type: 'BOOM' })
+        await rest()
+        strictEqual(unsayLeft, 1, 'unsay() must not drop irrevocable remote ask cancellation')
+        strictEqual(unsayUnfollow, 1, 'unsay() must not drop irrevocable remote view unfollow')
+        deepStrictEqual(unsayInsp.inFlight(), [], 'unsay() must not leak unfollowed views in inspector.inFlight()')
+        unsayWin.stop()
+
+        // Uninspected window calls custom Port cancel/stop with 0 arguments (no explicit `undefined`),
+        // a throwing `Following.stop()` during detach still records `unfollow` in `inspector.inFlight()`,
+        // and a custom `Port.ask` that synchronously aborts the caller still invokes its cancel handle.
+        const uninspLeaveArgs: number[] = []
+        const uninspStopArgs: number[] = []
+        const uninspWin = system({ side: 'window', name: WINDOW })
+        uninspWin.attach({
+          tell: () => {},
+          ask: () =>
+            function (...args: unknown[]) {
+              uninspLeaveArgs.push(args.length)
+            },
+          follow: () => ({
+            stop(...args: unknown[]) {
+              uninspStopArgs.push(args.length)
+            },
+          }),
+        })
+        const uninspH = uninspWin.start('c', caller)
+        uninspWin.send(uninspH, { type: 'GO' })
+        uninspWin.send(uninspH, { type: 'STOP' })
+        deepStrictEqual(uninspLeaveArgs, [0], 'uninspected cancel must call leave() with 0 args')
+        deepStrictEqual(uninspStopArgs, [0], 'uninspected unfollow must call stop() with 0 args')
+        uninspWin.stop()
+
+        const detachInsp = createInspector()
+        const detachWin = system({ side: 'window', name: WINDOW, ...detachInsp.hooks('win') })
+        const detachPort = detachWin.attach({
+          tell: () => {},
+          ask: () => () => {},
+          follow: () => ({
+            stop: () => {
+              throw new Error('stop boom on detach')
+            },
+          }),
+        })
+        const dh = detachWin.start('c', caller)
+        detachPort()
+        // Log one more step so outside-step `say(unfollowed)` flushes into the inspector log.
+        detachWin.stop(dh)
+        deepStrictEqual(detachInsp.inFlight(), [], 'throwing Following.stop on detach must not leak inFlight()')
+        ok(
+          detachInsp.defects.some(
+            (d) => d.ref === 'c' && d.message.includes('stopping a view') && d.message.includes('stop boom'),
+          ),
+        )
+        detachWin.stop()
+
+        // Custom Port whose `ask()` synchronously aborts the ask before returning still calls `leave()`.
+        let syncAbortLeaveCalls = 0
+        let abortSyncProxy!: () => void
+        const syncAbortWin = system({ side: 'window', name: WINDOW })
+        syncAbortWin.attach({
+          tell: () => {},
+          ask: () => {
+            abortSyncProxy()
+            return () => {
+              syncAbortLeaveCalls++
+            }
+          },
+          follow: () => ({ stop: () => {} }),
+        })
+        const delayedProxy = state<{}, never, { PROXY: { args: {}; answer: string } }>()({
+          answers: {
+            PROXY: async (_args, { ask }) => {
+              await Promise.resolve()
+              const out = await ask('threads', 'CREATE', { id: 'sync-abort' })
+              return out.ok ? out.value.id : out.failure.kind
+            },
+          },
+        })
+        syncAbortWin.start('proxy', delayedProxy)
+        abortSyncProxy = syncAbortWin.port.ask(
+          'proxy',
+          'PROXY',
+          {},
+          () => {},
+          () => {},
+        )
+        await rest()
+        strictEqual(syncAbortLeaveCalls, 1, 'sync abort inside peer.ask() must still invoke leave()')
+        syncAbortWin.stop()
 
         // A custom Port whose cancel handle throws outside a step reports a defect via `safely('leaving an ask', ...)`.
         const throwDefects: string[] = []

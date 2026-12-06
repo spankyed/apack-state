@@ -180,11 +180,6 @@
     "why": "A note in the trace, not a DEFECT: whether it is written and in what words is for a person reading the trace, and no behaviour follows from it"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | return () => gone.abort(new Error('Whoever asked has gone')) | \"\"",
-    "original": "'Whoever asked has gone'",
-    "why": "The reason a handler's signal is aborted with when its asker goes: what is said is that it was aborted, which it is either way; the reason's words are wording"
-  },
-  {
     "key": "src/kernel.ts | ConditionalExpression | if (!this.settled) { | true",
     "original": "!this.settled",
     "why": "A question is ended by resolving a promise, here or across a link to one; a second end resolves it again, which a promise ignores, so whether the guard holds is seen by nothing"

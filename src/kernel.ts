@@ -229,7 +229,7 @@ class Queue<T> {
     return out
   }
 }
-const refusal = (kind: string, message: string, data?: object): AnyOutcome => ({
+const refusal = (kind: string, message: string, data?: object): Extract<AnyOutcome, { ok: false }> => ({
   ok: false,
   failure: { ...data, kind, message },
 })
@@ -490,6 +490,7 @@ type Item = Led &
         question: Question
         outcome: AnyOutcome
         change?: { of: Active; next: unknown }
+        across?: true
         origin?: WireOrigin
       }
     | { kind: 'out'; leave: () => void; said?: Said }
@@ -1000,10 +1001,10 @@ export function system<N extends Net = Net>(host: {
    * `ORIGIN` limit); omits `ref` if including it would exceed the cap, and omitted altogether when uninspected (`!host.log`).
    */
   const wireHow = (opId?: number, ref?: string): PortSending | undefined => {
-    if (!host.log || activeStep === undefined) return undefined
+    if (!host.log) return undefined
     const base: WireOrigin = {
       from: systemId,
-      step: activeStep,
+      step: activeStep!,
       ...(opId === undefined ? {} : { opId }),
     }
     if (ref) {
@@ -1131,9 +1132,28 @@ export function system<N extends Net = Net>(host: {
     const noop = (): void => {}
     leaving.push(Object.assign(noop, { lost: noop, said, anyway: true as const }))
   }
+  /** Maps incoming cross-link ask questions to the remote cancel `WireOrigin` once the asker sends `left`. */
+  const cancelOriginOf = new WeakMap<Question, WireOrigin>()
   const out = (leave: () => void, said?: Said, unsaid?: () => void): void => {
     if (stepping) leaving.push(Object.assign(leave, { said, unsaid }))
     else arrive({ kind: 'out', leave, ...(said ? { said } : {}) })
+  }
+  /**
+   * Irrevocable wire teardown whose local state is already gone: stays across `unsay()` (`anyway: true`) and `lost`
+   * commits (`lost: inStep`), and never stamps an unrelated `activeStep` when triggered outside a step.
+   */
+  const leaveIrrevocably = (
+    label: string,
+    inStep: () => void,
+    outside: () => void,
+    said?: Sent,
+    ref?: string,
+  ): void => {
+    if (stepping) {
+      leaving.push(Object.assign(inStep, { lost: inStep, anyway: true as const, ...(said ? { said } : {}) }))
+    } else {
+      safely(label, outside, ref)
+    }
   }
 
   /** A name is a backend system: here on the backend, across the link from a window. A handle is always here. */
@@ -1295,9 +1315,15 @@ export function system<N extends Net = Net>(host: {
             let settled = false
             let leave: (how?: PortSending) => void
             const gone = (): void => {
-              const cancel = (): void => leave(wireHow(opId, ref))
-              if (stepping) leaving.push(Object.assign(cancel, { lost: cancel }))
-              else safely('leaving an ask', cancel)
+              leaveIrrevocably(
+                'leaving an ask',
+                () => {
+                  const how = wireHow(opId, ref)
+                  if (how === undefined) leave()
+                  else leave(how)
+                },
+                () => leave(),
+              )
             }
             try {
               leave = peer.ask(
@@ -1322,6 +1348,10 @@ export function system<N extends Net = Net>(host: {
               throw error
             }
             if (settled) return
+            if (abort.aborted) {
+              gone()
+              return
+            }
             abort.addEventListener('abort', gone, { once: true })
           },
           { kind: 'ask', to: ref, name, id: opId },
@@ -2314,13 +2344,23 @@ export function system<N extends Net = Net>(host: {
               const live = following
               following = undefined
               const unfollowed: Sent = { kind: 'unfollow', to: feature, name: view, id: opId }
-              // In a step, the port is told as the step commits. Leaving its backend takes no step: the port is told
-              // at once, and the next step to be logged says it.
-              if (stepping) out(() => live?.stop(wireHow(opId, feature)), unfollowed)
-              else {
-                live?.stop()
-                say(unfollowed)
-              }
+              // In a step, the port is told as the step commits (and still runs across `unsay` / `lost`). Leaving its
+              // backend takes no step: the unfollow is logged before stopping the port so a throwing `stop` cannot leak it.
+              leaveIrrevocably(
+                'stopping a view',
+                () => {
+                  if (!live) return
+                  const how = wireHow(opId, feature)
+                  if (how === undefined) live.stop()
+                  else live.stop(how)
+                },
+                () => {
+                  say(unfollowed)
+                  live?.stop()
+                },
+                unfollowed,
+                top.ref,
+              )
             }
           })
       const matchFollows = (): void => {
@@ -3023,6 +3063,7 @@ export function system<N extends Net = Net>(host: {
           ref: asked.ref,
           name: asked.name,
           id: asked.id,
+          ...(item.across ? { across: acrossFrom } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
         }
       }
@@ -3124,7 +3165,7 @@ export function system<N extends Net = Net>(host: {
     const signal = gone ? AbortSignal.any([found.of.controller.signal, gone]) : found.of.controller.signal
     const own = new AbortController()
     const workSignal = AbortSignal.any([signal, own.signal])
-    const failed = (error: unknown): AnyOutcome => {
+    const failed = (error: unknown): Extract<AnyOutcome, { ok: false }> => {
       if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
       // The handler was itself asking, and whoever asked it went: it stopped answering, it did not fail.
       if (error instanceof Cancelled) return refusal('abandoned', error.message)
@@ -3178,7 +3219,9 @@ export function system<N extends Net = Net>(host: {
           (error) => {
             const outcome = failed(error)
             own.abort()
-            if (!abandoned.has(question)) arrive({ kind: 'answer', question, outcome })
+            const origin = outcome.failure.kind === 'abandoned' ? cancelOriginOf.get(question) : undefined
+            if (!abandoned.has(question))
+              arrive({ kind: 'answer', question, outcome, ...(origin ? { across: true as const, origin } : {}) })
           },
         )
         // What it wrote before it waited is kept: it answers in a later step, and this one is made.
@@ -3866,18 +3909,22 @@ export function system<N extends Net = Net>(host: {
       }),
     ask: (to, name, args, progress, done, how) => {
       const gone = new AbortController()
+      const question = new Question((outcome, replyHow) => done(outcome as PortOutcome, replyHow))
       arrive({
         kind: 'ask',
         ref: to,
         name,
         args: args as object,
-        question: new Question((outcome, replyHow) => done(outcome as PortOutcome, replyHow)),
+        question,
         progress: (update, progressHow) => progress(update, progressHow),
         gone: gone.signal,
         across: true,
         ...(how?.origin ? { origin: how.origin } : {}),
       })
-      return () => gone.abort(new Error('Whoever asked has gone'))
+      return (cancelHow) => {
+        if (cancelHow?.origin) cancelOriginOf.set(question, cancelHow.origin)
+        gone.abort(new Error('Whoever asked has gone'))
+      }
     },
     follow: (feature, view, args, updated, failed) => {
       if (!host.views) {
@@ -3885,12 +3932,12 @@ export function system<N extends Net = Net>(host: {
         return { stop: () => {}, [Symbol.dispose]: () => {} }
       }
       const running = host.views(feature, view, args as object, (update) => updated(update))
-      const following: Following = typeof running === 'function' ? { stop: running } : running
+      const following: Following = typeof running === 'function' ? { stop: () => running() } : running
       let stopped = false
       const stop = (stopHow?: PortSending): void => {
         if (stopped) return
         stopped = true
-        safely('stopping a view', () => following.stop(stopHow))
+        safely('stopping a view', () => (stopHow === undefined ? following.stop() : following.stop(stopHow)))
       }
       return {
         stop,

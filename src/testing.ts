@@ -64,6 +64,18 @@ export interface Connected {
   readonly backend: Link
 }
 
+/** Resolves `true` once both drains succeed, or short-circuits to `false` as soon as either side reports closed. */
+const drainBoth = (a: Promise<boolean>, b: Promise<boolean>): Promise<boolean> =>
+  new Promise<boolean>((resolve) => {
+    let remaining = 2
+    const onResult = (ok: boolean): void => {
+      if (!ok) resolve(false)
+      else if (--remaining === 0) resolve(true)
+    }
+    void a.then(onResult)
+    void b.then(onResult)
+  })
+
 /**
  * Joins a window and a backend across `@apackdev/link` over an in-memory transport. Given a schedule, each direction
  * of the link is a lane of its own, so every ordering of the two systems and the link is explored together.
@@ -110,10 +122,7 @@ export function connect(
     [Symbol.dispose]: () => {
       windowLink[Symbol.dispose]()
     },
-    drain: async () => {
-      const [upOk, downOk] = await Promise.all([toBackend.drain(), toWindow.drain()])
-      return upOk && downOk
-    },
+    drain: () => drainBoth(toBackend.drain(), toWindow.drain()),
     window: windowLink,
     backend: backendLink,
   }

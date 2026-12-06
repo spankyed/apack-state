@@ -812,7 +812,7 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
         }
       } else {
         const from = originPending(h.origin)
-        if (from) cause(h.kind as CausalEdge['kind'], from, h)
+        if (from) cause(h.across ? 'cancel' : (h.kind as CausalEdge['kind']), from, h)
       }
     }
 
