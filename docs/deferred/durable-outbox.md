@@ -6,8 +6,10 @@ it worth having, and what it would take. It is left out of [the plan](../plan.md
 ## What it is
 
 Nothing a step says leaves before its rows are kept: an answer, a broadcast, progress and word to a peer are held
-and released after the unit commits ([the plan](../plan.md), Rows). What holds them is in memory. A process that
-ends after the commit and before they leave has kept the rows and lost what was to be said.
+and released after the unit commits ([the plan](../plan.md), Rows; for gating release on the database durability
+watermark `D` rather than commit alone, see [durability-gate.md](../planned/durability-gate.md)). What holds them is
+in memory. A process that ends after the commit (or after `D` passes) and before they leave has kept the rows and lost
+what was to be said.
 
 An outbox kept on disk closes that. What a step says is written as rows in the step's own unit, a sender reads
 them after the commit and removes each once it is delivered, and a process that starts again sends what is still

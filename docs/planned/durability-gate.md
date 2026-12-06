@@ -1,0 +1,144 @@
+# Durability Output Gate
+
+Status: approved design, not built (2026-12-06). Waits on `elmdb` v3 (`spankyed/elmdb#299`, `hardwood` storage cutover)
+exposing `transactWithReceipt` and `durable(seq)` / `waitDurable(seq)` to JavaScript.
+
+When built, move this document's design into [design.md](../design.md) and [plan.md](../plan.md) in the same PR.
+
+## Problem
+
+Under `elmdb` v2, a synchronous commit that fails its post-commit sync throws `NOT_DURABLE` **after** the commit has
+been applied and its change set delivered to watches (`elmdb/docs/architecture/engine.md`, durability). Because the
+kernel only sees an exception thrown out of `host.transact`, it cannot tell whether the database rolled back before
+commit or committed and then failed durability. Today's `lost` path therefore has to tell callers that the database
+outcome is unknown and warns them not to retry as though refused (`src/kernel.ts`, [plan.md](../plan.md) Rows rule 8).
+
+## Upstream Primitive (`elmdb` v3 on `hardwood`)
+
+Under `elmdb` v3 on `hardwood` (`elmdb/docs/v3/api-decisions.md` §2 & §11, `elmdb/docs/v3/seam.md` §2):
+
+- Every commit returns its monotonic commit sequence `seq` (or `null` when a unit wrote nothing or rolled back all
+  writes) via `engine.transactWithReceipt(fn, opts)` → `{ value, seq, durable }`.
+- `admin.durable(seq)` / `admin.waitDurable(seq)` answers one of three settled/pending states backed by `hardwood`'s
+  `Db::durable(seq)` and `Db::wait_durable(seq)`: **`durable`**, **`lost`**, or **`not yet`** (with `waitDurable(seq)`
+  always resolving to a settled `'durable' | 'lost'`).
+- Durability is strictly prefix-monotonic: recovery always opens to the durable prefix, so a `lost` commit takes every
+  later commit with it.
+
+Therefore durability across the whole database collapses to **one watermark `D`** that moves monotonically forward, or a
+single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gone).
+
+## Design
+
+### 1. Rule 6's "kept" becomes durable
+
+- **`transact` never waits for disk sync and never throws after a commit:** the host wires `transactWithReceipt`
+  **without** `waitDurable: true`.
+- **Ordered leaving queue (`src/kernel.ts`):** each step's answers, outgoing sends (windows, peers), progress, and
+  subscriber notifications go into an in-memory leaving queue ordered by the step's commit `seq` (zero-write steps
+  inherit the current highest pending `seq`, or release immediately when the queue is empty and nothing ahead is
+  un-synced).
+  - When `D` advances, every queued entry with `seq <= D` is released in FIFO order — **O(1) amortized** per step.
+  - When durability reports `lost` from `L`, every queued entry with `seq >= L` is dropped (and in-step asks failed as
+    `lost`), nothing above `D` ever left, and the system stops.
+- **One wait per group sync, not per step:** while queued entries exist, the kernel awaits durability once on the newest
+  pending `seq` (or listens to the frontier signal), coalescing arbitrarily many steps into one wait per group sync.
+- **Pipelined execution (Cloudflare Durable Objects output gate):** subsequent steps keep running while syncs are
+  pending, reading and writing against the database's latest committed head. States run ahead of `D`, **never** ahead of
+  the rows, and nothing externally observable leaves until `D` passes the step's `seq`.
+
+### 2. Definite `lost` semantics (Rule 8 becomes literally true)
+
+With the gate in place, `status: 'lost'` splits cleanly into two definite causes — no "unknown outcome" ambiguity:
+
+1. **Refused before commit (`transact` threw pre-commit):** e.g., `WRITE_CONFLICT`, `DATA_REPLACED`, or a disk/write
+   error before commit. Nothing changed in the database; `src/kernel.ts`'s ask refusal can accurately state that nothing
+   was changed again.
+2. **`durable(seq)` answered `lost` from `L`:** the commit was made in memory/journal and is now definitively gone
+   (along with every commit `>= L`); nothing for `seq >= L` had left the kernel; the system stops.
+
+Rule 8 ("Nothing has left yet") becomes literally true for kernel outputs.
+
+### 3. Host integration (zero-export bias)
+
+Expose the durability signal through an existing `system(host)` option (or an optional shape on `host.transact` / host
+config) rather than adding a new top-level export from `@apackdev/state`. Exact option shape is finalized when
+`elmdb` v3's JS surface settles, carrying:
+- the step's commit `seq: number | null` (from `transactWithReceipt`);
+- a frontier wait/query over `durable(seq)` / `waitDurable(seq)`.
+
+## Decisions to Record
+
+### 1. Views over the link vs. watermark `D` (Rule 7)
+
+Under `elmdb` v3, watches run against committed head (ahead of `D`). Two choices exist when building the gate; pick one
+and record a sentence in [plan.md](../plan.md) Rows rule 7 either way:
+
+- **Option A — Views also wait for `D`:** a window never observes an un-synced commit at all (neither via views nor via
+  step answers/broadcasts). Simplest mental model ("nothing leaves the backend before `D`, views included"), at the cost
+  of gating view delivery on the group-sync frontier.
+- **Option B — Views stay on committed head while step outputs wait for `D`:** a window may briefly render a row from a
+  commit whose sync later answers `lost` (and then sees the watch refresh back to the durable prefix on restart), while
+  no answer, broadcast, or peer send ever confirmed the step. Faster UI echo, but Rule 7 must state explicitly that a
+  window's view can briefly show an un-synced commit that is later lost.
+
+### 2. Latency and throughput cost
+
+- **Answer latency:** each writing step's answer waits for the next group sync (the same latency already paid by
+  synchronous durable commits, without blocking subsequent steps behind it).
+- **Throughput:** unchanged — steps continue pipelining on the writer while prior syncs flush in the background, and
+  only one wait is outstanding per group sync.
+
+## Relationship to Deferred & Planned Work
+
+- **Transactional outbox ([../deferred/durable-outbox.md](../deferred/durable-outbox.md)):** the durability gate is an
+  **in-memory** output gate for a live process — it guarantees nothing leaves before `D`, and drops unsynced outputs if
+  the commit is lost, without writing sayings to disk. A crash *after* `D` passes and *before* an in-memory send
+  finishes still loses that send; closing *that* gap belongs to the disk-backed outbox in
+  [durable-outbox.md](../deferred/durable-outbox.md), which stays deferred until resumable flows outlive the process.
+- **Ceiling not taken now (in-process restart from rows):** on a `lost` commit from `L`, this design still stops the
+  whole system rather than attempting to rewind or restart states from the durable rows in-process. Per-root fault
+  isolation and graceful reload live in [fault-containment-and-drain.md](fault-containment-and-drain.md); in-process
+  state rebuild after a lost durability prefix stays out of scope here.
+- **Write-conflict replay ([../deferred/step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md)):**
+  unchanged — `WRITE_CONFLICT` remains a pre-commit refusal that stops the system as `lost` without replaying.
+
+## Call Sites Affected When Built
+
+### `@apackdev/state`
+- `src/kernel.ts`: `system(host)` host option (durability signal alongside `transact`), `seq`-keyed leaving queue
+  released at `D` (O(1) amortized, one wait per sync), and definite pre-commit vs. durability-`lost` refusal/defect
+  wording.
+- `checks/store.mts`: add a schedule-controlled durability frontier (`D` / `L`) to `memory()` so checks run without
+  `elmdb`.
+- `checks/store-elmdb.mts`: switch from `engine.transact` to `engine.transactWithReceipt` + `admin.waitDurable` /
+  `admin.durable`; remove any v2 `NOT_DURABLE` test workaround once v3 replaces it.
+- `checks/rows-check.mts`: the commit-then-throw case becomes commit-then-lost with the same assertions, plus new
+  ordering checks below.
+- `docs/design.md` & `docs/plan.md` (Rows rules 6, 7, 8): fold this doc in and delete `docs/planned/durability-gate.md`.
+
+### `elmdb` (`spankyed/elmdb`)
+- `packages/ears/src/engine.ts` (`transactWithReceipt`, `admin.durable`, `admin.waitDurable`) and
+  `packages/ears/src/database.ts` (`transactWithReceipt`, `durable`, `waitDurable`): expose receipt `{ value, seq, durable }`
+  and settled durability frontier backed by `hardwood`'s `Db::durable(seq)` / `Db::wait_durable(seq)`.
+- `packages/ears/src/watch.ts` (`Watching.caughtUp`): unchanged under Option B; extended to respect `D` if Option A is
+  chosen.
+
+### `apack` (`spankyed/monorepo`)
+- `packages/apack-host/src/bus/app.ts` (`createAppBus`, currently `transact: (fn) => boundEars().transact(fn)`): switch
+  to `boundEars().transactWithReceipt(fn)` (without `waitDurable`) and pass the durability frontier.
+- `packages/apack-host/src/bus/bus.ts` (`createBus`, `system({ side: 'backend', transact, ... })`): forward the receipt
+  and durability frontier into `@apackdev/state`'s `system(host)`.
+- `packages/apack-host/src/views/index.ts` (`createViewHost`, `caughtUp`): update only if Option A (views wait for `D`)
+  is chosen.
+
+## Verification Plan (When Built)
+
+Run under `@apackdev/orderings` across all interleavings of `D` advancing by any amount at any point, `lost` occurring
+at any `L`, and a sync failing mid-step (exhaustive where feasible, seeded otherwise, with failures naming their seed).
+Hold two properties:
+
+1. **Output gate:** nothing belonging to a step with `seq > D` ever left (no answer, send, progress, or subscriber
+   notification).
+2. **Restart consistency:** after a lost commit at `L`, a system started again has states equal to what the database
+   rows hold (the durable prefix `< L`).

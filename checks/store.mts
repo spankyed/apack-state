@@ -22,6 +22,57 @@ export interface KeyRange {
   readonly to?: string
 }
 
+export type CommitFault = 'abort' | 'commit'
+
+/**
+ * Wraps a store's `transact` to inject a failure on the next outer unit that writes:
+ * `'abort'` throws inside `transact` after the body returns (so the store aborts the unit);
+ * `'commit'` lets `transact` finish and commit, then throws.
+ */
+export function injectTransactFault(
+  raw: <T>(run: () => T) => T,
+  wrote: () => boolean,
+): {
+  transact: <T>(run: () => T) => T
+  failNext(why: string | Error, mode?: CommitFault): void
+} {
+  let depth = 0
+  let failing: { error: Error; mode: CommitFault } | undefined
+  return {
+    transact: (run) => {
+      const outer = depth === 0
+      let unitWrote = false
+      depth++
+      let value: ReturnType<typeof run>
+      try {
+        value = raw(() => {
+          const out = run()
+          if (outer) {
+            unitWrote = wrote()
+            if (unitWrote && failing?.mode === 'abort') {
+              const { error } = failing
+              failing = undefined
+              throw error
+            }
+          }
+          return out
+        })
+      } finally {
+        depth--
+      }
+      if (outer && unitWrote && failing?.mode === 'commit') {
+        const { error } = failing
+        failing = undefined
+        throw error
+      }
+      return value
+    },
+    failNext: (why, mode = 'abort') => {
+      failing = { error: typeof why === 'string' ? new Error(why) : why, mode }
+    },
+  }
+}
+
 export interface Rows {
   /** What the kernel is given. */
   transact<T>(run: () => T): T
@@ -38,8 +89,11 @@ export interface Rows {
   readonly commits: number
   /** Whether a unit has written and not yet been kept or given up. */
   readonly writing: boolean
-  /** Makes the next keeping fail, as a full disk would. */
-  failNext(why: string): void
+  /**
+   * Makes the next writing outer `transact` throw: `'abort'` (default) aborts the unit before throwing;
+   * `'commit'` lets the unit commit and then throws (e.g. a post-commit durability error).
+   */
+  failNext(why: string | Error, mode?: CommitFault): void
   /**
    * Reads now, and again after each keeping, telling `heard` the first result and each one after that differs: what
    * a view is. It is told later, never as the rows are written. Returns what stops it, and what calls `then` once it
@@ -93,7 +147,6 @@ export function memory(
   let seq = 0
   let opened = 0
   let commits = 0
-  let failing: string | undefined
   const resetUnit = (): void => {
     undo = undefined
     snapshot = undefined
@@ -135,52 +188,47 @@ export function memory(
   const back = (to: number): void => {
     if (undo) for (const take of undo.splice(to).reverse()) take()
   }
-  return {
-    transact: (run) => {
-      const mark = undo?.length ?? 0
-      if (depth === 0) {
-        unitSeq = seq
-        unitReads = []
-        snapshot = cloneTables(tables)
-      }
-      depth++
-      let value: ReturnType<typeof run>
-      try {
-        value = run()
-      } catch (error) {
-        depth--
-        back(mark)
-        if (depth === 0) resetUnit()
-        throw error
-      }
+  const rawTransact = <T,>(run: () => T): T => {
+    const mark = undo?.length ?? 0
+    if (depth === 0) {
+      unitSeq = seq
+      unitReads = []
+      snapshot = cloneTables(tables)
+    }
+    depth++
+    let value: T
+    try {
+      value = run()
+    } catch (error) {
       depth--
-      if (depth > 0) return value
-      if (poisoned) {
-        const error = poisoned
-        back(0)
-        resetUnit()
-        throw error
-      }
-      if (!undo) {
-        resetUnit()
-        return value
-      }
-      const wrote = undo.length > 0
-      const why = failing
-      if (wrote && why !== undefined) {
-        failing = undefined
-        back(0)
-        resetUnit()
-        throw new Error(why)
-      }
+      back(mark)
+      if (depth === 0) resetUnit()
+      throw error
+    }
+    depth--
+    if (depth > 0) return value
+    if (poisoned) {
+      const error = poisoned
+      back(0)
       resetUnit()
-      if (wrote) {
-        seq++
-        commits++
-        for (const watch of watches) later(watch.again)
-      }
+      throw error
+    }
+    if (!undo) {
+      resetUnit()
       return value
-    },
+    }
+    const wrote = undo.length > 0
+    resetUnit()
+    if (wrote) {
+      seq++
+      commits++
+      for (const watch of watches) later(watch.again)
+    }
+    return value
+  }
+  const fault = injectTransactFault(rawTransact, () => (undo?.length ?? 0) > 0)
+  return {
+    transact: fault.transact,
     put: (name, id, row) => {
       const log = writes()
       const rows = table(name)
@@ -252,9 +300,7 @@ export function memory(
     get writing() {
       return undo !== undefined
     },
-    failNext: (why) => {
-      failing = why
-    },
+    failNext: fault.failNext,
     watch: (read, heard) => {
       let last: string | undefined
       const watch = {

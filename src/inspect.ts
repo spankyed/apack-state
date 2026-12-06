@@ -873,8 +873,8 @@ export function createInspector(options: InspectorOptions = {}): Inspector {
       }
     }
 
-    // A step whose rows could not be kept stops its system. What was under way is said to end as its states do, as
-    // in any step; that they ended is not said, since nothing of the step was kept, and they are nowhere now.
+    // A step whose `transact` threw stops its system. What was under way is said to end as its states do, as in any
+    // step; that they ended is not said, since the kernel released nothing for the step, and they are nowhere now.
     const undeclared: UndeclaredMove[] = []
     const undeclaredDefects: InspectedDefect[] = []
     const errors: unknown[] = []
