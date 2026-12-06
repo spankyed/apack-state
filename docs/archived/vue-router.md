@@ -1,8 +1,9 @@
 # Bidirectional `vue-router` Sync (`@apackdev/state/vue-router`)
 
-Status: planned, 2026-12-06. Waits on call sites: starts when multiple Vue shells need bidirectional URL ↔ state
-reconciliation and justify an optional `vue-router` peer sub-entry. Until then, `@apackdev/state/vue` stays free of any
-`vue-router` dependency.
+Status: archived (implemented 2026-12-06 as `@apackdev/state/vue-router`). Structurally typed against any router
+offering `push`/`replace` with zero `vue-router` peer dependency (only `@vue/runtime-core`), `toLocation(slice, route)`
+for carrying forward unmanaged query/hash, and 100% Stryker mutation coverage; for the live contract see
+[docs/api.md](../api.md).
 
 ## Problem
 
