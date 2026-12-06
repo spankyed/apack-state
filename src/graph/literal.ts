@@ -988,7 +988,7 @@ export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCac
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
 
-export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms'
+export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms' | 'answers'
 
 const CALL_HELPERS = new Set(['single', 'each', 'many'])
 const ARM_HELPERS = new Set(['single', 'each'])
@@ -1078,7 +1078,7 @@ export const madeByHelper = (
   const { ts, checker } = env
   const named = unwrapParens(ts, callee)
   if (!named) return false
-  if (tableKind === 'starts' || tableKind === 'follows' || tableKind === 'loads') {
+  if (tableKind === 'starts' || tableKind === 'follows' || tableKind === 'loads' || tableKind === 'answers') {
     if (!ts.isIdentifier(named)) return false
     const symbol = checker.getSymbolAtLocation(named)
     return Boolean(

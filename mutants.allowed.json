@@ -503,5 +503,10 @@
     "key": "src/graph.ts | StringLiteral | if (!graph.complete && !blocking) err(`Incomplete graph: ${graph.title} in ${file}\\n`) | ``",
     "original": "`Incomplete graph: ${graph.title} in ${file}\\n`",
     "why": "analyseState always emits at least one uncertain finding whenever complete is false, so !graph.complete && !blocking is a defensive fallback that is never reached by current analysis paths"
+  },
+  {
+    "key": "src/kernel.ts | ConditionalExpression | (next.kind === 'answer' && abandoned.has(next.question)) | true",
+    "original": "next.kind === 'answer'",
+    "why": "TypeScript narrowing guard for accessing next.question: abandoned holds only Question objects (so abandoned.has(undefined) is always false for non-question Work items), arriving ask items are never in abandoned yet, and abandoned answer-done items are already skipped by next.of.controller.signal.aborted"
   }
 ]
