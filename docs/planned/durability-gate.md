@@ -35,9 +35,11 @@ single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gon
 - **`transact` never waits for disk sync and never throws after a commit:** the host wires `transactWithReceipt`
   **without** `waitDurable: true`.
 - **Ordered leaving queue (`src/kernel.ts`):** each step's answers, outgoing sends (windows, peers), progress, and
-  subscriber notifications go into an in-memory leaving queue ordered by the step's commit `seq` (zero-write steps
-  inherit the current highest pending `seq`, or release immediately when the queue is empty and nothing ahead is
-  un-synced).
+  subscriber notifications go into an in-memory leaving queue ordered by the step's commit `seq`.
+  - **Zero-write causal barrier:** a read-only step (`seq === null`) may have read state or rows produced by an earlier
+    un-synced commit still in the queue. When the leaving queue is non-empty, a zero-write step inherits the tail
+    entry's `seq` (riding behind the same sync at zero extra sync cost, preventing speculative reads from leaking
+    before `D`); when the queue is empty, `D` already covers everything it could have read, so it releases immediately.
   - When `D` advances, every queued entry with `seq <= D` is released in FIFO order — **O(1) amortized** per step.
   - When durability reports `lost` from `L`, every queued entry with `seq >= L` is dropped (and in-step asks failed as
     `lost`), nothing above `D` ever left, and the system stops.
@@ -59,28 +61,31 @@ With the gate in place, `status: 'lost'` splits cleanly into two definite causes
 
 Rule 8 ("Nothing has left yet") becomes literally true for kernel outputs.
 
-### 3. Host integration (zero-export bias)
+### 3. Host integration (zero-export bias, indivisible seam)
 
-Expose the durability signal through an existing `system(host)` option (or an optional shape on `host.transact` / host
-config) rather than adding a new top-level export from `@apackdev/state`. Exact option shape is finalized when
-`elmdb` v3's JS surface settles, carrying:
-- the step's commit `seq: number | null` (from `transactWithReceipt`);
+Expose the durability signal through an existing `system(host)` option — as one **indivisible** storage shape rather
+than separate optional callbacks that a host could half-wire, and with no new top-level export from `@apackdev/state`.
+A host either supplies a plain synchronous `transact` (simple / in-memory stores) or the receipt+frontier pair together
+(TypeScript rejects wiring `transactWithReceipt` without `waitDurable`, or vice versa):
+- the step's commit `seq: number | null` (from `transactWithReceipt`, called without `waitDurable`);
 - a frontier wait/query over `durable(seq)` / `waitDurable(seq)`.
 
-## Decisions to Record
+## Decisions Recorded
 
-### 1. Views over the link vs. watermark `D` (Rule 7)
+### 1. Views over the link stay on committed head (Rule 7) — **Decided (Option B)**
 
-Under `elmdb` v3, watches run against committed head (ahead of `D`). Two choices exist when building the gate; pick one
-and record a sentence in [plan.md](../plan.md) Rows rule 7 either way:
+Under `elmdb` v3, watches stay on the newest commit, and only step output (answers, outgoing sends, progress, and
+subscriber word) waits for the durability watermark `D`:
 
-- **Option A — Views also wait for `D`:** a window never observes an un-synced commit at all (neither via views nor via
-  step answers/broadcasts). Simplest mental model ("nothing leaves the backend before `D`, views included"), at the cost
-  of gating view delivery on the group-sync frontier.
-- **Option B — Views stay on committed head while step outputs wait for `D`:** a window may briefly render a row from a
-  commit whose sync later answers `lost` (and then sees the watch refresh back to the durable prefix on restart), while
-  no answer, broadcast, or peer send ever confirmed the step. Faster UI echo, but Rule 7 must state explicitly that a
-  window's view can briefly show an un-synced commit that is later lost.
+- **Why:** gating views on `D` (Option A) would delay every UI echo behind a group sync. Keeping views on committed
+  head (Option B) means a window may briefly show a commit that is later `lost`, which only happens after a failed
+  sync — and the system stops then anyway (and recovery restores the durable prefix).
+- **Rule 7 still holds:** answers wait for `D` and views already reflect the commit before `D` passes, so a window
+  never receives a confirming answer before its views show the step's rows.
+- **`elmdb` impact:** `packages/ears/src/watch.ts` and `apack-host/src/views/index.ts` need **no change**.
+- **Rule 7 sentence to add in [plan.md](../plan.md) when built:** *"Views run on the newest commit while step output
+  waits for the durability watermark `D`, so a window may briefly show a commit whose sync is later `lost` (at which
+  point the system stops and no answer, send, or subscriber word for that commit ever left)."*
 
 ### 2. Latency and throughput cost
 
@@ -121,16 +126,16 @@ and record a sentence in [plan.md](../plan.md) Rows rule 7 either way:
 - `packages/ears/src/engine.ts` (`transactWithReceipt`, `admin.durable`, `admin.waitDurable`) and
   `packages/ears/src/database.ts` (`transactWithReceipt`, `durable`, `waitDurable`): expose receipt `{ value, seq, durable }`
   and settled durability frontier backed by `hardwood`'s `Db::durable(seq)` / `Db::wait_durable(seq)`.
-- `packages/ears/src/watch.ts` (`Watching.caughtUp`): unchanged under Option B; extended to respect `D` if Option A is
-  chosen.
+- `packages/ears/src/watch.ts` (`Watching.caughtUp`): **no change needed** (views stay on committed head under the
+  Option B decision above).
 
 ### `apack` (`spankyed/monorepo`)
 - `packages/apack-host/src/bus/app.ts` (`createAppBus`, currently `transact: (fn) => boundEars().transact(fn)`): switch
   to `boundEars().transactWithReceipt(fn)` (without `waitDurable`) and pass the durability frontier.
 - `packages/apack-host/src/bus/bus.ts` (`createBus`, `system({ side: 'backend', transact, ... })`): forward the receipt
   and durability frontier into `@apackdev/state`'s `system(host)`.
-- `packages/apack-host/src/views/index.ts` (`createViewHost`, `caughtUp`): update only if Option A (views wait for `D`)
-  is chosen.
+- `packages/apack-host/src/views/index.ts` (`createViewHost`, `caughtUp`): **no change needed** (views stay on
+  committed head).
 
 ## Verification Plan (When Built)
 

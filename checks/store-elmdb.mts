@@ -1,6 +1,8 @@
 // The same rows, kept in the app's engine: elmdb, through `@elmdb/ears`, on a temporary database. `transact` is the
-// engine's own, handed to the kernel as it is. Around it is what a check counts with (how often the writer was taken,
-// whether a unit is open) and what a pack's engine has to do: refuse a write made outside a unit.
+// engine's own, wrapped only for transact-level fault injection (`injectTransactFault`). `opened` counts outer units in
+// which elmdb's own operation observer (`admin.observe`) saw a `'write'` boundary crossing (without proxying
+// `database.begin()`, which elmdb v3 drops; writer-lock laziness itself is verified in elmdb's `apack-contract.spec.ts`),
+// and `inUnit` enforces what a pack's engine must do: refuse a write made outside a unit.
 //
 // Run from a checkout with its dependencies installed.
 import { createEarsEngine } from '@elmdb/ears'
@@ -25,7 +27,10 @@ interface Engine {
     heard: (value: T, commit: number) => void,
   ): { stop(): void; caughtUp(options?: { soon?: boolean }): Promise<void> }
   /** What only whoever made the engine holds. */
-  admin: { watchesSettled(): Promise<void> }
+  admin: {
+    watchesSettled(): Promise<void>
+    observe(observer: { start(operation: Readonly<{ kind: string }>): () => void }): () => void
+  }
 }
 
 export interface ElmdbRows extends Rows {
@@ -43,15 +48,20 @@ export function elmdb(): ElmdbRows {
   let depth = 0
   let wrote = false
   const engine = createEarsEngine({ database: opened.database }) as unknown as Engine
+  const unobserve = engine.admin.observe({
+    start: (operation) => {
+      if (operation.kind === 'write' && depth > 0 && !wrote) {
+        wrote = true
+        taken++
+        open = true
+      }
+      return () => {}
+    },
+  })
   const started = engine.lastCommit()
   const idOf = (table: Table, id: string): string => `${TYPES[table]}-${id}`
   const inUnit = (): void => {
     if (depth === 0) throw new Error(WROTE_OUTSIDE_A_STEP)
-    if (!wrote) {
-      wrote = true
-      taken++
-      open = true
-    }
   }
   const rawTransact = <T,>(run: () => T): T => {
     const outer = depth === 0
@@ -119,6 +129,9 @@ export function elmdb(): ElmdbRows {
         .finally(() => clearInterval(alive))
         .then(then)
     },
-    close: () => opened.dispose(),
+    close: () => {
+      unobserve()
+      opened.dispose()
+    },
   }
 }
