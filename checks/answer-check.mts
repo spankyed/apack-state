@@ -480,6 +480,36 @@ const checks: Array<[string, () => Promise<void>]> = [
       sys.stop()
     },
   ],
+  [
+    'single-arg answered(answer) delivers sync and async answers without changing state or notifying subscribers',
+    async () => {
+      type ReadOnlyAsks = {
+        SYNC: { args: {}; answer: Record<string, unknown> }
+        ASYNC: { args: {}; answer: unknown }
+      }
+      const reader = state<{ data: { count: number } }, never, ReadOnlyAsks>()({
+        data: { count: 7 },
+        answers: {
+          SYNC: () => answered({ count: 7 }),
+          ASYNC: async () => {
+            await new Promise<void>((resolve) => nextTurn(resolve))
+            return answered({ ok: true, nested: [1, 2] })
+          },
+        },
+      })
+      const sys = system({ side: 'backend' })
+      const it = sys.start('reader', reader)
+      let notifications = 0
+      sys.subscribe(() => {
+        notifications += 1
+      })
+      deepStrictEqual(await sys.ask(it, 'SYNC', {}), { ok: true, value: { count: 7 } })
+      deepStrictEqual(await sys.ask(it, 'ASYNC', {}), { ok: true, value: { ok: true, nested: [1, 2] } })
+      strictEqual(sys.read(it).data.count, 7)
+      strictEqual(notifications, 0)
+      sys.stop()
+    },
+  ],
 ]
 
 /** Three asks that each add one after work of their own, and one that closes, under every ordering. */

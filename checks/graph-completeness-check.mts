@@ -1455,6 +1455,49 @@ export const ansConcrete = state<Shape, never, { GET: { args: {}; answer: { id: 
     },
   ],
   [
+    'single-arg answered(answer) disambiguates unknown, {}, object, record, and generic answers in sync and async handlers',
+    () => {
+      const source = `
+type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
+declare const port: {
+  getUnknown(): unknown
+  getRecord(): Promise<Record<string, unknown>>
+}
+const wrap = (v: unknown) => answered(v)
+const unwrap = <T>(v: T): T => v
+export const syncUnknown = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => answered(port.getUnknown()) } }, dead: {} },
+})
+export const asyncRec = state<Shape, never, { GET: { args: {}; answer: Record<string, unknown> } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: async () => answered(await port.getRecord()) } }, dead: {} },
+})
+export const helperTyped = state<Shape, never, { GET: { args: {}; answer: unknown } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: () => wrap(port.getUnknown()) } }, dead: {} },
+})
+export const genericProxy = state<Shape, never, { GET: { args: {}; answer: {} } }>()({
+  data: { n: 0 }, initial: 'idle',
+  states: { idle: { answers: { GET: async () => answered(unwrap({} as {})) } }, dead: {} },
+})`
+      for (const [mode, graphs] of [
+        ['default', graphsIn(source)],
+        ['strict', strictGraphsIn(source)],
+      ] as const) {
+        for (const g of graphs) {
+          strictEqual(g.complete, true, `${g.title} (${mode})`)
+          deepStrictEqual(g.unknown, [], `${g.title} (${mode})`)
+          deepStrictEqual(
+            g.findings.map((f) => [f.kind, f.message]),
+            [['defect', 'dead is never entered']],
+            `${g.title} (${mode})`,
+          )
+        }
+      }
+    },
+  ],
+  [
     'unread handler tables suppress false unhandled defects and mark plain answers unknown',
     () => {
       const [spreadOn, extOn, extAns] = graphsIn(`
