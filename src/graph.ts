@@ -1,7 +1,8 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
-import { accessSync, constants, statSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, resolve } from 'node:path'
+import type * as TS from 'typescript'
 import { analyseFile } from './graph/analyse.ts'
 import { composeGraphs } from './graph/compose.ts'
 import { createCachedProgram, loadTs, readConfigOptions } from './graph/program.ts'
@@ -11,8 +12,23 @@ export { composeGraphs } from './graph/compose.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
-  /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. */
+  /** Path to the `tsconfig.json` whose compiler options and path aliases are used. Defaults to the nearest `tsconfig.json`. Ignored when `program` is provided. */
   readonly tsconfig?: string
+  /**
+   * Pre-built TypeScript `Program` to analyse instead of creating one. When provided, `tsconfig` and disk readability
+   * checks are skipped, files are read directly from `program` (including in-memory virtual programs and symlinked
+   * paths in either direction), and callers can reuse one `Program` and `TypeChecker` across graph analysis and their
+   * own static checks. Typed structurally so consumers without `typescript` in their direct dependencies typecheck
+   * cleanly; at run time, `program` must come from a compatible peer `typescript` version (`ts.isSourceFile` rejects
+   * mismatched AST `SyntaxKind` versions, falling back from the file's package directory to `process.cwd()` in
+   * monorepos).
+   */
+  readonly program?: {
+    getSourceFile(fileName: string): unknown
+    getSourceFiles(): readonly unknown[]
+    getTypeChecker(): unknown
+    isSourceFileDefaultLibrary(file: never): boolean
+  }
   /** Called for each state definition skipped during analysis (for example, one suppressed by `@ts-expect-error` or `@ts-ignore`). */
   readonly onSkipped?: (skipped: GraphFinding) => void
   /**
@@ -215,16 +231,93 @@ const checkReadableFile = (file: string, kind: 'file' | 'tsconfig' = 'file'): st
   }
 }
 
+const realPathIndex = (program: TS.Program): (() => ReadonlyMap<string, TS.SourceFile>) => {
+  let index: Map<string, TS.SourceFile> | undefined
+  return () =>
+    (index ??= (() => {
+      const next = new Map<string, TS.SourceFile>()
+      for (const sf of program.getSourceFiles()) {
+        if (!isAbsolute(sf.fileName)) continue
+        try {
+          next.set(realpathSync.native(sf.fileName), sf)
+        } catch {
+          // Virtual source file with no on-disk target.
+        }
+      }
+      return next
+    })())
+}
+
+const findProgramSourceFile = (
+  program: TS.Program,
+  file: string,
+  raws: readonly string[],
+  byRealPath: () => ReadonlyMap<string, TS.SourceFile>,
+): TS.SourceFile | undefined => {
+  for (const candidate of [file, ...raws]) {
+    const direct = program.getSourceFile(candidate)
+    if (direct) return direct
+  }
+  try {
+    const real = realpathSync.native(file)
+    return program.getSourceFile(real) ?? byRealPath().get(real)
+  } catch {
+    // Virtual or missing file not present in `program` — reported below.
+  }
+}
+
+const loadMatchingTs = (baseDir: string, sample: TS.SourceFile | undefined): ReturnType<typeof loadTs> => {
+  const primary = loadTs(baseDir)
+  if (!sample || primary.isSourceFile(sample)) return primary
+  const fallback = loadTs(process.cwd())
+  if (fallback.isSourceFile(sample)) return fallback
+  throw new Error(
+    'options.program was created with a different TypeScript version than the one loaded by @apackdev/state/graph',
+  )
+}
+
+const analyseWithProgram = (
+  files: readonly string[],
+  program: TS.Program,
+  options: GraphOptions,
+): ReadonlyMap<string, readonly StateGraph[]> => {
+  const byResolved = new Map<string, string[]>()
+  for (const raw of files) {
+    const abs = resolve(raw)
+    const raws = byResolved.get(abs)
+    if (raws) raws.push(raw)
+    else byResolved.set(abs, [raw])
+  }
+  const resolved = [...byResolved.keys()]
+  const byReal = realPathIndex(program)
+  const sources = resolved.map(
+    (file) => [file, findProgramSourceFile(program, file, byResolved.get(file)!, byReal)] as const,
+  )
+  const notSource = sources.filter(([, sf]) => !sf).map(([file]) => file)
+  if (notSource.length)
+    throw new Error(
+      notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
+    )
+  const ts = loadMatchingTs(resolved[0] ? dirname(resolved[0]) : process.cwd(), program.getSourceFiles()[0])
+  const env = createGraphEnv(ts, program)
+  const results = new Map<string, readonly StateGraph[]>()
+  for (const [file, sf] of sources) results.set(file, analyseFile(env, file, sf!, options))
+  return results
+}
+
 /**
- * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by resolved file path).
- * Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`, `forNet<Net>()`,
- * or any alias all work identically. Throws, naming each, for a path that is not there, is a directory, cannot be read,
- * or is not a file TypeScript reads as source under the compiler options.
+ * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by unique `resolve(file)`
+ * path). Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`,
+ * `forNet<Net>()`, or any alias all work identically. When `options.program` is omitted, throws naming each path that
+ * is not there, is a directory, cannot be read, or is not read as source under the compiler options; when
+ * `options.program` is supplied, files are looked up directly in `program` (throwing for any file absent from it, or
+ * if `program` was created by an incompatible TypeScript version).
  */
 export function analyseGraphs(
   files: readonly string[],
   options?: GraphOptions,
 ): ReadonlyMap<string, readonly StateGraph[]> {
+  if (options?.program) return analyseWithProgram(files, options.program as TS.Program, options)
   const resolved = [...new Set(files.map((file) => resolve(file)))]
   // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
   // pass for one.

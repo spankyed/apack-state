@@ -2,10 +2,12 @@
 //
 //   npx vitest run checks/graph-cli-check.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { GraphFinding } from '../src/graph.ts'
+import { dirname, join, resolve } from 'node:path'
+// Direct import bypasses `./analyser.mts` worker threads because `ts.Program` cannot be structured-cloned.
+import { analyseGraphs as analyseGraphsDirect, composeGraphs, type GraphFinding } from '../src/graph.ts'
 import { loadTs, readConfigOptions } from '../src/graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
 import { run } from './checks.mts'
@@ -637,6 +639,327 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
       strictEqual(toolParsed.files.length, 1)
       strictEqual(toolParsed.files[0]!.graphs.length, 1)
       ok(toolParsed.files[0]!.graphs[0]!.title.length > 0)
+    },
+  ],
+  [
+    'analyseGraphs reuses a pre-built ts.Program, ignores tsconfig, and rejects files absent from it',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      written(
+        `
+type Shape = { states: { idle: {}; done: {}; dead: {} } }
+export const machine = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, dead: {} },
+})`,
+        {},
+        (file) => {
+          const program = ts.createProgram([file], configOptions)
+          const expected = analyseGraphsDirect([file], { tsconfig: join(root, 'tsconfig.json') }).get(file)!
+          const shared = analyseGraphsDirect([file], {
+            program,
+            tsconfig: join(root, 'does-not-exist.tsconfig.json'),
+          }).get(file)!
+          deepStrictEqual(shared, expected)
+          strictEqual(shared.length, 1)
+          deepStrictEqual(
+            shared[0]!.findings.map((f) => [f.kind, f.message]),
+            [['defect', 'dead is never entered']],
+          )
+          const missing = join(root, 'not-in-program.ts')
+          throws(
+            () => analyseGraphsDirect([missing], { program }),
+            /not-in-program\.ts is not a file TypeScript reads as source under its compiler options/,
+          )
+        },
+      )
+    },
+  ],
+  [
+    'analyseGraphs with a pre-built ts.Program resolves symlinked paths in both directions',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const base = mkdtempSync(join(tmpdir(), 'apack-state-sym-'))
+      try {
+        const realDir = join(base, 'real')
+        const linkDir = join(base, 'link')
+        mkdirSync(realDir)
+        symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+        const realFile = join(realpathSync(realDir), 'machine.ts')
+        const linkFile = join(linkDir, 'machine.ts')
+        writeFileSync(
+          realFile,
+          `import { state } from ${JSON.stringify(join(root, 'src', 'index.ts'))}\n` +
+            `type Shape = { states: { idle: {}; done: {}; dead: {} } }\n` +
+            `export const m = state<Shape, { type: 'GO' }>()({\n` +
+            `  initial: 'idle',\n` +
+            `  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, dead: {} },\n` +
+            `})\n`,
+        )
+        // Direction 1: program holds canonical path, caller passes symlinked path.
+        const canonicalProg = ts.createProgram([realFile], configOptions)
+        const fromLink = analyseGraphsDirect([linkFile], { program: canonicalProg }).get(resolve(linkFile))!
+        strictEqual(fromLink.length, 1)
+        deepStrictEqual(
+          fromLink[0]!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+        )
+        // Direction 2: program holds symlinked path, caller passes canonical path.
+        const linkProg = ts.createProgram([linkFile], configOptions)
+        const fromReal = analyseGraphsDirect([realFile], { program: linkProg }).get(resolve(realFile))!
+        strictEqual(fromReal.length, 1)
+        deepStrictEqual(
+          fromReal[0]!.findings.map((f) => [f.kind, f.message]),
+          [['defect', 'dead is never entered']],
+        )
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    'analyseGraphs supports strict mode, onSkipped, and Object.freeze with a pre-built ts.Program',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      written(
+        `
+type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
+export const machine = state<Shape, { type: 'GO' }>()({
+  data: { n: 0 },
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: () => Object.freeze({ at: 'done' as const }) } },
+    done: {},
+    dead: {},
+  },
+})
+// @ts-expect-error deliberate skip
+export const skipped = state<{ states: { a: {} } }>()({ initial: 'z', states: { a: {} } })`,
+        {},
+        (file) => {
+          const program = ts.createProgram([file], configOptions)
+          const skipped: GraphFinding[] = []
+          const graphs = analyseGraphsDirect([file], {
+            program,
+            strict: true,
+            onSkipped: (finding) => skipped.push(finding),
+          }).get(file)!
+          strictEqual(graphs.length, 1)
+          strictEqual(graphs[0]!.complete, true)
+          deepStrictEqual(
+            graphs[0]!.findings.map((f) => [f.kind, f.message]),
+            [['defect', 'dead is never entered']],
+          )
+          strictEqual(skipped.length, 1)
+          ok(skipped[0]!.message.includes('@ts-expect-error'))
+        },
+      )
+    },
+  ],
+  [
+    'analyseGraphs accepts an in-memory virtual ts.Program (including raw virtual paths) and empty file lists',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const virtualFile = join(root, '__virtual__', 'in-memory-machine.ts')
+      const virtualPosix = virtualFile.replaceAll('\\', '/')
+      const sourceText = `
+import { state } from '../src/index.ts'
+type Shape = { states: { idle: {}; done: {}; unreachable: {} } }
+export const virtualMachine = state<Shape, { type: 'GO' }>()({
+  initial: 'idle',
+  states: { idle: { on: { GO: () => ({ at: 'done' as const }) } }, done: {}, unreachable: {} },
+})
+`
+      const baseHost = ts.createCompilerHost(configOptions, true)
+      const isVirtual = (name: string) => name.replaceAll('\\', '/') === virtualPosix || name === 'in-memory-machine.ts'
+      const host = {
+        ...baseHost,
+        getCurrentDirectory: () => dirname(virtualFile),
+        fileExists: (name: string) => isVirtual(name) || baseHost.fileExists(name),
+        readFile: (name: string) => (isVirtual(name) ? sourceText : baseHost.readFile(name)),
+        getSourceFile: (
+          name: string,
+          langOrOpts: Parameters<typeof baseHost.getSourceFile>[1],
+          onError?: Parameters<typeof baseHost.getSourceFile>[2],
+          shouldCreateNew?: boolean,
+        ) =>
+          isVirtual(name)
+            ? ts.createSourceFile(name, sourceText, langOrOpts, true)
+            : baseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew),
+      }
+      const program = ts.createProgram([virtualFile], configOptions, host)
+      const graphs = analyseGraphsDirect([virtualFile], { program }).get(resolve(virtualFile))!
+      strictEqual(graphs.length, 1)
+      strictEqual(graphs[0]!.complete, true)
+      deepStrictEqual(
+        graphs[0]!.findings.map((f) => [f.kind, f.message]),
+        [['defect', 'unreachable is never entered']],
+      )
+      // Raw relative virtual path held in a program with custom getCurrentDirectory(), including duplicate spellings in either order.
+      const rawProgram = ts.createProgram(['in-memory-machine.ts'], configOptions, host)
+      const rawAbs = resolve('in-memory-machine.ts')
+      strictEqual(analyseGraphsDirect(['in-memory-machine.ts'], { program: rawProgram }).get(rawAbs)!.length, 1)
+      strictEqual(analyseGraphsDirect([rawAbs, 'in-memory-machine.ts'], { program: rawProgram }).get(rawAbs)!.length, 1)
+      strictEqual(analyseGraphsDirect(['in-memory-machine.ts', rawAbs], { program: rawProgram }).get(rawAbs)!.length, 1)
+      // A relative virtual file name in a program with a different cwd must never collide with an on-disk file of the same name in process.cwd().
+      const collideHost = {
+        ...baseHost,
+        getCurrentDirectory: () => dirname(virtualFile),
+        fileExists: (name: string) => name === 'package.json' || baseHost.fileExists(name),
+        readFile: (name: string) => (name === 'package.json' ? sourceText : baseHost.readFile(name)),
+        getSourceFile: (
+          name: string,
+          langOrOpts: Parameters<typeof baseHost.getSourceFile>[1],
+          onError?: Parameters<typeof baseHost.getSourceFile>[2],
+          shouldCreateNew?: boolean,
+        ) =>
+          name === 'package.json'
+            ? ts.createSourceFile(name, sourceText, langOrOpts, true)
+            : baseHost.getSourceFile(name, langOrOpts, onError, shouldCreateNew),
+      }
+      const collideProgram = ts.createProgram(['package.json'], { ...configOptions, allowJs: true }, collideHost)
+      throws(
+        () => analyseGraphsDirect([join(process.cwd(), 'package.json')], { program: collideProgram }),
+        /package\.json is not a file TypeScript reads as source under its compiler options/,
+      )
+      strictEqual(analyseGraphsDirect([], { program }).size, 0)
+      strictEqual(analyseGraphsDirect([], { program: ts.createProgram([], { ...configOptions, noLib: true }) }).size, 0)
+      strictEqual(analyseGraphsDirect([]).size, 0)
+    },
+  ],
+  [
+    'analyseGraphs with a pre-built ts.Program supports multi-file reuse + composeGraphs, validates before getTypeChecker, and keeps non-program symlink rejection strict',
+    () => {
+      const ts = loadTs(root)
+      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const base = mkdtempSync(join(tmpdir(), 'apack-state-multi-'))
+      try {
+        const aFile = join(base, 'a.ts')
+        const bFile = join(base, 'b.ts')
+        const idx = JSON.stringify(join(root, 'src', 'index.ts'))
+        writeFileSync(
+          aFile,
+          `import { forNet } from ${idx}\n` +
+            `type Net = { systems: { b: { events: { type: 'PING' }; asks: {} } }; surfaces: {}; views: {} }\n` +
+            `const s = forNet<Net>((n) => n)\n` +
+            `export const a = s<{ states: { on: {} } }, { type: 'GO' }>()({\n` +
+            `  initial: 'on', states: { on: { on: { GO: (_, { tell }) => { tell('b', { type: 'PING' }) } } } },\n` +
+            `})\n`,
+        )
+        writeFileSync(
+          bFile,
+          `import { state } from ${idx}\n` +
+            `export const b = state<{ states: { ready: {} } }, { type: 'PING' }>()({\n` +
+            `  initial: 'ready', states: { ready: { on: { PING: () => {} } } },\n` +
+            `})\n`,
+        )
+        const program = ts.createProgram([aFile, bFile], configOptions)
+        let checkerCalls = 0
+        const trackedProgram = {
+          getSourceFile: (f: string) => program.getSourceFile(f),
+          getSourceFiles: () => program.getSourceFiles(),
+          getTypeChecker: () => {
+            checkerCalls += 1
+            return program.getTypeChecker()
+          },
+          isSourceFileDefaultLibrary: (sf: never) => program.isSourceFileDefaultLibrary(sf),
+        }
+        // Missing files and directories fail with newline-separated errors before creating the TypeChecker.
+        const missing1 = join(base, 'missing-1.ts')
+        const missing2 = join(base, 'missing-2.ts')
+        throws(
+          () => analyseGraphsDirect([missing1, missing2, base], { program: trackedProgram }),
+          (err: unknown) => {
+            ok(err instanceof Error)
+            strictEqual(
+              err.message,
+              `${missing1} is not a file TypeScript reads as source under its compiler options\n` +
+                `${missing2} is not a file TypeScript reads as source under its compiler options\n` +
+                `${base} is not a file TypeScript reads as source under its compiler options`,
+            )
+            return true
+          },
+        )
+        strictEqual(checkerCalls, 0)
+        // Reusing one program across repeated calls and composing multi-file graphs works cleanly.
+        const first = analyseGraphsDirect([aFile, bFile], { program: trackedProgram })
+        const second = analyseGraphsDirect([bFile], { program: trackedProgram })
+        strictEqual(first.size, 2)
+        strictEqual(second.size, 1)
+        const composed = composeGraphs([...first.values()].flat(), { wiring: { a: 'a', b: 'b' }, closed: true })
+        strictEqual(composed.links.length, 1)
+        deepStrictEqual(composed.findings, [])
+        // Without options.program, a `.txt` symlink to a `.ts` file is still rejected rather than analysed via symlink fallback.
+        const txtAlias = join(base, 'alias.txt')
+        symlinkSync(bFile, txtAlias)
+        throws(
+          () => analyseGraphsDirect([txtAlias, bFile], { tsconfig: join(root, 'tsconfig.json') }),
+          /alias\.txt is not a file TypeScript reads as source under its compiler options/,
+        )
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    },
+  ],
+  [
+    'analyseGraphs rejects mismatched TypeScript versions (including empty files, without calling getTypeChecker) and resolves monorepo TS versions',
+    () => {
+      const req = createRequire(join(root, 'package.json'))
+      const tsRoot = loadTs(root)
+      const ts57 = req('typescript-5.7') as ReturnType<typeof loadTs>
+      const config57 = { ...readConfigOptions(ts57, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configRoot = { ...readConfigOptions(tsRoot, join(root, 'tsconfig.json'), true), noEmit: true }
+      const entry = join(root, 'checks', 'graphs', 'entered.mts')
+      const program57 = ts57.createProgram([entry], config57)
+      let checkerCalls = 0
+      const tracked57 = {
+        getSourceFile: (f: string) => program57.getSourceFile(f),
+        getSourceFiles: () => program57.getSourceFiles(),
+        getTypeChecker: () => {
+          checkerCalls += 1
+          return program57.getTypeChecker()
+        },
+        isSourceFileDefaultLibrary: (sf: never) => program57.isSourceFileDefaultLibrary(sf),
+      }
+      throws(
+        () => analyseGraphsDirect([entry], { program: tracked57 }),
+        /options\.program was created with a different TypeScript version/,
+      )
+      throws(
+        () => analyseGraphsDirect([], { program: tracked57 }),
+        /options\.program was created with a different TypeScript version/,
+      )
+      strictEqual(checkerCalls, 0)
+      // Monorepo subpackage with its own older `node_modules/typescript` (TS 5.7):
+      // both a subpackage TS 5.7 program (primary loadTs) and a root TS program (cwd fallback) succeed.
+      const base = mkdtempSync(join(tmpdir(), 'apack-state-monorepo-'))
+      try {
+        const nmDir = join(base, 'node_modules')
+        mkdirSync(nmDir)
+        symlinkSync(
+          join(root, 'node_modules', 'typescript-5.7'),
+          join(nmDir, 'typescript'),
+          process.platform === 'win32' ? 'junction' : 'dir',
+        )
+        const subFile = join(base, 'machine.ts')
+        writeFileSync(
+          subFile,
+          `import { state } from ${JSON.stringify(join(root, 'src', 'index.ts'))}\n` +
+            `export const m = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({\n` +
+            `  initial: 'a', states: { a: { on: { GO: () => ({ at: 'b' as const }) } }, b: {} },\n` +
+            `})\n`,
+        )
+        const subProg57 = ts57.createProgram([subFile], config57)
+        const subProgRoot = tsRoot.createProgram([subFile], configRoot)
+        strictEqual(analyseGraphsDirect([subFile], { program: subProg57 }).get(resolve(subFile))!.length, 1)
+        strictEqual(analyseGraphsDirect([subFile], { program: subProgRoot }).get(resolve(subFile))!.length, 1)
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
     },
   ],
 ])
