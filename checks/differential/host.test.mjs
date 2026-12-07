@@ -422,9 +422,52 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 
+  // holds: publish.rows-before-messages
+  test(`${name}: a window is sent a step’s rows before its message, whenever the store confirms`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule, { watermark: true })
+      const window = []
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: { peer: (_peer, event) => void window.push(['message', event.n]) },
+      })
+      h.subscribe((refs) => {
+        if (refs.includes('s')) window.push(['rows', h.read('s')?.data.n ?? 0])
+      })
+      const state = define({
+        data: { n: 0 },
+        on: {
+          PUT: (_event, { data, tell }) => {
+            s.store.put('n', data.n + 1)
+            tell({ peer: 'window' }, { type: 'CHANGED', n: data.n + 1 })
+            return { data: { n: data.n + 1 } }
+          },
+        },
+      })
+      h.start('s', state)
+      schedule.does('user', ['puts', () => h.send('s', { type: 'PUT' })], ['puts', () => h.send('s', { type: 'PUT' })])
+      schedule.does('other', ['puts', () => h.send('s', { type: 'PUT' })])
+      return () => {
+        const messages = window.filter(([what]) => what === 'message').map(([, n]) => n)
+        equal(messages, [1, 2, 3], 'every message was sent, in the order of its steps')
+        let rows = 0
+        for (const [what, n] of window) {
+          if (what === 'rows') rows = Math.max(rows, n)
+          else ok(rows >= n, `message ${n} was sent when the window had been sent rows only to ${rows}`)
+        }
+      }
+    })
+    ok(orders > 1, `it ran ${orders} orders`)
+    t.diagnostic(`${orders} orders`)
+  })
+
   for (const loses of [undefined, 2]) {
     const store = loses === undefined ? 'a store that confirms late' : 'a store that loses a commit'
     // holds: gate.readers-see-what-left
+    // holds: publish.coherent
     test(`${name}: on ${store} a reader is given the last step that left, and none held or dropped`, async (t) => {
       let behind = 0
       const orders = await everyOrder((schedule) => {

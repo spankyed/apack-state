@@ -15,7 +15,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 1 | The contract and the reference | 73 | 73 |
 | 2 | Exemplars and the typed door | 7 | 7 |
 | 3 | Models | 24 | 24 |
-| 4 | The kernel and the simulated host | 77 | 76 |
+| 4 | The kernel and the simulated host | 77 | 77 |
 | 5 | The runtime | 8 | 8 |
 | 6 | apack moves | 0 | 0 |
 
@@ -78,9 +78,9 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
-| `publish.coherent` | Whoever reads the system sees the configuration before a step or after it, never a mixture, and every read made while one notification is handled is of one revision. | paper §5.2, §6 | conformance, by stage 1: `conformance/observed.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
+| `publish.coherent` | Whoever reads the system sees the configuration before a step or after it, never a mixture, and every read made while one notification is handled is of one revision. | paper §5.2, §6 | conformance, by stage 1: `conformance/observed.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/host.test.mjs`, `checks/differential/kernel.test.mjs` |
 | `publish.reentry-waits` | An input sent while a step’s outputs are leaving is queued and taken as a later step. | legacy guarantees, Atomicity and delivery | model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
-| `publish.rows-before-messages` | A window is not sent a step’s message before it has been sent the rows of the views that step changed. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/reconcile.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: open<br>real, by stage 5: `checks/real/system.test.mjs` |
+| `publish.rows-before-messages` | A window is not sent a step’s message before it has been sent the rows of the views that step changed. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/reconcile.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
 
 ## Work
 

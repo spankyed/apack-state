@@ -580,9 +580,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   writes a part does not review it.
 - **The host is one program over ports**, and the simulated host is that program on simulated ports. A model host
   apart from it would be a second driver to keep true, and the first to be wrong unseen.
-- **The kernel is held to the reference input by input in `checks/core/`**, by the session that writes `core/`, on
-  programs drawn from a seed. That check is measured with the mutants of the reference before any claim is marked
-  held by it, and no second generator of programs is written.
+- **The kernel is held to the reference input by input in `checks/differential/`**, by the session that writes
+  `core/`, on programs drawn from a seed. That check is measured with the mutants of the reference before any claim
+  is marked held by it, and no second generator of programs is written.
 - **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
 - **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host

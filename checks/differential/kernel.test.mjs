@@ -479,6 +479,7 @@ const broken = [
     { arms: { t1: null } },
     { arms: { t1: { expired, after: 'soon' } } },
     { arms: { t1: { expired, after: -1 } } },
+    { arms: { t1: { expired, after: Number.POSITIVE_INFINITY } } },
     { arms: { t1: { expired, whenArmed: 'never' } } },
     { invariants: { inv: 5 } },
     { invariants: [] },
@@ -520,6 +521,7 @@ const broken = [
   define({ initial: 'nope', states: { a: {} } }),
   define({ states: { a: {} } }),
   define({ initial: 'a', states: { a: {}, 'b.c': {} } }),
+  define({ initial: 'a', states: { a: {}, '': {} } }),
   define({ data: { must: given }, initial: 'a', states: { a: {} } }),
   define({
     write: { work, done },
@@ -643,7 +645,7 @@ const NAMES = ['GET', 'GET', 'SLOW', 'SLOW', 'QUICK', 'KEEPME', 'WHAT', 'constru
 const PATHS = ['a', 'a.x', 'a.y', 'b', 'c', 'c.w', 'c.v', 'idle', 'busy', 'after', 'nope', 'a.nope', '']
 const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
 const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
-const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN]
+const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
 // What a refusal's data may say of itself, which is not what the refusal says
 const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
