@@ -4,8 +4,8 @@ Everything the kernel says of itself that could be false, and what holds each so
 `npm run claims:update` from `tools/claims.mjs` and the `// holds:` lines in the tree, and held to them by
 `npm run check`. Do not edit it.
 
-A claim is held, for one kind of evidence, by a file of that kind that names it. `npm run gate -- <stage>` lists
-what a stage still needs.
+A claim is held, for one kind of evidence, by a file of that kind that names it, over a case the kind’s suite
+runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 
 ## Stages
 
