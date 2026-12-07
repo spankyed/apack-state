@@ -1,7 +1,7 @@
 {
   "overrides": [
     {
-      "files": ["contract/**", "reference/**", "door/**"],
+      "files": ["contract/**", "reference/**", "core/**", "door/**"],
       "rules": {
         "no-restricted-globals": [
           "error",
