@@ -143,6 +143,8 @@ interface WorkEntry {
   /** The place of the declaration a read was launched for, or 0. */
   readonly decl: number
   readonly flying: boolean
+  /** Whether it was told to stop. It is told once, whatever gives it up and however often. */
+  readonly aborted: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
   readonly args: unknown
@@ -438,6 +440,14 @@ const askKept = (w: Working, item: Item & { kind: 'ask' }, place: number, at: Ke
 /** How an ask made by work ends when the work has: given up, since nobody is left to use its answer. */
 const workEnded = (name: string): Outcome => failure('abandoned', `the work that asked ${name} has ended`)
 
+/** Tells a piece of work to stop, where nothing has yet. */
+const abort = (w: Working, id: number): void => {
+  const work = must(get(w.s.work, id))
+  if (work.aborted) return
+  w.out.push({ kind: 'abort', id })
+  w.s.work = put(w.s.work, id, { ...work, aborted: true })
+}
+
 /**
  * Whoever made some asks is no longer there for their answers: the work of each is aborted and answers nobody, and
  * each that was kept ends. Where the asker is work that has ended, which may be running yet, each is `told` how it
@@ -448,10 +458,10 @@ const gone = (w: Working, asker: Asker | undefined, told?: (name: string) => Out
   for (const id of ascending(asker.work)) {
     const work = must(get(w.s.work, id))
     const from = must(work.from)
-    w.out.push({ kind: 'abort', id })
+    abort(w, id)
     if (told !== undefined) answer(w, from, told(work.name))
     askWork(w, from, work.by, id, false)
-    w.s.work = put(w.s.work, id, { ...work, from: undefined })
+    w.s.work = put(w.s.work, id, { ...must(get(w.s.work, id)), from: undefined })
   }
   for (const place of ascending(asker.kept)) {
     const at = must(get(asker.kept, place))
@@ -586,7 +596,7 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
 
   for (const id of ascending(level.work)) {
     const work = must(get(w.s.work, id))
-    w.out.push({ kind: 'abort', id })
+    abort(w, id)
     // What this work asked is given up with it
     gone(w, get(w.s.askedBy, id), workEnded)
     if (work.kind === 'answer') {
@@ -604,7 +614,7 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
         answer(w, work.from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
       }
     } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
-    w.s.work = put(w.s.work, id, { ...work, flying: false })
+    w.s.work = put(w.s.work, id, { ...must(get(w.s.work, id)), flying: false })
   }
 
   if (level.holds.length > 0) {
@@ -704,6 +714,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
       owner: r.owner,
       decl: 0,
       flying: true,
+      aborted: false,
       from: undefined,
       args: undefined,
       by: undefined,
@@ -1017,6 +1028,8 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     reload: held((name, key) => {
       alive()
+      if (key !== undefined && typeof key !== 'string')
+        throw new Refused(`a key of ${name} is text, and it reloads none`)
       w.reloads.push({ place: declaredAs('loads', name), key })
     }),
   }
@@ -1278,6 +1291,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         owner: now.owner,
         decl: 0,
         flying: true,
+        aborted: false,
         from: item.from,
         args: item.args,
         by: item.by,
@@ -1923,6 +1937,7 @@ const begin = (w: Working, d: Decl, item: Wanted): void => {
     owner: r.owner,
     decl: d.place,
     flying: true,
+    aborted: false,
     from: undefined,
     args: undefined,
     by: undefined,
@@ -1947,7 +1962,7 @@ const end = (w: Working, d: Decl, live: Live): void => {
     w.s.follows = drop(w.s.follows, live.id)
   } else if (get(w.s.work, live.id)?.flying === true) {
     // A read that settled already is only forgotten
-    w.out.push({ kind: 'abort', id: live.id })
+    abort(w, live.id)
     gone(w, get(w.s.askedBy, live.id), workEnded)
     w.s.work = put(w.s.work, live.id, { ...must(get(w.s.work, live.id)), flying: false })
     const r = current(w, d.ref)
@@ -1981,8 +1996,7 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     const asked = new Map<number, Set<string>>()
     for (const { place, key } of w.reloads.splice(0)) {
       const found = get(w.s.decls, place)
-      // A key that is no text is one nothing is asked under, so nothing is launched again for it
-      if (found === undefined || (key !== undefined && typeof key !== 'string')) continue
+      if (found === undefined) continue
       const once = keyOf(key)
       let so = asked.get(place)
       if (so?.has(once) || so?.has('')) continue
@@ -2194,8 +2208,8 @@ const finish = (w: Working, before: Config): Stepped => {
   if (w.handled.length === 0) {
     const was = open(before)
     // `order` only names places, and what is `dirty` only says where to look, so an input that moved nothing else
-    // gives back the configuration it was given. A drain gives a new one whatever it found, as the reference does
-    const same = w.input.kind !== 'drain' && KEYS.every((key) => UNSEEN.has(key) || w.s[key] === was[key])
+    // gives back the configuration it was given
+    const same = KEYS.every((key) => UNSEEN.has(key) || w.s[key] === was[key])
     return { config: same ? before : close(Object.freeze(w.s)), outputs: w.out }
   }
   const changed: Record<string, Changed> = Object.create(null)
