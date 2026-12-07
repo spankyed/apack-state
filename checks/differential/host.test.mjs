@@ -720,6 +720,44 @@ for (const [name, kernel] of kernels) {
     g.ask('s', 'WAIT', undefined, { from: 'x' }).gone()
     equal(await value(g.ask('s', 'NOW', 'next', { from: 'x' })), 'next', 'as on a store that holds nothing back')
 
+    // An asker that goes while outputs leave is told to the kernel after them, and its name is kept from when it went
+    const late = manual(true)
+    const during = []
+    let goes
+    const k = host({
+      kernel,
+      store: late.store,
+      clock,
+      watch: {
+        ended: (to) => {
+          if (to !== 'after' || during.length > 0) return
+          // Its answer has left, with one after it, and the kernel is still to be told its asker went
+          during.push(refusal(() => k.ask('s', 'NOW', 'during', { from: 'x' })))
+        },
+      },
+    })
+    k.start('s', echo)
+    late.flush()
+    k.subscribe(() => goes?.())
+    k.ask('s', 'NOW', 'earlier', { from: 'earlier' })
+    const went = k.ask('s', 'NOW', 'went', { from: 'x' })
+    k.ask('s', 'NOW', 'after', { from: 'after' })
+    goes = () => (went.gone(), (goes = undefined))
+    late.flush()
+    equal([await value(went), during], ['gone', [held]], 'so an ask under it is refused though its answer has left')
+    const next = k.ask('s', 'NOW', 'next', { from: 'x' })
+    late.flush()
+    equal(await value(next), 'next', 'and once the kernel was told, the name is given again and ends with its own')
+    // One closed before the kernel was told keeps no name
+    const last = k.ask('s', 'NOW', 'last', { from: 'x' })
+    goes = () => (k.close(), last.gone(), (goes = undefined))
+    late.flush()
+    equal(
+      [await value(last), await value(k.ask('s', 'NOW', 'closed', { from: 'x' }))],
+      ['gone', 'unconfirmed'],
+      'a system closed as an asker went ends an ask under its name as it ends any',
+    )
+
     // A system closed while a name is kept ends the ask that is open
     h.ask('s', 'WAIT', undefined, { from: 'y' }).gone()
     const open = h.ask('s', 'NOW', 'open', { from: 'z' })
