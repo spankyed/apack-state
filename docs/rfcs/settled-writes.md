@@ -20,12 +20,12 @@ already declares.
 | 2.4 | `work` may ask another system | #181 at `d74a46d` |
 | 2.6 | A handler is synchronous, and whatever awaits is declared work | Step 2 of section 10 |
 | 2.7 | A state may postpone what it cannot take yet | Step 3 |
-| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `bc646c5`: one defect open |
+| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `74f12c5`: no defect open |
 | 5.1 | A drain waits for the work and resolves at the watermark | Step 4, for which [#182](https://github.com/spankyed/apack-state/pull/182) is read |
 
 **What is decided.** All of it is accepted, in this order (section 10):
 
-1. #181 merges, and then #186, once the one defect open in it at `bc646c5` is fixed (section 4).
+1. #181 merges, and then #186, which has no defect open at `74f12c5` (section 4).
 2. Section 2.6 is the next change. An `async` handler no longer compiles, and this repository's own checks and
    documents move with it.
 3. Postponement (section 2.7), before drain.
@@ -90,7 +90,7 @@ only read, and what was not verified.
 | apack-state `master`, with its plan for run combinators | `6b5ba07` |
 | #181, two-phase answers | `f41e532`, then `d74a46d` |
 | #182, graceful drain | `fb5c994` |
-| #186, the durability gate | `3f858a2`, `cf44e5b`, `d7a598f`, `9963156`, then `bc646c5` |
+| #186, the durability gate | `3f858a2`, `cf44e5b`, `d7a598f`, `9963156`, `bc646c5`, then `74f12c5` |
 | apack's `monorepo`, on `feat/state-cutover-hardening` | `1b6afd4107` |
 | [apack#736](https://github.com/spankyed/apack/pull/736), which takes routing out of apack's bus | `f5b21c2` |
 | hardwood `master` | `3c7f9ff`, then `82f2845` |
@@ -897,8 +897,9 @@ contract reaches JavaScript yet.
 Four were found by reading the change at `3f858a2` beside hardwood's code, and each was reproduced by a probe that
 asserted it. #186 at `cf44e5b` fixed all four and had one defect of its own, the fifth below, which `d7a598f` fixes.
 [settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against `d7a598f`: five cases, one for each
-defect, assert what its fix does, and all pass there, at `9963156` and at `bc646c5`. Its store is made by hand, since a
-commit has to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own throw.
+defect, assert what its fix does, and all pass there and at each head since, `74f12c5` the last. Its store is made by
+hand, since a commit has to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's
+own throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -982,8 +983,9 @@ were open at `9963156`, and `bc646c5` fixes them. Each is asserted by a case of
    carries the reason the asker was given. Fixed at `bc646c5`: `StepLog.lostReason` is one of seven reasons, and
    `docs/api.md` defines each.
 
-One defect is open at `bc646c5`, and it is not behind a frontier.
-[settled-writes-186-asker-probe.mts](settled-writes-186-asker-probe.mts) asserts it, and fails at `9963156`.
+One defect was open at `bc646c5`, and it was not behind a frontier.
+[settled-writes-186-asker-probe.mts](settled-writes-186-asker-probe.mts) asserts it. It passes at `bc646c5`, and
+fails at `9963156` and at `74f12c5`.
 
 - **A state whose ask is answered by a step that is lost is cancelled, and never told.** To keep a refused step's
   answers in order, the step's own answers now leave with its stop, and the stop runs after every state has been
@@ -992,7 +994,11 @@ One defect is open at `bc646c5`, and it is not behind a frontier.
   was answered `failed`. That is so on a plain `transact`, which is every system apack runs today, and it fails one
   case of #181 on a merge (section 9). What is proposed: where nothing is held ahead of the refused step, which is
   always so without a frontier, its answers leave before the states are ended, as before. They wait with the stop
-  only when the queue holds an earlier step.
+  only when the queue holds an earlier step. Fixed at `74f12c5`: the state is answered `failed`, and its check
+  has the case. Where the queue does hold an earlier step, a state of the same system that asked is still ended
+  before its answer leaves, which is what keeping step order costs there.
+
+No defect found here is open at `74f12c5`.
 
 Two things about its check at `9963156` are closed at `bc646c5`. The property's `kill-stop` mode asserted nothing
 about what an asker is told, and now asserts the stop's wording and that no defect is reported. Its `all-durable`
@@ -1000,9 +1006,9 @@ mode asserted an answer only where one arrived, and now ends by syncing everythi
 the system is idle. It was not vacuous at `9963156`: of 285 schedules in that mode, 270 saw a send, a launch and a
 subscriber's notice. That count was not taken again.
 
-With #181, two things are to be fixed by the second to merge (section 9). When the commit of a `prepare` is lost,
-its asker is not told that it was lost. When a stop drops it, its asker is told `abandoned` while the log says
-`stopped-unconfirmed`.
+With #181, two things are to be fixed by the second to merge (section 9), seen at `bc646c5` and not probed again
+at `74f12c5`. When the commit of a `prepare` is lost, its asker is not told that it was lost. When a stop drops it,
+its asker is told `abandoned` while the log says `stopped-unconfirmed`.
 
 All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
 forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
@@ -1229,23 +1235,24 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 
 - #182's owned-execution check (24 cases) passes at the head it had when it was run. The whole suite was not run
   on it.
-- #186 at `9963156` and again at `bc646c5`: the typecheck, the lint, the API check and the whole node suite pass (60
-  files, 1,607 cases at each). Its gate check is 13 cases and a property in seven modes. At `9963156` a copy of the
+- #186 at `9963156`, `bc646c5` and `74f12c5`: the typecheck, the lint, the API check and the whole node suite pass
+  (60 files, 1,607 cases at each). Its gate check is 13 cases and a property in seven modes. At `9963156` a copy of the
   property that counts what each schedule observed gave section 4's 270 of 285.
-- Section 4's first five defects are probed against a store made by hand, which answers as hardwood's
-  `Hold::durable` reads. The probe was run on #186 at `d7a598f`, `9963156` and `bc646c5`. The four open at
-  `9963156` are probed on `checks/store.mts`'s memory store: every case passes there, and every case fails at
-  `bc646c5`, where what each then does was read from a second run. The one open at `bc646c5` is probed on a plain
-  `transact`, and was run at both heads. No recovery was run on hardwood or on elmdb.
-- #181 (`d74a46d`) was merged into #186 in a worktree, at `9963156` and at `bc646c5`, and the merge then undone. At
-  `9963156` it conflicts in one place, 20 lines, where an answer words a loss, and at `bc646c5` in two. With #186's
-  side kept it type-checks at both. A two-phase answer was probed there: its `work` starts after the sync of
-  `prepare`'s commit and its answer leaves after the sync of `done`'s, in two waits. Of #181's answer check, the gate
-  check, the kernel check and the calls check, all 171 cases pass at `9963156`. At `bc646c5` 170 pass, and one of
+- Section 4's first five defects are probed against a store made by hand, which answers as hardwood's `Hold::durable`
+  reads. The probe was run on #186 at `d7a598f`, `9963156`, `bc646c5` and `74f12c5`. The four open at `9963156` are
+  probed on `checks/store.mts`'s memory store: every case passes there, and every case fails at `bc646c5`, where what
+  each then does was read from a second run. At `74f12c5` every case still fails. The one open at `bc646c5` is probed on
+  a plain `transact`, and was run at all three heads. No recovery was run on hardwood or on elmdb.
+- #181 (`d74a46d`) was merged into #186 in a worktree, at `9963156`, `bc646c5` and `74f12c5`, and each merge then
+  undone. At `9963156` it conflicts in one place, 20 lines, where an answer words a loss, and at `bc646c5` and `74f12c5`
+  in two. With #186's side kept it type-checks at each. A two-phase answer was probed there: its `work` starts after the
+  sync of `prepare`'s commit and its answer leaves after the sync of `done`'s, in two waits. Of #181's answer check, the
+  gate check, the kernel check and the calls check, all 171 cases pass at `9963156`. At `bc646c5` 170 pass, and one of
   #181's fails for section 4's open defect: "two-phase same-step answering-state exit followed by lost() settles
-  abandoned once with no duplicate sent entry". With `prepare`'s commit lost at `bc646c5`, the asker is told the
-  outcome is unknown and the step's log records no answer: #181's handler for a lost step takes no reason. With a
-  stop over it, the asker is told `abandoned`, since the stop's own step ends the state before the entry is dropped.
+  abandoned once with no duplicate sent entry". At `74f12c5` all 171 pass again. With `prepare`'s commit lost at
+  `bc646c5`, the asker is told the outcome is unknown and the step's log records no answer: #181's handler for a lost
+  step takes no reason. With a stop over it, the asker is told `abandoned`, since the stop's own step ends the state
+  before the entry is dropped.
 - A merge of #181, #182 and #186 was tried and not finished. Each pair conflicts in `src/kernel.ts`: #181 (`d74a46d`)
   with #182 in two places, and in `docs/plan.md`; #181 with #186 in one; #182 with #186 in four, counted at
   `d7a598f` and not again. #181 with #182 was resolved by hand, taking #182's pump loop with #181's test for a stale
@@ -1319,10 +1326,11 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 - How much of #181's kernel path the calls path would replace (section 6.1).
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
-- #186's CI at `bc646c5`, which had not finished when the head was read.
+- #186's CI at `74f12c5`, which had not finished when the head was read.
 - A stop of the whole system whose own step is refused at its commit. A probe of it did not reach the case.
 - Whether an ask whose handler was not made is answered ahead of held steps when its step is refused. The code at
-  `bc646c5` reads so, and it was not run.
+  `bc646c5` reads so, and at `74f12c5` reads as holding it with the step's other answers. Neither was run.
+- The two things the second to merge of #181 and #186 fixes, at `74f12c5`.
 - Section 4's condition on hardwood, by a run. elmdb#326's ignored test asserts the case, and it was not run here.
   Nor was it read whether elmdb's worker asks again for a waiter it holds once the session's epoch has begun.
 - What the app does across a real sleep. Section 11.5 takes what a bare timer does on each platform from the
@@ -1334,14 +1342,13 @@ Five changes in a line. Each brings its own properties, under `@apackdev/orderin
 exhaustively where that is feasible and from a seed where it is not. A change is accepted when its properties hold,
 and not when its cases pass.
 
-1. **#181 merges, and then #186.** The text allows either order: a trial merge of the two conflicts in one place
-   in `src/kernel.ts` (section 9). #186 goes second because it is not accepted at `bc646c5`. It has one defect of
-   section 4 open, and the second to merge also words the loss of a `prepare`'s commit,
-   which is the gate's to word. It does nothing for a store that is a plain `transact`, so it changes nothing in
-   apack until elmdb v3 gives JavaScript the store's contract. At
-   [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are
-   not in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. Before the gate runs over hardwood,
-   hardwood also meets section 4's condition on a number read before a session's first write. #181's properties:
+1. **#181 merges, and then #186.** The text allows either order: a trial merge of the two conflicts in one place in
+   `src/kernel.ts` (section 9). #186 has no defect of section 4 open at `74f12c5`. It goes second because the second to
+   merge also words the loss of a `prepare`'s commit, which is the gate's to word. It does nothing for a store that is a
+   plain `transact`, so it changes nothing in apack until elmdb v3 gives JavaScript the store's contract. At
+   [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are not
+   in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. Before the gate runs over hardwood, hardwood
+   also meets section 4's condition on a number read before a session's first write. #181's properties:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - a thrown refusal leaves no row and no word of its step, and a kept one leaves both.
 

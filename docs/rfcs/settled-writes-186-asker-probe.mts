@@ -1,7 +1,7 @@
 // A probe for #186 at `bc646c5`, beside docs/rfcs/settled-writes.md (section 4, "#186 at `9963156` and at
 // `bc646c5`"). Its case asserts the one defect open at that head, so it passes while the defect stands and fails once
-// it is fixed. At `9963156` it fails: there the state that asked is told `failed`. To run it, copy this file to
-// `checks/rfc-asker-probe-check.mts` in a checkout of that change:
+// it is fixed. At `9963156` and at `74f12c5`, which fixes it, it fails: there the state that asked is told `failed`.
+// To run it, copy this file to `checks/rfc-asker-probe-check.mts` in a checkout of that change:
 //
 //   npx vitest run --project node checks/rfc-asker-probe-check.mts --reporter=verbose
 //

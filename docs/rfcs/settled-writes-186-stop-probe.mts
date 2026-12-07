@@ -1,6 +1,6 @@
 // Probes for the durability gate of #186 at `9963156`, beside docs/rfcs/settled-writes.md (section 4, "#186 at
 // `9963156` and at `bc646c5`"). Each case asserts one of the four defects open at that head, so each passes while its
-// defect stands and fails once it is fixed: all four pass at `9963156` and fail at `bc646c5`. To run it, copy this
+// defect stands and fails once it is fixed: all four pass at `9963156` and fail from `bc646c5` on. To run it, copy this
 // file to `checks/rfc-stop-probe-check.mts` in a checkout of that change:
 //
 //   npx vitest run --project node checks/rfc-stop-probe-check.mts --reporter=verbose
