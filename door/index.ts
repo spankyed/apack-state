@@ -30,13 +30,15 @@ export interface AskShape {
 export type Asks = Readonly<Record<string, AskShape>>
 
 /**
- * The shape of a state: the fields it starts with a value for, the fields whoever enters it must give, and the
- * states inside it.
+ * The shape of a state: the fields it starts with a value for, the fields whoever enters it must give, the states
+ * inside it, and the one of them it starts in where that is always the same one.
  */
 export interface Shape {
   readonly data?: object
   readonly given?: object
   readonly states?: Readonly<Record<string, Shape>>
+  /** The state it starts in. A shape that names it is held to it, and a move into it gives that state's fields only. */
+  readonly initial?: string
 }
 
 type None = Record<never, never>
@@ -77,15 +79,19 @@ type Entered<S, P extends string, H extends string> = P extends `${infer K}.${in
 type Meet<U> = (U extends unknown ? (each: U) => void : never) extends (all: infer I) => void ? I : never
 
 /**
- * What must be given for every state below `S`. Entering a state enters its initial child, and that one's, and a
- * shape does not say which child is initial. So the rule is that a move gives the fields marked as given of every
- * state below the one it names: where the children of a state mark different fields this asks for more than the
- * states entered need, and never for less.
+ * What must be given for the states entered below `S`. Entering a state enters its initial child, and that one's.
+ * Where a shape names its initial state, that is the child entered and its fields are what is asked for. Where it
+ * does not, any child may be the one, so a move gives the fields marked as given of every state below: this asks
+ * for more than the states entered need, and never for less. Children that mark one field with types no value has
+ * both of leave nothing to give, and such a state is moved into by naming the child, or by its shape naming the
+ * one it starts in.
  */
 type GivenBelow<S> = S extends { readonly states: infer T }
   ? keyof T extends never
     ? None
-    : Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
+    : S extends { readonly initial: infer First extends keyof T }
+      ? Given<T[First]> & GivenBelow<T[First]>
+      : Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
   : None
 
 /** The state at the path `P` under `S`. */
@@ -156,11 +162,11 @@ export type AnsweredWith<T, N> = Answered & { readonly [TYPED]?: readonly [T, N]
 export type PreparedWith<In, N> = Prepared & { readonly [TYPED]?: readonly [In, N] }
 
 /** Answers at once: with a value, or with a refusal that is kept beside the change. */
-export const answered = <T, N = undefined>(answer: T, next?: N): AnsweredWith<T, N> =>
+export const answered = <T, N = undefined>(answer: T & Settled<T>, next?: N): AnsweredWith<T, N> =>
   answeredPlain(answer, next as never) as AnsweredWith<T, N>
 
 /** What `prepare` hands its work, with a change to make as it launches. */
-export const prepared = <In, N = undefined>(input: In, next?: N): PreparedWith<In, N> =>
+export const prepared = <In, N = undefined>(input: In & Settled<In>, next?: N): PreparedWith<In, N> =>
   preparedPlain(input, next as never) as PreparedWith<In, N>
 
 /** What work gave, or how it failed. */
@@ -258,7 +264,9 @@ type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I ext
   readonly states: infer T
 }
   ? {
-      readonly initial: Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+      readonly initial: S extends { readonly initial: infer First }
+        ? First & Names<S>
+        : Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
       readonly states: { readonly [K in keyof T & string]: Typed<R, Join<H, K>, T[K], E, A, I> }
     }
   : { readonly initial?: undefined; readonly states?: undefined }

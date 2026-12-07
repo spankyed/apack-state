@@ -1,5 +1,13 @@
 // A step: a function of the configuration and one input, whole or not at all.
-import { answered, define, type Config, type Input, type Output, type StepScope } from '../contract/index.ts'
+import {
+  answered,
+  define,
+  type AnyEvent,
+  type Config,
+  type Input,
+  type Output,
+  type StepScope,
+} from '../contract/index.ts'
 import { answersTo, bench, logOf, of, only, rows, type Body, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
@@ -23,6 +31,7 @@ export const step: readonly Case[] = [
         on: {
           SEE: (event) => void frozen.push(deep(event)),
           BUMP: (event) => write(event),
+          DEEP: (event) => write((event as never as { inner: unknown }).inner),
           RAISE: (_event, { raise, tell }) => {
             raise({ type: 'SEE', inner: [{}] } as never)
             tell('s', { type: 'SEE', inner: [{}] } as never)
@@ -45,13 +54,19 @@ export const step: readonly Case[] = [
         'an event, an ask’s arguments, what work gave, and what is raised or told',
       )
 
-      const input: Body = { kind: 'event', to: 's', event: { type: 'BUMP' } }
-      const before = b.config
-      const once = b.step(input)
-      b.config = before
-      const twice = b.step(input)
-      equal(logOf(once)?.handled[0]?.outcome, 'threw', 'a handler that writes to its event fails')
-      equal(logOf(twice)?.handled, logOf(once)?.handled, 'and the same input again does the same')
+      const inputs: Record<string, AnyEvent> = {
+        'an event': { type: 'BUMP' },
+        'an event frozen at its top only': Object.freeze({ type: 'DEEP', inner: { n: 0 } }),
+      }
+      for (const [what, event] of Object.entries(inputs)) {
+        const input: Body = { kind: 'event', to: 's', event }
+        const before = b.config
+        const once = b.step(input)
+        b.config = before
+        const twice = b.step(input)
+        equal(logOf(once)?.handled[0]?.outcome, 'threw', `${what}: a handler that writes to it fails`)
+        equal(logOf(twice)?.handled, logOf(once)?.handled, `${what}: and the same input again does the same`)
+      }
     },
   },
 
