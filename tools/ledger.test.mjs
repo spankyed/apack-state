@@ -537,6 +537,8 @@ test('a types mark in a file its project names and the compiler does not check h
     'type-tests/skipped.d.ts': '// holds: step.typed\nexport declare const fine: number\n',
     'type-tests/skipped.d.mts': '// holds: step.typed\nexport declare const fine: number\n',
     'type-tests/unchecked.ts': `// @ts-nocheck\n${UNUSED}`,
+    'type-tests/shouted.ts': `// @TS-NOCHECK\n${UNUSED}`,
+    'type-tests/mixed.ts': `// @Ts-NoCheck\n${UNUSED}`,
     'type-tests/a.d.probe.ts': UNUSED,
     'type-tests/b.d.probe.mts': UNUSED,
   }
