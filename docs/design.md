@@ -166,6 +166,12 @@ windows. A system is given its store, or a function that runs a handler as one u
 how far it is durable. `checks/real/` runs it on SQLite in write-ahead mode, where a commit returns before a
 checkpoint has made it durable, on the clock, and on promises.
 
+What a program imports is `package/`: the door, `system`, a binding for Vue components (`useState` reads a state by
+name or by a handle and is told when a step that changed it leaves; every component reading one address shares one
+box, and the system is listened to once) and what a test uses (a clock moved by hand, a wait for a state to be
+some way, a guard that keeps defects, and two systems joined as a backend and its window are). The package is
+built by `tsc -b` and holds the layers a program runs, and none a check does.
+
 A loop, and the only code that awaits:
 
 1. Take an input and stamp it with the time.
@@ -590,6 +596,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   outputs leave is told to the kernel after them, and what tells it would give up an ask made under the name
   in between.
 - **Rows a view hands as it is followed are rows of it.**
+- **Until `core/` is on `master` the package's kernel is the reference**, in one line of `package/index.ts`.
+- **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares
+  that field, which is the same value where a step did not change it.
+- **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it
+  waiting, for the test's own deadline to end.
 - **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is

@@ -150,6 +150,13 @@ export interface System {
   readonly closed: () => boolean
 }
 
+/**
+ * The address of a state another started: `<ref>/<name>`, or `<ref>/<name>/<key>` for one of many, with the key's
+ * `%` written `%25` and its `/` written `%2F`, as the contract says a kernel makes it.
+ */
+export const address = (ref: string, name: string, key?: string): string =>
+  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key.replaceAll('%', '%25').replaceAll('/', '%2F')}`
+
 /** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
 const kept = (unit: Unit): Store => {
   let commit = 0
