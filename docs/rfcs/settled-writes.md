@@ -37,7 +37,8 @@ of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
 builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2`, at `cf44e5b` and at `d7a598f`, apack's `monorepo` at
 `1b6afd4107`
-(`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
+(`feat/state-cutover-hardening`) with the description of [apack#736](https://github.com/spankyed/apack/pull/736) at
+`f5b21c2`, hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
 ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
 `docs/v3/api-decisions.md`. Every block marked
 "after" is an uncompiled sketch. Section 9 lists what was not verified. Section 1 counts apack's sites twice: first
@@ -314,6 +315,12 @@ work: async ({ packId, systemIds }, { ask }) => {
 This is sites 777, 970 and 979. The bus is not a state: it is a queue written by hand (`createBus`, `bus/bus.ts`),
 reached as `{ peer: 'bus' }`, and it answers nothing sent to it. So the sketch needs one thing of apack: the bus
 answers `STOP_PACK` itself, in the queue that already routes asks to systems (section 7, question 4).
+
+**Where apack has no bus, nothing is asked of it.** Read 2026-12-07:
+[apack#736](https://github.com/spankyed/apack/pull/736), open at `f5b21c2`, names as its next step the pack lifecycle
+calling the System itself, and the bus deleted after that. Then there is nothing to ask. The work that stops a pack
+awaits `sys.drain(handle)` for each of the pack's systems (section 5.1), `STOP_PACK` is never written, and sites 777,
+970 and 979 are covered by section 2.1 and by drain. `WorkScope` keeps `ask`: work that asks a system still needs it.
 
 ### 2.5. The terminal's sites, and phases deferred
 
@@ -892,7 +899,8 @@ call once the pack's systems have stopped. Awaiting `sys.drain(handle)` says the
 The bus can await it where its stop is already awaited: `teardownPack` wraps `afterStop` in a promise, and six
 sites await that. It cannot where the stop is sent from inside a registry commit that is synchronous
 (`replacePackRuntime`), which waits for nothing today, or where an install that was given up calls the function with
-no bus at all.
+no bus at all. With no bus (section 2.4) the pack lifecycle awaits the drain itself at those six, and a stop sent from
+inside a synchronous commit still waits for nothing.
 
 ### 5.2. The run combinators
 
@@ -992,7 +1000,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    - A read that may be dropped is written under `loads`. An answer that reads is settled as any answer is.
 4. **Does the bus answer asks?** No. It is not a state, and it takes three events sent to it and refuses the rest.
    What is asked of apack is one ask the bus answers itself, `STOP_PACK`, in the queue that already routes asks to
-   systems. Its stop is then an awaited `sys.drain` on that path once drain is in (sections 5.1 and 10).
+   systems. Its stop is then an awaited `sys.drain` on that path once drain is in (sections 5.1 and 10). Where
+   apack has no bus, the stop is that awaited drain and there is no ask (section 2.4).
 5. **Sites 611 and 677.** Nothing moves. The second claim is `registry.claimPackOperation(manifest.id)`, an insert
    into a set, made in the installer's `beforePlace` callback (`system.ts:597` and `:665`). `installFromDirectory`
    calls that callback without awaiting it, just before it places the directory. It is not a step and waits for
@@ -1130,6 +1139,11 @@ and not when its cases pass.
    37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
    question 2. What section 2 lists is deleted in it, and the terminal's sites move as
    section 2.5 sorts them. That is apack's change and not this repository's.
+
+   apack's move of the pack lifecycle off the bus (section 2.4) is in this change or after it, and not before. Its
+   plan has it waiting for #182 to be pinned, and #182 is closed without merging: the first commit with drain that
+   apack may pin is step 4's. It also rewrites `teardownPack` and sites 777, 970 and 979, which this change moves,
+   so done apart the three sites are written twice.
 
 The follow-ups of section 6 come each when its trigger is met. The run combinators wait for theirs, and for
 section 2.1 to be in.
@@ -1418,7 +1432,12 @@ What closes it is in three repositories, and none of it is in this document's se
 1. `@apackdev/clock` builds `until(wallTime, run)` as its deferred note has it: wall entries in a heap of their
    own, checked against the same clamped time that `now()` says, and run by `resume()` when their time has passed.
 2. This library lets a timer be armed at a time, which its deferred note calls `scope.until`.
-3. apack hands its bus the clock it already makes, and arms a schedule at its time.
+3. apack hands its systems the clock it already makes, and arms a schedule at its time.
+
+**The third is last.** With the controller's clock, `suspend()` holds a system's timers, so a schedule still armed as
+a duration is late by the sleep on every platform, where today that is the platform's to decide. apack's plan deletes
+the bus and its default clock with it (section 2.4), and the composition then names the clock it gives `system()`.
+Until the first two are in, that is the bare one the bus has today.
 
 Then a schedule whose time passed while the machine slept fires once on waking. The rule above needs nothing more
 to cover a sleep as it covers a pause: the flow arms only its next time, and works out the one after from the later
