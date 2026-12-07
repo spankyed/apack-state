@@ -353,12 +353,6 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
             const loses = options.loses
             if (loses !== undefined && loses <= reach) {
               const kept = Math.max(durable, loses - 1)
-              if (mine < loses) {
-                if (kept === durable) return
-                durable = kept
-                into({ kind: 'durable', upTo: durable })
-                return
-              }
               durable = kept
               lost = true
               into({ kind: 'lost', durable, why: `the store lost commit ${loses}` })

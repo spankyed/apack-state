@@ -96,6 +96,11 @@ export const loss: Model['run'] = (kernel) =>
       ok(w.works.size <= 1, 'and its work is never launched')
       equal([...w.works.values()].filter((flight) => flight.ran).length, w.works.size, 'while what did leave ran')
       ok(w.closed() && w.defects.length >= 1, 'the loss is a defect, and the system stops')
+      equal(
+        w.left.map(({ output }) => output),
+        outputsOf(w, (commit) => commit < 2),
+        'every step the store kept has left, whole, and no other',
+      )
       for (const asker of w.asked) equal(w.ends.get(asker)?.length, 1, `${asker} ended once`)
     }
   })
