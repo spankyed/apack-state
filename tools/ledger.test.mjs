@@ -537,6 +537,8 @@ test('a types mark in a file its project names and the compiler does not check h
     'type-tests/skipped.d.ts': '// holds: step.typed\nexport declare const fine: number\n',
     'type-tests/skipped.d.mts': '// holds: step.typed\nexport declare const fine: number\n',
     'type-tests/unchecked.ts': `// @ts-nocheck\n${UNUSED}`,
+    'type-tests/a.d.probe.ts': UNUSED,
+    'type-tests/b.d.probe.mts': UNUSED,
   }
   const EVERYWHERE = JSON.stringify({ extends: '../tsconfig.base.json', include: ['**/*'] })
   for (const [file, text] of Object.entries(unchecked)) {
@@ -551,6 +553,36 @@ test('a types mark in a file its project names and the compiler does not check h
       read.problems[0],
     )
   }
+  for (const options of [{ noCheck: true }, { noCheck: 'yes' }]) {
+    const config = JSON.stringify({ extends: '../tsconfig.base.json', include: ['**/*'], compilerOptions: options })
+    const read = await readRun(
+      { 'tsconfig.base.json': BASE, 'type-tests/tsconfig.json': config, 'type-tests/door.ts': UNUSED },
+      typed,
+    )
+    strictEqual(read.held.size, 0, `a project that checks nothing: ${JSON.stringify(options)}`)
+  }
+  const inherited = await readRun(
+    {
+      'tsconfig.base.json': JSON.stringify({ compilerOptions: { noCheck: true } }),
+      'type-tests/tsconfig.json': EVERYWHERE,
+      'type-tests/door.ts': UNUSED,
+    },
+    typed,
+  )
+  strictEqual(inherited.held.size, 0, 'a project that inherits it')
+  const checking = await readRun(
+    {
+      'tsconfig.base.json': JSON.stringify({ compilerOptions: { noCheck: true } }),
+      'type-tests/tsconfig.json': JSON.stringify({
+        extends: '../tsconfig.base.json',
+        include: ['**/*'],
+        compilerOptions: { noCheck: false },
+      }),
+      'type-tests/door.ts': UNUSED,
+    },
+    typed,
+  )
+  deepStrictEqual(checking.held.get('step.typed'), { types: ['type-tests/door.ts'] }, 'and one that turns it back on')
   const hidden = await readRun(
     { 'tsconfig.base.json': BASE, 'type-tests/tsconfig.json': EVERYWHERE, 'type-tests/.hidden/inside.ts': UNUSED },
     typed,
