@@ -596,7 +596,13 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   outputs leave is told to the kernel after them, and what tells it would give up an ask made under the name
   in between.
 - **Rows a view hands as it is followed are rows of it.**
-- **Until `core/` is on `master` the package's kernel is the reference**, in one line of `package/index.ts`.
+- **The package's kernel is `core/`**, in one line of `package/index.ts`. The reference stays the kernel the cases
+  and the differentials hold `core/` to.
+- **The host settles what a reader is given, so every kernel gives the same reads.** A kernel may hand out a new
+  value each time it is read, or one data object across a move; the reference and `core/` differ in both. The host
+  gives the value it gave before while the state has neither moved nor changed its data, and another once it has,
+  and a snapshot lists its states by name. A kernel is then free in how it keeps a value, and what a component
+  compares by identity changes only when the state does.
 - **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares
   that field, which is the same value where a step did not change it.
 - **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it

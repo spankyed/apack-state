@@ -43,8 +43,6 @@ step, asks, holds, order, reconciling). core-kernel has the list.
 
 ## What is left
 
-- `core/` on `master`, then `package/index.ts` makes its system from `core` (one line) and the checks that list
-  kernels (host, runtime, real, door, package, models) list it. They pass on `core` at ad98905 in a scratch tree.
 - The differential marks of stage 4.
 - Stage 6: apack on the new package, as one pull request left for the owner. Not begun. apack installs the old
   kernel by release tarball; about 194 files import it, about 70 definitions and 150 fixtures are written for it,
@@ -88,7 +86,8 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - What is told is an address or a peer: anything else fails the handler.
 - An asker's name is one open ask's, and is kept from when the asker goes until its answer can no longer leave.
 - A system attached twice is told once, and parted when each join is taken back.
-- A system is made for a kernel, `runtime(kernel)`; until `core/` is on `master` the package's is the reference.
+- A system is made for a kernel, `runtime(kernel)`, and the package's is `core/`.
+- The host settles read identity and snapshot order, so `core/` and the reference give the same reads.
 - A component reads a whole state, and a wait ends only by the state being so.
 - A clock moved by hand never goes back.
 - The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.

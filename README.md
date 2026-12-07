@@ -2,8 +2,8 @@
 
 The state primitive [apack](https://github.com/spankyed/apack) is built on, as the package `@apackdev/state`.
 
-**`master` holds the kernel that is being built, and the kernel itself is not here yet.** What runs is the reference
-it will be held to. The kernel apack installs today is on
+**`master` holds the new kernel, `core/`, and the package runs it.** The reference beside it is what `core/` is held
+to, input by input. The kernel apack installs today is on
 the [`legacy`](https://github.com/spankyed/apack-state/tree/legacy) branch, which takes fixes for defects and is what
 each `pkg-<commit>` release is packed from.
 

@@ -329,6 +329,22 @@ export const host = (ports: Ports): Host => {
   }
 
   /**
+   * What a reader is given for what a kernel reads: the value it was given before for the same data at the same
+   * place, so a state no step changed reads as the same value whichever kernel runs it. It is kept by its data,
+   * and so for no longer than that is.
+   */
+  const shownAs = new WeakMap<Data, Value>()
+  function same(value: Value): Value
+  function same(value: Value | undefined): Value | undefined
+  function same(value: Value | undefined): Value | undefined {
+    if (value === undefined) return undefined
+    const last = shownAs.get(value.data)
+    if (last !== undefined && last.at === value.at) return last
+    shownAs.set(value.data, value)
+    return value
+  }
+
+  /**
    * The gate has closed. With no step, everything outside is given back: every signal is aborted, every timer and
    * view is taken back, what is held is released once its acquire has ended, and every ask nothing ended is ended.
    */
@@ -669,8 +685,13 @@ export const host = (ports: Ports): Host => {
       if (input.kind === 'ask' && closed === undefined) open.set(input.from, {})
       send(input)
     },
-    read: (ref) => kernel.read(shown, ref),
-    snapshot: () => kernel.snapshot(shown),
+    read: (ref) => same(kernel.read(shown, ref)),
+    snapshot: () => {
+      const running = kernel.snapshot(shown)
+      const listed: Record<string, Value> = Object.create(null)
+      for (const ref of Object.keys(running).sort()) listed[ref] = same(running[ref] as Value)
+      return Object.freeze(listed)
+    },
     ahead: (ref) => kernel.read(config, ref),
     subscribe: (changed) => {
       subscribers.add(changed)
