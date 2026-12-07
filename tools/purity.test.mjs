@@ -28,7 +28,12 @@ const lint = (files) => {
       fs.writeFileSync(path.join(root, file), text)
     }
     const bin = path.join(ROOT, 'node_modules', 'oxlint', 'bin', 'oxlint')
-    const ran = spawnSync(process.execPath, [bin, '--deny-warnings'], { cwd: root, encoding: 'utf8' })
+    // The format is named: left to itself the linter writes annotations where it finds GitHub's runner, and an
+    // annotation leaves out what a rule was told to say
+    const ran = spawnSync(process.execPath, [bin, '--deny-warnings', '--format=default'], {
+      cwd: root,
+      encoding: 'utf8',
+    })
     return { passed: ran.status === 0, said: `${ran.stdout}${ran.stderr}` }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
