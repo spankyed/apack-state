@@ -530,6 +530,44 @@ test('a types mark in a file its project does not include holds nothing, and the
   deepStrictEqual(both.held.get('step.typed'), { types: ['type-tests/door.ts'] })
 })
 
+test('a types mark in a file its project names and the compiler does not check holds nothing', async () => {
+  const UNUSED = '// holds: step.typed\n// @ts-expect-error nothing here is wrong\nexport const fine: number = 1\n'
+  const unchecked = {
+    'type-tests/.never-compiled.ts': UNUSED,
+    'type-tests/skipped.d.ts': '// holds: step.typed\nexport declare const fine: number\n',
+    'type-tests/skipped.d.mts': '// holds: step.typed\nexport declare const fine: number\n',
+    'type-tests/unchecked.ts': `// @ts-nocheck\n${UNUSED}`,
+  }
+  const EVERYWHERE = JSON.stringify({ extends: '../tsconfig.base.json', include: ['**/*'] })
+  for (const [file, text] of Object.entries(unchecked)) {
+    const read = await readRun(
+      { 'tsconfig.base.json': BASE, 'type-tests/tsconfig.json': EVERYWHERE, [file]: text },
+      typed,
+    )
+    strictEqual(read.held.size, 0, file)
+    strictEqual(read.problems.length, 1, `${file}: ${String(read.problems)}`)
+    ok(
+      /^[^:]+:[12]: holds step\.typed in /.test(read.problems[0]) && read.problems[0].startsWith(file),
+      read.problems[0],
+    )
+  }
+  const hidden = await readRun(
+    { 'tsconfig.base.json': BASE, 'type-tests/tsconfig.json': EVERYWHERE, 'type-tests/.hidden/inside.ts': UNUSED },
+    typed,
+  )
+  strictEqual(hidden.held.size, 0, 'a directory a wildcard does not stand for')
+  const named = await readRun(
+    {
+      'tsconfig.base.json': BASE,
+      'type-tests/tsconfig.json': JSON.stringify({ include: ['*.ts'], files: ['.listed.ts'] }),
+      'type-tests/.listed.ts': PROGRAM,
+    },
+    typed,
+  )
+  deepStrictEqual(named.problems, [])
+  deepStrictEqual(named.held.get('step.typed'), { types: ['type-tests/.listed.ts'] })
+})
+
 test('every types mark is refused, and none counts, while its project has no tsconfig.json', async () => {
   const { problems, held } = await readRun({ 'type-tests/door.ts': PROGRAM, 'type-tests/more/a.ts': PROGRAM }, typed)
   deepStrictEqual(

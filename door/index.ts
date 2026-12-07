@@ -76,6 +76,12 @@ type Entered<S, P extends string, H extends string> = P extends `${infer K}.${in
       : GivenAlong<S, P>
   : GivenAlong<S, P>
 
+/**
+ * `F` where it is one of `Names` and no other: the one state a shape says it starts in. A shape that says one of
+ * several says nothing a move could rely on, and is read as one that names none.
+ */
+type One<F, Names> = [F] extends [never] ? never : [F] extends [Meet<F>] ? (F extends Names ? F : never) : never
+
 type Meet<U> = (U extends unknown ? (each: U) => void : never) extends (all: infer I) => void ? I : never
 
 /**
@@ -89,8 +95,10 @@ type Meet<U> = (U extends unknown ? (each: U) => void : never) extends (all: inf
 type GivenBelow<S> = S extends { readonly states: infer T }
   ? keyof T extends never
     ? None
-    : S extends { readonly initial: infer First extends keyof T }
-      ? Given<T[First]> & GivenBelow<T[First]>
+    : S extends { readonly initial: infer First }
+      ? [One<First, keyof T>] extends [never]
+        ? Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
+        : Given<T[One<First, keyof T>]> & GivenBelow<T[One<First, keyof T>]>
       : Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
   : None
 
@@ -103,8 +111,10 @@ type Needed<S, P extends string, H extends string> = Entered<S, P, H> & GivenBel
 type Flat<T> = { readonly [K in keyof T]: T[K] }
 
 type Plain = null | undefined | void | string | number | boolean | bigint | symbol
-/** Any value that is not a promise: a step gives what it gives when it returns. */
-type NotThenable = Plain | (object & { readonly then?: never })
+/** What a field named `then` may hold in a value a step gives: anything but a function, which `await` would call. */
+type NotCalled = Plain | (object & { readonly call?: never; readonly apply?: never; readonly bind?: never })
+/** Any value that is not a promise: a step gives what it gives when it returns. A field named `then` is data. */
+type NotThenable = Plain | (object & { readonly then?: NotCalled })
 /**
  * `T` without what could be awaited. Where `T` takes any value, what is left is every value but a thenable, so a
  * step declared to give `unknown` is still refused a promise.
@@ -115,7 +125,7 @@ export type Settled<T> = 0 extends 1 & T
     ? NotThenable
     : T extends Plain
       ? T
-      : T & { readonly then?: never }
+      : T & { readonly then?: NotCalled }
 
 /** The change a handler of the state at `H` may return. */
 export type Next<R, H extends string> =
@@ -265,7 +275,9 @@ type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I ext
 }
   ? {
       readonly initial: S extends { readonly initial: infer First }
-        ? First & Names<S>
+        ? [One<First, Names<S>>] extends [never]
+          ? Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+          : One<First, Names<S>>
         : Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
       readonly states: { readonly [K in keyof T & string]: Typed<R, Join<H, K>, T[K], E, A, I> }
     }

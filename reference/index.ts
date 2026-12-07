@@ -224,7 +224,7 @@ const whereOf = (ref: string, path: readonly string[]): string => (path.length =
 
 /** What is wrong with a definition, found before anything is started from it. */
 /** What is wrong with what a state declares to be called: each must be a function where one is needed. */
-const uncallable = (def: Def, where: string, writes: string | undefined): string | undefined => {
+const uncallable = (def: Def, where: string): string | undefined => {
   const fn = (value: unknown): boolean => typeof value === 'function'
   const maybe = (value: unknown): boolean => value === undefined || fn(value)
   for (const kind of ['write', 'run'] as const) {
@@ -241,7 +241,6 @@ const uncallable = (def: Def, where: string, writes: string | undefined): string
   }
   for (const [name, answerer] of Object.entries(decl(def, 'answers') ?? {})) {
     if (fn(answerer)) continue
-    if (writes !== undefined) return `${where} answers ${name} with work, while the write of ${writes} is in flight`
     const two = answerer as Partial<TwoPhase> | null | undefined
     if (!fn(two?.work) || !fn(two?.done)) return `${where} answers ${name} with no work or no done`
     if (!maybe(two?.prepare)) return `${where} answers ${name} with a prepare that is not a function`
@@ -267,7 +266,7 @@ const wrong = (def: Def, above: readonly string[], where: string, writes?: strin
     if (writes !== undefined) return `${where} declares a write, and so does ${writes} above it`
     writes = where
   }
-  const called = uncallable(def, where, writes)
+  const called = uncallable(def, where)
   if (called !== undefined) return called
   const fields = fieldsOf(def)
   for (const field of fields) {
@@ -306,7 +305,9 @@ const freeze = (value: unknown, seen = new Set<object>()): void => {
   for (const key of Object.keys(value)) freeze((value as Record<string, unknown>)[key], seen)
 }
 
-const thenable = (value: unknown): boolean => typeof value === 'object' && value !== null && 'then' in value
+/** Whether a value is what `await` would wait for: an object whose `then` is a function. A field named `then` is data. */
+const thenable = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
 
 /** The fields a state at `depth` may read: its own and those of the states above it. */
 const visible = (r: Running, depth: number): Data => {
@@ -538,7 +539,7 @@ const place = (
 /** Makes the change a handler returned, or throws `Refused` having made none of it. */
 const apply = (w: Working, ref: string, next: Next | void): void => {
   if (next === undefined) return
-  if (typeof next !== 'object' || next === null || Array.isArray(next) || 'then' in next) {
+  if (typeof next !== 'object' || next === null || Array.isArray(next) || thenable(next)) {
     throw new Refused('a handler returns a change or nothing, and is synchronous')
   }
   for (const key of Object.keys(next)) {
