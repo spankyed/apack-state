@@ -90,7 +90,11 @@ export const kept: Model['run'] = (kernel) =>
           states: {
             busy: {
               postpones: ['E', 'ASK'],
-              on: { DATA: () => ({ data: { n: 1 } }), DONE: () => ({ at: 'p.free' }) },
+              on: {
+                DATA: () => ({ data: { n: 1 } }),
+                // What the move itself raises arrived after everything that was kept
+                DONE: (_event, { raise }) => (raise({ type: 'E', id: 'raised' } as AnyEvent), { at: 'p.free' }),
+              },
             },
             free: {
               on: { E: (said) => void seen.push(id(said)) },
@@ -114,9 +118,24 @@ export const kept: Model['run'] = (kernel) =>
     })
     return () => {
       const came = w.took.flatMap(({ input }) =>
-        input.kind === 'ask' ? ['ask'] : input.kind === 'event' && input.event.type === 'E' ? [id(input.event)] : [],
+        input.kind === 'ask'
+          ? ['ask']
+          : input.kind !== 'event'
+            ? []
+            : input.event.type === 'E'
+              ? [id(input.event)]
+              : input.event.type === 'DONE'
+                ? ['raised']
+                : [],
       )
       equal(seen, came, 'each is handled once, in the order it came, the kept before what came after')
+      const done = when(w, event('DONE'))
+      const earlier = w.took.slice(0, done).filter(({ input }) => input.kind === 'ask' || event('E')(input))
+      equal(
+        w.of('trace').filter(({ about }) => about === 'kept').length,
+        earlier.length,
+        'each is kept once: a change to data alone looks at nothing kept again',
+      )
       equal(w.ends.get('me'), [{ ok: true, value: 'yes' }], 'and the ask is answered once')
     }
   })

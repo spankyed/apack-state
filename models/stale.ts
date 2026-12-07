@@ -101,19 +101,20 @@ export const timers: Model['run'] = async (kernel) => {
     w.start('s', state)
     schedule.does('user', ['enters again', () => w.event('s', 'AGAIN')], ['sets again', () => w.event('s', 'RESET')])
     return () => {
-      // Every timer that was set expires, taken back or not: one is handled only if it was set when it did
-      const set = new Set<number>()
+      // Every timer that was set expires, taken back or not. Each event here enters the state again or sets the
+      // timer again, so one is handled only where no event came between the step that set it and its expiry.
+      const setAt = new Map<number, number>()
+      w.took.forEach(({ outputs }, at) => {
+        for (const output of outputs) if (output.kind === 'timer') setAt.set(output.timer, at)
+      })
       let handled = 0
-      for (const took of w.took) {
-        if (took.input.kind === 'expired') {
-          equal(has(took, 'log'), set.has(took.input.timer), 'an expiry is handled only for a timer that is set')
-          if (set.delete(took.input.timer)) handled += 1
-        }
-        for (const output of took.outputs) {
-          if (output.kind === 'timer') set.add(output.timer)
-          if (output.kind === 'untimer') set.delete(output.timer)
-        }
-      }
+      w.took.forEach((took, at) => {
+        if (took.input.kind !== 'expired') return
+        const since = w.took.slice((setAt.get(took.input.timer) ?? -1) + 1, at)
+        const live = !since.some(({ input }) => input.kind === 'event')
+        equal(has(took, 'log'), live, 'an expiry is handled only for a timer nothing took back or set again')
+        if (live) handled += 1
+      })
       equal(w.of('timer').length, 3, 'entering again and setting again each set it anew')
       equal(w.of('untimer').length + handled, 3, 'each was taken back or handled, and none both')
       equal(rang, handled, 'and its handler ran once for each that was handled')
