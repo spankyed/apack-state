@@ -265,6 +265,31 @@ export const progress: readonly Case[] = [
       equal(of(b.settle(third), 'abort'), [{ kind: 'abort', id: kept }], 'only what that work asked is given up')
       equal(kindOf(answersTo(b.settle(other), 'outside')[0]), 'ok', 'and an ask of anyone else is answered')
 
+      // The state that answers is left before the work that asked ends
+      const outer = only(b.ask('asks', 'GO', 'outer'), 'launch').work
+      const inner = only(askBy(b, outer, 'asks', 'GO', 'inner'), 'launch').work
+      const elsewhere = only(b.ask('slow', 'PING', 'elsewhere'), 'launch').work
+      askBy(b, elsewhere, 'asks', 'GO', 'across')
+      const dropping = b.event('asks', 'LEAVE')
+      equal(
+        [answersTo(dropping, 'outer'), answersTo(dropping, 'inner'), answersTo(dropping, 'across')].map((answers) =>
+          answers.map(kindOf),
+        ),
+        [['abandoned'], ['abandoned'], ['abandoned']],
+        'an ask whose answering state is left is abandoned',
+      )
+      equal(
+        answersTo(b.settle(elsewhere), 'across'),
+        [],
+        'and is not answered again when the work that asked it, which runs elsewhere, ends',
+      )
+      equal(
+        [of(b.settle(outer), 'answer'), of(b.settle(inner), 'answer')],
+        [[], []],
+        'and is not answered again when the work that asked it ends, nor when its own work does',
+      )
+      b.event('asks', 'BACK')
+
       // An asker that left is told nothing, and what it asked through work is not told either
       const fourth = only(b.ask('asks', 'GO', 'leaver'), 'launch').work
       b.event('keeps', 'BUSY')
