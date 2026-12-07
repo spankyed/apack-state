@@ -3,12 +3,13 @@
 Request for comments, December 6, 2026
 
 **Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
-before it merges, a fifth to own-work of every kind that can follow it, and one rule for the durability gate
+before it merges, a fifth to own-work of every kind that can follow it, a sixth that leaves one way to write work
+that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
 with three defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
-described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level
-export or a second kind of thing: it is a contract for work a state already declares.
+described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level export or a
+second kind of thing: it is a contract for work a state already declares.
 
 **Evidence status.** A source review. Nothing here is prototyped and no check has been written. What was read:
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532`, #182 at `fb5c994`, #186 at
@@ -137,10 +138,11 @@ Three more things at these sites are outside the model, and they come from the s
 - **An operation's state kept outside its state.** `claimPackOperation`, the `teardowns` map, `pendingCommits` and an
   `active` flag hold what is in flight, where no snapshot shows it.
 
-## 2. Proposal: five changes
+## 2. Proposal: six changes
 
-None of the five adds an export. They change one sentence of the guarantees, what a returned refusal means, the type
-of `prepare`'s scope, two members of `WorkScope`, and what an `internal` handler may return.
+None of the six adds an export. The first five change one sentence of the guarantees, what a returned refusal means,
+the type of `prepare`'s scope, two members of `WorkScope`, and what an `internal` handler may return. The sixth takes
+two forms away.
 
 ### 2.1. `done` runs whenever the answering state is still active
 
@@ -341,7 +343,88 @@ With an answer that leaves at commit, as every answer does, it cannot.
 
 How an `internal` event says what it answers, so that the promise is typed, is question 6.
 
-### What the five cover
+**What keeps it inside the model.** Only work may await the answer; a handler in a step may not, or one step would
+wait on another. The work receives the answer to its own question and nothing else, so this is not the `take` that
+[generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined.
+
+**What it costs under the gate.** The answer leaves as any output does (section 4). A step that writes no rows lets
+it out at once when nothing is held, and behind the last held commit otherwise. A step that writes rows holds it for
+one sync. So a question costs a sync only where its step writes rows or the system is busy. Which of the terminal's
+steps write rows was not read.
+
+**What it makes easier to get wrong.** An operation written as one function that asks its state as it goes can keep
+its phase in that function's local variables, where no snapshot shows it and nothing started again from rows can find
+it. The terminal's steps each write the phase into `data` (`exited`, then `live`). Nothing in this change makes a
+handler do so.
+
+### 2.6. One way to write work that awaits
+
+There are two ways today. Declared work (`calls`, `loads`, a two-phase answer) is launched by the kernel, and its
+result is applied in a step. A continuation (a plain `async` answers handler, an `async run`) runs to its first
+`await` inside the step and then goes on by itself.
+
+A continuation already has the three parts and does not name them: what comes before the first `await` is the
+`prepare`, the rest is the `work`, and what it returns is applied in a later step. Where one part ends is where an
+`await` happens to fall, which is why seven handlers in the packs system write `await Promise.resolve()`. And three
+things in this document cannot reach it:
+
+- section 2.1 settles a two-phase answer whose asker has left, and says nothing of a plain `async` handler;
+- a drain interrupts `run` (section 5.1);
+- the gate cannot hold what runs after an `await` (section 4).
+
+The change proposed, in four rules:
+
+1. **A handler is synchronous and is one step.** `on`, `internal`, `setup`, `prepare` and `done`. An `async` function
+   there does not compile.
+2. **Whatever awaits is declared work**, written `{ prepare?, work, done }`. The kernel launches `work` after the
+   commit and applies what it gives in `done`.
+3. **The key says the contract.** `loads` and `run` are standing and are dropped when their state is left or
+   drained. `calls` and `answers` are settled: `done` runs while the state is active.
+4. **Work does not touch state.** It asks (sections 2.4 and 2.5).
+
+What is asked or called is settled unless it says otherwise, because the two mistakes do not cost the same: a read
+carried to its end wastes some work, and a write that is dropped leaves a disk half changed. Being dropped early is
+something a read asks for where that saves real work.
+
+Before, `CHECK` in apack's `open-file-watcher.ts`, of which the first lines were read:
+
+```ts
+CHECK: async (_args, { data, raise, signal }) => {
+  const paths = Object.keys(data.files)
+  const results = await Promise.all(paths.map(async (path) => ({ path, signature: await signatureOf(path) })))
+  if (signal.aborted) return
+  // …acts on results
+},
+```
+
+After, where the body of `done` stands for what was not read:
+
+```ts
+CHECK: answer('CHECK', {
+  prepare: (_args, { data }) => Object.keys(data.files),
+  work: (paths) => Promise.all(paths.map(async (path) => ({ path, signature: await signatureOf(path) }))),
+  done: (outcome, { data }) => {
+    // compares with data as it is now, and returns the answer with any change
+  },
+}),
+```
+
+The check of `signal` goes, since the kernel makes it. `work` is given what `prepare` returned and nothing else, so it
+cannot act on `data` that has since changed.
+
+**Considered and not proposed in its place:** keeping the `async` spelling and having the kernel start the body
+after the commit. Less is rewritten, the parts stay unnamed, and a row written before the first `await` would then
+be written outside any step.
+
+**What it costs.** [generators-take-and-update.md](../wont-do/generators-take-and-update.md) counts 16 `run` bodies
+and about 40 `async` handlers in apack, and declined a second way to write work for that count. This takes a way
+away and adds none, so there is one at the end and two while apack moves. It has to be held by the types: the
+repository's rule against a finding that can be wrong leaves no room for a check that guesses which `await` is a
+write. It is a change to the door and does not hold up #181.
+
+What it does not settle is question 3.
+
+### What the first five cover
 
 | Shape | Sites | Covered by |
 |---|---|---|
@@ -433,7 +516,7 @@ sync. What is recorded now is the one meaning the exemption has when a call site
 - `host.afterTransact`, by the decision that views follow the committed head.
 
 So a write is held at `D` only when it is declared work: a `call`, or a two-phase answer. Every site in section 1 is
-in a plain `async` handler today and writes with no relation to `D`. This is the third reason behind question 3,
+in a plain `async` handler today and writes with no relation to `D`. This is the third reason behind section 2.6,
 after an asker leaving and a drain.
 
 **The watermark moves only when somebody syncs.** In hardwood's door at `3c7f9ff`, `durable(seq)` reads and
@@ -534,7 +617,7 @@ way a write can be left unsettled has an answer:
    (section 2.5), it is not: what a state raises is still taken while it drains, and the drain waits for the work. This
    is question 8.
 3. **`run` is interrupted.** That is a read's contract. A `run` body that writes is cut at every reload, which is
-   question 3 seen from the host's side. Which of apack's `run` bodies write was not counted.
+   section 2.6 seen from the host's side. Which of apack's `run` bodies write was not counted.
 4. **A drain should resolve at the watermark.** As #182 stands it resolves when the work has settled in memory. What
    the host does next, deleting the files of a pack it uninstalled or loading new code over rows the old code wrote, is
    a write outside the store that depends on those commits. By section 4's rule a drain's resolving is an output: it
@@ -625,13 +708,10 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 2. **Does `cancel(name)` on a call that writes still skip `done`?** Section 2.1 is about an asker leaving a two-phase
    answer. The same reasoning reaches `calls` with own-work, and changing it changes shipped behaviour. It needs
    apack's uses of `cancel` read first.
-3. **Do `run` and the plain `async` answers handler take the same shape?** One shape (a step that launches, work
-   outside, a step that settles) would mean no handler goes on past its step, and the `await` trick would have nothing
-   to use. Against it, [generators-take-and-update.md](../wont-do/generators-take-and-update.md) counts 16 `run`
-   bodies and about 40 `async` handlers in apack, and declined a second way to write work for that reason. This RFC
-   does not propose it. Drain adds a reason to ask: #182 interrupts `run` and lets `calls` and `answers` finish
-   (section 5.1), so a write made in `run` is cut at every reload. The gate adds another: only declared work is held
-   at `D`, and what a handler does after an `await` is not (section 4).
+3. **What does `run` become under section 2.6?** A `run` that reads for as long as its state is active keeps its
+   contract and takes the declared shape. A `run` that writes belongs under `calls`, where it is settled. Which of
+   apack's 16 are which was not counted, and that decides how much moves. Two smaller things with it: whether a
+   synchronous `run` has a use `setup` does not cover, and how an asked read says it may be dropped.
 4. **Does the bus answer asks?** Section 2.4 needs it to, or teardown stays a `tell` with an event that replies.
 5. **Sites 611 and 677.** They claim a second pack id found in the middle of the work. With section 2.5 the claim
    can be a step the work asks for, if the callback that makes it can wait for one; otherwise that one claim stays
@@ -681,6 +761,8 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
   two changes side by side.
 - Whether the bus can await `sys.drain` in place of `afterStop`.
 - Which of apack's 16 `run` bodies write.
+- `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
+  what it does.
 - Section 5.2's count of `Promise` combinators is a search of the text of `default-setup/src/features`,
   `apack-host/src/features` and `apack-host/src/bus`, with each line it found read. Deadlines in the services under
   those features (`codex/app-server.ts`) were seen and not read.
@@ -709,14 +791,16 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
    `checks/owned-execution-check.mts`.
 4. **The gate rule of section 4**, in #186 or after it, with its three defects and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
-6. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
+6. **Section 2.6**, once question 3 is answered: apack moves its `run` bodies and `async` handlers, and the change
+   that makes the old forms not compile follows it.
+7. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
    section 2.1 to be in.
 
 A decision taken from this RFC changes `docs/plan.md` and `docs/design.md` in the change that builds it.
 
 ## 11. Where this points
 
-Not proposed, and written down because the five changes lean the same way.
+Not proposed, and written down because the six changes lean the same way.
 
 [step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md) lists what replaying a step would
 take: undoing every state's `at` and `data`, undoing timers, calls and standing bookkeeping, discarding held output,
