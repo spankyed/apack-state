@@ -14,24 +14,28 @@ Where the rewrite stands. One file, rewritten as it moves; the history is in git
 
 | | Holds | State |
 |---|---|---|
-| 191 | The claims ledger, the design, one check command | Six passes; the sixth found nothing. Waiting for CI |
-| 192 | The contract, the reference, the first cases | Four passes; the fourth found nothing |
-| 193 | The typed door, three exemplars, what is held reporting | Five passes; the fifth found nothing |
-| 194 | The durability gate: contract, reference, cases | Four passes; the fourth found nothing |
-| 196 | Progress from work, asks made by work, the depth of asks | Five passes; the fifth found nothing |
-| 197 | The edges the reference shared with core | Eight passes, each fixed. Waiting for a ninth |
-| reconcile | `starts`, `follows`, `loads`, a drain, states a state starts | Open on 197, not yet reviewed |
+| 191 | The claims ledger, the design, one check command | Merged into `master` |
+| 192 | The contract, the reference, the first cases | No open finding. On `master` as its base, waiting for CI |
+| 193 | The typed door, three exemplars, what is held reporting | No open finding |
+| 194 | The durability gate: contract, reference, cases | No open finding |
+| 196 | Progress from work, asks made by work, the depth of asks | No open finding |
+| 197 | The edges the reference shared with core | Ten passes; the tenth found nothing |
+| 199 | `starts`, `follows`, `loads`, a drain, states a state starts | Three passes; the third found no defect |
+| models | Sixteen models, run under every order | Open on 199, not yet reviewed |
 | 195 | `core/` for the contract as of 193, by core-kernel | Reviewed twice: 2 defects fixed, then 1 of its own and 16 shared |
 
-Nothing has merged. 191 to 196 have no open finding and merge into `master` in that order, each once CI is green
-with `master` as its base. CI for 191 sat queued on GitHub for over an hour on 2026-12-07: runners, not the change.
+Each merges into `master` in that order once the one below it has: retarget it to `master`, merge `master` into its
+branch so that CI runs, and merge when CI is green. CI on GitHub has been waiting hours for a runner all day
+(2026-12-07): runners, not the change.
 
 ## Gates
 
 | Stage | Open |
 |---|---|
-| 1 | None on the reconcile branch; 9 needs on every branch below it |
-| 2 to 6 | Not begun, but for `core/`'s first slice in 195 |
+| 1 | None from 199 up |
+| 2 | None |
+| 3 | None on the models branch |
+| 4 to 6 | Not begun, but for `core/`'s first slice in 195 |
 
 `npm run gate -- 1` lists each.
 
@@ -51,18 +55,21 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A write beside an answer with work is not refused in the definition: the order they settle in decides.
 - A timer belongs to the state that declares it, not the state whose handler set it.
 - `create` throws for a limit that is no count, and `define` throws for a table it cannot settle.
-- A state another started is stopped only by its starter's data; a `stop` naming it is a defect. Its own stop is
-  said as `ended`, which nothing waits for.
+- A state another started is stopped only by its starter's data; a `stop` naming it is a defect that has finished.
+  Its own stop is said as `ended`, which nothing waits for.
 - A drain waits for everything under its owner, whichever stop left it, and refuses that owner's starts meanwhile.
 - A delivery that sets a field its declaration is asked from is refused as a circle, only while its state stays
   active.
 
 ## Not verified
 
+- The models were run on the reference only. `core/` is not yet on a branch that has them.
+- What a halted step left to begin waits for the next step, and `idle` does not count it. No runtime exists yet to
+  show whether that is what a host needs.
 - CI runs only for a pull request into `master`, so everything above 191 has run `npm run check` locally only.
 - The ledger reads a suite's list and a project's files with a reader of its own, not the compiler. It refuses what
   it does not read, and was run against the suites on these branches and its own fixtures only.
-- core-kernel has been sent each contract change through 197 and has not yet pushed a `core/` that follows them.
+- core-kernel has been sent each contract change through 199 and has not yet pushed a `core/` that follows them.
 - The door's types were not changed for 197 or for reconciling: a function that could be awaited is refused by the
   reference only, and `starts`, `follows` and `loads` are not typed through the door.
 - clean-room wrote `/tmp/tsconfig.json` during a pass and removed it; whether a file of that name was there before

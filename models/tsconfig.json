@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/models" },
+  "include": ["*.ts"],
+  "references": [{ "path": "../contract" }, { "path": "../conformance" }]
+}
