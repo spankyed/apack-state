@@ -129,14 +129,21 @@ It is `Kernel.gate` in the contract, with a configuration of its own:
   holds that no release that left has given back, takes back every timer. For that an `acquire` output carries its
   `release`.
 - **A closed gate's runtime ends the asks still open.** An ask a durable step took may be waiting on work in flight
-  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered and every
-  answer that left or was dropped, so it ends the rest: `lost` after a halt, `unconfirmed` after a stop. The gate
+  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered, every
+  answer that left or was dropped, and every asker it told the kernel had gone, so it ends the rest: `lost` after a
+  halt, `unconfirmed` after a stop. An ask whose asker left has ended already, with nothing sent, and is not ended
+  again. The gate
   does not name them, since it never learns that an asker has gone.
 - **A stop of the gate need not follow a stop of the kernel.** Where the kernel was stopped first and that step
   left, its asks were answered by it.
-- **A store that kept less than it had said is a loss whenever it says so.** A stop that finds it so is told as a
-  loss is. After the gate has closed it is still a defect, and halts a gate that had only stopped.
-- **A loss of what the store had said was durable is said in the defect.** The steps between have left already.
+- **A store that kept less than a step that left on its word needed is a loss whenever it says so.** A stop that
+  finds it so is told as a loss is. After the gate has closed it is still a defect, and halts a gate that had only
+  stopped.
+- **A loss is measured against the last step that left.** The gate keeps that beside what the store said. A stop
+  below what the store said and not below any step that left is a stop. What the store says is durable after the
+  gate closed lets nothing go, so losing it is no loss of what left.
+- **A loss of what left is said in the defect**, with what the store had said and how far the steps that left on
+  its word go.
 - **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
   work has no output that names the asker.
 
