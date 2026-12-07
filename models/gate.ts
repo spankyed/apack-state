@@ -47,6 +47,11 @@ export const watermark: Model['run'] = (kernel) =>
       const shown = w.read('s')?.data['n'] as number | undefined
       ok(shown === undefined || shown <= w.durable(), 'a reader is shown no step the store is not durable past')
       for (const outcomes of w.ends.values()) ok(outcomes.length <= 1, 'an ask is never ended twice')
+      equal(
+        w.left.map(({ output }) => output),
+        outputsOf(w, (commit) => commit <= w.durable()),
+        'every step the store is durable past has left, and no other',
+      )
     })
     return () => {
       equal(w.commit(), 2, 'each put is a commit, and a step that wrote nothing is none')
