@@ -628,17 +628,22 @@ type Table = Readonly<Record<string, unknown>>
 const whom = (to: unknown, named: (name: string) => string): string | Peer => {
   if (typeof to === 'string') return named(to)
   if (to === null || to === undefined) return to as never
-  let peer: unknown
-  let started: unknown
-  try {
-    ;({ peer, started } = to as { readonly peer?: unknown; readonly started?: unknown })
-  } catch {
-    // What cannot be read here is the kernel's to read, in a scope that fails its handler
-    return to as never
+  /** One field, read once. What cannot be read is the kernel's to read, in a scope that fails its handler. */
+  const read = (field: 'peer' | 'started'): { readonly value: unknown } | undefined => {
+    try {
+      return { value: (to as Readonly<Record<string, unknown>>)[field] }
+    } catch {
+      return undefined
+    }
   }
-  if (typeof peer === 'string') return { peer: named(peer) }
+  // A peer is read first, and one that is text is resolved whatever else is there to read
+  const peer = read('peer')
+  if (peer === undefined) return to as never
+  if (typeof peer.value === 'string') return { peer: named(peer.value) }
+  if (peer.value !== undefined) return to as never
+  const started = read('started')
   // An address is text: what holds anything else is no address, and the kernel refuses it as it is
-  return (peer === undefined && typeof started === 'string' ? started : to) as never
+  return (typeof started?.value === 'string' ? started.value : to) as never
 }
 
 /**
