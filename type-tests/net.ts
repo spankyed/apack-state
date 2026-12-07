@@ -51,6 +51,8 @@ export const telling = [
         tell({ peer }, { type: 'BYE' })
         // @ts-expect-error text that `child` did not give is a name, and is held to the net
         tell('pack/kid' as string, { type: 'ANY' })
+        // @ts-expect-error an address is what `child` gave, and nothing a handler can write
+        tell({ started: 'pack/kid' }, { type: 'ANY' })
       },
     },
   }),
@@ -129,6 +131,53 @@ export const foreign = [
     // @ts-expect-error work of no net is not work of this one
     loads: (load) => ({ count: load({ work: untyped, done: () => {} }) }),
   }),
+]
+
+// Where two states answer an ask of one name, a name that may be either is still refused
+type Both = {
+  here: {
+    notes: { events: never; asks: { COUNT: { args: { of: string }; answer: number } } }
+    logs: { events: never; asks: { COUNT: { args: { since: number }; answer: number } } }
+  }
+  peers: Record<never, never>
+  views: Record<never, never>
+}
+export const either = [
+  stateIn<Both>()<S, E>()({
+    data,
+    loads: (load) => ({
+      count: load({
+        work: async (_input: undefined, { ask }) => {
+          await ask('logs', 'COUNT', { since: 0 })
+          const to = Math.random() > 0.5 ? ('notes' as const) : ('logs' as const)
+          // @ts-expect-error a name that may be either of two states that answer it
+          await ask(to, 'COUNT', { of: 'x' })
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// Work written for a smaller net is not work of a larger one, nor the other way
+type Small = { here: Pick<Pack['here'], 'notes'>; peers: Record<never, never>; views: Record<never, never> }
+const small: Work<undefined, number, never, Small> = async (_input, { ask }) => {
+  const counted = await ask('notes', 'COUNT', { of: 'all' })
+  return counted.ok ? counted.value : 0
+}
+const whole: Work<undefined, number, never, Pack> = async () => 0
+export const sized = [
+  define({
+    data,
+    // @ts-expect-error work of a smaller net is not work of this one
+    loads: (load) => ({ count: load({ work: small, done: () => {} }) }),
+  }),
+  stateIn<Small>()<S, E>()({
+    data,
+    // @ts-expect-error work of a larger net is not work of this one
+    loads: (load) => ({ count: load({ work: whole, done: () => {} }) }),
+  }),
+  define({ data, loads: (load) => ({ count: load({ work: whole, done: () => {} }) }) }),
 ]
 
 // An address `child` gave may be kept, and told from a later handler

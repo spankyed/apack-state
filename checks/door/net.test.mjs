@@ -152,7 +152,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: a name that resolve refuses fails its handler, though the handler caught it`, () => {
     const refusing = (bare) => {
-      if (bare === 'nobody') throw new Error('no feature nobody')
+      if (bare === 'nobody' || bare === 'nothing') throw new Error(`no feature ${bare}`)
       return `pack/${bare}`
     }
     const state = stateIn(refusing)()({
@@ -164,6 +164,11 @@ for (const [name, kernel] of kernels) {
             else tell('nobody', { type: 'X' })
           } catch {
             // Caught, and it has failed all the same
+          }
+          try {
+            tell('nothing', { type: 'X' })
+          } catch {
+            // A second, which is not the one the handler is failed by
           }
           tell({ peer: 'window' }, { type: 'X' })
           return { data: { n: data.n + 1 } }
@@ -180,29 +185,55 @@ for (const [name, kernel] of kernels) {
         [['threw'], [], 0],
         'the handler has failed, and nothing it did is kept',
       )
-      equal(of(refused, 'defect').length, 1, 'with one defect, which says what resolve said')
+      const defects = of(refused, 'defect').map((defect) => defect.message)
+      equal(defects.length, 1, 'with one defect')
+      equal(
+        [defects[0].includes('no feature nobody'), defects[0].includes('no feature nothing')],
+        [true, false],
+        'which says what resolve said of the first name it refused',
+      )
     }
     b.event('pack/s', 'FINE')
     equal(b.read('pack/s')?.data.n, 1, 'and the handler after it is not failed by it')
   })
 
-  test(`${name}: an address a state was given by child is told as it is from any handler of it`, () => {
+  test(`${name}: an address child gave is told as it is by whoever holds it, and text is a name wherever it points`, () => {
     const resolved = []
-    const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
-    const keeper = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()({
+    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const counts = { data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } }
+    const kid = state()(counts)
+    // A sibling that is handed an address in an event, and tells it
+    const hands = define({ data: {}, on: { SIB: (event, { tell }) => tell(event.to, { type: 'ANY' }) } })
+    const gave = []
+    const keeper = define({
       data: { kid: null, keys: ['a/b'] },
-      starts: (start) => ({ kid: start({ state: kid }), each: start({ each: (data) => data.keys, state: kid }) }),
+      starts: (start) => ({
+        kid: start({ state: kid }),
+        each: start({ each: (data) => data.keys, state: kid }),
+        hands: start({ state: hands }),
+      }),
       on: {
-        KEEP: (_event, { child }) => ({ data: { kid: [child('kid'), child('each', 'a/b')] } }),
+        KEEP: (_event, { child }) => {
+          gave.push(Object.isFrozen(child('kid')))
+          return { data: { kid: [child('kid'), child('each', 'a/b')] } }
+        },
         TELL: (_event, { tell, data }) => data.kid.forEach((address) => tell(address, { type: 'ANY' })),
-        // A name that only begins as the address does is a name
-        NEAR: (_event, { tell }) => tell('pack/pother', { type: 'ANY' }),
+        HAND: (_event, { tell, child }) => tell(child('hands'), { type: 'SIB', to: child('kid') }),
+        // Text is a name, though it is spelled as the address of a state this one started
+        TEXT: (_event, { tell }) => tell('pack/p/kid', { type: 'ANY' }),
+        PEER: (_event, { tell }) => tell({ peer: 'pack/p/x' }, { type: 'ANY' }),
       },
     })
     const b = bench(kernel)
     b.start('pack/p', keeper)
-    b.start('pack/pack/pother', kid)
+    b.start('pack/pack/p/kid', kid)
     b.event('pack/p', 'KEEP')
+    const [first, second] = b.read('pack/p')?.data.kid ?? []
+    equal(
+      [first, second, gave],
+      [{ started: 'pack/p/kid' }, { started: 'pack/p/each/a%2Fb' }, [true]],
+      'what child gives says the address, and is no text',
+    )
     b.event('pack/p', 'TELL')
     b.event('pack/p', 'TELL')
     equal(
@@ -210,8 +241,92 @@ for (const [name, kernel] of kernels) {
       [2, 2, []],
       'each is told, in a handler that did not ask for it, and resolve is handed neither',
     )
-    b.event('pack/p', 'NEAR')
-    equal([b.read('pack/pack/pother')?.data.told, resolved], [1, ['pack/pother']], 'what is not under it is a name')
+    b.event('pack/p', 'HAND')
+    equal(
+      [b.read('pack/p/kid')?.data.told, resolved],
+      [3, []],
+      'a state handed the address of one it did not start tells it as it is',
+    )
+    b.event('pack/p', 'TEXT')
+    equal(
+      [b.read('pack/pack/p/kid')?.data.told, b.read('pack/p/kid')?.data.told, resolved],
+      [1, 3, ['pack/p/kid']],
+      'and text is resolved, and tells the state its name resolves to',
+    )
+    equal(only(b.event('pack/p', 'PEER'), 'send').peer, 'pack/pack/p/x', 'as a peer written the same way is')
+  })
+
+  test(`${name}: what work asks is resolved whatever the name, and a name resolve refuses fails the work`, async () => {
+    const refusing = (bare) => {
+      if (bare === 'Bad Name' || bare === 'worse') throw new Error(`"${bare}" is not a ref`)
+      return `pack/${bare}`
+    }
+    const define = stateIn(refusing)()
+    const went = []
+    /** Work that asks each name in turn, catches what an ask throws, and goes on. */
+    const asking = (names, how) =>
+      define({
+        data: {},
+        run: (run) =>
+          run({
+            work: (_input, { ask }) => {
+              const each = names.map((to) => {
+                try {
+                  return ask(to, 'X', undefined)
+                } catch (error) {
+                  went.push(`caught ${error.message}`)
+                  return 'refused'
+                }
+              })
+              return how(each)
+            },
+          }),
+      })
+    const asks = []
+    const scope = { signal: {}, progress: () => {}, ask: async (to) => (asks.push(to), OK) }
+    const run = (def) => {
+      const launch = only(bench(kernel).start('pack/s', def), 'launch')
+      return launch.fn(launch.input, scope)
+    }
+    const all = (each) => Promise.all(each)
+    equal(await run(asking(['other/log'], all)), [OK], 'work whose names resolve gives what it gave')
+    equal(asks, ['pack/other/log'], 'having asked a name with a `/` resolved as any is')
+    equal(run(asking([], () => 7)), 7, 'and work that gives a value at once gives it at once')
+
+    /** How work ended: what it gave, or what it failed with, thrown as it was called or once it had settled. */
+    const ending = async (def) => {
+      try {
+        return await run(def)
+      } catch (error) {
+        return `failed: ${error.message}`
+      }
+    }
+    equal(
+      await ending(asking(['log', 'Bad Name', 'worse', 'log'], all)),
+      'failed: "Bad Name" is not a ref',
+      'work that caught a refused name has failed, with the first refused',
+    )
+    equal(went, ['caught "Bad Name" is not a ref', 'caught "worse" is not a ref'], 'each ask of one threw')
+    equal(asks, ['pack/other/log', 'pack/log', 'pack/log'], 'and nobody was asked it')
+    // Work that asks the name only once it has awaited something has failed when it settles
+    const hooked = define({
+      data: {},
+      run: (run) =>
+        run({
+          work: async (_input, { ask }) => {
+            await ask('log', 'X', undefined)
+            try {
+              await ask('worse', 'X', undefined)
+            } catch {
+              // Caught, once it had awaited
+            }
+            return 'went on'
+          },
+        }),
+    })
+    equal(await ending(hooked), 'failed: "worse" is not a ref', 'and so has work that asked it after it had awaited')
+    equal(await ending(asking(['worse'], () => 7)), 'failed: "worse" is not a ref', 'and work that gives a value')
+    equal(await run(asking(['log'], all)), [OK], 'and work launched after it is not failed by it')
   })
 
   test(`${name}: a feature that is no text is refused as it is by a state with no net`, () => {
@@ -235,9 +350,20 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {
-    const plain = stateIn()()({ on: { GO: (_event, { tell }) => tell({ peer: 'window' }, { type: 'HI' }) } })
+    const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
+    const gave = []
+    const plain = stateIn()()({
+      starts: (start) => ({ kid: start({ state: kid }) }),
+      on: {
+        GO: (_event, { tell }) => tell({ peer: 'window' }, { type: 'HI' }),
+        KID: (_event, { tell, child }) => (gave.push(child('kid')), tell(child('kid'), { type: 'ANY' })),
+      },
+    })
     const b = bench(kernel)
     b.start('s', plain)
     equal(only(b.event('s', 'GO'), 'send').peer, 'window', 'as it wrote it')
+    b.event('s', 'KID')
+    equal(b.read('s/kid')?.data.told, 1, 'and a state it started by the address child gave')
+    equal(gave, [{ started: 's/kid' }], 'which is the value a net’s types say it is')
   })
 }
