@@ -17,10 +17,10 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | | Holds | State |
 |---|---|---|
 | 191 to 194, 196, 197, 199 to 201, 204, 206 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, four findings from core | Merged into `master` |
-| 205 | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | In review: four passes, each finding fixed |
-| 207 | The runtime (`runtime/`): a system with handles, peers, ports and joins. On 205 | In review: its own findings fixed |
-| 208 | The door for a net (`stateIn`), names resolved in the door, a tell of neither an address nor a peer refused | In review: three passes, each finding fixed |
-| 209 | The package (`package/`): root entry, Vue binding, test helpers, tarball smoke test, publishing from `master`. On 207, holds 208 | In review: one pass, each finding fixed |
+| 205 | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | In review: five passes, each finding fixed |
+| 207 | The runtime (`runtime/`): a system with handles, peers, ports and joins. On 205 | In review: no finding of its own open |
+| 208 | The door for a net (`stateIn`), names resolved in the door, a tell of neither an address nor a peer refused | In review: four passes, each finding fixed |
+| 209 | The package (`package/`): root entry, Vue binding, test helpers, tarball smoke test, publishing from `master`. On 207, holds 208 | In review: no finding of its own open |
 | 195, 198, 203 | `core/`, in three slices, by core-kernel. 203 holds all three | One finding open: catching up a halted start is quadratic |
 
 Each merges into `master` once review has no open finding and CI is green, in the order 205, 207, 208, 209: retarget
