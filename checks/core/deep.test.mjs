@@ -103,3 +103,14 @@ test(`a value nested ${DEEP} deep that reads a key through a getter at its end i
   deepStrictEqual(end(deep).slice(0, 2), [DEEP, tail], 'it is the value that was given')
   ok(!Object.isFrozen(deep), 'and nothing of it was frozen')
 })
+
+test('of two getters, the one a walk into each field as it meets it comes to first is the one refused', () => {
+  // The getter under the first field is deeper than the one in the second: a walk a level at a time would name
+  // the second, as the reference does not
+  const getter = (name) => Object.defineProperty({}, name, { get: () => 1, enumerable: true })
+  const value = { first: { under: getter('deeper') }, second: getter('shallower') }
+  let config = core.step(core.create(), { at: 1, kind: 'start', ref: 's', state }).config
+  const outputs = core.step(config, { at: 2, kind: 'event', to: 's', event: { type: 'KEEP', in: value } }).outputs
+  const defect = outputs.find((output) => output.kind === 'defect')
+  ok(defect?.message.includes('reads deeper through a getter'), `it names the deeper one: ${defect?.message}`)
+})
