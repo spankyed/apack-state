@@ -425,7 +425,10 @@ export const reconcile: readonly Case[] = [
       const worker: Def = {
         data: { id: given },
         setup: ({ report, data }) => report({ type: 'READY', id: data['id'] } as AnyEvent),
-        on: { PING: (_event, { report, ref }) => report({ type: 'PONG', from: ref } as AnyEvent) },
+        on: {
+          PING: (_event, { report, ref }) => report({ type: 'PONG', from: ref } as AnyEvent),
+          MUMBLE: (_event, { report }) => report({ type: 5 } as never),
+        },
       }
       const parent = define({
         data: { keys: ['a'] },
@@ -453,6 +456,13 @@ export const reconcile: readonly Case[] = [
       b.event('s', 'WHERE')
       equal(heard[2], ['s/w', 's/w/zz'], 'which is an address whether or not anything runs there')
       equal(logOf(b.event('s', 'NONE'))?.handled[0]?.outcome, 'threw', 'but not for a name it does not start')
+
+      const mumbled = b.event('s/w/a', 'MUMBLE')
+      equal(
+        [handledOf(mumbled), of(mumbled, 'defect').length],
+        [['event s/w/a MUMBLE threw'], 1],
+        'a report of what is no event fails the handler that made it, and its starter hears nothing',
+      )
 
       const outside = b.event('s', { type: 'READY', id: 'forged' } as AnyEvent)
       equal([heard.length, logOf(outside)], [3, undefined], 'a report is internal: the same event from outside is not')
