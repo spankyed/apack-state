@@ -21,9 +21,9 @@ top-level export or a second kind of thing: it is a contract for work a state al
   work, and its restart is states (section 2.5). Declared work with several phases is deferred
   ([phases.md](../deferred/phases.md)) and holds nothing up.
 - **A state may postpone what it cannot take yet** (section 2.7), built after section 2.6 and before drain. Five of
-  the terminal's operations wait for restore before their first step, and the brain's flow system keeps a list of
-  events by hand while it is paused. With it ten of the terminal's 12 sites go, and restart's two stay until the
-  terminal is states.
+  the terminal's operations wait for restore before their first step, and the brain keeps two lists of events by
+  hand while it is paused. With it ten of the terminal's 12 sites go, and restart's two stay until the terminal is
+  states.
 - **Drain is built after those two**, once, on the kernel as it then is. #182 is what it is built from and is
   closed without merging.
 - **apack moves in one change**, which is its pin moving to the commit that has drain. It never pins a commit where
@@ -480,13 +480,16 @@ What it does not settle, section 7's question 3 does.
 ### 2.7. A state may postpone what it cannot take yet
 
 Something that arrives where no active state handles it has two ends today: an ask is answered `unavailable`, and an
-event is ignored. Two features of apack need a third, "not yet", and each built it by hand:
+event is ignored. Three states in two features of apack need a third, "not yet", and each built it by hand:
 
 - **The terminal.** Eight answers await `restoreReady`, a promise the runtime opens when the state reaches `idle`
   (section 2.5). That is the path from `initializing` to `idle` kept a second time, outside the state, where the
   kernel cannot see who is waiting on it.
+- **The brain's system.** `running.paused` is a state already. Its handlers for `TRIGGER_BRAIN_EVENT` and
+  `HANDLE_BRAIN_EVENT` append the event to `eventQueue`, and `RESUME_BRAIN` raises each of them again
+  (`brain/be/system.ts`, lines 449 to 478 at `1b6afd4107`). No window is shown the list.
 - **The brain's flow system.** `TRACK_EVENT` reads a `paused` flag in `data` and appends the event to
-  `pendingEvents`, and `SET_PAUSED` raises each of them again (`flow-system.ts`, lines 737 and 765 at `1b6afd4107`).
+  `pendingEvents`, and `SET_PAUSED` raises each of them again (`flow-system.ts`, lines 737 and 765).
 
 The change is that a state names what it postpones:
 
@@ -502,8 +505,13 @@ initializing: {
 - When a step commits that changes the active path, what was kept is handled, in the order it arrived and before
   anything that arrived after it. A state that postpones it again keeps it. On a path with no handler for it an ask
   ends as `unavailable` and an event is ignored, as now. A change to `data` alone handles nothing again.
+- What a state keeps, it keeps for its siblings. It is handled when the path moves to another state under the same
+  parent, and it ends when that parent is left: an ask as `unavailable`, an event dropped and traced. The brain's
+  list is `running`'s data and is emptied whenever `running` is entered, so what was held while paused does not
+  reach the next run. A list handled on any change of path would carry it there.
 - A postponed ask ends exactly once, as every ask does: handled, `abandoned` when its asker leaves, or `unavailable`
-  when its system stops or drains. A drain waits for none of them, since none has launched anything.
+  when the parent of the state keeping it is left, which a stop and a drain both do. A drain waits for none of
+  them, since none has launched anything.
 - Postponing writes nothing and is not a step. The trace records it beside what it ignores, and the inspector lists
   what a state is keeping. A system that only keeps something is idle; whoever asked is not, as with any ask.
 - The types check each name against the state's events and asks. The graph check refuses a postponement that no
@@ -516,7 +524,7 @@ The spelling is a sketch. The rules are the proposal.
 
 **This library has already said so.** [restore-postpone-and-timers.md](../deferred/restore-postpone-and-timers.md)
 deferred postponement on 2026-11-25, to be started by "two or three real `apack` ports hand-rolling" a buffer and a
-replay. Those are the two above. [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined
+replay. Those are the three above. [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined
 `take(event)` in a `run` because what a state takes must be read from where the state is and from the graph, and
 named what an early event needs: "event postponement". The paper has the reason both rest on: the active path
 "determines its available fields, handlers and work scopes".
@@ -542,7 +550,25 @@ but the asker's own signal. Held by the kernel it has the three ends above and s
 
 **What it takes away from apack.** In the terminal: `restoreReady`, `openRestore`, `awaitRestore` and the eight
 awaits, and with them the reason create, close, restart, keep and open-a-recording could not begin with a
-`prepare`. In the brain's flow system: `pendingEvents` and its replay, with `paused` a state.
+`prepare`. In the brain's system: `eventQueue`, the two handlers that fill it and the loop that empties it. In its
+flow system: `pendingEvents` and its replay, with `paused` a state.
+
+**What it does not take away**, each read and none a caller:
+
+- **The flow system's `pendingNextSteps`.** A step's report is handled in full while the flow is paused: its run node
+  is finished, its track counted, and the flow completed if that was its last. Only starting the next step is put
+  off, and the list holds the starts that are owed. Postponing the report would put off all of it. The list is data
+  that a `paused` state owns.
+- **The shell's `awaitingSurface`.** It keeps an open or a send for a surface whose pack has not loaded, and raises
+  it again when that surface arrives. Each entry waits for a surface of its own, a later open replaces one that is
+  waiting, one can be cancelled by its token, and one that no pack will provide is refused to the user. That is a
+  wait for a key and not for a place in the shell's path. It would be postponement if each surface were a child
+  state of the shell with a place for loading, which is not proposed.
+- **Five sites in the host's pack runtime** (`dev-install.ts`, `lifecycle.ts`, `reload.ts`) keep what work sends to
+  the bus until a commit, and send it then. That is what a step does for what it says (section 2.3).
+- **The surfaces' `pending` and `held` fields.** Arguments carried to the next ask, the order tabs are restored in,
+  a dialog waiting for a confirmation, and a view's latest result held behind the surface's own writes. None keeps
+  an event to raise it again.
 
 ### What these cover
 
@@ -1019,10 +1045,17 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   terminal's answers of section 2.5. The terminal's `run` reads it between its two works. The git watcher's `run`,
   `pr.MERGE_PR` and `pr.DELETE_BRANCH` read it after their work, as a `done` would, and one is not a handler. The scan
   does not see `data` taken apart in the parameter list, or a read inside the awaited expression.
-- Section 2.7 is not prototyped. Its two callers were found by reading the terminal whole and by a search of the
-  built-in pack and the host for a field that holds a list of events; the brain's `pendingNextSteps`, beside
-  `pendingEvents`, was not read, and no surface was searched. `gen_statem`, UML and Akka were read from their
-  documentation on 2026-12-07 and not run.
+- Section 2.7 is not prototyped. Its callers were looked for at `1b6afd4107` with a scan of the syntax tree for
+  three things: a loop over a list that raises, sends, tells or calls each item; a field or variable named as held
+  for later; and an `await` of something named for readiness. Over the built-in pack, the host, the server and the
+  SDK it found 21 such loops, of which the brain's two replay a kept list and five in the host's pack runtime send
+  what was held for a commit. Over the 675 files of the surfaces, the host's frontend, the renderer and the UI
+  package it found 10 loops, one of them the shell's, 117 names and 4 awaits, none an answer waiting on its own
+  state. The names in state machines were read where they are set and used; those in components were read by name.
+  A replay written without such a loop or such a name is not seen: a search by name alone had missed the brain's
+  `eventQueue`. `gen_statem`, UML and Akka were read from their documentation on 2026-12-07 and not run.
+- Whether the brain is restarted from `running.paused` in one step or through `stopped` was not read. The rule that
+  a parent's leaving ends what was kept gives the same result either way.
 - The terminal's 12 call sites and the nine handlers they reach were read one by one. All are awaited and are
   reached from work a state declares, two of them through `scope.outside` in a `run`. A restart's promise is
   kept on the runtime and takes no signal, so it outlives its asker, and a second asker awaits steps it did not
@@ -1077,8 +1110,9 @@ and not when its cases pass.
    - what a state postpones runs no handler and takes no step while that state is active;
    - when the active path changes, what was kept is handled in the order it arrived, before anything that arrived
      after it;
-   - a postponed ask ends exactly once: handled, `abandoned` when its asker leaves, or `unavailable` when its
-     system stops or its state's bound is passed;
+   - a postponed ask ends exactly once: handled, `abandoned` when its asker leaves, or `unavailable` when the
+     parent of the state keeping it is left or that state's bound is passed;
+   - nothing a state kept is handled after the parent of that state has been left;
    - a definition that postpones a name no state reachable from it handles is refused.
 4. **Drain, built on the kernel of step 3**, in a change of its own. #182 is read for it and is closed without
    merging. It conflicts with `master`, with #181 and with #186, a merge with #181 resolved by hand hangs one of its
