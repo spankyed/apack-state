@@ -1,0 +1,414 @@
+# Settled writes: a contract for work that changes the world
+
+Request for comments, December 6, 2026
+
+**Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
+before it merges, and one rule for the durability gate
+([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)). Three
+follow-ups are described so they can be scheduled, and five questions are left open. Nothing here adds a top-level
+export or a second kind of thing: it is a contract for work a state already declares.
+
+**Evidence status.** A source review. Nothing here is prototyped and no check has been written. What was read:
+apack-state `master` at `6b5ba07`, #181 at `f41e532`, #186's description at `3f858a2`, apack's `monorepo` at
+`1b6afd4107` (`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
+([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its `docs/v3/api-decisions.md`. Every block marked
+"after" is an uncompiled sketch. Section 8 lists what was not verified.
+
+## 1. The problem: a write is given the contract of a read
+
+The grammar already tells the two apart. `loads` are standing reads; `calls` are "imperative writes fired via
+`call(...)`" ([api.md](../api.md), `Def` keys), and `CLAUDE.md` holds them apart as a rule. The
+[paper](../paper/state-system-programming.md) says the same in section 7: "Reads, writes and standing resources have
+different contracts."
+
+What they are given when they end is one contract, a read's:
+
+- "Revoking that owner prevents obsolete results from changing state" (the paper, section 3).
+- `cancel(name, key?)`: "Aborts responder; `done` is not called" ([api.md](../api.md), handler scopes).
+- #181, `docs/guarantees.md`: "If the answering state exits or the caller cancels before `done` commits, `done` never
+  runs."
+
+That is right for a read: a result nobody wants is dropped and nothing is owed. It is wrong for work that has already
+changed the world. Files are on disk or gone from it, and the state that asked for that is never told. The paper puts
+this outside the model on purpose ("External services, files and nonparticipating databases require separate recovery
+protocols", section 11.2), and apack's code lives in exactly that place.
+
+### The consumer: 24 call sites of `commitInStep`
+
+apack's cutover has two hand-written helpers named `commitInStep`, one in
+`packages/apack-host/src/features/packs/be/system.ts` and one in
+`packages/default-setup/src/features/library/be/system.ts`. Each raises an internal event that carries a `settle`
+callback, and resolves a promise when that event's step has committed. The library's says why it exists: it uses
+`raise` "so DB writes and `FOLDER_CHANGED` broadcasts still commit after irreversible disk I/O even if the asking
+client disconnects." The packs helper aborts "only if `packsSystem` itself stops (never when an asking client
+disconnects)."
+
+There are 24 call sites, 21 in the packs system and 3 in the library. They take four shapes.
+
+| Shape | What the site does | Sites | Count |
+|---|---|---|---|
+| T, terminal | One commit, then the answer, which is fixed before the commit | packs 777, 970, 979, 993; library 297, 315, 335 | 7 |
+| K, kept then decided | The commit is kept; its result decides between an answer and a refusal ("installed but …") | packs 611, 677, 739, 820, 886, 1018, 1038 | 7 |
+| R, notify then refuse | Commit only a broadcast (`EMIT_LIST`, `EMIT_ENABLED`), then `throw refuse` | packs 628, 634, 694, 700, 842, 910, 926, 954, 961 | 9 |
+| I, intermediate | Commit, more outside work, commit again | packs 977, followed by 979 | 1 |
+
+| Line | Handler | Internal event | Shape |
+|---|---|---|---|
+| 611 | `INSTALL_PACK` | `COMMIT_INSTALL` | K |
+| 628 | `INSTALL_PACK`, busy | `EMIT_LIST` | R |
+| 634 | `INSTALL_PACK`, error | `EMIT_LIST` | R |
+| 677 | `REPLACE_PACK` | `COMMIT_INSTALL` | K |
+| 694 | `REPLACE_PACK`, busy | `EMIT_LIST` | R |
+| 700 | `REPLACE_PACK`, error | `EMIT_LIST` | R |
+| 739 | `RESTORE_PACK` | `COMMIT_INSTALL` | K |
+| 777 | `UNINSTALL_PACK` | `COMMIT_UNINSTALL` | T, after teardown |
+| 820 | `UPDATE_APP_PACK` | `COMMIT_UPDATE` | K |
+| 842 | `UPDATE_APP_PACK`, error | `EMIT_LIST` | R |
+| 886 | `UPDATE_PACK` | `COMMIT_UPDATE` | K |
+| 910 | `UPDATE_PACK`, error | `EMIT_LIST` | R |
+| 926 | `TOGGLE_PACK_ENABLED`, busy | `EMIT_ENABLED` | R |
+| 954 | `TOGGLE_PACK_ENABLED`, assert failed | `EMIT_ENABLED` | R |
+| 961 | `TOGGLE_PACK_ENABLED`, save failed | `EMIT_ENABLED` | R |
+| 970 | `TOGGLE_PACK_ENABLED`, disable, no systems | `COMMIT_DISABLE` | T, after teardown |
+| 977 | `TOGGLE_PACK_ENABLED`, disable, systems | `EMIT_ENABLED` | I |
+| 979 | `TOGGLE_PACK_ENABLED`, disable, systems | `COMMIT_DISABLE` | T, after teardown |
+| 993 | `TOGGLE_PACK_ENABLED`, enable | `COMMIT_ENABLE` | T |
+| 1018 | `DEV_RELOAD` | `COMMIT_DEV` | K |
+| 1038 | `DEV_INSTALL` | `COMMIT_DEV` | K |
+| library 297 | `DELETE_ITEMS` | `COMMIT_DELETE_ITEMS` | T |
+| library 315 | `MOVE_ITEMS` | `COMMIT_MOVE_ITEMS` | T |
+| library 335 | `UPDATE_SYMLINK_PATH` | `COMMIT_UPDATE_SYMLINK_PATH` | T |
+
+Every one of the 24 needs its commit to run when the asker has gone. That is the helpers' stated purpose.
+
+### What #181 covers as it stands
+
+| Shape | #181 at `f41e532` | Why not |
+|---|---|---|
+| T, plain: 993, library 297, 315, 335 | Fits by shape | |
+| T, after teardown: 777, 970, 979 | No | `teardownPack` sends to the bus and waits for it during the work; `work` is given `{ signal, progress }` only |
+| K: 7 sites | No | A refusal in `done` takes back the step's rows and its word, and these keep the commit and answer no |
+| R: 9 sites | No | The same; and 926, 954 and 961 would land in `prepare`, whose scope is read-only |
+| I: 977 | No | One `done` for each ask |
+| The asker gone: all 24 | No | `done` never runs once the caller has cancelled |
+
+So #181 has the right shape for 4 of the 24 and the wrong guarantee for all of them. The four changes below are what
+it needs for the other 20.
+
+Three more things at these sites are outside the model, and they come from the same missing contract:
+
+- **Closures in events.** `settle`, `start`, `commit` and the bus's `afterStop` are functions carried in event
+  payloads. The event is named and its meaning is not in it.
+- **A step boundary that is where an `await` falls.** A plain `async` answers handler runs up to its first `await`
+  inside the arriving step. Seven places in the packs handlers `await Promise.resolve()` only to leave that step
+  before work that must not run inside it, schema DDL at most of them.
+- **An operation's state kept outside its state.** `claimPackOperation`, the `teardowns` map, `pendingCommits` and an
+  `active` flag hold what is in flight, where no snapshot shows it.
+
+## 2. Proposal: four changes to two-phase answers
+
+None of the four adds an export. They change one sentence of the guarantees, what a returned refusal means, the type
+of `prepare`'s scope, and one member of `WorkScope`.
+
+### 2.1. `done` runs whenever the answering state is still active
+
+The asker leaving aborts `signal` and drops the answer. It does not drop `done`. Work that has not passed its point of
+no return stops on the signal and `done` is given that outcome; work that has passed it finishes and `done` records
+what it did.
+
+Before, in the library:
+
+```ts
+return runDiskRefusal(refuse, async () => {
+  await removeSymlinkItems(symlinkIds) // the files are gone from disk
+  await commitInStep(
+    (settle) => raise({ type: 'COMMIT_DELETE_ITEMS', regularIds, notifyDisk: true, settle }),
+    onExit,
+  )
+})
+```
+
+After:
+
+```ts
+DELETE_ITEMS: answer('DELETE_ITEMS', {
+  prepare: ({ ids }) => ids.filter(symlink.isSymlinkId),
+  work: (symlinkIds) => removeSymlinkItems(symlinkIds),
+  done: (outcome, { args, broadcast, refuse }) => {
+    // Runs with the asker gone too: only the answer is dropped.
+    if (!outcome.ok) throw refuse('refused', outcome.failure.message)
+    repository.libraryCommands.deleteItems(args.ids.filter((id) => !symlink.isSymlinkId(id)))
+    diskChanged(broadcast, null)
+  },
+})
+```
+
+The sentence in `guarantees.md` becomes: if the answering state exits before `done` commits, `done` never runs; if the
+caller cancels, `done` runs and its answer is dropped.
+
+A state that exits with a write in flight is the case this leaves. It is the subject of owned execution
+([owned-execution.md](owned-execution.md), [#182](https://github.com/spankyed/apack-state/pull/182)) and of
+[fault-containment-and-drain.md](../planned/fault-containment-and-drain.md). What this RFC asks of it is small: a
+state left with a write unsettled is reported as a `Defect` naming the write, until a drain can wait for it.
+
+### 2.2. A refusal that keeps its step
+
+A thrown refusal takes back the step's rows and its word, as it does now. A returned refusal keeps them and answers
+no. It is the rule `Transact` already has, said once more: what returns is kept, what throws is undone.
+
+Before, `INSTALL_PACK`:
+
+```ts
+const committed = await commitInStep<{ problem?: string }>((settle) =>
+  raise({
+    type: 'COMMIT_INSTALL',
+    packId: result.id,
+    start: (bus) => {
+      activeBus = bus
+      return startAccepted!()
+    },
+    settle,
+  }),
+)
+if (committed.problem) throw refuse('refused', `${result.name} was installed but ${committed.problem}`)
+return { packSlug, packId: result.id, packName: result.name, version: result.version }
+// …and in the catch:
+await commitInStep<void>((settle) => raise({ type: 'EMIT_LIST', settle }))
+throw refuse('refused', errorMessage(err))
+```
+
+After:
+
+```ts
+done: (outcome, { broadcast, tell, refuse }) => {
+  if (!outcome.ok) {
+    emitPacksList(registry, broadcast)
+    return refuse('refused', outcome.failure.message) // kept: the list is sent, the answer is no
+  }
+  const { id, name, version } = outcome.value
+  const problem = activate(registry, id, busTarget(tell))
+  emitPacksList(registry, broadcast)
+  if (problem) return refuse('refused', `${name} was installed but ${problem}`)
+  broadcast('packs', { type: 'PACK_ACTIVATED', packId: id })
+  return { packSlug, packId: id, packName: name, version }
+}
+```
+
+This is all 7 K sites and all 9 R sites. It applies to a synchronous handler as it does to `done`, so 926, 954 and 961
+need no outside work at all: they send what holds and return the refusal.
+
+### 2.3. `prepare` is a step like any other
+
+`prepare` is given `EventScope` with `args` and `refuse`, as `done` is. What it writes and says is committed with the
+arriving step, and `work` launches after that commit, as now. A `prepare` that throws or refuses launches nothing.
+
+Before, disabling a pack that has systems:
+
+```ts
+await commitInStep<void>((settle) => raise({ type: 'EMIT_ENABLED', packId, enabled: false, settle }))
+await teardownPack(registry, packId, busTarget(tell))
+await commitInStep<void>((settle) => raise({ type: 'COMMIT_DISABLE', packId, emitEnabled: false, settle }))
+return { packId, enabled: false }
+```
+
+After:
+
+```ts
+prepare: ({ packId }, { broadcast }) => {
+  broadcast('packs', { type: 'PACK_ENABLED_CHANGED', packId, enabled: false })
+  return { packId }
+},
+work: ({ packId }, scope) => teardownPack(registry, packId, scope), // waits on the bus: section 2.4
+done: (_outcome, { args, broadcast }) => {
+  broadcast('packs', { type: 'PACK_DEACTIVATED', packId: args.packId })
+  emitPacksList(registry, broadcast)
+  return { packId: args.packId, enabled: false }
+},
+```
+
+That is site 977, the only one that looked as if it needed a commit in the middle of its work. With this, no site
+needs one, and nothing like an awaited `raise` or a scoped `commit(fn)` is proposed (section 7).
+
+A read-only `prepare` also cannot write down that something is in flight. A claim taken in the state's own data, in
+the step that launches the work, is what would replace `claimPackOperation`.
+
+### 2.4. `work` may ask
+
+`WorkScope` gains `ask`, the member `Scope` already has. Work is given no data, no `tell` and no `raise`: it is
+outside code that a state owns, and asking another system is what any outside caller may do. The ask is cancelled with
+the work.
+
+Before, in `packs/runtime/lifecycle.ts`, the wait is a closure in an event:
+
+```ts
+busActor.send({ type: 'TEARDOWN_PACK', packId, systemIds, afterStop: finished })
+```
+
+After:
+
+```ts
+work: async ({ packId, systemIds }, { ask }) => {
+  await ask('host/bus', 'STOP_PACK', { packId, systemIds })
+}
+```
+
+This is sites 777, 970 and 979. It depends on a question apack has to answer (section 6, question 4): the bus is
+reached as `{ peer: 'bus' }` today, and `ask` takes a system's name or a handle.
+
+### What the four cover
+
+| Shape | Sites | Covered by |
+|---|---|---|
+| T, plain | 4 | 2.1 |
+| T, after teardown | 3 | 2.1 and 2.4 |
+| K | 7 | 2.1 and 2.2 |
+| R | 9 | 2.2, and 2.3 where it comes before the work |
+| I | 1 | 2.3 |
+
+Two K sites, 611 and 677, also take a second claim, on the pack id a manifest names, in the middle of the work. They
+are question 5.
+
+What goes from apack once the sites are moved: both `commitInStep` helpers, `CommitSettlement`,
+`afterCommittedOperation`, `pendingCommits`, the `active` flag, the eleven internal events whose bodies move into
+`done` (eight in the packs system, three in the library), and the seven `await Promise.resolve()`.
+
+## 3. A write outside the store
+
+A two-phase answer's work can leave its result in one of three places, and what makes it safe differs for each. This
+section proposes text for `guarantees.md` and no API.
+
+| Where the result is | What makes it safe | Example |
+|---|---|---|
+| In the store | Build it aside and link it in `done`'s own commit, so that commit is the one moment it is seen | A large value, a loaded tree |
+| Outside, and it can be listed | `done` is a reconciliation: it reads what is there and writes rows to match, and the same code runs when the system starts | Pack directories, library symlinks |
+| Outside, and it cannot be listed | A row written before the work, with a key the far side can refuse a second time | A request to a service that is not ours |
+
+**In the store.** hardwood has this shape in its door: `Db::stage` leases an extent, `fill` and `seal` are done with
+no write open, and `Tx::link` puts the result in a tree inside a commit. A crash before the link leaves an extent that
+is free again without any cleanup. hardwood tried the other design, a reservation written to the journal, and cut it:
+"A reservation that is durable outlives its writer, and has to be found and freed by a commit" (hardwood's
+`docs/not-building.md`).
+
+**Outside, and it can be listed.** The guarantee above does not come with the pattern. An install is seen by its own
+rename on disk, which no commit holds, so a crash between the rename and the commit leaves one without the other
+whichever comes first. What is left is for `done` to be something that can be done again: it reads what is on disk,
+with what `work` returned as a hint and never as the truth, and the system runs the same reconciliation when it
+starts. Making the change visible first and recording it second means one reconciliation finds both halves. All 24
+sites are of this kind.
+
+**Outside, and it cannot be listed.** This is where a row of intent is needed, and it is the one place. No site in
+apack is of this kind today.
+
+## 4. The durability gate: a write launches at the watermark
+
+The approved gate holds "answers, outgoing sends (windows, peers), progress, and subscriber notifications" until the
+durability watermark `D` passes the step's commit, and lets steps run ahead of `D`
+([durability-gate.md](../planned/durability-gate.md)). #186's description lists the same outputs, with the step log.
+Neither names the launch of own-work, which today happens as its step commits.
+
+A step that launches a write and is then answered `lost` has started an install for a step that, by the gate's own
+rule, never ran. The gate's second property, that a system started again has states equal to what the rows hold, does
+not cover what that install left on disk.
+
+The rule proposed: **the launch of a write is an output, and waits for `D` as an answer does. The launch of a read
+does not.** A read launched ahead of `D` costs nothing, since a `lost` commit stops the system and its result is
+dropped. In the leaving queue this is one more kind of entry.
+
+It can be modelled now. The model runs against the contract (a watermark that only moves forward, or `lost` from one
+commit on) on `checks/store.mts`'s schedule-controlled frontier, and does not touch elmdb. Only the check on elmdb
+itself waits for v3.
+
+What it costs is that a write's start waits for one group sync. The gate already says an answer does.
+
+## 5. Follow-ups, described and not requested
+
+### 5.1. One path for own-work
+
+#181 adds two queue items of its own, `answer-done` and `answer-cancel`, beside the `done` and `progress` that `calls`
+and `loads` already deliver. A two-phase answer is a call with a question attached. Run on the calls path, it would be
+keyed and deduped as a call is, and would show in `snapshot.pending`, so a `prepare` could refuse `busy` from what is
+pending with no registry of claims beside the state.
+
+### 5.2. An event's payload is data
+
+A function in an event's payload would not compile. That is a constraint on the types `on`, `internal`, `tell`,
+`raise` and `broadcast` take, and it makes the helper in section 1 unwritable. It is also what a kept state or an
+outbox on disk would need first ([durable-outbox.md](../deferred/durable-outbox.md),
+[one-store-for-data.md](../deferred/one-store-for-data.md)): what is written down has to be something that can be.
+
+### 5.3. Telling `done` what changed while it waited
+
+#181's guarantees say that "any state invariant that could change while `work` was in flight must be re-checked
+against fresh `data` in `done`." For rows, the store can answer that. hardwood's `Db::read_tracked` returns the ranges
+a read touched with the commit it read, and `Snap::changed_since` says whether a range changed since a commit. The
+kernel could keep what `prepare` read and give `done` one more fact: whether any of it has changed. It is told and not
+refused, because by then the work has happened and still has to be settled.
+
+It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions do not yet say.
+
+## 6. Open questions
+
+1. **Is a returned refusal too easy to write by accident?** `return refuse(...)` and `throw refuse(...)` differ by one
+   word and by whether the step is kept. The other choice is a second name for the kept one, which the zero-export
+   rule argues against. A graph finding for a returned refusal in a handler that wrote nothing is possible, and would
+   have to be shown not to refuse a valid program.
+2. **Does `cancel(name)` on a call that writes still skip `done`?** Section 2.1 is about an asker leaving a two-phase
+   answer. The same reasoning reaches `calls` with own-work, and changing it changes shipped behaviour. It needs
+   apack's uses of `cancel` read first.
+3. **Do `run` and the plain `async` answers handler take the same shape?** One shape (a step that launches, work
+   outside, a step that settles) would mean no handler goes on past its step, and the `await` trick would have nothing
+   to use. Against it, [generators-take-and-update.md](../wont-do/generators-take-and-update.md) counts 16 `run`
+   bodies and about 40 `async` handlers in apack, and declined a second way to write work for that reason. This RFC
+   does not propose it.
+4. **Does the bus answer asks?** Section 2.4 needs it to, or teardown stays a `tell` with an event that replies.
+5. **Sites 611 and 677.** They claim a second pack id found in the middle of the work. Either the work is two answers
+   in a row, or that one claim stays where it is.
+
+## 7. Considered and not proposed
+
+- **A scoped `commit(fn)` inside work.** It is a change to a state that no event names, which is what
+  [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined as `update()`.
+- **An awaited `raise`.** A named event to the state itself whose step the work waits for. It is the missing fourth
+  of `tell`, `ask` and `raise`, and it is what `commitInStep` builds by hand. With section 2.3 no site needs it.
+- **A row of intent written by `prepare`.** Section 3 has why it is kept for one kind of write only.
+- **A new kind of thing called an effect.** What is proposed is a contract for work that `calls` and two-phase
+  `answers` already declare. There is still one primitive.
+
+## 8. What was not verified
+
+- Whether `acceptInstalledPack` sends through `tell` before the commit at the K sites.
+- Whether any R broadcast could go without a window showing something stale. Nine sites exist only to send again a
+  list that is held in a registry object, outside any state, where no view can follow it.
+- How #186's kernel orders own-work launches. Section 4 goes by its description and by the design document.
+- How much of #181's kernel path the calls path would replace (section 5.1).
+- Whether what backs hardwood's `durable` and `wait_durable` is final. Both are in the door on `master`; the kernel
+  under them was not read.
+
+## 9. Sequence and gates
+
+1. **The model first.** Three properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
+   feasible and from a seed where it is not:
+   - every write that was launched is settled exactly once while its state is active, whatever the asker does;
+   - a thrown refusal leaves no row and no word of its step, and a returned one leaves both;
+   - with a frontier, no write is launched by a step whose commit `D` has not passed, and none by a step that is lost.
+2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`.
+3. **The gate rule of section 4**, in #186 or after it.
+4. **apack moves the 24 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
+5. **The follow-ups of section 5**, each when its trigger is met.
+
+A decision taken from this RFC changes `docs/plan.md` and `docs/design.md` in the change that builds it.
+
+## 10. Where this points
+
+Not proposed, and written down because the four changes lean the same way.
+
+[step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md) lists what replaying a step would
+take: undoing every state's `at` and `data`, undoing timers, calls and standing bookkeeping, discarding held output,
+and deciding what to do about a `setup` or a synchronous `run` that has already acted outside. The gate's document
+leaves out restarting from rows after a lost commit for the same reason.
+
+All four are one cost: something outside happened while the step was still being worked out. A kernel whose step
+takes a configuration and one input and gives back a new configuration and a list of outputs, with every launch,
+subscription and send among the outputs, would owe none of them. Section 2.3, section 4 and section 5.2 each move one
+thing onto that list. hardwood is built that way, as "a machine over a narrow seam" that "sees no system", with a
+reference beside it and a model of every protocol, and its plan records what the models found before there was code.
