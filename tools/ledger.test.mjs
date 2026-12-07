@@ -52,14 +52,14 @@ const withTree = (files, use) => {
 const read = (files) => withTree(files, (root) => judge(ledger, findMarks(root)))
 
 /** The same tree read as the commands read it, with each suite asked what it runs. */
-const readRun = async (files) => {
+const readRun = async (files, against = ledger) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-test-'))
   try {
     for (const [file, text] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
       fs.writeFileSync(path.join(root, file), text)
     }
-    return await readMarks(root, ledger)
+    return await readMarks(root, against)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -251,14 +251,18 @@ test('a case’s name is read on the line after `name:`, in either quote, with w
     " 'it\\'s said' /* so */": "it's said",
   }
   for (const [written, name] of Object.entries(names)) {
-    const files = (listed) => ({
-      'conformance/index.ts': `export const cases = [{ name: ${JSON.stringify(listed)} }]\n`,
+    const files = (index) => ({
+      'conformance/index.ts': index,
       'conformance/gate.ts': `// holds: gate.holds\n\n/* what it is\n   for */\nexport const made: Case = {\n  // first\n  name:${written},\n}\n`,
     })
-    const { problems, held } = await readRun(files(name))
+    const { problems, held } = await readRun(files("import { made } from './gate.ts'\nexport const cases = [made]\n"))
     deepStrictEqual(problems, [], written)
     deepStrictEqual(held.get('gate.holds'), { conformance: ['conformance/gate.ts'] }, written)
-    refused(await readRun(files(`${name}.`)), 'conformance/gate.ts:1', `the case named '${name}'`)
+    refused(
+      await readRun(files(`export const cases = [{ name: ${JSON.stringify(`${name}.`)} }]\n`)),
+      'conformance/gate.ts:1',
+      `the case named '${name}', which is not one the suite runs`,
+    )
   }
 })
 
@@ -379,10 +383,11 @@ test('a second marked case that takes the name of one the suite runs is refused,
   const index = "export const cases = [{ name: 'runs', run: () => {} }]\n"
   const real = "// holds: gate.holds\n{ name: 'runs', run: () => {} }\n"
   const copy = "// holds: step.whole\n{ name: 'runs', run: () => { throw new Error('never run') } }\n"
-  const both = await withTree(
-    { 'conformance/index.ts': index, 'conformance/a.ts': real, 'conformance/orphan.ts': copy },
-    (root) => readMarks(root, ledger),
-  )
+  const both = await readRun({
+    'conformance/index.ts': index,
+    'conformance/a.ts': real,
+    'conformance/orphan.ts': copy,
+  })
   strictEqual(both.problems.length, 2)
   ok(
     both.problems.every((problem) => problem.includes('a second case of that name')),
@@ -390,9 +395,224 @@ test('a second marked case that takes the name of one the suite runs is refused,
   )
   strictEqual(both.held.size, 0)
 
-  const inOneFile = await withTree(
-    { 'conformance/index.ts': index, 'conformance/a.ts': `${real}\nconst x = 1\n${copy}` },
-    (root) => readMarks(root, ledger),
-  )
+  const inOneFile = await readRun({
+    'conformance/index.ts': index,
+    'conformance/a.ts': `${real}\nconst x = 1\n${copy}`,
+  })
   strictEqual(inOneFile.held.size, 0, 'nor where the second is further down the same file')
+})
+
+const RUNS = "{ name: 'nothing leaves early', run: () => {} }"
+const NOT_THE_ENTRY = "the case named 'nothing leaves early', which is not the entry of that name the suite runs"
+
+test('a marked object that only has the name of an unmarked case the suite runs holds nothing, and is named', async () => {
+  const read = await readRun({
+    'conformance/index.ts': INDEX,
+    'conformance/gate.ts': `export const gate = [${RUNS}]\n`,
+    'conformance/orphan.ts': `export const gate = [\n  // holds: gate.holds\n  {\n    name: 'nothing leaves early',\n    ${THROWS}\n  },\n]\n`,
+  })
+  refused(read, 'conformance/orphan.ts:2', NOT_THE_ENTRY)
+})
+
+test('a marked object of a run case’s name holds nothing wherever it is that is not the suite’s list', async () => {
+  const elsewhere = {
+    'inside the entry that runs': `export const gate = [\n  {\n    name: 'nothing leaves early',\n    run: () => [\n// holds: gate.holds\n{ name: 'nothing leaves early' }],\n  },\n]\n`,
+    'in an array the file does not export': `const spare = [\n// holds: gate.holds\n${RUNS}]\nexport const gate = [${RUNS}]\n`,
+    'in an array declared inside a function, under the name of the one exported': `const real = [${RUNS}]\nexport { real as gate }\nexport const make = () => {\n  const real = [\n// holds: gate.holds\n${RUNS}]\n  return real\n}\n`,
+    'in an array of which only a part is exported': `export const gate = [\n// holds: gate.holds\n${RUNS}, ${RUNS}].slice(1)\n`,
+    'declared alone beside the list': `// holds: gate.holds\nconst made = ${RUNS}\nexport const gate = [${RUNS}]\n`,
+    'in an array that is not the one exported under that name': `const gate = [\n// holds: gate.holds\n${RUNS}]\nconst other = [${RUNS}]\nexport { other as gate }\n`,
+  }
+  for (const [what, text] of Object.entries(elsewhere)) {
+    const read = await readRun({ 'conformance/index.ts': INDEX, 'conformance/gate.ts': text })
+    try {
+      refused(
+        read,
+        `conformance/gate.ts:${text.split('\n').findIndex((line) => line.startsWith('// holds')) + 1}`,
+        NOT_THE_ENTRY,
+      )
+    } catch (error) {
+      throw new Error(`${what}: ${error.message}`, { cause: error })
+    }
+  }
+})
+
+test('a mark holds its claim over an entry however the list comes by it', async () => {
+  const marked = `// holds: gate.holds\n${RUNS}`
+  const trees = {
+    'written in the list itself, beside entries that are not marked': {
+      'conformance/index.ts': `import { run as other } from './other.ts'\nexport interface Case {\n  readonly name: string\n}\nexport const cases: readonly Case[] = [\n  ${marked},\n  { name: 'another', run: other },\n]\n`,
+      'conformance/other.ts': 'export const run = () => {}\n',
+    },
+    'in an array the index declares and spreads': {
+      'conformance/index.ts': `const local = [\n${marked}]\nexport const cases = [...local]\n`,
+    },
+    'in an array that reaches the index through a module that exports it again under another name': {
+      'conformance/index.ts': "import { all } from './all.ts'\nexport const cases = [...all]\n",
+      'conformance/all.ts': "export { inner as all } from './inner.ts'\n",
+      'conformance/inner.ts': `const kept: ReadonlyArray<() => void> = [\n${marked}]\nexport { kept as inner }\n`,
+    },
+    'in an array spread into an array the list spreads': {
+      'conformance/index.ts': "import { outer as mine } from './outer.ts'\nexport const cases = [...mine]\n",
+      'conformance/outer.ts': `const OK = { ok: true } as const\n\nconst inner = [\n${marked}]\nexport const outer = [{ name: 'another' }, ...inner]\n`,
+    },
+    'in a list the index exports from another module': {
+      'conformance/index.ts': "export { cases } from './all.ts'\n",
+      'conformance/all.ts': `export const cases = [\n${marked}]\n`,
+    },
+  }
+  for (const [what, files] of Object.entries(trees)) {
+    const { problems, held } = await readRun(files)
+    deepStrictEqual(problems, [], what)
+    strictEqual(held.get('gate.holds')?.conformance.length, 1, what)
+  }
+})
+
+test('brackets in strings, templates, comments and regular expressions do not move where a list’s entries are', async () => {
+  const noise = [
+    "{ name: 'a', run: () => ']} // not a comment' },",
+    '{ name: "b", run: () => `]${[`}]`, "]"].join(\'}\')}` },',
+    "{ name: 'c', run: () => /[/\\]}]+\\//.test('x') ? 4 / 2 : 1 / 3 }, // ] and }",
+    "/* ] */ { name: 'd', run: () => {} },",
+  ]
+  const { problems, held } = await readRun({
+    'conformance/index.ts': INDEX,
+    'conformance/gate.ts': `export const gate = [\n${noise.join('\n')}\n// holds: gate.holds\n${RUNS},\n]\n`,
+  })
+  deepStrictEqual(problems, [])
+  deepStrictEqual(held.get('gate.holds'), { conformance: ['conformance/gate.ts'] })
+
+  const outside = await readRun({
+    'conformance/index.ts': INDEX,
+    'conformance/gate.ts': `export const gate = [\n${noise.join('\n')}\n${RUNS},\n]\nconst spare = [\n// holds: gate.holds\n${RUNS}]\n`,
+  })
+  refused(outside, 'conformance/gate.ts:9', NOT_THE_ENTRY)
+})
+
+test('a marked case holds nothing while its suite’s list is not written as an array', async () => {
+  const read = await readRun({
+    'conformance/index.ts': "import { gate } from './gate.ts'\nexport const cases = gate.filter(() => true)\n",
+    'conformance/gate.ts': `export const gate = [\n// holds: gate.holds\n${RUNS}]\n`,
+  })
+  refused(read, 'conformance/gate.ts:2', 'does not write the list `cases` as an array')
+})
+
+const typed = {
+  ...ledger,
+  kinds: { ...kinds, types: { is: 'A program', dir: 'type-tests', project: 'type-tests/tsconfig.json' } },
+  claims: [...claims, { id: 'step.typed', says: 'It is typed.', from: 'a document', needs: { types: 2 } }],
+}
+const PROGRAM = '// holds: step.typed\nexport const wrong: number = "not a number"\n'
+const BASE = JSON.stringify({ compilerOptions: { strict: true } })
+const ONLY_HERE = JSON.stringify({ extends: '../tsconfig.base.json', include: ['*.ts'] })
+
+test('a types mark in a file its project does not include holds nothing, and the file is named', async () => {
+  const never = await readRun(
+    { 'tsconfig.base.json': BASE, 'type-tests/tsconfig.json': ONLY_HERE, 'type-tests/more/never-compiled.ts': PROGRAM },
+    typed,
+  )
+  strictEqual(never.problems.length, 1, String(never.problems))
+  ok(never.problems[0].startsWith('type-tests/more/never-compiled.ts:1: holds step.typed in'), never.problems[0])
+  ok(never.problems[0].includes('type-tests/tsconfig.json does not name'), never.problems[0])
+  strictEqual(never.held.size, 0)
+  ok(open(typed, never.held, 2).some(({ id, kind }) => id === 'step.typed' && kind === 'types'))
+
+  const both = await readRun(
+    {
+      'tsconfig.base.json': BASE,
+      'type-tests/tsconfig.json': ONLY_HERE,
+      'type-tests/door.ts': PROGRAM,
+      'type-tests/more/never-compiled.ts': PROGRAM,
+    },
+    typed,
+  )
+  strictEqual(both.problems.length, 1, String(both.problems))
+  deepStrictEqual(both.held.get('step.typed'), { types: ['type-tests/door.ts'] })
+})
+
+test('every types mark is refused, and none counts, while its project has no tsconfig.json', async () => {
+  const { problems, held } = await readRun({ 'type-tests/door.ts': PROGRAM, 'type-tests/more/a.ts': PROGRAM }, typed)
+  deepStrictEqual(
+    problems.map((problem) => problem.slice(0, problem.indexOf(' as types'))),
+    ['type-tests/door.ts:1: holds step.typed', 'type-tests/more/a.ts:1: holds step.typed'],
+  )
+  ok(
+    problems.every((problem) => problem.includes('type-tests/tsconfig.json is not there')),
+    String(problems),
+  )
+  strictEqual(held.size, 0)
+})
+
+test('a types mark counts in exactly the files its project’s files, include and exclude name', async () => {
+  const files = ['door.ts', 'door.spec.ts', 'notes.js', 'more/deep.ts', 'more/most/deeper.tsx', 'other/far.ts']
+  const projects = {
+    'the config’s own directory only': [{ include: ['*.ts'] }, ['door.spec.ts', 'door.ts']],
+    'every directory under it': [{ include: ['**/*.ts'] }, ['door.spec.ts', 'door.ts', 'more/deep.ts', 'other/far.ts']],
+    'everything, where nothing is said': [
+      {},
+      ['door.spec.ts', 'door.ts', 'more/deep.ts', 'more/most/deeper.tsx', 'other/far.ts'],
+    ],
+    'a directory named as one': [{ include: ['./more'] }, ['more/deep.ts', 'more/most/deeper.tsx']],
+    'one directory down and no further': [{ include: ['*/*.ts'] }, ['more/deep.ts', 'other/far.ts']],
+    'a single character': [{ include: ['doo?.ts', 'more/**/deepe?.tsx'] }, ['door.ts', 'more/most/deeper.tsx']],
+    'less what is excluded, and all that is under it': [
+      { include: ['**/*'], exclude: ['more', '**/*.spec.ts'] },
+      ['door.ts', 'other/far.ts'],
+    ],
+    'files alone': [{ files: ['more/deep.ts'] }, ['more/deep.ts']],
+    'files, which exclude does not take away, beside what is included': [
+      { files: ['more/deep.ts'], include: ['other'], exclude: ['more'] },
+      ['more/deep.ts', 'other/far.ts'],
+    ],
+    'what the config it extends includes, from where that config is': [
+      { extends: '../base.json' },
+      ['more/deep.ts'],
+      { include: ['type-tests/more/*.ts'], exclude: ['type-tests/door.ts'] },
+    ],
+    'its own include over the one it extends, less what that one excludes': [
+      { extends: '../base', include: ['*.ts'] },
+      ['door.spec.ts'],
+      { include: ['type-tests/more/*.ts'], exclude: ['type-tests/door.ts'] },
+    ],
+    'less what it builds': [{ compilerOptions: { outDir: 'more' } }, ['door.spec.ts', 'door.ts', 'other/far.ts']],
+  }
+  for (const [what, [config, counted, base]] of Object.entries(projects)) {
+    const { problems, held } = await readRun(
+      {
+        ...Object.fromEntries(files.map((file) => [`type-tests/${file}`, PROGRAM])),
+        'type-tests/tsconfig.json': `// what is compiled\n${JSON.stringify(config).replace(/\}$/, ', /* and */ }').replace('{,', '{')}\n`,
+        ...(base === undefined ? {} : { 'base.json': JSON.stringify(base) }),
+      },
+      typed,
+    )
+    deepStrictEqual(
+      held.get('step.typed')?.types ?? [],
+      counted.map((file) => `type-tests/${file}`),
+      what,
+    )
+    strictEqual(problems.length, files.length - counted.length, `${what}: ${problems.join('; ')}`)
+  }
+})
+
+test('a project that says what the ledger does not read is refused, and no types mark counts', async () => {
+  const unread = {
+    'a pattern that leaves its directory': { include: ['../other/*.ts', '*.ts'] },
+    'a `**` that is part of a segment': { include: ['**.ts', '*.ts'] },
+    'a base that is a package': { extends: '@tsconfig/node24', include: ['*.ts'] },
+    'several bases': { extends: ['./a.json'], include: ['*.ts'] },
+    'a base that is not there': { extends: './gone.json', include: ['*.ts'] },
+    'an include that is not a list': { include: '*.ts' },
+  }
+  for (const [what, config] of Object.entries(unread)) {
+    const { problems, held } = await readRun(
+      { 'type-tests/tsconfig.json': JSON.stringify(config), 'type-tests/door.ts': PROGRAM },
+      typed,
+    )
+    strictEqual(problems.length, 1, what)
+    ok(problems[0].includes('whose project type-tests/tsconfig.json cannot be read'), `${what}: ${problems[0]}`)
+    strictEqual(held.size, 0, what)
+  }
+  const broken = await readRun({ 'type-tests/tsconfig.json': '{ include: ', 'type-tests/door.ts': PROGRAM }, typed)
+  ok(broken.problems[0]?.includes('cannot be read'), String(broken.problems))
+  strictEqual(broken.held.size, 0)
 })

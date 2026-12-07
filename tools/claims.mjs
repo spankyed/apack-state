@@ -18,7 +18,8 @@ export const STAGES = [
 /**
  * Each kind of evidence: what it is, and the one directory a mark of that kind may sit in. A kind with a `suite` is run
  * from one module, `index`, which exports as `list` the cases that are run, each with a `name`: a mark of that kind
- * counts only over a case that list holds (tools/ledger.mjs).
+ * counts only over an entry written in that list or in an array it spreads. A kind with a `project` is compiled, and
+ * `project` is its tsconfig.json: a mark of that kind counts only in a file that project names (tools/ledger.mjs).
  */
 export const KINDS = {
   conformance: {
@@ -26,7 +27,7 @@ export const KINDS = {
     dir: 'conformance',
     suite: { index: 'conformance/index.ts', list: 'cases' },
   },
-  types: { is: 'A program that must not compile, or must', dir: 'type-tests' },
+  types: { is: 'A program that must not compile, or must', dir: 'type-tests', project: 'type-tests/tsconfig.json' },
   exemplar: {
     is: 'Something apack needs, written the way apack would write it',
     dir: 'exemplars',
@@ -200,13 +201,13 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-checked',
-    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, declares an answer with work on a state that declares a write or under one, postpones what is not a list of names, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
   },
   {
     id: 'data.frozen',
-    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen.',
+    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it, whether or not its top was frozen already. A change that is refused is never made, and what it was handed stays unfrozen.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
@@ -554,7 +555,7 @@ export const CLAIMS = [
   },
   {
     id: 'host.step-limit',
-    says: 'Past the limit on steps no handler runs. A start, an event and an ask are refused, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
+    says: 'Past the limit on steps no handler runs and nothing is a step. A start, an event and an ask are refused with no log, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
     from: 'docs/design.md, What a step takes from outside',
     needs: BEHAVIOUR,
   },
