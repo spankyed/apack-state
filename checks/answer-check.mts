@@ -1376,34 +1376,33 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'two-phase arriving step lost() settles ask with #184 unknown-outcome failed refusal and never launches work; same-step exit avoids handOver during flush; host.limit turns away answer-cancel',
+    'two-phase arriving step lost() settles ask with #184 unknown-outcome failed refusal and never launches work',
     async () => {
-      type Asks = {
-        SLOW: { args: {}; answer: string; progress: string }
-        TICK: { args: {}; answer: string }
-      }
-      // 1. `host.transact` throws in the arriving step after `prepare`: settles as `#184` unknown-outcome `failed` (never `abandoned`)!
-      let lostTxDepth = 0
-      let lostOuterTx = 0
-      let workCalls = 0
-      const lostLogs: StepLog[] = []
-      const lostSys = system({
-        side: 'backend',
-        log: (l) => lostLogs.push(l),
-        onDefect: () => {},
-        transact: (fn) => {
-          lostTxDepth++
-          if (lostTxDepth === 1) lostOuterTx++
+      type Asks = { SLOW: { args: {}; answer: string } }
+      const failSecondOuter = (why: string) => {
+        let depth = 0
+        let outer = 0
+        return <T,>(fn: () => T): T => {
+          depth++
+          if (depth === 1) outer++
           try {
             const out = fn()
-            if (lostTxDepth === 1 && lostOuterTx === 2) throw new Error('disk io error')
+            if (depth === 1 && outer === 2) throw new Error(why)
             return out
           } finally {
-            lostTxDepth--
+            depth--
           }
-        },
+        }
+      }
+      let workCalls = 0
+      const logs: StepLog[] = []
+      const sys = system({
+        side: 'backend',
+        log: (l) => logs.push(l),
+        onDefect: () => {},
+        transact: failSecondOuter('disk io error'),
       })
-      const lostSvc = lostSys.start(
+      const svc = sys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
@@ -1418,33 +1417,20 @@ const checks: Array<[string, () => Promise<void>]> = [
           }),
         }),
       )
-      const lostOut = await lostSys.ask(lostSvc, 'SLOW', {})
+      const out = await sys.ask(svc, 'SLOW', {})
       strictEqual(workCalls, 0)
-      strictEqual(!lostOut.ok && lostOut.failure.kind, 'failed')
-      ok(!lostOut.ok && lostOut.failure.message.includes('whether its rows were kept is unknown'))
-      const lostEntry = lostLogs.find((l) => l.status === 'lost')
-      ok(lostEntry)
-      ok(lostEntry.sent.some((s) => s.kind === 'answer' && s.outcome === 'failed'))
+      strictEqual(!out.ok && out.failure.kind, 'failed')
+      ok(!out.ok && out.failure.message.includes('whether its rows were kept is unknown'))
+      const lostEntry = logs.find((l) => l.status === 'lost')
+      ok(lostEntry && lostEntry.sent.some((s) => s.kind === 'answer' && s.outcome === 'failed'))
       // Same lost path with no `log` callback configured: no secondary defect from logging.
       const noLogDefects: string[] = []
-      let noLogDepth = 0
-      let noLogOuter = 0
-      const lostNoLogSys = system({
+      const noLogSys = system({
         side: 'backend',
         onDefect: (d) => noLogDefects.push(d.message),
-        transact: (fn) => {
-          noLogDepth++
-          if (noLogDepth === 1) noLogOuter++
-          try {
-            const out = fn()
-            if (noLogDepth === 1 && noLogOuter === 2) throw new Error('boom-no-log')
-            return out
-          } finally {
-            noLogDepth--
-          }
-        },
+        transact: failSecondOuter('boom-no-log'),
       })
-      const lostNoLogSvc = lostNoLogSys.start(
+      const noLogSvc = noLogSys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
@@ -1452,30 +1438,25 @@ const checks: Array<[string, () => Promise<void>]> = [
           }),
         }),
       )
-      const lostNoLogOut = await lostNoLogSys.ask(lostNoLogSvc, 'SLOW', {})
-      strictEqual(!lostNoLogOut.ok && lostNoLogOut.failure.kind, 'failed')
+      const noLogOut = await noLogSys.ask(noLogSvc, 'SLOW', {})
+      strictEqual(!noLogOut.ok && noLogOut.failure.kind, 'failed')
       strictEqual(noLogDefects.length, 1)
-
-      // 2. Answering state exits later in the same arriving step with host.frame buffered progress:
-      // `if (found.of.controller.signal.aborted) return` prevents `cancelAsk()` -> `handOver()` inside `flush()`.
-      type SameStepNet = {
-        systems: {}
-        surfaces: {}
-        views: {}
-        peers: { mark: { events: { type: 'BETWEEN' } } }
-      }
+    },
+  ],
+  [
+    'two-phase same-step answering-state exit skips cancelAsk so commit flush never invokes handOver',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string; progress: string } }
+      type SameStepNet = { systems: {}; surfaces: {}; views: {}; peers: { mark: { events: { type: 'BETWEEN' } } } }
       const frameQueue: Array<() => void> = []
-      const sameStepSys = system<SameStepNet>({
-        side: 'backend',
-        frame: (fn) => frameQueue.push(fn),
-      })
-      let sameStepFlush = false
+      const sys = system<SameStepNet>({ side: 'backend', frame: (fn) => frameQueue.push(fn) })
+      let inFlush = false
       let handOverInFlush = false
       let emitPeer!: (v: string) => void
-      sameStepSys.peer('mark', () => {
-        sameStepFlush = false
+      sys.peer('mark', () => {
+        inFlush = false
       })
-      const peerSvc = sameStepSys.start(
+      const peerSvc = sys.start(
         'peer',
         forNet<SameStepNet>()<{}, never, Asks>()({
           answers: (answer) => ({
@@ -1489,7 +1470,7 @@ const checks: Array<[string, () => Promise<void>]> = [
           }),
         }),
       )
-      const closingSvc = sameStepSys.start(
+      const closingSvc = sys.start(
         'closing',
         forNet<SameStepNet>()<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
           initial: 'open',
@@ -1497,31 +1478,23 @@ const checks: Array<[string, () => Promise<void>]> = [
             open: {
               on: {
                 CLOSE: (_event, { tell }) => {
-                  // Buffer progress inside CLOSE; `leaving` order is:
-                  // [0] two-phase launch callback, [1] `mark` peer tell (`sameStepFlush = false`), [2] exit's question.end.
-                  // So `handOverInFlush` ONLY fires if [0] failed to early-return and called `cancelAsk()` -> `handOver()`!
                   emitPeer('buffered-during-close')
-                  sameStepFlush = true
+                  inFlush = true
                   tell({ peer: 'mark' }, { type: 'BETWEEN' })
                   return { at: 'closed' }
                 },
               },
-              answers: (answer) => ({
-                SLOW: answer('SLOW', {
-                  work: async () => 'never',
-                  done: () => 'never',
-                }),
-              }),
+              answers: (answer) => ({ SLOW: answer('SLOW', { work: async () => 'never', done: () => 'never' }) }),
             },
             closed: {},
           },
         }),
       )
-      const peerAsk = sameStepSys.ask(peerSvc, 'SLOW', {}, () => {
-        if (sameStepFlush) handOverInFlush = true
+      const peerAsk = sys.ask(peerSvc, 'SLOW', {}, () => {
+        if (inFlush) handOverInFlush = true
       })
       await new Promise<void>((r) => nextTurn(r))
-      sameStepSys.start(
+      sys.start(
         'd',
         forNet<SameStepNet>()<{}>()({
           run: async ({ ask, tell }) => {
@@ -1533,63 +1506,59 @@ const checks: Array<[string, () => Promise<void>]> = [
         }),
       )
       strictEqual(handOverInFlush, false)
-      sameStepSys.stop()
+      sys.stop()
       await peerAsk
-
-      // 3. Port caller aborts after `host.limit` is reached: `turnAway` sees `item.kind === 'answer-cancel'`,
-      // removes `question` from `active.questions`, and settles as `'unavailable'`.
-      const limLogs: StepLog[] = []
-      const limSys = system({
-        side: 'backend',
-        limit: 2,
-        log: (l) => limLogs.push(l),
-        onDefect: () => {},
-      })
-      limSys.start(
+    },
+  ],
+  [
+    'two-phase port cancel after host.limit turns away answer-cancel as unavailable',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string } }
+      const logs: StepLog[] = []
+      const sys = system({ side: 'backend', limit: 2, log: (l) => logs.push(l), onDefect: () => {} })
+      sys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
-            SLOW: answer('SLOW', {
-              work: async () => await new Promise<string>(() => {}),
-              done: () => 'never',
-            }),
+            SLOW: answer('SLOW', { work: async () => await new Promise<string>(() => {}), done: () => 'never' }),
           }),
         }),
       )
-      let limOutcome: unknown
-      const cancelPort = limSys.port.ask(
+      let outcome: unknown
+      const cancelPort = sys.port.ask(
         'svc',
         'SLOW',
         {},
         () => {},
         (o) => {
-          limOutcome = o
+          outcome = o
         },
       )
       await new Promise<void>((r) => nextTurn(r))
-      // Step 1 = start, Step 2 = ask arrive (limit: 2 reached!). Now abort port -> `answer-cancel` hits `refusing()` -> `turnAway`!
       cancelPort()
       await new Promise<void>((r) => nextTurn(r))
-      strictEqual((limOutcome as { ok: boolean; failure?: { kind: string } }).ok, false)
-      strictEqual((limOutcome as { failure: { kind: string } }).failure.kind, 'unavailable')
-      limSys.stop()
+      strictEqual((outcome as { ok: boolean }).ok, false)
+      strictEqual((outcome as { failure: { kind: string } }).failure.kind, 'unavailable')
+      sys.stop()
       strictEqual(
-        limLogs.some((l) => l.sent.some((s) => s.kind === 'abandoned')),
+        logs.some((l) => l.sent.some((s) => s.kind === 'abandoned')),
         false,
       )
-
-      // 4. Caller exits later in the SAME arriving step while answering state stays live:
-      // `signal.aborted` is true at commit flush while `found.of.controller.signal.aborted` is false,
-      // so `work` never starts and `cancelAsk()` removes the question cleanly leaving `sys.idle() === true`.
-      let callerCancelWorkCalls = 0
-      const callerCancelSys = system({ side: 'backend' })
-      const liveSvc = callerCancelSys.start(
+    },
+  ],
+  [
+    'two-phase same-step caller exit skips work and settles idle cleanly',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string } }
+      let workCalls = 0
+      const sys = system({ side: 'backend' })
+      const liveSvc = sys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
             SLOW: answer('SLOW', {
               work: async () => {
-                callerCancelWorkCalls++
+                workCalls++
                 return 'never'
               },
               done: () => 'never',
@@ -1597,9 +1566,9 @@ const checks: Array<[string, () => Promise<void>]> = [
           }),
         }),
       )
-      callerCancelSys.start(
+      sys.start(
         'caller',
-        state<{ states: { open: {}; left: {} } }, { type: 'GO' | 'LEAVE' }>()({
+        state<{ states: { open: {}; left: {} } }, { type: 'LEAVE' }>()({
           initial: 'open',
           states: {
             open: {
@@ -1616,34 +1585,36 @@ const checks: Array<[string, () => Promise<void>]> = [
         }),
       )
       await new Promise<void>((r) => nextTurn(r))
-      strictEqual(callerCancelWorkCalls, 0)
-      strictEqual(callerCancelSys.idle(), true)
-      callerCancelSys.stop()
-
-      // 5. Same-step exit of answering state + outer `host.transact` throws (`lost()`):
-      // `if (abandoned.has(question)) return` prevents contradictory duplicate `StepLog.sent` entries
-      // (`answer: failed` + `abandoned`) and settles cleanly as `'abandoned'` once.
-      const lostExitLogs: StepLog[] = []
-      let lostExitDepth = 0
-      let lostExitOuter = 0
-      let lostExitWorkCalls = 0
-      const lostExitSys = system({
+      strictEqual(workCalls, 0)
+      strictEqual(sys.idle(), true)
+      sys.stop()
+    },
+  ],
+  [
+    'two-phase same-step answering-state exit followed by lost() settles abandoned once with no duplicate sent entry',
+    async () => {
+      type Asks = { SLOW: { args: {}; answer: string } }
+      const logs: StepLog[] = []
+      let depth = 0
+      let outer = 0
+      let workCalls = 0
+      const sys = system({
         side: 'backend',
-        log: (l) => lostExitLogs.push(l),
+        log: (l) => logs.push(l),
         onDefect: () => {},
         transact: (fn) => {
-          lostExitDepth++
-          if (lostExitDepth === 1) lostExitOuter++
+          depth++
+          if (depth === 1) outer++
           try {
             const out = fn()
-            if (lostExitDepth === 1 && lostExitOuter === 2) throw new Error('disk io error after exit')
+            if (depth === 1 && outer === 2) throw new Error('disk io error after exit')
             return out
           } finally {
-            lostExitDepth--
+            depth--
           }
         },
       })
-      const lostExitSvc = lostExitSys.start(
+      const svc = sys.start(
         'svc',
         state<{ states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
           initial: 'open',
@@ -1653,7 +1624,7 @@ const checks: Array<[string, () => Promise<void>]> = [
               answers: (answer) => ({
                 SLOW: answer('SLOW', {
                   work: async () => {
-                    lostExitWorkCalls++
+                    workCalls++
                     return 'never'
                   },
                   done: () => 'never',
@@ -1664,29 +1635,28 @@ const checks: Array<[string, () => Promise<void>]> = [
           },
         }),
       )
-      let lostExitEndCount = 0
-      let lostExitOutcome: unknown
-      // Trigger both `ask(lostExitSvc, 'SLOW')` and `tell(lostExitSvc, { type: 'CLOSE' })` in step 2.
-      lostExitSys.start(
+      let endCount = 0
+      let outcome: unknown
+      sys.start(
         'driver',
         state<{}>()({
           run: async ({ ask, tell }) => {
-            const p = ask(lostExitSvc, 'SLOW', {})
-            tell(lostExitSvc, { type: 'CLOSE' })
-            lostExitOutcome = await p
-            lostExitEndCount++
+            const p = ask(svc, 'SLOW', {})
+            tell(svc, { type: 'CLOSE' })
+            outcome = await p
+            endCount++
           },
           failed: () => {},
         }),
       )
       await new Promise<void>((r) => nextTurn(r))
-      strictEqual(lostExitWorkCalls, 0)
-      strictEqual(lostExitEndCount, 1)
-      strictEqual((lostExitOutcome as { ok: boolean }).ok, false)
-      strictEqual((lostExitOutcome as { failure: { kind: string } }).failure.kind, 'abandoned')
-      const lostExitEntry = lostExitLogs.find((l) => l.status === 'lost')
-      ok(lostExitEntry)
-      const askSent = lostExitEntry.sent.filter((s) => s.kind === 'answer' || s.kind === 'abandoned')
+      strictEqual(workCalls, 0)
+      strictEqual(endCount, 1)
+      strictEqual((outcome as { ok: boolean }).ok, false)
+      strictEqual((outcome as { failure: { kind: string } }).failure.kind, 'abandoned')
+      const lostEntry = logs.find((l) => l.status === 'lost')
+      ok(lostEntry)
+      const askSent = lostEntry.sent.filter((s) => s.kind === 'answer' || s.kind === 'abandoned')
       strictEqual(askSent.length, 1)
       strictEqual(askSent[0]!.kind, 'abandoned')
     },

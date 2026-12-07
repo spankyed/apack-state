@@ -187,6 +187,8 @@ const isKernelCall = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache
   isStateDefinitionCall(env, call, cache.library)
 
 const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'arms'])
+/** Table builders whose returned table and entry option objects stay inside the kernel (`answers`'s `done` returns to the asker, so `'answers'` is excluded from `TABLES`). */
+const BUILDER_TABLES: ReadonlySet<string> = new Set([...TABLES, 'answers'])
 /** The tables a state's handlers are written in, and the handlers written on it, each of which returns what happens next. */
 const HANDLER_TABLES: ReadonlySet<string> = new Set(['on', 'internal'])
 const STATE_HANDLERS: ReadonlySet<string> = new Set(['run', 'failed'])
@@ -230,7 +232,7 @@ const returnsToKernel = (env: GraphEnv, fn: TS.SignatureDeclaration, cache: Spre
   const key = propName(env, prop.name)
   if (key === undefined) return false
   const obj = prop.parent
-  if (TABLES.has(key) || STATE_HANDLERS.has(key)) return isStateObject(env, obj, cache, depth + 1)
+  if (BUILDER_TABLES.has(key) || STATE_HANDLERS.has(key)) return isStateObject(env, obj, cache, depth)
   const placed = outermost(env, obj)
   const holder = placed.parent
   if (!holder) return false
@@ -247,7 +249,7 @@ const returnsToKernel = (env: GraphEnv, fn: TS.SignatureDeclaration, cache: Spre
     ENTRY_HANDLERS.has(key) &&
     ts.isCallExpression(holder) &&
     holder.arguments.includes(placed as TS.Expression) &&
-    isTableEntry(env, holder, cache, depth)
+    isTableEntry(env, holder, cache, depth, TABLES)
   )
 }
 
@@ -255,7 +257,13 @@ const returnsToKernel = (env: GraphEnv, fn: TS.SignatureDeclaration, cache: Spre
  * Whether a call is an entry of a table of declarations, made by what the table is handed, in a definition the kernel
  * is given (a function written so anywhere else is called by whoever has it).
  */
-const isTableEntry = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache, depth: number): boolean => {
+const isTableEntry = (
+  env: GraphEnv,
+  call: TS.CallExpression,
+  cache: SpreadCache,
+  depth: number,
+  allowed: ReadonlySet<string>,
+): boolean => {
   const { ts } = env
   const named = call.parent
   const body = named && ts.isPropertyAssignment(named) && named.initializer === call ? named.parent : undefined
@@ -265,7 +273,7 @@ const isTableEntry = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache
   const kind = propName(env, table.parent.name)
   return (
     kind !== undefined &&
-    TABLES.has(kind) &&
+    allowed.has(kind) &&
     madeByHelper(env, call.expression, table, kind as TableKind, cache) &&
     depth < DEEPEST &&
     isStateObject(env, table.parent.parent, cache, depth + 1)
@@ -453,7 +461,7 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
         isReadOnlyConst(env, p, cache, depth + 1),
       )
     if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression))
-      return isKernelCall(env, p, cache) || isTableEntry(env, p, cache, depth)
+      return isKernelCall(env, p, cache) || isTableEntry(env, p, cache, depth, BUILDER_TABLES)
     if (ts.isReturnStatement(p)) {
       const fn = enclosingFunction(ts, p)
       return Boolean(fn && !frozen && returnsToKernel(env, fn, cache, depth))

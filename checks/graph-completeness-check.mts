@@ -2369,6 +2369,72 @@ export const overloadedAns = netState<Shape, never, Asks>()({
     },
   ],
   [
+    'const options spread into answer(...) and const handler maps spread into answers builder stay complete, while a const returned from done escapes to the asker',
+    () => {
+      const [constOptsSpread, constTableSpread, doneReturnsLeaked] = graphsIn(`
+type Shape = { states: { idle: {}; done: {}; secret: {} } }
+type Asks = {
+  GO: { args: {}; answer: number }
+  READ: { args: {}; answer: number }
+  LEAK: { args: {}; answer: { JUMP: () => { at: 'done' } } }
+}
+const sharedSpec = {
+  work: async () => 1,
+  done: () => answered(1, { at: 'done' as const }),
+}
+export const constOptsSpread = state<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', { ...sharedSpec }),
+      }),
+    },
+    done: {},
+    secret: {},
+  },
+})
+const sharedPlain = { READ: () => 1 }
+export const constTableSpread = state<Shape, never, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        ...sharedPlain,
+        GO: answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }) }),
+      }),
+    },
+    done: {},
+    secret: {},
+  },
+})
+const leakedHandlers = { JUMP: () => ({ at: 'done' as const }) }
+export const doneReturnsLeaked = state<Shape, { type: 'JUMP' }, Asks>()({
+  initial: 'idle',
+  states: {
+    idle: {
+      answers: (answer) => ({
+        LEAK: answer('LEAK', {
+          work: async () => 1,
+          done: () => leakedHandlers,
+        }),
+      }),
+      on: { ...leakedHandlers },
+    },
+    done: {},
+    secret: {},
+  },
+})`)
+      strictEqual(constOptsSpread!.complete, true)
+      deepStrictEqual(constOptsSpread!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      strictEqual(constTableSpread!.complete, true)
+      deepStrictEqual(constTableSpread!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      // Returning `leakedHandlers` from two-phase `done` hands it to the asker, so `leakedHandlers` is NOT read-only!
+      strictEqual(doneReturnsLeaked!.complete, false)
+      ok(doneReturnsLeaked!.findings.some((f) => f.kind === 'uncertain' && f.message.includes('leakedHandlers')))
+    },
+  ],
+  [
     'unread handler tables suppress false unhandled defects and mark plain answers unknown',
     () => {
       const [spreadOn, extOn, extAns] = graphsIn(`

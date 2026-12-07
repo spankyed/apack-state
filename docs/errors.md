@@ -215,7 +215,7 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `TICK: () => ({ data: { ticks: 1 } }),` | TS2353: Object literal may only specify known properties, and 'TICK' does not exist in type 'On&lt;List, "", ListEvent, ListEvent, App>'. | a tick is what it raises, and is taken under `internal` |
 | `PICK: (_, { tell }) => { tell({ surface: 'detail' }, { type: 'HIDE' }) },` | TS2769: No overload matches this call. | the detail surface takes no such event |
 | `REFRESH: (_, { tell }) => { tell({ surface: 'sidebar' }, { type: 'SHOW', id: 'a' }) },` | TS2769: No overload matches this call. | there is no such surface |
-| `PICK_AGAIN: (_, { raise }) => { raise({ type: 'TOCK' }) },` | TS2322: Type '"TOCK"' is not assignable to type '"TICK" \| "PICK" \| "REFRESH" \| "PICK_AGAIN" \| "TELL_THE_STORE"'. | it raises a tick, or what others may send it, and nothing else |
+| `PICK_AGAIN: (_, { raise }) => { raise({ type: 'TOCK' }) },` | TS2322: Type '"TOCK"' is not assignable to type '"PICK" \| "REFRESH" \| "PICK_AGAIN" \| "TELL_THE_STORE" \| "TICK"'. | it raises a tick, or what others may send it, and nothing else |
 | `PICK: () => ({ data: { picked: null } }),` | TS2353: Object literal may only specify known properties, and 'PICK' does not exist in type 'On&lt;List, "", { type: "TICK"; }, ListEvent, App>'. | what others may send it is taken under `on` |
 
 ## Per-state invariants (`Def.invariants`): pure predicates over the frozen committed snapshot narrowed to the state.
