@@ -242,8 +242,12 @@ contract's definition back, having checked it. The shape says the fields of each
   what its builder returned, and `{}` in its place does not compile.
 - **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has. So is what
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
+  A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
+  compiles.
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
+  A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so
+  a move is asked as if the shape had not said.
 - **Where a shape does not say, a move gives the given fields of every state under its target**, since any of them
   may be the one entered. Children that mark one field with two types then leave nothing to give: the move names
   the child, or the shape says where the state starts.
