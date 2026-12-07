@@ -6,9 +6,14 @@ import * as path from 'node:path'
 
 /**
  * Each layer: what it is, and the layers it may import. None sees a library but the language's own, but for the
- * simulated host and the models, which `@apackdev/orderings` schedules. A `pure` layer
- * is one a step runs in: the linter refuses it a promise, a clock and a random number, which the language's own
+ * simulated host and the models, which `@apackdev/orderings` schedules, and a layer whose row says `outside`. A `pure`
+ * layer is one a step runs in: the linter refuses it a promise, a clock and a random number, which the language's own
  * library has (`.oxlintrc.json`, held to this table by `tools/purity.test.mjs`).
+ *
+ * `outside` is what a layer may see that is not the language's: `node`, Node's own modules, and `typescript`, the
+ * compiler's API as a peer dependency of whoever runs it. Each is given in its project and nowhere else: `node` as
+ * `types: ['node']`, and `typescript` as a path to the declarations of a compiler that has the API, since the one this
+ * repository compiles with has none (`TYPESCRIPT_API`).
  */
 export const LAYERS = {
   contract: { is: 'What a definition is, what a kernel is given and what it gives back', sees: [], pure: true },
@@ -44,7 +49,21 @@ export const LAYERS = {
     is: 'Small systems on the simulated host, run under every order their parts can land in',
     sees: ['contract', 'conformance', 'host', 'sim'],
   },
+  graph: {
+    is: 'What a definition can do, read off its source by the TypeScript checker without running it',
+    sees: [],
+    // It reads source files and asks a checker of them, so it needs Node's modules and the compiler's API. Both are
+    // the program's that runs it, as a tool is: nothing a state runs on sees either.
+    outside: ['node', 'typescript'],
+  },
 }
+
+/**
+ * Where a layer that sees `typescript` finds the compiler's API. The compiler that builds this repository is
+ * TypeScript 7, which has no API, so the declarations are those of TypeScript 6, installed beside it under another
+ * name; whoever runs the layer gives it their own `typescript`.
+ */
+export const TYPESCRIPT_API = '../node_modules/typescript-6/lib/typescript.d.ts'
 
 // Top-level folders that hold no layer: tooling, documents, what is built, and checks that run layers from outside
 const NOT_LAYERS = new Set(['node_modules', 'dist', 'docs', 'tools', 'checks'])
@@ -62,7 +81,7 @@ const sorted = (list) => [...list].sort().join(', ') || 'nothing'
 export function layersProblems(root, layers = LAYERS) {
   const problems = []
   const names = Object.keys(layers)
-  for (const [name, { sees }] of Object.entries(layers)) {
+  for (const [name, { sees, outside = [] }] of Object.entries(layers)) {
     for (const seen of sees) {
       if (!names.includes(seen)) problems.push(`layer ${name}: sees ${seen}, which is no layer`)
     }
@@ -80,8 +99,20 @@ export function layersProblems(root, layers = LAYERS) {
     }
     if (config.extends !== '../tsconfig.base.json') problems.push(`layer ${name}: its project does not extend the base`)
     const options = config.compilerOptions ?? {}
+    // What the row says it sees outside the language, as its project must give it, and nothing more
+    const given = {
+      ...(outside.includes('node') ? { types: ['node'] } : {}),
+      ...(outside.includes('typescript') ? { paths: { typescript: [TYPESCRIPT_API] } } : {}),
+    }
+    for (const seen of outside) {
+      if (seen !== 'node' && seen !== 'typescript')
+        problems.push(`layer ${name}: sees ${seen} outside, which is not one`)
+    }
     for (const key of ['lib', 'types', 'typeRoots', 'paths', 'composite']) {
-      if (key in options) problems.push(`layer ${name}: its project sets ${key}, which only the base may`)
+      if (key in given) {
+        if (JSON.stringify(options[key]) !== JSON.stringify(given[key]))
+          problems.push(`layer ${name}: its project sets ${key} to other than ${JSON.stringify(given[key])}`)
+      } else if (key in options) problems.push(`layer ${name}: its project sets ${key}, which only the base may`)
     }
     if (options.rootDir !== '.') problems.push(`layer ${name}: its project compiles files from outside its folder`)
   }
