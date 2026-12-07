@@ -2209,6 +2209,29 @@ export const dupDone = netState<PrepWorkShape, never, Asks>()({
     dead: {},
   },
 })
+// Dead done before an unread spread is NOT scanned (would otherwise emit phantom reaches from the dead done),
+// and arg-0 expressions of answer(arg0, opts) ARE scanned.
+export const deadDoneBeforeSpread = netState<PrepWorkShape, never, Asks>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 10 }), u: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer((extScope.tell('s1', { type: 'A' }), 'GO'), {
+          done: (_o: unknown, s: EventScope<PrepWorkShape, 't' | 'u', never, Net>) => {
+            s.tell('s2', { type: 'B' })
+            return 1
+          },
+          ...extra,
+          work: async () => 1,
+          done: () => answered(1, { at: 'done' }),
+        }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
 export const undefDone = netState<Shape, never, Asks>()({
   initial: 'idle',
   states: {
@@ -2232,7 +2255,7 @@ export const overloadedAns = netState<Shape, never, Asks>()({
     dead: {},
   },
 })`)
-      strictEqual(all.length, 20, all.map((g, i) => `${i}: ${g.findings.map((f) => f.message).join(' | ')}`).join('\n'))
+      strictEqual(all.length, 21, all.map((g, i) => `${i}: ${g.findings.map((f) => f.message).join(' | ')}`).join('\n'))
       const [
         paren,
         spreadArg0,
@@ -2252,6 +2275,7 @@ export const overloadedAns = netState<Shape, never, Asks>()({
         workEscape,
         prepWorkScan,
         dupDone,
+        deadDoneBeforeSpread,
         undefDone,
         overloadedAns,
       ] = all
@@ -2332,6 +2356,11 @@ export const overloadedAns = netState<Shape, never, Asks>()({
       ok(dupDone!.findings.some((f) => f.message.includes('nothing arms u')))
       strictEqual(
         dupDone!.findings.some((f) => f.message.includes('nothing arms t')),
+        false,
+      )
+      ok(deadDoneBeforeSpread!.reaches.some((r) => r.includes('s1')))
+      strictEqual(
+        deadDoneBeforeSpread!.reaches.some((r) => r.includes('s2')),
         false,
       )
       strictEqual(undefDone!.complete, false)

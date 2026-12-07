@@ -1423,6 +1423,7 @@ const analyseState = (
           scan(init, here)
           continue
         }
+        scan(init.arguments[0]!, here)
         const entries = flattenObjectLiteral(env, opts, spreadCache)
         const doneFound = findFlattenedOption(entries, 'done')
         let hasUnreadOpt = false
