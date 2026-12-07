@@ -1,0 +1,191 @@
+# Claims
+
+Everything the kernel says of itself that could be false, and what holds each so far. Written by
+`npm run claims:update` from `tools/claims.mjs` and the `// holds:` lines in the tree, and held to them by
+`npm run check`. Do not edit it.
+
+A claim is held, for one kind of evidence, by a file of that kind that names it. `npm run gate -- <stage>` lists
+what a stage still needs.
+
+## Stages
+
+| Stage | Is | Needs | Held |
+|---|---|---|---|
+| 1 | The contract and the reference | 57 | 0 |
+| 2 | Exemplars and the typed door | 7 | 0 |
+| 3 | Models | 23 | 0 |
+| 4 | The kernel and the simulated host | 57 | 0 |
+| 5 | The runtime | 2 | 0 |
+| 6 | apack moves | 0 | 0 |
+
+## Kinds of evidence
+
+| Kind | Is | Lives in |
+|---|---|---|
+| conformance | A case of the suite every kernel is run against, the reference first | `conformance/` |
+| types | A program that must not compile, or must | `type-tests/` |
+| exemplar | Something apack needs, written the way apack would write it | `exemplars/` |
+| model | Every state of a small model of the protocol, visited | `models/` |
+| differential | The kernel on the simulated host, held to the reference on programs drawn from a seed | `checks/differential/` |
+| real | The runtime on a real store, clock or transport | `checks/real/` |
+
+## A step
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `step.function` | A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs. | settled-writes RFC §11 rule 1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `step.nothing-outside` | While a step is worked out nothing outside the kernel happens: no work is launched, nothing is sent or answered, no timer is set and nothing is acquired. Each of those is an output. | settled-writes RFC §11 rule 1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `step.takes-only-its-input` | A step reads no clock, makes no identifier from outside and draws no random number. The time is in its input, and every identifier it makes follows from the configuration. | settled-writes RFC §11.2 rule 1; docs/design.md, What a step takes from outside | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `step.whole-or-none` | A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept. | legacy guarantees, Atomicity and delivery; paper §5.1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `step.stale-takes-none` | A delivery that belongs to something its state no longer holds takes no step: no handler runs, nothing is logged and no step number is used. It is judged when its turn comes, not when it arrives. | legacy guarantees, Atomicity and delivery; paper §5.1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `step.runaway-halts` | A step whose own queue passes its budget is reported as a defect and ends as halted: what it had accepted is committed, and later inputs are still taken. | legacy guarantees, Atomicity and delivery; paper §5.3 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `step.replays-on-conflict` | A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed. | settled-writes RFC §11.1 | proposed: Follows from the three rules; nobody has decided it is in the first build. |
+
+## Handlers
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `handler.synchronous` | A handler is synchronous and is one step. An `async` function where a handler goes does not compile. | settled-writes RFC §2.6 rule 1 | types, by stage 2: open |
+| `handler.innermost-first` | Of the states on the active path that handle an event or an ask, the innermost handles it. | paper §4.2 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `handler.later-failure-keeps-earlier` | A handler that fails does not undo an earlier handler of the same step that told it something. | paper §5.1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## Data and definitions
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `data.frozen` | Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `data.follows-the-path` | The fields a handler may read and write are those of the states on its active path, and a move that leaves a required field ungiven does not compile. | paper §4.1 | types, by stage 2: open |
+| `data.definition-frozen` | A definition is frozen through as it is built, and a write to it afterwards throws. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `data.own-keys-only` | Only a definition’s own enumerable keys are declarations, and every map keyed by a name from outside has no prototype. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## What is observed
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `publish.coherent` | Whoever reads the system sees the configuration before a step or after it, never a mixture, and every read made while one notification is handled is of one revision. | paper §5.2, §6 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `publish.reentry-waits` | An input sent while a step’s outputs are leaving is queued and taken as a later step. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `publish.rows-before-messages` | A window is not sent a step’s message before it has been sent the rows of the views that step changed. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open<br>real, by stage 5: open |
+
+## Work
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `work.declared` | Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, and what it gives is applied in a step of its own. | settled-writes RFC §2.6 rule 2 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `work.value-in-value-out` | Work is given a value, a signal, a way to report progress and a way to ask another system, and gives a value back. Reading or changing its state from work does not compile. | settled-writes RFC §2.4, §2.6 rule 4, §11 rule 3 | types, by stage 2: open |
+| `work.dropped-is-awaited` | Work that is dropped has its signal aborted and what it gives ignored, and is not counted as ended before its promise settles. | settled-writes RFC §2.6 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `work.standing-or-settled` | Standing work, a state’s reads and its `run`, is dropped when its state is left. Settled work, an answer and a write, has its `done` run for as long as its state is active. | settled-writes RFC §2.6 rule 3 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `work.ask-ends-with-it` | An ask made by work is given up when the work ends or is dropped. | settled-writes RFC §2.4 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `work.progress-in-order` | Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## A write of a state’s own
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `write.is-a-state` | A write a state makes of its own is work declared on a state: it is launched when that state is entered, and the state is left only by the write’s `done`. | settled-writes RFC §11.2, what is left 2 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: open |
+| `write.not-cancelled-for-another` | Nothing a state can write cancels a write in flight to start another. | settled-writes RFC §11.2, what is left 2 | types, by stage 2: open |
+
+## Asks and answers
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `answer.ends-once` | Every ask ends exactly once: answered, refused, failed, given up because its asker left, or unavailable because nothing takes it. | settled-writes RFC §2.7; legacy guarantees, Handle semantics | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `answer.prepare-is-a-step` | An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. | settled-writes RFC §2.3 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `answer.done-while-active` | Once `prepare` has committed, `done` runs exactly once for as long as the answering state is active, whether or not the asker is still there. An asker that leaves aborts the work’s signal and loses only the answer. | settled-writes RFC §2.1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `answer.unsettled-exit-is-a-defect` | An answering state left after `prepare` committed and before `done` ran is reported as a defect that names the write, and `done` does not run. | settled-writes RFC §2.1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `answer.kept-refusal` | A refusal that is thrown takes back the step’s rows and what it said. One returned as `answered(refuse(...))` keeps them and answers no. A bare `return refuse(...)` is a thrown one. | settled-writes RFC §2.2 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `answer.kept-refusal-with-refused-change` | A kept refusal returned beside a change that is itself refused keeps nothing: the step is taken back whole and the ask ends as failed. | legacy guarantees, Four lifetimes | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `answer.lost-commit-says-so` | An ask whose step’s commit is lost ends as failed, in words that do not say nothing changed, and its work is never launched. | legacy guarantees, Atomicity and delivery; settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `answer.depth-bounded` | A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## Postponement
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `postpone.keeps` | While a state that postpones a name is active, an ask or an event of that name is kept and no handler runs. A postponement on an inner state wins over a handler on an outer one. | settled-writes RFC §2.7 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `postpone.handled-in-order` | When a step commits that changes the active path, what was kept is handled in the order it arrived and before anything that arrived after it. A change to data alone handles nothing again. | settled-writes RFC §2.7 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `postpone.ends-with-the-parent` | What a state keeps is handled when the path moves to another state under the same parent, and ends when that parent is left: an ask as unavailable, an event dropped and traced. | settled-writes RFC §2.7 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `postpone.is-not-a-step` | Postponing writes nothing and takes no step, and a system that only keeps something is idle. | settled-writes RFC §2.7 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `postpone.bounded` | How many a state keeps is bounded. Past the bound an ask ends as unavailable and an event is dropped, and either is a defect. | settled-writes RFC §2.7 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `postpone.names-checked` | A postponed name that is not one of the state’s events or asks does not compile. | settled-writes RFC §2.7 | types, by stage 2: open |
+
+## What exists follows from data
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `reconcile.follows-data` | Which children run, which views are followed, which reads are under way and what is held follow from the configuration: after a step the kernel starts what the new configuration asks for and stops what it no longer does. | paper §4.2; settled-writes RFC §11 rule 2 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `reconcile.kept-identity` | Something declared under a key that is removed and restored within one step is not stopped and started again. | paper §5.1 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `reconcile.args-that-throw` | Where the `args` of a declaration throws, one defect is reported, what that declaration had live goes on as it was, and `args` is not called again for the same values. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `reconcile.circle-refused` | A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## What a state holds
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `held.declared` | What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left. | settled-writes RFC §11.2, what is left 1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: open |
+| `held.release-is-awaited` | A release is awaited, and whatever waits for its state to be gone waits for it. | settled-writes RFC §2.6, §11.1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+
+## Timers
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `timer.belongs-to-its-state` | A timer belongs to the state that set it and is gone when that state is left or entered again, and an expiry for one that was taken back or set again is never handled. | legacy guarantees, Cancellation | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `timer.taken-back-with-its-handler` | Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws. | legacy guarantees, Cancellation | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## The durability gate
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `gate.nothing-leaves-above-the-watermark` | With a store that says how far it is durable, nothing of a step leaves before the store is durable past that step’s commit: no work is launched, nothing is sent or answered, and no reader is shown it. | settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open<br>real, by stage 5: open |
+| `gate.in-commit-order` | Steps are let go in the order they committed, and a step that is refused does not answer ahead of the step before it. | settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `gate.read-only-step-waits-for-what-it-read` | A step that wrote nothing waits for the commit its snapshot was read at. | settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `gate.loss-is-reported` | A commit the store says was lost has none of its outputs leave, has its asks end as failed with the reason, is reported as a defect, and stops the system. | settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `gate.stop-keeps-what-is-durable` | A stop lets go every held step that is already durable, as it was, and drops the rest, each with why. | settled-writes RFC §4 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `gate.absent-without-a-watermark` | With a store that only commits, a step’s outputs leave when its commit returns. | settled-writes RFC §4 | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## Drain and stop
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `drain.waits-for-everything` | A drain of an owner ends only when every piece of work and every release under that owner has settled. | settled-writes RFC §5.1, §11.1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `drain.launches-nothing` | Nothing under an owner that is draining is launched. | settled-writes RFC §5.1 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `drain.stop-is-never-refused` | A system that has taken every step its limit allows still takes a stop. | legacy guarantees, Handle semantics | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## Handles
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `handle.is-an-address` | A handle names a place, not one run of it: read while nothing runs there it gives nothing, an ask to it ends as unavailable, and it reaches whatever is started there next. | legacy guarantees, Handle semantics | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `handle.stop-is-its-own` | Stopping a top-level state stops it and everything it started, and nothing else. | legacy guarantees, Handle semantics | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## The host
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `host.callbacks-contained` | A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving. | legacy guarantees, Trusted-host boundary | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `host.time-never-goes-back` | The time a step is given is never earlier than the time the step before it was given. | legacy guarantees, Trusted-host boundary | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `host.invariants-only-observe` | A state’s invariants are read from what a step committed and change nothing: one that fails or throws is a defect naming the state and the step. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## The log
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `log.one-for-each-step` | Every step taken is logged once, with what began it, what changed, what left and how it ended. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `log.carries-no-payload` | What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+
+## Starting from rows
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `start.from-rows` | A system started from the rows a crash left launches again what was in flight, by the same path a drain is recovered by. | settled-writes RFC §11.1 | proposed: Follows from the three rules; nobody has decided it is in the first build. |
+
+## Pausing
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `pause.holds-launches` | While a state that pauses is active nothing under its parent is launched; what is in flight settles, and what the configuration has come to ask for is started when the state is left. | settled-writes RFC §11.3 | proposed: Decided as a rule and not scheduled. |
+
+## Schedules
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `schedule.owes-one-run` | A schedule that is paused owes at most one run for each trigger when it resumes. | settled-writes RFC §11.4 | proposed: Decided as a rule and not scheduled. |

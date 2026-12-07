@@ -1,0 +1,40 @@
+// Everything a change must pass, and all CI runs: `npm run check`. Each part says what it found, and the command
+// fails if any part did.
+import { spawnSync } from 'node:child_process'
+import * as path from 'node:path'
+import { CLAIMS } from './claims.mjs'
+import { docsProblems } from './docs-check.mjs'
+import { ROOT, readTree, renderDoc, writtenDoc } from './tree.mjs'
+
+const failed = []
+const part = (name, problems, passed) => {
+  if (problems.length === 0) console.log(`ok    ${name}: ${passed}`)
+  else {
+    failed.push(name)
+    console.error(`FAIL  ${name}\n${problems.map((problem) => `      ${problem}`).join('\n')}`)
+  }
+}
+const run = (name, args, passed) => {
+  const ran = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' })
+  const said = `${ran.stdout}${ran.stderr}`.trim().split('\n')
+  part(name, ran.status === 0 ? [] : said, passed ?? said.at(-1))
+}
+
+run('workflows', [path.join('tools', 'workflows-check.mjs')])
+
+const { problems, held } = readTree()
+part('claims', problems, `${CLAIMS.length} claims, and every mark in the tree names one it may hold`)
+if (problems.length === 0) {
+  const stale = writtenDoc() === renderDoc(held) ? [] : ['docs/claims.md is stale: run `npm run claims:update`']
+  part('claims.md', stale, 'what the ledger and the tree say')
+}
+
+part('documents', docsProblems(ROOT), 'every relative link resolves and no line of prose is over 120 columns')
+
+// The tooling's own cases
+run('tools', ['--test', 'tools/*.test.mjs'], 'its cases pass')
+
+if (failed.length > 0) {
+  console.error(`\n${failed.length} of the checks failed: ${failed.join(', ')}`)
+  process.exit(1)
+}

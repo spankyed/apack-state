@@ -33,5 +33,23 @@ The old kernel is compared from its own branch: `legacy` installs what `master` 
 against itself, and keeps the list of where the two differ. `master` never holds the old kernel, as source or as a
 dependency.
 
+| Read | For |
+|---|---|
+| [docs/design.md](docs/design.md) | What the kernel is, what a step takes from outside, and what is still open |
+| [docs/claims.md](docs/claims.md) | Everything it claims, and what holds each so far |
+| [docs/paper/state-system-programming.md](docs/paper/state-system-programming.md) | The model it implements |
+
+```bash
+npm run check
+```
+
+runs everything CI runs.
+
+```bash
+npm run gate -- 1
+```
+
+says what a stage's gate still needs.
+
 What is not rewritten, the graph analyser, the inspector, the Vue binding and the testing kit, is brought across
 from `legacy` once the contract it sits on exists, each in a commit that names the commit it came from.

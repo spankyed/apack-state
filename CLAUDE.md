@@ -28,8 +28,23 @@ testing kit, the type tests) arrives in a commit of its own that names the `lega
 
 Whoever writes the kernel does not write or edit the reference, the models or the checks that hold it to them.
 
+## Claims
+
+Everything the kernel says of itself that could be false is a claim in `tools/claims.mjs`. What holds a claim is
+never written down: it is a `// holds: <id>` line in a file of the kind of evidence the claim needs, found by
+`tools/ledger.mjs`. So a claim is not called held when nothing holds it, and deleting the file reopens it.
+
+- **A new guarantee is a claim first**, with where it is from and what evidence it needs by which stage.
+- **A claim that turns out false is withdrawn with why, never deleted.**
+- **`docs/claims.md` is generated.** Run `npm run claims:update` after changing the ledger or a mark.
+- **`docs/design.md` is what the kernel is**, and its Open section is what nobody has decided.
+
 ## Commands
 
 ```bash
-node scripts/workflows-check.mjs   # no workflow can publish to npm or hold a token for it
+npm run check             # everything a change must pass, and all CI runs
+npm run gate -- <stage>   # what a stage's gate still needs; exits 1 while anything is open
+npm run claims:update     # write docs/claims.md from the ledger and the tree
 ```
+
+The tooling under `tools/` has no dependency, so nothing is installed to run it.

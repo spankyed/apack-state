@@ -1,0 +1,497 @@
+// Everything the kernel says of itself that could be false, as data. A claim says one thing, where it comes from, and
+// what kinds of evidence it needs by which stage's gate. What a claim has is never written here: it is found in the
+// tree, as `// holds: <id>` lines (tools/ledger.mjs). docs/claims.md is this file and the tree, rendered.
+//
+// A claim that turns out false is not deleted. It is given `withdrawn` with why, so what was once believed stays on
+// the record. A `proposed` claim is one nobody has decided to build yet: it needs nothing and gates nothing.
+
+/** The stages the kernel is built in. A gate is every need of its stage and the stages before it. */
+export const STAGES = [
+  [1, 'The contract and the reference'],
+  [2, 'Exemplars and the typed door'],
+  [3, 'Models'],
+  [4, 'The kernel and the simulated host'],
+  [5, 'The runtime'],
+  [6, 'apack moves'],
+]
+
+/** Each kind of evidence: what it is, and the one directory a mark of that kind may sit in. */
+export const KINDS = {
+  conformance: {
+    is: 'A case of the suite every kernel is run against, the reference first',
+    dir: 'conformance',
+  },
+  types: { is: 'A program that must not compile, or must', dir: 'type-tests' },
+  exemplar: { is: 'Something apack needs, written the way apack would write it', dir: 'exemplars' },
+  model: { is: 'Every state of a small model of the protocol, visited', dir: 'models' },
+  differential: {
+    is: 'The kernel on the simulated host, held to the reference on programs drawn from a seed',
+    dir: 'checks/differential',
+  },
+  real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },
+}
+
+/** A family is the part of an id before its first dot. */
+export const FAMILIES = {
+  step: 'A step',
+  handler: 'Handlers',
+  data: 'Data and definitions',
+  publish: 'What is observed',
+  work: 'Work',
+  write: 'A write of a state’s own',
+  answer: 'Asks and answers',
+  postpone: 'Postponement',
+  reconcile: 'What exists follows from data',
+  held: 'What a state holds',
+  timer: 'Timers',
+  gate: 'The durability gate',
+  drain: 'Drain and stop',
+  handle: 'Handles',
+  host: 'The host',
+  log: 'The log',
+  start: 'Starting from rows',
+  pause: 'Pausing',
+  schedule: 'Schedules',
+}
+
+// What most claims need: a case on every kernel from stage 1, and the kernel held to the reference at stage 4.
+const BEHAVIOUR = { conformance: 1, differential: 4 }
+// A protocol: also a model, with every ordering visited, before there is code.
+const PROTOCOL = { conformance: 1, model: 3, differential: 4 }
+const TYPES = { types: 2 }
+
+const PAPER = 'paper'
+const RFC = 'settled-writes RFC'
+const GUARANTEES = 'legacy guarantees'
+
+export const CLAIMS = [
+  // ---- A step ----
+  {
+    id: 'step.function',
+    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs.',
+    from: `${RFC} §11 rule 1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'step.nothing-outside',
+    says: 'While a step is worked out nothing outside the kernel happens: no work is launched, nothing is sent or answered, no timer is set and nothing is acquired. Each of those is an output.',
+    from: `${RFC} §11 rule 1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'step.takes-only-its-input',
+    says: 'A step reads no clock, makes no identifier from outside and draws no random number. The time is in its input, and every identifier it makes follows from the configuration.',
+    from: `${RFC} §11.2 rule 1; docs/design.md, What a step takes from outside`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'step.whole-or-none',
+    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept.',
+    from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'step.stale-takes-none',
+    says: 'A delivery that belongs to something its state no longer holds takes no step: no handler runs, nothing is logged and no step number is used. It is judged when its turn comes, not when it arrives.',
+    from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.1`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'step.runaway-halts',
+    says: 'A step whose own queue passes its budget is reported as a defect and ends as halted: what it had accepted is committed, and later inputs are still taken.',
+    from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'step.replays-on-conflict',
+    says: 'A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed.',
+    from: `${RFC} §11.1`,
+    proposed: 'Follows from the three rules; nobody has decided it is in the first build.',
+  },
+
+  // ---- Handlers ----
+  {
+    id: 'handler.synchronous',
+    says: 'A handler is synchronous and is one step. An `async` function where a handler goes does not compile.',
+    from: `${RFC} §2.6 rule 1`,
+    needs: TYPES,
+  },
+  {
+    id: 'handler.innermost-first',
+    says: 'Of the states on the active path that handle an event or an ask, the innermost handles it.',
+    from: `${PAPER} §4.2`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.later-failure-keeps-earlier',
+    says: 'A handler that fails does not undo an earlier handler of the same step that told it something.',
+    from: `${PAPER} §5.1`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Data and definitions ----
+  {
+    id: 'data.frozen',
+    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.follows-the-path',
+    says: 'The fields a handler may read and write are those of the states on its active path, and a move that leaves a required field ungiven does not compile.',
+    from: `${PAPER} §4.1`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.definition-frozen',
+    says: 'A definition is frozen through as it is built, and a write to it afterwards throws.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.own-keys-only',
+    says: 'Only a definition’s own enumerable keys are declarations, and every map keyed by a name from outside has no prototype.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- What is observed ----
+  {
+    id: 'publish.coherent',
+    says: 'Whoever reads the system sees the configuration before a step or after it, never a mixture, and every read made while one notification is handled is of one revision.',
+    from: `${PAPER} §5.2, §6`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'publish.reentry-waits',
+    says: 'An input sent while a step’s outputs are leaving is queued and taken as a later step.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'publish.rows-before-messages',
+    says: 'A window is not sent a step’s message before it has been sent the rows of the views that step changed.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: { ...PROTOCOL, real: 5 },
+  },
+
+  // ---- Work ----
+  {
+    id: 'work.declared',
+    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, and what it gives is applied in a step of its own.',
+    from: `${RFC} §2.6 rule 2`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'work.value-in-value-out',
+    says: 'Work is given a value, a signal, a way to report progress and a way to ask another system, and gives a value back. Reading or changing its state from work does not compile.',
+    from: `${RFC} §2.4, §2.6 rule 4, §11 rule 3`,
+    needs: TYPES,
+  },
+  {
+    id: 'work.dropped-is-awaited',
+    says: 'Work that is dropped has its signal aborted and what it gives ignored, and is not counted as ended before its promise settles.',
+    from: `${RFC} §2.6`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'work.standing-or-settled',
+    says: 'Standing work, a state’s reads and its `run`, is dropped when its state is left. Settled work, an answer and a write, has its `done` run for as long as its state is active.',
+    from: `${RFC} §2.6 rule 3`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'work.ask-ends-with-it',
+    says: 'An ask made by work is given up when the work ends or is dropped.',
+    from: `${RFC} §2.4`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'work.progress-in-order',
+    says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- A write of a state's own ----
+  {
+    id: 'write.is-a-state',
+    says: 'A write a state makes of its own is work declared on a state: it is launched when that state is entered, and the state is left only by the write’s `done`.',
+    from: `${RFC} §11.2, what is left 2`,
+    needs: { ...PROTOCOL, exemplar: 2 },
+  },
+  {
+    id: 'write.not-cancelled-for-another',
+    says: 'Nothing a state can write cancels a write in flight to start another.',
+    from: `${RFC} §11.2, what is left 2`,
+    needs: TYPES,
+  },
+
+  // ---- Asks and answers ----
+  {
+    id: 'answer.ends-once',
+    says: 'Every ask ends exactly once: answered, refused, failed, given up because its asker left, or unavailable because nothing takes it.',
+    from: `${RFC} §2.7; ${GUARANTEES}, Handle semantics`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'answer.prepare-is-a-step',
+    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work.',
+    from: `${RFC} §2.3`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.done-while-active',
+    says: 'Once `prepare` has committed, `done` runs exactly once for as long as the answering state is active, whether or not the asker is still there. An asker that leaves aborts the work’s signal and loses only the answer.',
+    from: `${RFC} §2.1`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'answer.unsettled-exit-is-a-defect',
+    says: 'An answering state left after `prepare` committed and before `done` ran is reported as a defect that names the write, and `done` does not run.',
+    from: `${RFC} §2.1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.kept-refusal',
+    says: 'A refusal that is thrown takes back the step’s rows and what it said. One returned as `answered(refuse(...))` keeps them and answers no. A bare `return refuse(...)` is a thrown one.',
+    from: `${RFC} §2.2`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.kept-refusal-with-refused-change',
+    says: 'A kept refusal returned beside a change that is itself refused keeps nothing: the step is taken back whole and the ask ends as failed.',
+    from: `${GUARANTEES}, Four lifetimes`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.lost-commit-says-so',
+    says: 'An ask whose step’s commit is lost ends as failed, in words that do not say nothing changed, and its work is never launched.',
+    from: `${GUARANTEES}, Atomicity and delivery; ${RFC} §4`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'answer.depth-bounded',
+    says: 'A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Postponement ----
+  {
+    id: 'postpone.keeps',
+    says: 'While a state that postpones a name is active, an ask or an event of that name is kept and no handler runs. A postponement on an inner state wins over a handler on an outer one.',
+    from: `${RFC} §2.7`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'postpone.handled-in-order',
+    says: 'When a step commits that changes the active path, what was kept is handled in the order it arrived and before anything that arrived after it. A change to data alone handles nothing again.',
+    from: `${RFC} §2.7`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'postpone.ends-with-the-parent',
+    says: 'What a state keeps is handled when the path moves to another state under the same parent, and ends when that parent is left: an ask as unavailable, an event dropped and traced.',
+    from: `${RFC} §2.7`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'postpone.is-not-a-step',
+    says: 'Postponing writes nothing and takes no step, and a system that only keeps something is idle.',
+    from: `${RFC} §2.7`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'postpone.bounded',
+    says: 'How many a state keeps is bounded. Past the bound an ask ends as unavailable and an event is dropped, and either is a defect.',
+    from: `${RFC} §2.7`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'postpone.names-checked',
+    says: 'A postponed name that is not one of the state’s events or asks does not compile.',
+    from: `${RFC} §2.7`,
+    needs: TYPES,
+  },
+
+  // ---- What exists follows from data ----
+  {
+    id: 'reconcile.follows-data',
+    says: 'Which children run, which views are followed, which reads are under way and what is held follow from the configuration: after a step the kernel starts what the new configuration asks for and stops what it no longer does.',
+    from: `${PAPER} §4.2; ${RFC} §11 rule 2`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'reconcile.kept-identity',
+    says: 'Something declared under a key that is removed and restored within one step is not stopped and started again.',
+    from: `${PAPER} §5.1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.args-that-throw',
+    says: 'Where the `args` of a declaration throws, one defect is reported, what that declaration had live goes on as it was, and `args` is not called again for the same values.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.circle-refused',
+    says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- What a state holds ----
+  {
+    id: 'held.declared',
+    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left.',
+    from: `${RFC} §11.2, what is left 1`,
+    needs: { ...PROTOCOL, exemplar: 2 },
+  },
+  {
+    id: 'held.release-is-awaited',
+    says: 'A release is awaited, and whatever waits for its state to be gone waits for it.',
+    from: `${RFC} §2.6, §11.1`,
+    needs: PROTOCOL,
+  },
+
+  // ---- Timers ----
+  {
+    id: 'timer.belongs-to-its-state',
+    says: 'A timer belongs to the state that set it and is gone when that state is left or entered again, and an expiry for one that was taken back or set again is never handled.',
+    from: `${GUARANTEES}, Cancellation`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'timer.taken-back-with-its-handler',
+    says: 'Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws.',
+    from: `${GUARANTEES}, Cancellation`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- The durability gate ----
+  {
+    id: 'gate.nothing-leaves-above-the-watermark',
+    says: 'With a store that says how far it is durable, nothing of a step leaves before the store is durable past that step’s commit: no work is launched, nothing is sent or answered, and no reader is shown it.',
+    from: `${RFC} §4`,
+    needs: { ...PROTOCOL, real: 5 },
+  },
+  {
+    id: 'gate.in-commit-order',
+    says: 'Steps are let go in the order they committed, and a step that is refused does not answer ahead of the step before it.',
+    from: `${RFC} §4`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'gate.read-only-step-waits-for-what-it-read',
+    says: 'A step that wrote nothing waits for the commit its snapshot was read at.',
+    from: `${RFC} §4`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'gate.loss-is-reported',
+    says: 'A commit the store says was lost has none of its outputs leave, has its asks end as failed with the reason, is reported as a defect, and stops the system.',
+    from: `${RFC} §4`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'gate.stop-keeps-what-is-durable',
+    says: 'A stop lets go every held step that is already durable, as it was, and drops the rest, each with why.',
+    from: `${RFC} §4`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'gate.absent-without-a-watermark',
+    says: 'With a store that only commits, a step’s outputs leave when its commit returns.',
+    from: `${RFC} §4`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Drain and stop ----
+  {
+    id: 'drain.waits-for-everything',
+    says: 'A drain of an owner ends only when every piece of work and every release under that owner has settled.',
+    from: `${RFC} §5.1, §11.1`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'drain.launches-nothing',
+    says: 'Nothing under an owner that is draining is launched.',
+    from: `${RFC} §5.1`,
+    needs: PROTOCOL,
+  },
+  {
+    id: 'drain.stop-is-never-refused',
+    says: 'A system that has taken every step its limit allows still takes a stop.',
+    from: `${GUARANTEES}, Handle semantics`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Handles ----
+  {
+    id: 'handle.is-an-address',
+    says: 'A handle names a place, not one run of it: read while nothing runs there it gives nothing, an ask to it ends as unavailable, and it reaches whatever is started there next.',
+    from: `${GUARANTEES}, Handle semantics`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handle.stop-is-its-own',
+    says: 'Stopping a top-level state stops it and everything it started, and nothing else.',
+    from: `${GUARANTEES}, Handle semantics`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- The host ----
+  {
+    id: 'host.callbacks-contained',
+    says: 'A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving.',
+    from: `${GUARANTEES}, Trusted-host boundary`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'host.time-never-goes-back',
+    says: 'The time a step is given is never earlier than the time the step before it was given.',
+    from: `${GUARANTEES}, Trusted-host boundary`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'host.invariants-only-observe',
+    says: 'A state’s invariants are read from what a step committed and change nothing: one that fails or throws is a defect naming the state and the step.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- The log ----
+  {
+    id: 'log.one-for-each-step',
+    says: 'Every step taken is logged once, with what began it, what changed, what left and how it ended.',
+    from: `${GUARANTEES}, Atomicity and delivery`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'log.carries-no-payload',
+    says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Decided as the direction, and not yet as part of the first build ----
+  {
+    id: 'start.from-rows',
+    says: 'A system started from the rows a crash left launches again what was in flight, by the same path a drain is recovered by.',
+    from: `${RFC} §11.1`,
+    proposed: 'Follows from the three rules; nobody has decided it is in the first build.',
+  },
+  {
+    id: 'pause.holds-launches',
+    says: 'While a state that pauses is active nothing under its parent is launched; what is in flight settles, and what the configuration has come to ask for is started when the state is left.',
+    from: `${RFC} §11.3`,
+    proposed: 'Decided as a rule and not scheduled.',
+  },
+  {
+    id: 'schedule.owes-one-run',
+    says: 'A schedule that is paused owes at most one run for each trigger when it resumes.',
+    from: `${RFC} §11.4`,
+    proposed: 'Decided as a rule and not scheduled.',
+  },
+]

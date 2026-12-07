@@ -4,8 +4,8 @@
 // one. A workflow reads no secret but the `GITHUB_TOKEN`, so no npm token can reach one under any name. It fails
 // naming each line that breaks this, and CI runs it on every push.
 //
-//   node scripts/workflows-check.mjs
-//   node scripts/workflows-check.mjs <directory>   (a copy of the repository, to see it fail)
+//   node tools/workflows-check.mjs
+//   node tools/workflows-check.mjs <directory>   (a copy of the repository, to see it fail)
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -64,7 +64,7 @@ for (const [name, script] of Object.entries(scripts)) {
 
 if (broken.length > 0) {
   console.error(
-    `Nothing here may publish to npm or hold a token for it (scripts/workflows-check.mjs):\n${broken.join('\n')}`,
+    `Nothing here may publish to npm or hold a token for it (tools/workflows-check.mjs):\n${broken.join('\n')}`,
   )
   process.exit(1)
 }
