@@ -121,6 +121,13 @@ It is `Kernel.gate` in the contract, with a configuration of its own:
 - **A stop says how far the store is durable**, as the runtime found it. What is held up to there leaves; the rest
   is dropped the same way with `unconfirmed`: it committed, and nobody learned whether it was kept.
 - **After a halt or a stop the gate holds nothing.** A step committed after is dropped as it arrives.
+- **A reader is given the configuration of the last step that left.** A step is committed with its configuration,
+  and the gate gives it back when the step goes. Between a commit and its durability a reader sees the one before.
+- **A closed gate takes no step to clean up.** A dropped step may have asked to release what an earlier, durable
+  step acquired, and the kernel's configuration is by then ahead of what left. So after a halt, or after it tells
+  the gate to stop, the runtime gives back what it has outside by itself: it aborts every signal, releases what it
+  holds, takes back every timer. For that an `acquire` output carries its `release`.
+- **A loss of what the store had said was durable is said in the defect.** The steps between have left already.
 - **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
   work has no output that names the asker.
 
@@ -295,6 +302,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A loss and a stop each carry how far the store is durable**, so the gate lets go what was kept and drops only
   the rest.
 - **An ask dropped at a stop fails as `unconfirmed`, and at a loss as `lost`.** Neither says nothing changed.
+- **When the gate closes, the runtime cleans up outside by itself**, with no step, and `acquire` carries `release`.
+- **Review settled these in the reference**: a path has one write; a write whose `done` fails is over; every start
+  is a step; what a handler is handed is frozen; a `prepare` that answers at once may move.
 - **What is held reports through `report`**, given to `acquire`.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`.

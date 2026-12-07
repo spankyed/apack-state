@@ -346,7 +346,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.lost-commit-says-so',
-    says: 'An ask whose step’s commit is lost ends as failed, in words that do not say nothing changed, and its work is never launched.',
+    says: 'An ask whose step’s commit is lost ends with a failure of its own kind, `lost`, whose words do not say nothing changed, and its work is never launched.',
     from: `${GUARANTEES}, Atomicity and delivery; ${RFC} §4`,
     needs: PROTOCOL,
   },
@@ -491,6 +491,18 @@ export const CLAIMS = [
     says: 'A stop lets go every held step that is already durable, as it was, and drops the rest, each with why.',
     from: `${RFC} §4`,
     needs: PROTOCOL,
+  },
+  {
+    id: 'gate.readers-see-what-left',
+    says: 'A reader is given the configuration of the last step the gate let go, and never that of a step still held or dropped.',
+    from: 'review of pull request 194',
+    needs: { conformance: 1, differential: 4, real: 5 },
+  },
+  {
+    id: 'gate.closed-gives-back',
+    says: 'When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it.',
+    from: 'review of pull request 194',
+    needs: { differential: 4, real: 5 },
   },
   {
     id: 'gate.absent-without-a-watermark',

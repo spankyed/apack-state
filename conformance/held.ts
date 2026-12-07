@@ -40,6 +40,7 @@ export const held: readonly Case[] = [
 
       const acquiring = only(b.event('s', 'OPEN'), 'acquire')
       ok(acquiring.fn === acquire, 'entering the state gives an output that names what to acquire with')
+      ok(acquiring.release === release, 'and what to give it back with, should no step ever ask')
       equal(acquiring.input, { dir: '/x' }, 'and what its args make of the data')
       equal(told, [], 'and the state is not told it is held yet')
 

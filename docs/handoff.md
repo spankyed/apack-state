@@ -14,11 +14,12 @@ Where the rewrite stands. One file, rewritten as it moves; the history is in git
 
 | | Holds | State |
 |---|---|---|
-| 191 | The claims ledger, the design, one check command | In review. CI passed |
-| 192 | The contract, the reference, the first cases | In review. Stacked on 191 |
-| 193 | The typed door, three exemplars, what is held reporting | In review. Stacked on 192 |
-| gate | The durability gate: contract, reference, cases | Opened on 193. 47 of 47 mutants fail a case |
-| core | `core/` for the contract as of 193 | Being written |
+| 191 | The claims ledger, the design, one check command | Reviewed: 1 defect, fixed. Waiting for a second pass |
+| 192 | The contract, the reference, the first cases | Reviewed: 7 defects, fixed. Waiting for a second pass |
+| 193 | The typed door, three exemplars, what is held reporting | Reviewed: 6 defects, fixed. Waiting for a second pass |
+| 194 | The durability gate: contract, reference, cases | Reviewed: 6 defects, fixed. Waiting for a second pass |
+| core | `core/` for the contract as of 193 | Being written by core-kernel |
+| work | Progress from work, asks made by work, the depth of asks | Begun, not pushed |
 
 ## What is left of stage 1
 

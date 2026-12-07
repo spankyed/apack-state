@@ -426,7 +426,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
       ...w.cfg,
       holds: [...w.cfg.holds, { id, run: r.run, ref, entry, where, name, status: 'acquiring', release: hold.release }],
     }
-    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input })
+    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input, release: hold.release })
   }
 
   for (const kind of ['write', 'run'] as const) {
