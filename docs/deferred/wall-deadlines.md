@@ -4,6 +4,11 @@ Status: deferred, 2026-11-24. Not designed. This records what it is, why it is n
 worth starting, and how shutdown works with `@apackdev/clock` today. It is left out of [the plan](../plan.md) on
 purpose, beside `@apackdev/clock`'s own `docs/deferred/wall-deadlines-and-sleep.md`.
 
+**A caller was found, 2026-12-07.** apack's brain arms a cron schedule as the difference between a time of day and
+the time it is, which is the subtraction this note calls wrong, so "Why not yet" below no longer holds as written.
+[settled-writes.md](../rfcs/settled-writes.md), section 11.5, has the reading and what it costs across a sleep. It is
+not taken up or designed there. What follows is the record from before that.
+
 ## What it is
 
 A system takes a structural `Clock` (`now()` and `after(ms, run)`) and exposes:

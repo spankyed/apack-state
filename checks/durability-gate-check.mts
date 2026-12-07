@@ -2101,6 +2101,207 @@ await run(
         }
       },
     ],
+    [
+      'two-phase answers gate work on prepare sync, answer on done sync, and word/log lost or stopped prepare truthfully',
+      async () => {
+        // 1. Happy path: work waits for prepare sync, answer waits for done sync (two waits).
+        {
+          const store = memory()
+          store.holdDurability()
+          let workRan = 0
+          const sys = system({ side: 'backend', transact: store.durability })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { SAVE: { args: { id: string }; answer: number } }>()({
+              data: { n: 0 },
+              answers: (answer) => ({
+                SAVE: answer('SAVE', {
+                  prepare: ({ id }, { data }) => {
+                    const next = data.n + 1
+                    store.put('thread', `${id}:prep`, { n: next })
+                    return { id, next }
+                  },
+                  work: async ({ id, next }) => {
+                    workRan++
+                    return `${id}:${next}`
+                  },
+                  done: (outcome, { data }) => {
+                    if (!outcome.ok) throw new Error('unexpected')
+                    const next = data.n + 1
+                    store.put('thread', outcome.value, { n: next })
+                    return answered(next, { data: { n: next } })
+                  },
+                }),
+              }),
+            }),
+          )
+          let got: unknown
+          const p = sys.ask(svc, 'SAVE', { id: 'a' }).then((r) => {
+            got = r
+            return r
+          })
+          await settle()
+          strictEqual(workRan, 0)
+          strictEqual(got, undefined)
+          strictEqual(store.waitDurableCalls, 1)
+
+          store.advanceDurable(1)
+          await settle()
+          await settle()
+          strictEqual(workRan, 1)
+          strictEqual(got, undefined)
+          strictEqual(store.waitDurableCalls, 2)
+
+          store.advanceDurable(2)
+          deepStrictEqual(await p, { ok: true, value: 1 })
+          strictEqual(sys.idle(), true)
+          sys.stop()
+        }
+
+        // 2. Lost prepare commit: work never launches, asker gets durability-lost refusal (not abandoned),
+        //    prepare StepLog records lostReason 'durability-lost' AND sent answer outcome 'failed', and no spurious
+        //    unsettled-write defect is reported.
+        {
+          const store = memory()
+          store.holdDurability()
+          let workRan = 0
+          const defects: Defect[] = []
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            transact: store.durability,
+            onDefect: (d) => defects.push(d),
+            log: (l) => logs.push(l),
+          })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { SAVE: { args: { id: string }; answer: number } }>()({
+              data: { n: 0 },
+              answers: (answer) => ({
+                SAVE: answer('SAVE', {
+                  prepare: ({ id }) => {
+                    store.put('thread', id, { n: 1 })
+                    return id
+                  },
+                  work: async () => {
+                    workRan++
+                    return 1
+                  },
+                  done: () => 1,
+                }),
+              }),
+            }),
+          )
+          const p = sys.ask(svc, 'SAVE', { id: 'lost-prep' })
+          await settle()
+          store.loseFrom(1)
+          const out = await p
+          strictEqual(workRan, 0)
+          strictEqual(!out.ok && out.failure.kind, 'failed')
+          ok(!out.ok && out.failure.message.includes('was lost before reaching disk'))
+          strictEqual(defects.length, 1)
+          ok(defects[0]!.message.includes('commit seq 1 was lost'))
+          const prepLog = logs.find((l) => l.status === 'lost')
+          ok(prepLog)
+          strictEqual(prepLog.lostReason, 'durability-lost')
+          ok(prepLog.sent.some((s) => s.kind === 'answer' && s.name === 'SAVE' && s.outcome === 'failed'))
+          strictEqual(sys.idle(), true)
+        }
+
+        // 3. Plain sys.stop() over an unconfirmed prepare: work never launches, asker gets stopped-unconfirmed
+        //    (not abandoned), prepare StepLog records lostReason 'stopped-unconfirmed' + sent answer 'failed',
+        //    and the stop StepLog does not emit a duplicate/phantom 'abandoned' entry.
+        {
+          const store = memory()
+          store.holdDurability()
+          let workRan = 0
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            transact: store.durability,
+            onDefect: () => {},
+            log: (l) => logs.push(l),
+          })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { SAVE: { args: { id: string }; answer: number } }>()({
+              data: { n: 0 },
+              answers: (answer) => ({
+                SAVE: answer('SAVE', {
+                  prepare: ({ id }) => {
+                    store.put('thread', id, { n: 1 })
+                    return id
+                  },
+                  work: async () => {
+                    workRan++
+                    return 1
+                  },
+                  done: () => 1,
+                }),
+              }),
+            }),
+          )
+          const p = sys.ask(svc, 'SAVE', { id: 'stop-prep' })
+          await settle()
+          sys.stop()
+          const out = await p
+          strictEqual(workRan, 0)
+          strictEqual(!out.ok && out.failure.kind, 'failed')
+          ok(!out.ok && out.failure.message.includes("The system stopped before this step's commit was confirmed"))
+          const prepLog = logs.find((l) => l.status === 'lost')
+          ok(prepLog)
+          strictEqual(prepLog.lostReason, 'stopped-unconfirmed')
+          ok(prepLog.sent.some((s) => s.kind === 'answer' && s.name === 'SAVE' && s.outcome === 'failed'))
+          const stopLog = logs.at(-1)!
+          strictEqual(
+            stopLog.sent.some((s) => s.kind === 'abandoned' && s.name === 'SAVE'),
+            false,
+          )
+          strictEqual(sys.idle(), true)
+        }
+
+        // 4. waitDurable rejection on prepare: asker gets 'unknown' wording, log records lostReason 'unknown'
+        //    and sent answer 'failed'.
+        {
+          const store = memory()
+          store.holdDurability()
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            transact: store.durability,
+            onDefect: () => {},
+            log: (l) => logs.push(l),
+          })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { SAVE: { args: { id: string }; answer: number } }>()({
+              data: { n: 0 },
+              answers: (answer) => ({
+                SAVE: answer('SAVE', {
+                  prepare: ({ id }) => {
+                    store.put('thread', id, { n: 1 })
+                    return id
+                  },
+                  work: async () => 1,
+                  done: () => 1,
+                }),
+              }),
+            }),
+          )
+          const p = sys.ask(svc, 'SAVE', { id: 'err-prep' })
+          await settle()
+          store.failWait(new Error('sync closed'))
+          const out = await p
+          strictEqual(!out.ok && out.failure.kind, 'failed')
+          ok(!out.ok && out.failure.message.includes('whether its rows were kept is unknown'))
+          const prepLog = logs.find((l) => l.status === 'lost')
+          ok(prepLog)
+          strictEqual(prepLog.lostReason, 'unknown')
+          ok(prepLog.sent.some((s) => s.kind === 'answer' && s.name === 'SAVE' && s.outcome === 'failed'))
+          strictEqual(sys.idle(), true)
+        }
+      },
+    ],
   ],
   async ({ every }) => {
     for (const mode of [
