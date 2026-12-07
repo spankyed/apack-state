@@ -931,6 +931,7 @@ export type Transact = (<T>(run: () => T) => T) | {
     readonly transactWithReceipt: <T>(run: () => T) => {
         readonly value: T;
         readonly seq: number | null;
+        readonly readSeq: number;
     };
     readonly durable: (seq: number) => 'durable' | 'not_yet' | 'lost';
     readonly waitDurable: (seq: number) => Promise<'durable' | 'lost'>;

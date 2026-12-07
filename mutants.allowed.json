@@ -420,12 +420,12 @@
     "why": "The lane the events are sent from is named in a list of what was run, which fromEvents does not report: a failure says its seed and the events it sent"
   },
   {
-    "key": "src/kernel.ts | LogicalOperator | if (log && told) safely('the step log', () => log({ number, systemId, ...told })) | log || told",
+    "key": "src/kernel.ts | LogicalOperator | const emitLog = log && told ? () => safely('the step log', () => log({ number, systemId, ...told! })) : undefined | log || told",
     "original": "log && told",
     "why": "What a step logs is made at its start when there is a log and only then, so there is a log exactly when there is something to tell it"
   },
   {
-    "key": "src/kernel.ts | StringLiteral | safely('what leaves at the commit', leave.lost) | \"\"",
+    "key": "src/kernel.ts | StringLiteral | safely('what leaves at the commit', () => leave.lost!(reason)) | \"\"",
     "original": "'what leaves at the commit'",
     "why": "Where a DEFECT says what threw: it names the place in its report and nothing else, so its words are wording"
   },

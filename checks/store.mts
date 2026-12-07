@@ -123,8 +123,12 @@ export interface MemoryRows extends Rows {
   advanceDurable(upToSeq?: number): void
   /** Marks commits `>= fromSeq` as `'lost'`, settles waiters, and truncates the durable prefix to `< fromSeq`. */
   loseFrom(fromSeq: number): void
+  /** Fails pending (or the next) `waitDurable` call with `error`, simulating a refused/unknown-outcome sync wait. */
+  failWait(error: unknown): void
   /** Current durability watermark `D`. */
   readonly durableWatermark: number
+  /** Current latest committed sequence (including `otherProcess` commits). */
+  readonly currentSeq: number
   /** How many times the kernel called `waitDurable(...)` (used to verify one-wait-per-group-sync coalescing). */
   readonly waitDurableCalls: number
   /** Reads a row from the durable prefix (what a restarted process recovers after a lost suffix). */
@@ -171,8 +175,13 @@ export function memory(
   let durableWatermark = 0
   let lostFromSeq: number | undefined
   let waitDurableCalls = 0
+  let pendingWaitFailure: { readonly error: unknown } | undefined
   const commitSnapshots = new Map<number, Map<string, Map<string, Row>>>([[0, cloneTables(tables)]])
-  const durabilityWaiters: Array<{ readonly seq: number; readonly resolve: (state: 'durable' | 'lost') => void }> = []
+  const durabilityWaiters: Array<{
+    readonly seq: number
+    readonly resolve: (state: 'durable' | 'lost') => void
+    readonly reject: (error: unknown) => void
+  }> = []
   const durabilityStateOf = (target: number): DurabilityState => {
     if (lostFromSeq !== undefined && target >= lostFromSeq) return 'lost'
     if (target <= durableWatermark) return 'durable'
@@ -275,15 +284,20 @@ export function memory(
       const outer = depth === 0
       const before = seq
       const value = fault.transact(run)
-      return { value, seq: outer && seq > before ? seq : null }
+      return { value, seq: outer && seq > before ? seq : null, readSeq: before }
     },
     durable: (target) => durabilityStateOf(target),
     waitDurable: (target) => {
       waitDurableCalls++
+      if (pendingWaitFailure) {
+        const { error } = pendingWaitFailure
+        pendingWaitFailure = undefined
+        return Promise.reject(error)
+      }
       const state = durabilityStateOf(target)
       if (state !== 'not_yet') return Promise.resolve(state)
-      return new Promise<'durable' | 'lost'>((resolve) => {
-        durabilityWaiters.push({ seq: target, resolve })
+      return new Promise<'durable' | 'lost'>((resolve, reject) => {
+        durabilityWaiters.push({ seq: target, resolve, reject })
       })
     },
   }
@@ -348,6 +362,8 @@ export function memory(
       })
       if (ranges.length === 0) return
       seq++
+      commitSnapshots.set(seq, cloneTables(tables))
+      if (!holdingDurability && lostFromSeq === undefined) durableWatermark = seq
       externalCommits.push({ seq, ranges })
       for (const watch of watches) later(watch.again)
     },
@@ -402,8 +418,18 @@ export function memory(
       if (fromSeq - 1 > durableWatermark) durableWatermark = Math.max(durableWatermark, fromSeq - 1)
       settleWaiters()
     },
+    failWait: (error) => {
+      if (durabilityWaiters.length === 0) {
+        pendingWaitFailure = { error }
+        return
+      }
+      for (const waiter of durabilityWaiters.splice(0)) waiter.reject(error)
+    },
     get durableWatermark() {
       return durableWatermark
+    },
+    get currentSeq() {
+      return seq
     },
     get waitDurableCalls() {
       return waitDurableCalls

@@ -514,13 +514,17 @@ type Queued = Work | Teardown
 /**
  * A database's `transact`, which is all the kernel knows of one: either a plain synchronous unit (`<T>(run: () => T) => T`)
  * or an indivisible receipt + durability frontier (`elmdb` v3 on `hardwood`), where `transactWithReceipt` commits without
- * waiting for disk sync and returns `{ value, seq }` (`seq: null` when the unit wrote nothing), and `durable` / `waitDurable`
- * report the database's monotonic durability watermark.
+ * waiting for disk sync and returns `{ value, seq, readSeq }` (`seq: null` when the unit wrote nothing, `readSeq` the
+ * snapshot sequence it read), and `durable` / `waitDurable` report the database's monotonic durability watermark.
  */
 export type Transact =
   | (<T>(run: () => T) => T)
   | {
-      readonly transactWithReceipt: <T>(run: () => T) => { readonly value: T; readonly seq: number | null }
+      readonly transactWithReceipt: <T>(run: () => T) => {
+        readonly value: T
+        readonly seq: number | null
+        readonly readSeq: number
+      }
       readonly durable: (seq: number) => 'durable' | 'not_yet' | 'lost'
       readonly waitDurable: (seq: number) => Promise<'durable' | 'lost'>
     }
@@ -895,12 +899,11 @@ export function system<N extends Net = Net>(host: {
     readonly seq: number
     readonly stepNumber: number
     readonly release: () => void
-    readonly drop: () => void
+    readonly drop: (reason?: 'durability-lost') => void
     readonly log?: () => void
   }> = []
-  let durableWatermark = 0
   let waitingSeq: number | undefined
-  let waitGeneration = 0
+  let waitToken = {}
   /**
    * Progress gathered for this system, in the order it arrived: each entry is one ask's updates that came in a row.
    *
@@ -3659,8 +3662,6 @@ export function system<N extends Net = Net>(host: {
    */
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
-    waitGeneration++
-    waitingSeq = undefined
     const reason = durability ? ('pre-commit' as const) : undefined
     defect(
       durability
@@ -3671,13 +3672,14 @@ export function system<N extends Net = Net>(host: {
     )
     clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
+    // Earlier already-committed entries waiting in `gated` are NOT dropped here: they are still settled by
+    // `waitDurable` and released or dropped according to what disk durability actually reports.
     if (told) told.status = 'lost'
     for (const leave of leaving.splice(0)) {
       if (!leave.lost) continue
       safely('what leaves at the commit', () => leave.lost!(reason))
       recordSent(told, leave.said, true)
     }
-    const pendingGated = gated.splice(0)
     turnAway(inside.drain(), STOPPED)
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
@@ -3686,12 +3688,6 @@ export function system<N extends Net = Net>(host: {
     committed.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
-      for (const entry of pendingGated) {
-        activeStep = entry.stepNumber
-        if (durability && durability.durable(entry.seq) === 'durable') entry.release()
-        else entry.drop()
-        entry.log?.()
-      }
       for (const leave of stopLeaving) {
         safely('what leaves as it stops', leave)
         recordSent(told, leave.said)
@@ -3699,24 +3695,10 @@ export function system<N extends Net = Net>(host: {
       for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
     }
   }
-  /** Releases every queued output whose commit `seq <= watermark` (or already confirmed durable) in FIFO order. */
-  const releaseUpTo = (watermark: number): void => {
-    if (watermark > durableWatermark) durableWatermark = watermark
+  /** Releases every leading queued output confirmed durable by `durability.durable(seq)` in FIFO order. */
+  const releaseConfirmed = (): void => {
     let released = 0
-    while (released < gated.length) {
-      const seq = gated[released]!.seq
-      if (seq <= durableWatermark) {
-        released++
-        continue
-      }
-      if (durability && durability.durable(seq) === 'durable') {
-        durableWatermark = seq
-        released++
-        continue
-      }
-      break
-    }
-    if (released === 0) return
+    while (released < gated.length && durability!.durable(gated[released]!.seq) === 'durable') released++
     const ready = gated.splice(0, released)
     flushing = true
     try {
@@ -3731,98 +3713,99 @@ export function system<N extends Net = Net>(host: {
     }
   }
   /**
-   * Durability reported `'lost'` from sequence `fromSeq`: release any already-durable prefix `< fromSeq`, drop every
-   * queued output with `seq >= fromSeq` (settling in-step asks as durability-lost), stop the system, and report a defect.
+   * Stops the system (if not already stopped by a pre-commit failure) and drops every remaining queued output with
+   * either a definite `'durability-lost'` refusal or an unknown-outcome refusal (when `waitDurable` itself failed).
    */
-  const lostFrom = (fromSeq: number, error?: unknown): void => {
-    if (broken) return
-    waitGeneration++
+  const settleGatedStop = (reason: 'durability-lost' | undefined, defectMessage: string, error?: unknown): void => {
+    waitToken = {}
     waitingSeq = undefined
-    if (fromSeq > 1) releaseUpTo(fromSeq - 1)
+    const alreadyBroken = broken
     broken = true
     const dropped = gated.splice(0)
-    defect(
-      `${called}'s commit seq ${fromSeq} was lost before reaching disk, and it has stopped: nothing from seq >= ${fromSeq} left.${error === undefined ? '' : ` ${said(error)}`}`,
-      undefined,
-      error,
-    )
-    clearScratch()
-    turnAway(inside.drain(), STOPPED)
-    turnAway(held.splice(0), STOPPED)
-    while (outside.any) {
-      const next = outside.shift()
-      if (next.kind === 'ask')
-        safely('answering an ask that will not be taken', () => next.question.end(refusal('unavailable', STOPPED)))
+    defect(defectMessage, undefined, error)
+    let stopLeaving: typeof leaving | undefined
+    let refs: string[] | undefined
+    if (!alreadyBroken) {
+      for (const ref of [...running.keys()].reverse()) end(ref)
+      refs = [...changed]
+      clearScratch()
+      committed.clear()
+      stopLeaving = leaving.splice(0)
     }
-    for (const ref of [...running.keys()].reverse()) end(ref)
-    const refs = [...changed]
-    clearScratch()
-    committed.clear()
-    const stopLeaving = leaving.splice(0)
     flushing = true
     try {
       for (const entry of dropped) {
         activeStep = entry.stepNumber
-        entry.drop()
+        entry.drop(reason)
         entry.log?.()
       }
       activeStep = undefined
-      for (const leave of stopLeaving) safely('what leaves as it stops', leave)
-      for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
+      if (stopLeaving) for (const leave of stopLeaving) safely('what leaves as it stops', leave)
+      if (refs) for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
     } finally {
       activeStep = undefined
       flushing = false
     }
+    pump()
+  }
+  /**
+   * Durability reported `'lost'`: release any genuinely confirmed durable prefix, keep waiting if an earlier commit is
+   * still `'not_yet'`, or otherwise stop and drop every remaining entry from the exact first lost sequence `L`.
+   */
+  const resolveLost = (target: number): void => {
+    releaseConfirmed()
+    const head = gated[0]
+    if (head && durability!.durable(head.seq) === 'not_yet') {
+      scheduleDurabilityWait(head.seq)
+      pump()
+      return
+    }
+    const firstLost = head ? head.seq : target
+    settleGatedStop(
+      'durability-lost',
+      `${called}'s commit seq ${firstLost} was lost before reaching disk, and it has stopped: nothing from seq >= ${firstLost} left.`,
+    )
   }
   /** Coalesces arbitrarily many queued steps into a single `waitDurable` per group sync. */
   const scheduleDurabilityWait = (explicitTarget?: number): void => {
-    if (!durability || broken || waitingSeq !== undefined || gated.length === 0) return
+    if (waitingSeq !== undefined || gated.length === 0) return
     const target = explicitTarget ?? gated[gated.length - 1]!.seq
-    const gen = waitGeneration
+    const token = waitToken
     waitingSeq = target
-    const settle = (outcome: 'durable' | 'lost', error?: unknown): void => {
+    const settle = (outcome: 'durable' | 'lost' | 'error', error?: unknown): void => {
       putOff(durabilityLane, () => {
-        if (gen !== waitGeneration || broken) return
+        if (token !== waitToken) return
         waitingSeq = undefined
         if (outcome === 'durable') {
-          releaseUpTo(target)
-          if (gated.length > 0 && durability.durable(gated[0]!.seq) === 'lost') {
-            lostFrom(gated[0]!.seq)
+          releaseConfirmed()
+          const head = gated[0]
+          if (head && durability!.durable(head.seq) === 'lost') {
+            resolveLost(head.seq)
             return
           }
-          if (gated.length > 0) scheduleDurabilityWait()
+          scheduleDurabilityWait()
           pump()
           return
         }
-        // Durability is prefix-monotonic: release any durable prefix before the exact first lost sequence `L`.
-        let firstLost: number | undefined
-        for (const entry of gated) {
-          const state = durability.durable(entry.seq)
-          if (state === 'durable') {
-            if (entry.seq > durableWatermark) durableWatermark = entry.seq
-            continue
-          }
-          if (state === 'lost' || error !== undefined) {
-            firstLost = entry.seq
-            break
-          }
-          // An earlier commit is still settling while a later target reported lost; release confirmed prefix and wait on it.
-          releaseUpTo(durableWatermark)
-          scheduleDurabilityWait(entry.seq)
-          pump()
+        if (outcome === 'error') {
+          releaseConfirmed()
+          settleGatedStop(
+            undefined,
+            `${called}'s durability wait failed, and it has stopped: whether its unsettled commits reached disk is unknown. ${said(error)}`,
+            error,
+          )
           return
         }
-        releaseUpTo(durableWatermark)
-        lostFrom(firstLost ?? target, error)
+        resolveLost(target)
       })
     }
     try {
-      void durability.waitDurable(target).then(
+      void durability!.waitDurable(target).then(
         (outcome) => settle(outcome),
-        (error) => settle('lost', error),
+        (error) => settle('error', error),
       )
     } catch (error) {
-      settle('lost', error)
+      settle('error', error)
     }
   }
   const diffRestarted = (
@@ -3866,34 +3849,29 @@ export function system<N extends Net = Net>(host: {
     }
   }
   /**
-   * Routes a committed step through the durability output gate: releases immediately when un-gated or already durable
-   * on an empty queue, applies the zero-write causal barrier (`seq === null` rides behind a non-empty queue), or queues
-   * behind the monotonic durability watermark `D`. Returns `'lost'` (with the lost seq) or `'wait'` if follow-up action
-   * is needed after `flushing` clears.
+   * Routes a committed step through the durability output gate: uses `max(commitSeq ?? readSeq, tailSeq)` as the
+   * barrier so both own writes, reads of non-durable external commits (`readSeq`), and speculative in-memory reads
+   * wait behind the monotonic durability watermark `D`.
    */
   const gateCommit = (
     commitSeq: number | null,
+    readSeq: number,
     stepNumber: number,
-    prepared: { readonly release: () => void; readonly drop: () => void },
+    prepared: { readonly release: () => void; readonly drop: (reason?: 'durability-lost') => void },
     emitLog: (() => void) | undefined,
-  ): { readonly kind: 'released' | 'wait' } | { readonly kind: 'lost'; readonly seq: number } => {
+  ): number | 'wait' | undefined => {
     if (!durability) {
       prepared.release()
       emitLog?.()
-      return { kind: 'released' }
+      return undefined
     }
-    const effectiveSeq = commitSeq ?? (gated.length > 0 ? gated[gated.length - 1]!.seq : null)
-    if (effectiveSeq === null) {
-      prepared.release()
-      emitLog?.()
-      return { kind: 'released' }
-    }
-    const state = effectiveSeq <= durableWatermark ? 'durable' : durability.durable(effectiveSeq)
+    const tailSeq = gated.length > 0 ? gated[gated.length - 1]!.seq : 0
+    const effectiveSeq = Math.max(commitSeq ?? readSeq, tailSeq)
+    const state = durability.durable(effectiveSeq)
     if (state === 'durable' && gated.length === 0) {
-      if (effectiveSeq > durableWatermark) durableWatermark = effectiveSeq
       prepared.release()
       emitLog?.()
-      return { kind: 'released' }
+      return undefined
     }
     gated.push({
       seq: effectiveSeq,
@@ -3902,11 +3880,15 @@ export function system<N extends Net = Net>(host: {
       drop: prepared.drop,
       ...(emitLog ? { log: emitLog } : {}),
     })
-    return state === 'lost' ? { kind: 'lost', seq: effectiveSeq } : { kind: 'wait' }
+    return state === 'lost' ? effectiveSeq : 'wait'
   }
   const prepareCommit = (
     told: typeof logging,
-  ): { readonly check: () => void; readonly release: () => void; readonly drop: () => void } => {
+  ): {
+    readonly check: () => void
+    readonly release: () => void
+    readonly drop: (reason?: 'durability-lost') => void
+  } => {
     let committedRefs: string[] | undefined
     if (changed.size) {
       const refs = [...changed]
@@ -3959,15 +3941,12 @@ export function system<N extends Net = Net>(host: {
           recordSent(told, leave.said)
         }
       },
-      drop: () => {
+      drop: (reason) => {
         if (told) told.status = 'lost'
         for (const leave of now) {
-          if (leave.lost) {
-            safely('what leaves at a lost commit', () => leave.lost!('durability-lost'))
-            recordSent(told, leave.said, true)
-          } else {
-            leave.unsaid?.()
-          }
+          if (!leave.lost) continue
+          safely('what leaves at the commit', () => leave.lost!(reason))
+          recordSent(told, leave.said, true)
         }
       },
     }
@@ -3996,8 +3975,15 @@ export function system<N extends Net = Net>(host: {
     let handled = false
     let told: typeof logging
     let lostFlush: (() => void) | undefined
-    let prepared: { readonly check: () => void; readonly release: () => void; readonly drop: () => void } | undefined
+    let prepared:
+      | {
+          readonly check: () => void
+          readonly release: () => void
+          readonly drop: (reason?: 'durability-lost') => void
+        }
+      | undefined
     let commitSeq: number | null = null
+    let readSeq = 0
     let stepCommitted = false
     const all = (): void => {
       first()
@@ -4078,6 +4064,7 @@ export function system<N extends Net = Net>(host: {
         if (durability) {
           const receipt = durability.transactWithReceipt(all)
           commitSeq = receipt.seq
+          readSeq = receipt.readSeq
         } else if (typeof host.transact === 'function') {
           host.transact(all)
         } else {
@@ -4108,9 +4095,7 @@ export function system<N extends Net = Net>(host: {
     flushing = true
     const number = ++logged
     const emitLog = log && told ? () => safely('the step log', () => log({ number, systemId, ...told! })) : undefined
-    let gateOutcome: { readonly kind: 'released' | 'wait' } | { readonly kind: 'lost'; readonly seq: number } = {
-      kind: 'released',
-    }
+    let gateOutcome: number | 'wait' | undefined
     try {
       if (stepCommitted && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       if (lostFlush) {
@@ -4118,14 +4103,14 @@ export function system<N extends Net = Net>(host: {
         emitLog?.()
       } else if (prepared) {
         prepared.check()
-        gateOutcome = gateCommit(commitSeq, number, prepared, emitLog)
+        gateOutcome = gateCommit(commitSeq, readSeq, number, prepared, emitLog)
       }
     } finally {
       activeStep = undefined
       flushing = false
     }
-    if (gateOutcome.kind === 'lost') lostFrom(gateOutcome.seq)
-    else if (gateOutcome.kind === 'wait') scheduleDurabilityWait()
+    if (typeof gateOutcome === 'number') resolveLost(gateOutcome)
+    else if (gateOutcome === 'wait') scheduleDurabilityWait()
   }
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
