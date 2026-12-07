@@ -11,8 +11,8 @@ runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 74 | 59 |
-| 2 | Exemplars and the typed door | 7 | 6 |
+| 1 | The contract and the reference | 74 | 62 |
+| 2 | Exemplars and the typed door | 7 | 7 |
 | 3 | Models | 23 | 0 |
 | 4 | The kernel and the simulated host | 75 | 0 |
 | 5 | The runtime | 5 | 0 |
@@ -86,12 +86,12 @@ runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `work.declared` | Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, and what it gives is applied in a step of its own. | settled-writes RFC §2.6 rule 2 | conformance, by stage 1: `conformance/work.ts`<br>differential, by stage 4: open |
-| `work.value-in-value-out` | Work is given a value, a signal, a way to report progress and a way to ask another system, and gives a value back. Reading or changing its state from work does not compile. | settled-writes RFC §2.4, §2.6 rule 4, §11 rule 3 | types, by stage 2: open |
+| `work.value-in-value-out` | Work is given a value, a signal, a way to report progress and a way to ask another system, and gives a value back. Reading or changing its state from work does not compile. | settled-writes RFC §2.4, §2.6 rule 4, §11 rule 3 | types, by stage 2: `type-tests/door.ts` |
 | `work.dropped-is-awaited` | Work that is dropped has its signal aborted and what it gives ignored, and is not counted as ended before its promise settles. | settled-writes RFC §2.6 | conformance, by stage 1: `conformance/work.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `work.standing-or-settled` | Standing work, a state’s reads and its `run`, is dropped when its state is left. Settled work, an answer and a write, has its `done` run for as long as its state is active. | settled-writes RFC §2.6 rule 3 | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `work.ask-ends-with-it` | An ask made by work is given up when the work ends or is dropped. | settled-writes RFC §2.4 | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `work.ask-ends-with-it` | An ask made by work is given up when the work ends or is dropped. | settled-writes RFC §2.4 | conformance, by stage 1: `conformance/progress.ts`<br>differential, by stage 4: open |
 | `work.unhandled-failure-is-a-defect` | A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails. | docs/design.md, A step | conformance, by stage 1: `conformance/work.ts`<br>differential, by stage 4: open |
-| `work.progress-in-order` | Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `work.progress-in-order` | Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/progress.ts`<br>differential, by stage 4: open |
 
 ## A write of a state’s own
 
@@ -111,7 +111,7 @@ runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 | `answer.kept-refusal` | A refusal that is thrown takes back the step’s rows and what it said. One returned as `answered(refuse(...))` keeps them and answers no. A bare `return refuse(...)` is a thrown one. | settled-writes RFC §2.2 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
 | `answer.kept-refusal-with-refused-change` | A kept refusal returned beside a change that is itself refused keeps nothing: the step is taken back whole and the ask ends as failed. | legacy guarantees, Four lifetimes | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
 | `answer.lost-commit-says-so` | An ask whose step’s commit is lost ends with a failure of its own kind, `lost`, whose words do not say nothing changed, and its work is never launched. | legacy guarantees, Atomicity and delivery; settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `answer.depth-bounded` | A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `answer.depth-bounded` | A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: `conformance/progress.ts`<br>differential, by stage 4: open |
 
 ## Postponement
 
