@@ -111,7 +111,44 @@ Its inputs are a step committed (with the commit's number, or for a step that wr
 was read at), the store durable up to a number, a commit lost (with why), and a stop. Its outputs are the steps'
 outputs, or for a step that is dropped, the failure each of its asks ends with.
 
-With a store that only commits there is no gate, and a step's outputs leave when its commit returns.
+It is `Kernel.gate` in the contract, with a configuration of its own:
+
+- **A step leaves when the store is durable up to its commit and every step committed before it has left.** So a
+  refused ask, whose step wrote nothing and read a commit already durable, still waits behind a step that is not.
+- **A loss says how far the store kept.** What is held up to there leaves as it was. Each step after is dropped:
+  none of its outputs is done, and the asker whose ask it took and every asker it answered is told `lost`, with the
+  store's reason. Then a defect, then `halt`, which tells the runtime to stop the system.
+- **A stop says how far the store is durable**, as the runtime found it. What is held up to there leaves; the rest
+  is dropped the same way with `unconfirmed`: it committed, and nobody learned whether it was kept.
+- **After a halt or a stop the gate holds nothing.** A step committed after is dropped as it arrives.
+- **A reader is given the configuration of the last step that left.** A step is committed with its configuration,
+  and the gate gives it back when the step goes. Between a commit and its durability a reader sees the one before.
+- **A closed gate takes no step to clean up.** A dropped step may have asked to release what an earlier, durable
+  step acquired, and the kernel's configuration is by then ahead of what left. So after a halt, or after it tells
+  the gate to stop, the runtime gives back what it has outside by itself: it aborts every signal, releases what it
+  holds that no release that left has given back, takes back every timer. For that an `acquire` output carries its
+  `release`.
+- **A closed gate's runtime ends the asks still open.** An ask a durable step took may be waiting on work in flight
+  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered, every
+  answer that left or was dropped, and every asker it told the kernel had gone, so it ends the rest: `lost` after a
+  halt, `unconfirmed` after a stop. An ask whose asker left has ended already, with nothing sent, and is not ended
+  again. The gate
+  does not name them, since it never learns that an asker has gone.
+- **A stop of the gate need not follow a stop of the kernel.** Where the kernel was stopped first and that step
+  left, its asks were answered by it.
+- **A store that kept less than a step that left on its word needed is a loss whenever it says so.** A stop that
+  finds it so is told as a loss is. After the gate has closed it is still a defect, and halts a gate that had only
+  stopped.
+- **A loss is measured against the last step that left.** The gate keeps that beside what the store said. A stop
+  below what the store said and not below any step that left is a stop. What the store says is durable after the
+  gate closed lets nothing go, so losing it is no loss of what left.
+- **A loss of what left is said in the defect**, with what the store had said and how far the steps that left on
+  its word go.
+- **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
+  work has no output that names the asker.
+
+With a store that only commits the gate is made with `watermark: false`, holds nothing, and a step's outputs leave
+when its commit returns.
 
 ## The runtime
 
@@ -221,8 +258,8 @@ Settled in it, each a claim in [claims.md](claims.md):
   `release`, a handler that is no function.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
-Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain; the
-gate; peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
+Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
+peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
 a function of the data.
 
 ## The door and the exemplars
@@ -288,10 +325,23 @@ about one of these.
 - **Timer names are plain strings at the door**, where the names in `postpones` are checked.
 - **Whether `setup` remains** for what a step may do, an event raised or a timer set on entry, now that it is for
   nothing outside. The contract has it and has no `onExit`. No exemplar here used it.
-- **Whether the gate is a second function**, as above, or part of the step's configuration. This document's choice is
-  the former and nothing else rests on it yet.
 - **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's
   progress into one input, as above, or the kernel is told of frames.
+
+## Decided while the owner was away
+
+Each was the owner's to decide, was needed to go on, and can be reversed:
+
+- **The gate is a second function with a configuration of its own**, `Kernel.gate`, not part of the step's.
+- **A loss and a stop each carry how far the store is durable**, so the gate lets go what was kept and drops only
+  the rest.
+- **An ask dropped at a stop fails as `unconfirmed`, and at a loss as `lost`.** Neither says nothing changed.
+- **When the gate closes, the runtime cleans up outside by itself**, with no step, and `acquire` carries `release`.
+- **Review settled these in the reference**: a path has one write; a write whose `done` fails is over; every start
+  is a step; what a handler is handed is frozen; a `prepare` that answers at once may move.
+- **What is held reports through `report`**, given to `acquire`.
+- **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
+  `core/`.
 
 ## Not in the first build
 

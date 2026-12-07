@@ -4,6 +4,7 @@
 // A configuration is a value that is never written to. A step works on a copy of its bindings, and a handler that
 // fails is undone by putting back the configuration it began with and cutting off what it added to the step's
 // outputs and queue.
+import { gate } from './gate.ts'
 import {
   type AnswerScope,
   type AnyEvent,
@@ -436,7 +437,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
       ...w.cfg,
       holds: [...w.cfg.holds, { id, run: r.run, ref, entry, where, name, status: 'acquiring', release: hold.release }],
     }
-    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input })
+    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input, release: hold.release })
   }
 
   for (const kind of ['write', 'run'] as const) {
@@ -1215,6 +1216,7 @@ const snapshot = (config: Config): Readonly<Record<string, Value>> => {
 
 /** The reference kernel. */
 export const reference: Kernel = {
+  gate,
   create,
   step,
   read: (config, ref) => {
