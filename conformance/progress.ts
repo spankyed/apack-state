@@ -360,4 +360,40 @@ export const progress: readonly Case[] = [
       equal(of(b.ask('c', 'PING', 'plain'), 'defect'), [], 'and an ask nothing’s work made is at no depth')
     },
   },
+
+  // holds: work.dropped-is-awaited
+  {
+    name: 'work is told to stop once, whatever gives it up and however often',
+    run: (kernel) => {
+      const work = (): void => {}
+      const both = define({
+        initial: 'a',
+        states: {
+          a: { run: { work }, answers: { SLOW: { work, done: () => 1 } }, on: { GO: () => ({ at: 'b' }) } },
+          b: {},
+        },
+      })
+      const ids = (outputs: readonly Output[]): number[] => of(outputs, 'abort').map((abort) => abort.id)
+      // One state holds the work that asked and the work that answers, and is stopped
+      const b = bench(kernel)
+      const standing = only(b.start('s', both), 'launch').work
+      const answering = only(askBy(b, standing, 's', 'SLOW', 'q'), 'launch').work
+      const stopped = b.stop('s')
+      equal(
+        ids(stopped).sort((one, other) => one - other),
+        [standing, answering],
+        'each is aborted once in the step that drops both',
+      )
+      equal(answersTo(stopped, 'q').length, 1, 'and the ask is answered once')
+
+      // An asker that left aborts the work of its ask, which leaving its state then drops
+      const c = bench(kernel)
+      c.start('s', both)
+      const asked = only(c.ask('s', 'SLOW', 'leaver'), 'launch').work
+      equal(ids(c.step({ kind: 'asker-gone', from: 'leaver' })), [asked], 'it is aborted when its asker leaves')
+      const left = c.event('s', 'GO')
+      equal(ids(left).includes(asked), false, 'and not again when its state is left, which still waits for it')
+      equal(of(c.settle(asked), 'answer'), [], 'what it gives then answers nobody')
+    },
+  },
 ]

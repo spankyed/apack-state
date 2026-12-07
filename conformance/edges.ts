@@ -10,6 +10,7 @@ import {
   type Def,
   type Input,
   type Next,
+  type Output,
   type StepScope,
   type WorkFailure,
   type WorkOutcome,
@@ -297,6 +298,284 @@ export const edges: readonly Case[] = [
       }
       equal(seen.length, 2, 'which no handler is given')
       equal(read, 0, 'and no getter is called to find any of this out')
+    },
+  },
+
+  // holds: step.function
+  {
+    name: 'how deep a value goes is no limit on it: one deeper than any stack is taken, kept and compared',
+    run: (kernel) => {
+      const DEEP = 200_000
+      /** A table inside a table, `DEEP` times, around `at`. Each call makes one anew. */
+      const nest = (at: unknown): { readonly in: unknown } => {
+        let made: { readonly in: unknown } = { in: at }
+        for (let depth = 1; depth < DEEP; depth += 1) made = { in: made }
+        return made
+      }
+      /** How deep a nest goes and what is at its end, read without the stack. */
+      const end = (value: unknown): [number, unknown, boolean] => {
+        let [depth, under, frozen] = [0, value, true]
+        while (typeof under === 'object' && under !== null && 'in' in under) {
+          frozen &&= Object.isFrozen(under)
+          under = under.in
+          depth += 1
+        }
+        return [depth, under, frozen]
+      }
+      const state = define({
+        data: { kept: null, page: 0 },
+        follows: {
+          rows: {
+            feature: 'f',
+            view: 'v',
+            from: ['page'],
+            args: (data) => nest(Number(data['page']) > 1),
+            updated: () => {},
+          },
+        },
+        on: {
+          KEEP: (event) => ({ data: { kept: (event as { in?: unknown }).in } }),
+          PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }),
+        },
+        answers: { ECHO: (args) => args },
+      })
+      const kindsOf = (outputs: readonly Output[]): string[] => outputs.map((output) => output.kind)
+      const b = bench(kernel)
+      equal(kindsOf(b.start('s', state)).includes('follow'), true, 'it follows a view, given what is nested deep')
+      const kept = b.event('s', { type: 'KEEP', in: nest('end') } as AnyEvent)
+      equal(kindsOf(kept).includes('defect'), false, 'an event nested deeper than a stack is no defect')
+      equal(end(b.read('s')?.data['kept']), [DEEP, 'end', true], 'what it held is kept whole, and frozen through')
+      const answer = b.ask('s', 'ECHO', 'me', nest('asked')).find((output) => output.kind === 'answer')
+      const outcome = answer?.kind === 'answer' ? answer.outcome : undefined
+      equal(end(outcome?.ok === true ? outcome.value : undefined), [DEEP, 'asked', true], 'and so is what an ask gave')
+      equal(
+        kindsOf(b.event('s', { type: 'PAGE', page: 1 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+        [],
+        'args that make the same value anew, as deep, ask for what is followed already',
+      )
+      equal(
+        kindsOf(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+        ['unfollow', 'follow'],
+        'and args that differ only at the very end ask for another',
+      )
+    },
+  },
+
+  // holds: step.function
+  {
+    name: 'values that hold themselves are the same where every way into them holds the same',
+    run: (kernel) => {
+      const kindsOf = (outputs: readonly Output[]): string[] => outputs.map((output) => output.kind)
+      /** One that holds itself, and two that hold each other: every way into either comes to a table under `p`. */
+      const loops = (): [object, object] => {
+        const one: { p?: unknown } = {}
+        one.p = one
+        const two: { p?: unknown } = {}
+        two.p = { p: two }
+        return [one, two]
+      }
+      for (const first of [0, 1] as const) {
+        const state = define({
+          data: { page: 0 },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['page'],
+              args: (data) => {
+                const page = Number(data['page'])
+                if (page < 2) return loops()[page === 0 ? first : 1 - first]
+                if (page === 2) return { p: { p: 1 } }
+                // One table twice, then two tables of which one differs: in either place
+                const twice = { v: 1 }
+                if (page === 3) return { x: twice, y: twice }
+                return page === 4 ? { x: { v: 1 }, y: { v: 2 } } : { x: { v: 2 }, y: { v: 1 } }
+              },
+              updated: () => {},
+            },
+          },
+          on: { PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        equal(
+          kindsOf(b.event('s', { type: 'PAGE', page: 1 } as AnyEvent)),
+          ['publish', 'log'],
+          'one that holds itself and two that hold each other are the same, whichever was asked for first',
+        )
+        equal(
+          kindsOf(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+          ['unfollow', 'follow'],
+          'and one that comes to an end is another',
+        )
+        b.event('s', { type: 'PAGE', page: 3 } as AnyEvent)
+        for (const page of [4, 3, 5, 3]) {
+          equal(
+            kindsOf(b.event('s', { type: 'PAGE', page } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+            ['unfollow', 'follow'],
+            'a table held twice is not the same as two tables of which one differs, wherever that one is',
+          )
+        }
+      }
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'what a declaration is given is the same by every key it has, and what is not plain by which it is',
+    run: (kernel) => {
+      const under = Symbol('under')
+      const hidden = (h: number): object => Object.defineProperty({}, 'h', { value: h, enumerable: false })
+      const table = new Map([[1, 1]])
+      /** Pairs of args: each first and second differ, and a kernel that looked at less would take them as one. */
+      const pairs: readonly (readonly [string, () => unknown, () => unknown])[] = [
+        ['a key that is a symbol', () => ({ [under]: 1 }), () => ({ [under]: 2 })],
+        ['a key that is not listed', () => hidden(1), () => hidden(2)],
+        ['a key of another name that holds nothing', () => ({ a: undefined }), () => ({ b: undefined })],
+        ['what is not plain, by which it is', () => ({ m: new Map([[1, 1]]) }), () => ({ m: new Map([[1, 1]]) })],
+        ['zero and zero below it', () => ({ n: 0 }), () => ({ n: -0 })],
+      ]
+      /** Pairs that are the same, made anew each time. */
+      const alike: readonly (readonly [string, () => unknown])[] = [
+        ['a key that is a symbol', () => ({ [under]: { v: 1 } })],
+        ['a key that is not listed', () => hidden(1)],
+        ['what is no number, which is the same as itself', () => ({ n: Number.NaN })],
+        ['what is not plain, where it is the one thing', () => ({ m: table })],
+      ]
+      const followed = (first: () => unknown, second: () => unknown): string[] => {
+        const state = define({
+          data: { page: 0 },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['page'],
+              args: (data) => (data['page'] === 0 ? first() : second()),
+              updated: () => {},
+            },
+          },
+          on: { PAGE: () => ({ data: { page: 1 } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        return b
+          .event('s', 'PAGE')
+          .map((output) => output.kind)
+          .filter((kind) => kind.endsWith('follow'))
+      }
+      for (const [what, first, second] of pairs) {
+        equal(followed(first, second), ['unfollow', 'follow'], `${what}: two that differ there are asked for anew`)
+      }
+      for (const [what, make] of alike) equal(followed(make, make), [], `${what}: two alike go on as one`)
+
+      /** Whether args are asked again, and with what, when a field named in `from` goes from one value to another. */
+      const asked = (one: number, other: number): unknown[] => {
+        const seen: unknown[] = []
+        const state = define({
+          data: { x: one },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['x'],
+              args: (data) => (seen.push(Object.is(data['x'], -0) ? 'below' : data['x']), {}),
+              updated: () => {},
+            },
+          },
+          on: { SET: () => ({ data: { x: other } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        b.event('s', 'SET')
+        return seen.slice(1)
+      }
+      equal(asked(0, -0), ['below'], 'a field named in `from` that goes from zero to zero below it has changed')
+      equal(asked(-0, 0), [0], 'and from zero below it to zero')
+      equal(asked(Number.NaN, Number.NaN), [], 'and one that is no number, and then no number, has not')
+      equal(asked(1, 1), [], 'as one that holds what it held has not')
+
+      /** What a delivery that sets the field it is asked from to `to` is handled as. */
+      const delivered = (one: number, to: number): string[] => {
+        const state = define({
+          data: { x: one },
+          follows: {
+            rows: { feature: 'f', view: 'v', from: ['x'], updated: () => ({ data: { x: to } }) },
+          },
+        })
+        const b = bench(kernel)
+        const follow = only(b.start('s', state), 'follow').follow
+        return (logOf(b.step({ kind: 'view', follow, rows: 1 }))?.handled ?? []).map((h) => `${h.name} ${h.outcome}`)
+      }
+      equal(delivered(0, -0), ['rows refused'], 'a delivery that sets it to zero below it has set it: a circle')
+      equal(delivered(Number.NaN, Number.NaN), ['rows ok'], 'and one that sets no number where none was has not')
+    },
+  },
+
+  // holds: data.frozen
+  {
+    name: 'a value is frozen as it is walked, so one that hides a getter until it is frozen is found',
+    run: (kernel) => {
+      let read = 0
+      const target = Object.defineProperty({}, 'n', { get: () => ++read, enumerable: true, configurable: true })
+      // It says a plain field for as long as its target can be added to, which freezing it ends
+      const box = new Proxy(target, {
+        getOwnPropertyDescriptor: (inner, key) =>
+          key === 'n' && Object.isExtensible(inner)
+            ? { value: 1, writable: true, enumerable: true, configurable: true }
+            : Reflect.getOwnPropertyDescriptor(inner, key),
+      })
+      const seen: unknown[] = []
+      const b = bench(kernel)
+      b.start('s', define({ on: { SEE: (event) => void seen.push(event) } }))
+      equal(
+        b.event('s', { type: 'SEE', box } as unknown as AnyEvent).map((output) => output.kind),
+        ['defect'],
+        'it is no one value, and is a defect',
+      )
+      equal([seen.length, read], [0, 0], 'no handler is given it, and its getter is never called')
+    },
+  },
+
+  // holds: data.frozen
+  // holds: step.function
+  {
+    name: 'every key a value has is walked at every depth: one under a symbol is frozen, and a getter is refused',
+    run: (kernel) => {
+      const under = Symbol('under')
+      const state = define({
+        data: { seen: 0 },
+        on: {
+          GO: (event) => {
+            const inner = (event as unknown as { deep: Record<symbol, { n: number }> }).deep[under]
+            if (inner === undefined) return
+            inner.n += 1
+            return { data: { seen: inner.n } }
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const input = {
+        kind: 'event',
+        to: 's',
+        event: { type: 'GO', deep: { [under]: { n: 0 } } },
+        at: 1,
+      } as unknown as Input
+      for (const time of ['once', 'again']) {
+        const stepped = kernel.step(b.config, input)
+        equal(
+          [stepped.outputs.some((output) => output.kind === 'defect'), kernel.read(stepped.config, 's')?.data['seen']],
+          [true, 0],
+          `${time}: what is under a symbol one level down is frozen, so a handler that writes to it fails`,
+        )
+      }
+      const hidden = Object.defineProperty({}, 'x', { get: () => 1, enumerable: false })
+      const refused = b.event('s', { type: 'GO', deep: { inner: hidden } } as unknown as AnyEvent)
+      equal(
+        refused.map((output) => output.kind),
+        ['defect'],
+        'and a getter that is not listed, one level down, is refused as no one value',
+      )
     },
   },
 
