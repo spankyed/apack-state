@@ -18,7 +18,9 @@ top-level export or a second kind of thing: it is a contract for work a state al
 - **apack moves in one change**, which is its pin moving to that commit. It never pins a commit where both forms
   compile, so its typecheck lists every site and proves the move finished.
 - **The gate rule of section 4**, as written: every launch waits for `D`. The declaration that lets a launch go ahead
-  is not built. #186 lands when it is ready, and nothing above waits for it.
+  is not built.
+- **The gate is built again, after those**, in a change of its own on the kernel as it then is. #186 is what it is
+  built from and may never merge. Nothing waits for #186.
 
 Section 10 has the order.
 
@@ -925,7 +927,7 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 
 ## 10. Sequence and gates
 
-Four changes in a line, and one beside them. Each brings its own properties, under `@apackdev/orderings`, on the
+Five changes in a line. Each brings its own properties, under `@apackdev/orderings`, on the
 memory store, exhaustively where that is feasible and from a seed where it is not. A change is accepted when its
 properties hold, and not when its cases pass.
 
@@ -945,17 +947,26 @@ properties hold, and not when its cases pass.
    question 2. What section 2 lists is deleted in it. The terminal's 12 sites are read for where they keep their
    phase, which is what section 2.5 cannot hold. That is apack's change and not this repository's.
 
-Beside them, whenever it is ready: **#186 and the gate rule of section 4**, with the fifth defect of section 4 and
-point 4 of section 5.1. Nothing above waits for it. After step 3 everything that awaits is declared work, so the gate
-holds all of it from the day it lands. Its properties:
-- with a frontier, no work is launched by a step whose commit `D` has not passed, and none by a step that is lost;
-- an entry held when a later step fails is let out or dropped by what the store answers for it, and is never
-  reported lost while it is not;
-- with a second writer on the store, a step that wrote nothing lets nothing out before `D` has passed the
-  snapshot it read;
-- a wait the store refuses is answered as unknown, and never as lost;
-- a commit a recovery lost is never let out, whatever is durable in a later epoch;
-- with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
+5. **The gate, built again on the kernel of step 3**, as a draft pull request of this repository's own. It can start
+   as soon as step 3 is in and does not wait for step 4. #186 is read for it and is not merged or rebased: it
+   has neither #181 nor #182 under it, and each pair of the three conflicts in `src/kernel.ts` (section 9). What it takes from #186 at `cf44e5b` is the queue that every launch leaves by, no watermark in the
+   kernel, `readSeq` as the barrier of a step that wrote nothing, and a refused wait answered as unknown. What it
+   does that #186 does not is the fifth defect of section 4 and point 4 of section 5.1. After step 3 everything that
+   awaits is declared work, so it holds all of it with no further change in apack.
+
+   It is built against the store's contract of section 4 on `checks/store.mts`'s frontier, and stays a draft until
+   elmdb v3 gives JavaScript that contract. At [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not:
+   `admin.durable` and `admin.waitDurable` are not in the binding, and `readSeq` is not yet hardwood's
+   `Tx::reads_from()`. Its properties:
+   - with a frontier, no work is launched by a step whose commit `D` has not passed, and none by a step that is lost;
+   - an entry held when a later step fails is let out or dropped by what the store answers for it, and is never
+     reported lost while it is not;
+   - with a second writer on the store, a step that wrote nothing lets nothing out before `D` has passed the
+     snapshot it read;
+   - a wait the store refuses is answered as unknown, and never as lost;
+   - a commit a recovery lost is never let out, whatever is durable in a later epoch;
+   - a commit that is durable is never reported lost, whatever was lost before it;
+   - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 
 The follow-ups of section 6 come each when its trigger is met. The run combinators wait for theirs, and for
 section 2.1 to be in.
