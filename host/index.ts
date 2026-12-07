@@ -442,9 +442,8 @@ export const host = (ports: Ports): Host => {
             if (views.has(follow)) send({ kind: 'view', follow, rows })
           }),
         )
-        // One that was given rows as it was followed may have been ended by them
-        if (views.has(follow)) views.set(follow, stop ?? (() => {}))
-        else if (stop !== undefined) safe('view', stop)
+        // What those rows do is a later step, so the view is still followed here
+        views.set(follow, stop ?? (() => {}))
         break
       }
       case 'unfollow': {

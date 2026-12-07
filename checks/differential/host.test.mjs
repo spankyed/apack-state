@@ -568,6 +568,32 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 
+  test(`${name}: an asker that has gone, of a system that goes on, aborts the work of its ask`, async (t) => {
+    let went = 0
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const h = host({ kernel, store: s.store, clock: s.clock, calls: s.calls })
+      const signals = []
+      h.start(
+        's',
+        define({ answers: { SLOW: { work: (_input, { signal }) => void signals.push(signal), done: () => 'done' } } }),
+      )
+      const asking = h.ask('s', 'SLOW')
+      schedule.does('asker', ['goes', () => asking.gone()])
+      return async () => {
+        const outcome = await asking.outcome
+        await h.settled()
+        ok(!h.closed(), 'the system goes on')
+        if (outcome.ok) return
+        equal(outcome.failure.kind, 'gone', 'the ask ends as one whose asker went')
+        for (const [id] of s.works) ok(h.signal(id) === undefined || h.signal(id).aborted, 'its work is told to stop')
+        if (signals.some((signal) => signal.aborted)) went += 1
+      }
+    })
+    ok(orders > 1 && went > 0, `it ran ${orders} orders, and in ${went} the work had begun and was told to stop`)
+    t.diagnostic(`${orders} orders`)
+  })
+
   // holds: reconcile.follows-data
   test(`${name}: rows a view hands as it is followed reach the state, and one they end is stopped`, async (t) => {
     const orders = await everyOrder((schedule) => {
