@@ -142,11 +142,19 @@ interface Kept {
 }
 
 /** A stop that waits for what it dropped to settle and what was held to be released. With an owner, a drain. */
+interface Reload {
+  readonly entry: number
+  readonly name: string
+  readonly key: string | undefined
+}
+
 interface Stopping {
   readonly ref: string | undefined
   readonly owner: string | undefined
   readonly runs: readonly number[]
   readonly gaveUp: readonly string[]
+  /** Whether it is a state its starter stopped, which no input asked for. */
+  readonly child?: true
 }
 
 /** One thing a declaration has live: a state it started, a view it follows or a read it launched. */
@@ -191,6 +199,8 @@ interface Cfg {
   readonly kept: readonly Kept[]
   readonly stopping: readonly Stopping[]
   readonly decls: readonly Decl[]
+  /** Reloads a halted step was asked for and did not get to. The next step does them. */
+  readonly reloads: readonly Reload[]
 }
 
 const open = (config: Config): Cfg => config as unknown as Cfg
@@ -227,7 +237,7 @@ interface Working {
   count: number
   halted: boolean
   /** The reads handlers asked to launch again, until the step has handled everything. */
-  reloads: { readonly entry: number; readonly name: string; readonly key: string | undefined }[]
+  reloads: Reload[]
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
   readonly since: number
 }
@@ -352,6 +362,8 @@ const uncallable = (def: Def, where: string): string | undefined => {
     for (const [name, declared] of Object.entries<unknown>(decl(def, kind) ?? {})) {
       const what = `${where} ${kind} ${name}`
       if (!table(declared)) return `${what} with what is not a declaration`
+      // A name and a key are each one part of an address, so neither holds what parts it
+      if (kind === 'starts' && name.includes('/')) return `${what}, a name that holds a /, which parts an address`
       if (!maybe(declared['each']) || !maybe(declared['args']))
         return `${what} with an each or an args that is not a function`
       const from = declared['from']
@@ -838,6 +850,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
   const alive = (): void => {
     if (!live) throw new Error(`${where}: a scope was used after the handler it was given to had returned`)
   }
+  /** The first thing the scope refused to do. A handler that was refused has failed, whether or not it caught it. */
+  let broke: { readonly error: unknown } | undefined
+  const held = <A extends unknown[], T>(does: (...args: A) => T) => {
+    return (...args: A): T => {
+      try {
+        return does(...args)
+      } catch (error) {
+        if (live) broke ??= { error }
+        throw error
+      }
+    }
+  }
   const timerAt = (name: string): { arm: Arm; entry: number } => {
     const now = current(w, ref)
     const defs = defsOn(now.def, now.path)
@@ -876,18 +900,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     at: r.path.join('.'),
     data: visible(r, depth),
     now: w.now,
-    raise: (event) => {
+    raise: held((event) => {
       alive()
       said(event)
       w.queue.push({ ref, item: { kind: 'event', event, origin: 'inside' } })
-    },
-    tell: (to: string | Peer, event) => {
+    }),
+    tell: held((to: string | Peer, event) => {
       alive()
       said(event)
       if (typeof to === 'string') w.queue.push({ ref: to, item: { kind: 'event', event, origin: 'outside' } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
-    },
-    arm: (name, ms) => {
+    }),
+    arm: held((name, ms) => {
       alive()
       const { arm, entry } = timerAt(name)
       const after = ms ?? arm.after
@@ -900,12 +924,12 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       const id = nextId(w)
       w.cfg = { ...w.cfg, timers: [...w.cfg.timers, { id, entry, ref, name }] }
       w.out.push({ kind: 'timer', timer: id, after })
-    },
-    disarm: (name) => {
+    }),
+    disarm: held((name) => {
       alive()
       takeBack(timerAt(name).entry, name)
-    },
-    report: (event) => {
+    }),
+    report: held((event) => {
       alive()
       said(event)
       const starter = current(w, ref).starter
@@ -917,16 +941,16 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
           line: `${where}: no state started it, so ${String(event?.type)} was reported to nobody`,
         })
       }
-    },
-    child: (name, key) => {
+    }),
+    child: held((name, key) => {
       alive()
       declares('starts', name)
       return childRef(ref, name, key)
-    },
-    reload: (name, key) => {
+    }),
+    reload: held((name, key) => {
       alive()
       w.reloads.push({ entry: declares('loads', name), name, key })
-    },
+    }),
   }
   const answering: AnswerScope = {
     ...scope,
@@ -936,7 +960,9 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     },
   }
   try {
-    return body(scope, answering)
+    const made = body(scope, answering)
+    if (broke !== undefined) throw broke.error
+    return made
   } finally {
     live = false
   }
@@ -1225,7 +1251,8 @@ const joined = (w: Working): void => {
     const under = (owed: { readonly line: readonly number[]; readonly owner: string | undefined }): boolean =>
       owner === undefined ? stopping.runs.some((run) => owed.line.includes(run)) : owed.owner === owner
     if (w.cfg.work.some(under) || w.cfg.holds.some(under)) continue
-    if (owner === undefined) w.out.push({ kind: 'stopped', ref: stopping.ref, gaveUp: stopping.gaveUp })
+    if (stopping.child) w.out.push({ kind: 'ended', ref: must(stopping.ref), gaveUp: stopping.gaveUp })
+    else if (owner === undefined) w.out.push({ kind: 'stopped', ref: stopping.ref, gaveUp: stopping.gaveUp })
     else w.out.push({ kind: 'drained', owner, gaveUp: stopping.gaveUp })
     w.cfg = { ...w.cfg, stopping: w.cfg.stopping.filter((other) => other !== stopping) }
   }
@@ -1325,7 +1352,10 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
     if (work.kind === 'load') {
       const handler = must(own(decl(def, 'loads'), work.name)).progress
       if (handler === undefined) return
-      deliver(w, declaredAt(w, work.entry, 'loads', work.name), work.id, 'progress', (scope) => handler(update, scope))
+      const d = declaredAt(w, work.entry, 'loads', work.name)
+      // A read found to be a circle asks for nothing more, the rest of what it said included
+      if (d.circle) return
+      deliver(w, d, work.id, 'progress', (scope) => handler(update, scope))
       continue
     }
     const handler = must(decl(def, work.kind)).progress
@@ -1479,7 +1509,10 @@ function stopState(w: Working, r: Running): string[] {
 /** Stops a state its starter no longer asks for, while the starter goes on: a stop of its own, said when it ends. */
 function stopAlone(w: Working, r: Running): void {
   const gaveUp = stopState(w, r)
-  w.cfg = { ...w.cfg, stopping: [...w.cfg.stopping, { ref: r.ref, owner: undefined, runs: [r.run], gaveUp }] }
+  w.cfg = {
+    ...w.cfg,
+    stopping: [...w.cfg.stopping, { ref: r.ref, owner: undefined, runs: [r.run], gaveUp, child: true }],
+  }
 }
 
 /** The states an input started, the last started first. */
@@ -1495,7 +1528,7 @@ const stop = (w: Working, ref: string | undefined): void => {
     defect(w, `${named.ref} was started by ${named.starter}, which alone stops it, so nothing was stopped`, {
       ref: named.ref,
     })
-    return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
+    return
   }
   const stopped = ref === undefined ? tops(w) : named === undefined ? [] : [named]
   // A stop of nothing has finished, and leaves the configuration the one it was given
@@ -1589,6 +1622,8 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
     if (!Array.isArray(keys) || (declared.each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
+    if (d.kind === 'starts' && keys.some((key) => typeof key === 'string' && key.includes('/')))
+      throw new Error('its each gives a key that holds a /, which parts an address')
     const wanted = keys.flatMap((key) => askFor(d, declared, data, key) ?? [])
     return setDecl(w, d, { values, wanted })
   } catch (error) {
@@ -1681,8 +1716,9 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     const asked = new Set<string>()
     for (const { entry, name, key } of w.reloads.splice(0)) {
       const found = w.cfg.decls.find((d) => d.entry === entry && d.kind === 'loads' && d.name === name)
-      const once = `${entry} ${name} ${key === undefined ? '' : `/${key}`}`
-      if (found === undefined || asked.has(once) || asked.has(`${entry} ${name} `)) continue
+      const all = JSON.stringify([entry, name])
+      const once = key === undefined ? all : JSON.stringify([entry, name, key])
+      if (found === undefined || asked.has(once) || asked.has(all)) continue
       asked.add(once)
       let went = true
       const threw = (): void => void (went = false)
@@ -1925,6 +1961,7 @@ const create = (setup: Setup = {}): Config =>
     kept: [],
     stopping: [],
     decls: [],
+    reloads: [],
   })
 
 const text = (value: unknown): boolean => typeof value === 'string'
@@ -2031,7 +2068,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     changes: [],
     count: 0,
     halted: false,
-    reloads: [],
+    reloads: [...cfg.reloads],
     since: cfg.ids,
   }
   if (typeof read === 'string') {
@@ -2113,6 +2150,10 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     if (w.halted || w.refusing) break
     if (!reconcile(w, 'begin') && !reconcile(w, 'again') && !reconcile(w, 'end')) break
   }
+  // What a halted step did not get to reload is kept for the step after it
+  const kept = w.cfg.reloads
+  if (w.reloads.length !== kept.length || w.reloads.some((reload, at) => reload !== kept[at]))
+    w.cfg = { ...w.cfg, reloads: [...w.reloads] }
   joined(w)
   return finish(w, config)
 }

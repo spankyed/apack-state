@@ -10,6 +10,10 @@
 // ---- Values ----
 
 export type Time = number
+/**
+ * An event: a plain object whose `type` is text, frozen through as any plain value is. An instance of a class is
+ * no event, since a kernel reads nothing of one.
+ */
 export type AnyEvent = { readonly type: string }
 /**
  * A state's fields. A kernel reads into and freezes plain objects and arrays, through every own key. Any other
@@ -586,10 +590,15 @@ export type Output =
     }
   | { readonly kind: 'trace'; readonly about: 'ignored' | 'kept' | 'dropped' | 'gone'; readonly line: string }
   /**
-   * A stop has finished: every piece of work it dropped has settled and everything held is released. It is said
-   * too for a state stopped by the state that started it, where that state goes on.
+   * A stop an input asked for has finished: every piece of work it dropped has settled and everything held is
+   * released.
    */
   | { readonly kind: 'stopped'; readonly ref: string | undefined; readonly gaveUp: readonly string[] }
+  /**
+   * A state its starter stopped has given back everything it left: its work has settled and what it held is
+   * released. No input asked for it and nothing waits for it, and another run may be at `ref` by now.
+   */
+  | { readonly kind: 'ended'; readonly ref: string; readonly gaveUp: readonly string[] }
   /** A drain has finished: everything the owner's states launched has settled and everything held is released. */
   | { readonly kind: 'drained'; readonly owner: string; readonly gaveUp: readonly string[] }
   /** The step's log. An input that makes none took no step. */

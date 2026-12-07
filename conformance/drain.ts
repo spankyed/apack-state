@@ -79,6 +79,10 @@ export const drain: readonly Case[] = [
         2,
         'and both end when it settles',
       )
+
+      const reading = startFor(b, 'reader', 'e', define({ loads: { r: { work, done: () => {} } } }))
+      equal(of(b.step({ kind: 'drain', owner: 'reader' }), 'drained'), [], 'and for a read that is under way')
+      equal(of(b.settle(only(reading, 'launch').work), 'drained').length, 1, 'until it settles')
     },
   },
 
@@ -138,8 +142,8 @@ export const drain: readonly Case[] = [
 
       const child = b.stop('one/branch/x')
       equal(
-        [of(child, 'defect').length, of(child, 'stopped'), running(b).length, logOf(child)],
-        [1, [{ kind: 'stopped', ref: 'one/branch/x', gaveUp: [] }], 10, undefined],
+        [of(child, 'defect').length, of(child, 'stopped'), of(child, 'ended'), running(b).length, logOf(child)],
+        [1, [], [], 10, undefined],
         'a state another started is that state’s to stop: a stop of it is a defect that stops nothing',
       )
 

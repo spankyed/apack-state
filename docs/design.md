@@ -319,6 +319,11 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
   its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
   failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
+- **Whatever a handler's scope refuses to do fails the handler**, whether or not the handler catches what was
+  thrown: what is no event, a timer nothing declares, a time that is none. A handler that could catch it and keep
+  its change would have a step that did part of what it said.
+- **An event is a plain object.** An instance of a class whose `type` is text is no event: a kernel reads nothing
+  of an instance, so it could not tell what it was handed, freeze it, or hand the same one on to a peer.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
@@ -335,10 +340,14 @@ Reconciling, in the contract and the reference:
   pass to begin anew; end what is no longer asked for. Starting a state can queue more, so a key a later handler of
   the step puts back was never ended. This is what `reconcile.kept-identity` needs, and a single pass does not give
   it.
-- **A state another started** runs at `<ref>/<name>`, or `<ref>/<name>/<key>`. Its `report` reaches its starter as an
-  event the starter raised. It is stopped with the state that declares it, as part of that move or stop, and a `stop`
-  input naming it is a defect that stops nothing: it follows from its starter's data. Where its starter goes on, its
-  stop is said as a `stopped` of its own once nothing it left is owed, so what it gave up is named.
+- **A state another started** runs at `<ref>/<name>`, or `<ref>/<name>/<key>`. A name and a key are each one part of
+  that address, so neither holds a `/`: a definition with such a name is refused, and such a key is a defect of its
+  `each`. Its `report` reaches its starter as an event the starter raised. It is stopped with the state that declares
+  it, as part of that move or stop, and a `stop` input naming it is a defect that stops nothing and says nothing has
+  stopped: it follows from its starter's data.
+- **A state its starter stopped says `ended`, not `stopped`**, once nothing it left is owed, naming what it gave up.
+  `stopped` answers a stop an input asked for, and a runtime may wait for it. Nothing asked for this one, and another
+  run may be at the same address by then, so it is said as what it is and nothing waits for it.
 - **A start counts against the step's budget**, as any handler run does. A step halted while starting begins the rest
   in a later step. A state that cannot be started, or whose address is taken, is a defect and is not tried again until
   what it is asked from changes.
@@ -347,10 +356,12 @@ Reconciling, in the contract and the reference:
   it is not asked again for the same values. A reload that cannot be asked launches nothing again.
 - **A circle.** A delivery of a declaration, `updated`, `done` or `progress`, that sets a field the declaration is
   asked from while its state stays active is refused: nothing it did is kept, what the declaration has live is ended,
-  and it asks for nothing more until its state is entered again.
+  and it asks for nothing more until its state is entered again. The rest of a batch of progress it was found in is
+  not handed over.
 - **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
-  key alone. Several in one step are one. A read the step itself launched has not begun to run, so a reload leaves it
-  be. A handler that fails takes its reload with it.
+  key alone. Several of one read in one step are one. A read the step itself launched has not begun to run, so a
+  reload leaves it be. A handler that fails takes its reload with it. A reload a halted step did not get to is kept,
+  and the step after it does it.
 - **A drain** stops every state its owner's start inputs began, with what they started, and ends when no work and
   nothing held under that owner is left, whichever stop left it. Until then a start for that owner is refused. An
   owner is a name the host gives a start; the kernel reads nothing into it.
