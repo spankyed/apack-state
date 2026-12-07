@@ -2407,6 +2407,7 @@ await run(
               subscriberEvents.push({ n: snap.data.n, stateAtEmit: store.durability.durable(barrier) })
             })
 
+            const expectedN = new Map<string, number>()
             let o1: { ok: boolean; failure?: { kind: string; message: string } } | undefined
             let o2: { ok: boolean; failure?: { kind: string; message: string } } | undefined
             let rOut: { ok: boolean; failure?: { kind: string; message: string } } | undefined
@@ -2424,11 +2425,33 @@ await run(
               }
             }
 
-            let remainingWork = 2
-            const finishWork = (): void => {
-              if (mode === 'all-durable' && --remainingWork === 0) {
-                schedule.later({ label: 'final sync' }, () => store.advanceDurable())
-              }
+            const hasExternal = mode !== 'cross-epoch' && mode !== 'kill-stop'
+            const writeStepsCount = mode === 'kill-stop' ? 3 : 2
+            const syncStepsCount =
+              mode === 'lose-at-2' ? 3 : mode === 'lose-at-1' || mode === 'pre-commit-conflict' ? 1 : 2
+            let remainingSteps = writeStepsCount + (hasExternal ? 1 : 0) + syncStepsCount
+            const finishStep = (): void => {
+              if (--remainingSteps > 0) return
+              // After all concurrent producer and mid-flight sync steps have run in this ordering, settle any
+              // still-unsettled commits so the postcondition checks quiescence and restart equivalence unconditionally.
+              schedule.later({ label: 'sync-final' }, () => {
+                if (
+                  mode === 'all-durable' ||
+                  mode === 'pre-commit-conflict' ||
+                  mode === 'cross-epoch' ||
+                  mode === 'kill-stop'
+                ) {
+                  store.advanceDurable()
+                } else if (mode === 'lose-at-1') {
+                  store.loseFrom(1)
+                } else if (mode === 'lose-at-2') {
+                  store.advanceDurable(1)
+                  store.loseFrom(2)
+                } else if (mode === 'fail-wait') {
+                  store.advanceDurable(1)
+                  store.failWait(new Error('sync refused'))
+                }
+              })
             }
 
             if (mode === 'kill-stop') {
@@ -2437,27 +2460,34 @@ await run(
                 [
                   'write w1',
                   () => {
+                    expectedN.set('w1', 1)
                     void sys.ask(svc, 'WRITE', { id: 'w1' }).then((out) => {
                       o1 = out as typeof o1
                     })
                     checkNoReadLeak()
+                    finishStep()
                   },
                 ],
                 [
                   'write w2',
                   () => {
+                    expectedN.set('w2', 2)
                     void sys.ask(svc, 'WRITE', { id: 'w2' }).then((out) => {
                       o2 = out as typeof o2
                     })
                     checkNoReadLeak()
+                    finishStep()
                   },
                 ],
                 [
                   'read behind writes',
                   () => {
+                    rObservedBarrier = store.currentSeq
                     void sys.ask(svc, 'READ_EXT', {}).then((out) => {
                       rOut = out as typeof rOut
+                      rStateAtAnswer = store.durability.durable(rObservedBarrier)
                     })
+                    finishStep()
                   },
                 ],
               )
@@ -2467,15 +2497,18 @@ await run(
                 [
                   'write w1',
                   () => {
+                    expectedN.set('w1', 1)
                     void sys.ask(svc, 'WRITE', { id: 'w1' }).then((out) => {
                       o1 = out as typeof o1
                     })
                     checkNoReadLeak()
+                    finishStep()
                   },
                 ],
                 [
                   'write w2',
                   () => {
+                    expectedN.set('w2', 2)
                     if (mode === 'pre-commit-conflict') {
                       store.failNext(new Error('write conflict'))
                     }
@@ -2483,13 +2516,13 @@ await run(
                       o2 = out as typeof o2
                     })
                     checkNoReadLeak()
-                    finishWork()
+                    finishStep()
                   },
                 ],
               )
             }
 
-            if (mode !== 'cross-epoch' && mode !== 'kill-stop') {
+            if (hasExternal) {
               schedule.does('external', [
                 'external commit and read',
                 () => {
@@ -2499,7 +2532,7 @@ await run(
                     rOut = out as typeof rOut
                     rStateAtAnswer = store.durability.durable(rObservedBarrier)
                   })
-                  finishWork()
+                  finishStep()
                 },
               ])
             }
@@ -2507,42 +2540,115 @@ await run(
             if (mode === 'all-durable') {
               schedule.does(
                 'sync',
-                ['advance D to 1', () => store.advanceDurable(1)],
-                ['advance D to latest', () => store.advanceDurable()],
+                [
+                  'advance D to 1',
+                  () => {
+                    store.advanceDurable(1)
+                    finishStep()
+                  },
+                ],
+                [
+                  'advance D to latest',
+                  () => {
+                    store.advanceDurable()
+                    finishStep()
+                  },
+                ],
               )
             } else if (mode === 'lose-at-1') {
-              schedule.does('sync', ['lose from 1', () => store.loseFrom(1)])
+              schedule.does('sync', [
+                'lose from 1',
+                () => {
+                  store.loseFrom(1)
+                  finishStep()
+                },
+              ])
             } else if (mode === 'lose-at-2') {
               schedule.does(
                 'sync',
-                ['advance D to 1', () => store.advanceDurable(1)],
-                ['lose from 2', () => store.loseFrom(2)],
-                ['advance D to 1 final', () => store.advanceDurable(1)],
+                [
+                  'advance D to 1',
+                  () => {
+                    store.advanceDurable(1)
+                    finishStep()
+                  },
+                ],
+                [
+                  'lose from 2',
+                  () => {
+                    store.loseFrom(2)
+                    finishStep()
+                  },
+                ],
+                [
+                  'advance D to 1 final',
+                  () => {
+                    store.advanceDurable(1)
+                    finishStep()
+                  },
+                ],
               )
             } else if (mode === 'fail-wait') {
               schedule.does(
                 'sync',
-                ['advance D to 1', () => store.advanceDurable(1)],
-                ['refuse waitDurable', () => store.failWait(new Error('sync refused'))],
+                [
+                  'advance D to 1',
+                  () => {
+                    store.advanceDurable(1)
+                    finishStep()
+                  },
+                ],
+                [
+                  'refuse waitDurable',
+                  () => {
+                    store.failWait(new Error('sync refused'))
+                    finishStep()
+                  },
+                ],
               )
             } else if (mode === 'cross-epoch') {
               schedule.does(
                 'epoch',
-                ['recover new epoch', () => store.recoverNewEpoch()],
-                ['advance current epoch durable', () => store.advanceDurable()],
+                [
+                  'recover new epoch',
+                  () => {
+                    store.recoverNewEpoch()
+                    finishStep()
+                  },
+                ],
+                [
+                  'advance current epoch durable',
+                  () => {
+                    store.advanceDurable()
+                    finishStep()
+                  },
+                ],
               )
             } else if (mode === 'pre-commit-conflict') {
-              schedule.does('sync', ['advance D to latest', () => store.advanceDurable()])
+              schedule.does('sync', [
+                'advance D to latest',
+                () => {
+                  store.advanceDurable()
+                  finishStep()
+                },
+              ])
             } else {
               schedule.does(
                 'stop',
-                ['advance D to 1', () => store.advanceDurable(1)],
+                [
+                  'advance D to 1',
+                  () => {
+                    store.advanceDurable(1)
+                    finishStep()
+                  },
+                ],
                 [
                   'kill-switch sys.stop()',
                   () => {
                     sys.stop()
                     killStopReadAfterStop = sys.read(svc)
                     killStopSnapKeysAfterStop = Object.keys(sys.snapshot()).length
+                    finishStep()
                   },
                 ],
               )
@@ -2596,37 +2702,106 @@ await run(
               // 4. No phantom subscriber updates after stop (undefined).
               strictEqual(phantomAfterStop, false, `[${mode}] subscriber fired after stop notification`)
 
-              // 5. Mode-specific settlement and durability invariants.
-              if (mode === 'lose-at-1') {
-                strictEqual(o1?.ok, false)
-                strictEqual(o2?.ok, false)
+              // 5. Unconditional settlement, quiescence, and output-to-durable-row consistency across all modes.
+              strictEqual(sys.idle(), true, `[${mode}] system did not reach idle() === true`)
+              ok(o1 !== undefined, `[${mode}] w1 ask never settled`)
+              ok(o2 !== undefined, `[${mode}] w2 ask never settled`)
+              if (hasExternal || mode === 'kill-stop') ok(rOut !== undefined, `[${mode}] READ_EXT ask never settled`)
+
+              const heardIds = new Set(heard.map((item) => item.id))
+              const launchedIds = new Set(launched.map((item) => item.id))
+              for (const [id, out] of [
+                ['w1', o1],
+                ['w2', o2],
+              ] as const) {
+                const barrier = answerBarriers.get(id)
+                strictEqual(heardIds.has(id), out.ok, `[${mode}] peer send mismatch for ${id}`)
+                if (!out.ok) {
+                  strictEqual(launchedIds.has(id), false, `[${mode}] call launched for non-ok ${id}`)
+                } else if (mode !== 'pre-commit-conflict' && mode !== 'kill-stop') {
+                  // When the state stops before a durable commit releases (pre-commit conflict or kill-stop),
+                  // its aborted controller signal intentionally suppresses launching new call work.
+                  strictEqual(launchedIds.has(id), true, `[${mode}] call did not launch for durable ${id}`)
+                }
+                if (out.ok) {
+                  ok(barrier !== undefined, `[${mode}] ${id} answered ok without committing`)
+                  strictEqual(
+                    store.durability.durable(barrier),
+                    'durable',
+                    `[${mode}] ${id} answered ok while not durable`,
+                  )
+                  strictEqual(
+                    store.durableGet('thread', id)?.n,
+                    expectedN.get(id),
+                    `[${mode}] durable row mismatch for released ${id}`,
+                  )
+                } else if (barrier !== undefined && store.durability.durable(barrier) === 'lost') {
+                  strictEqual(
+                    store.durableGet('thread', id),
+                    undefined,
+                    `[${mode}] lost commit ${id} remained in durable prefix`,
+                  )
+                }
+              }
+
+              // 6. Mode-specific unconditional invariants.
+              if (mode === 'all-durable') {
+                strictEqual(o1.ok, true)
+                strictEqual(o2.ok, true)
+                strictEqual(rOut!.ok, true)
+                strictEqual(heard.length, 2)
+                strictEqual(launched.length, 2)
+                strictEqual(store.durableGet('thread', 'w1')?.n, 1)
+                strictEqual(store.durableGet('thread', 'w2')?.n, 2)
+                strictEqual(sys.read(svc)?.data.n, 2)
+              } else if (mode === 'lose-at-1') {
+                strictEqual(o1.ok, false)
+                strictEqual(o2.ok, false)
                 deepStrictEqual(heard, [])
                 deepStrictEqual(launched, [])
                 strictEqual(store.durableGet('thread', 'w1'), undefined)
                 strictEqual(store.durableGet('thread', 'w2'), undefined)
-                strictEqual(sys.idle(), true)
+                strictEqual(sys.read(svc), undefined)
               } else if (mode === 'lose-at-2') {
+                const b1 = answerBarriers.get('w1')
+                if (b1 === 1) {
+                  strictEqual(o1.ok, true)
+                  strictEqual(store.durableGet('thread', 'w1')?.n, 1)
+                } else {
+                  strictEqual(o1.ok, false)
+                  strictEqual(store.durableGet('thread', 'w1'), undefined)
+                }
+                strictEqual(o2.ok, false)
+                strictEqual(store.durableGet('thread', 'w2'), undefined)
                 for (const item of heard) ok(item.barrier < 2)
                 for (const item of launched) ok(item.barrier < 2)
-                strictEqual(store.durableGet('thread', 'w2'), undefined)
-              } else if (mode === 'all-durable') {
-                strictEqual(o1?.ok, true)
-                strictEqual(o2?.ok, true)
-                strictEqual(rOut?.ok, true)
-                strictEqual(store.durableGet('thread', 'w1')?.n, 1)
-                strictEqual(store.durableGet('thread', 'w2')?.n, 2)
-                strictEqual(sys.idle(), true)
               } else if (mode === 'fail-wait') {
-                if (o1 && !o1.ok) ok(!o1.failure?.message.includes('was lost before reaching disk'))
-                if (o2 && !o2.ok) ok(!o2.failure?.message.includes('was lost before reaching disk'))
+                if (!o1.ok) ok(!o1.failure?.message.includes('was lost before reaching disk'))
+                if (!o2.ok) ok(!o2.failure?.message.includes('was lost before reaching disk'))
+              } else if (mode === 'cross-epoch') {
+                const b1 = answerBarriers.get('w1')
+                if (b1 !== undefined && store.durability.durable(b1) === 'lost') {
+                  strictEqual(o1.ok, false)
+                  strictEqual(o2.ok, false)
+                  strictEqual(store.durableGet('thread', 'w1'), undefined)
+                } else {
+                  strictEqual(o1.ok, true)
+                  strictEqual(o2.ok, true)
+                  strictEqual(store.durableGet('thread', 'w1')?.n, 1)
+                  strictEqual(store.durableGet('thread', 'w2')?.n, 2)
+                }
               } else if (mode === 'pre-commit-conflict') {
-                if (o2) strictEqual(o2.ok, false)
+                strictEqual(o1.ok, true)
+                strictEqual(o2.ok, false)
+                strictEqual(store.durableGet('thread', 'w1')?.n, 1)
+                strictEqual(store.durableGet('thread', 'w2'), undefined)
+                strictEqual(sys.read(svc), undefined)
               } else if (mode === 'kill-stop') {
                 strictEqual(killStopReadAfterStop, undefined)
                 strictEqual(killStopSnapKeysAfterStop, 0)
                 deepStrictEqual(defects, [])
                 for (const ans of [o1, o2]) {
-                  if (ans && !ans.ok && ans.failure?.kind === 'failed') {
+                  if (!ans.ok && ans.failure?.kind === 'failed') {
                     ok(
                       ans.failure.message.includes("The system stopped before this step's commit was confirmed"),
                       `unexpected writer stop wording: ${ans.failure.message}`,
@@ -2634,12 +2809,12 @@ await run(
                     ok(!ans.failure.message.includes('write failed'))
                   }
                 }
-                if (rOut && !rOut.ok && rOut.failure?.kind === 'failed') {
+                if (!rOut!.ok && rOut!.failure?.kind === 'failed') {
                   ok(
-                    rOut.failure.message.includes('The system stopped before an earlier commit was confirmed'),
-                    `unexpected reader stop wording: ${rOut.failure.message}`,
+                    rOut!.failure.message.includes('The system stopped before an earlier commit was confirmed'),
+                    `unexpected reader stop wording: ${rOut!.failure.message}`,
                   )
-                  ok(!rOut.failure.message.includes('failed durability'))
+                  ok(!rOut!.failure.message.includes('failed durability'))
                 }
                 for (const entry of logs) {
                   if (entry.status === 'lost') {
@@ -2649,10 +2824,9 @@ await run(
                     )
                   }
                 }
-                if (o1 && o2 && rOut) strictEqual(sys.idle(), true)
               }
 
-              // 6. Final stop always clears snapshots synchronously.
+              // 7. Final stop always clears snapshots synchronously.
               sys.stop()
               strictEqual(sys.read(svc), undefined)
               deepStrictEqual({ ...sys.snapshot() }, {})
