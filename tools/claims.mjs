@@ -39,7 +39,7 @@ export const KINDS = {
     suite: { index: 'models/index.ts', list: 'models' },
   },
   differential: {
-    is: 'The kernel on the simulated host, held to the reference on programs drawn from a seed',
+    is: 'The host on simulated ports under every order, and the kernel held to the reference on programs drawn from a seed',
     dir: 'checks/differential',
   },
   real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },

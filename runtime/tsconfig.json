@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/runtime" },
+  "include": ["*.ts"],
+  "references": [{ "path": "../contract" }, { "path": "../door" }, { "path": "../host" }]
+}

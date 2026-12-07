@@ -12,21 +12,20 @@
 
 Never merge one into the other.
 
-## The clean room
+## What may be read
 
-**Do not read `legacy`'s `src/kernel.ts` while working on `master`**: not in a worktree, not with `git show`, not
-from an installed package. Nothing checks this; it is kept by whoever works here. The kernel is written from the
-claims, the reference and the models.
+**Anything that gets the kernel right sooner**: `legacy`'s kernel, the reference, the models, earlier designs. The
+kernel was begun in a clean room, from the claims and the contract alone, and the owner lifted that on 2026-12-07:
+what matters is that it is right and held by evidence, not where an idea came from.
 
-What may be read from `legacy`: its documents (`docs/guarantees.md`, `docs/api.md`, `docs/rfcs/`), which are
-rewritten here as claims and never copied, and how its kernel behaves, by running it.
-
-What is brought across from `legacy` and not rewritten (the graph analyser, the inspector, the Vue binding, the
-testing kit, the type tests) arrives in a commit of its own that names the `legacy` commit it came from.
+What `legacy` says of itself (`docs/guarantees.md`, `docs/api.md`, `docs/rfcs/`) is rewritten here as claims and
+never copied. What is brought across from `legacy` and not rewritten (the graph analyser, the inspector, the Vue
+binding, the testing kit, the type tests) arrives in a commit of its own that names the `legacy` commit it came from.
 
 ## Who writes what
 
-Whoever writes the kernel does not write or edit the reference, the models or the checks that hold it to them.
+Whoever writes a part does not review it: every pull request is reviewed by someone who did not write it, to break
+it, and a defect is a finding with a failing input, sent to whoever wrote the part.
 
 ## Claims
 

@@ -1,0 +1,281 @@
+// The runtime on a real store, a real clock and real promises: what a host holds, held of the system a program is
+// given. Nothing here is scheduled by a check: a commit is durable when SQLite's checkpoint says, a timer expires
+// when the clock says, and work lands when its promise does.
+//
+//   node --test 'checks/**/*.test.mjs'
+import { deepStrictEqual as equal, ok } from 'node:assert'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { state } from '../../door/index.ts'
+import { reference } from '../../reference/index.ts'
+import { runtime } from '../../runtime/index.ts'
+import { clock, sqliteStore } from './sqlite-store.mjs'
+
+const kernels = [['the reference', reference]]
+
+/** A system on a store of its own, closed with the test. */
+const on = (t, kernel, options = {}) => {
+  const store = sqliteStore()
+  const defects = []
+  const sys = runtime(kernel)({ clock, store, onDefect: (defect) => void defects.push(defect.message), ...options })
+  t.after(() => {
+    sys.close()
+    store.close()
+  })
+  return { sys, store, defects }
+}
+
+const counter = (store) =>
+  state()({
+    data: { n: 0 },
+    on: {
+      PUT: (_event, { data, tell }) => {
+        const n = data.n + 1
+        store.put('n', n)
+        tell({ peer: 'window' }, { type: 'CHANGED', n })
+        return { data: { n } }
+      },
+    },
+    answers: { GET: (_args, { data }) => data.n },
+  })
+
+for (const [name, kernel] of kernels) {
+  // holds: gate.nothing-leaves-above-the-watermark
+  // holds: gate.readers-see-what-left
+  // holds: publish.rows-before-messages
+  test(`${name}: nothing of a step leaves, and no reader sees it, before the store has made it durable`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const window = []
+    let behind = 0
+    sys.peer('window', (event) => {
+      ok(event.n <= store.durable(), `message ${event.n} left while the store was durable to ${store.durable()}`)
+      window.push(`message ${event.n}`)
+    })
+    const s = sys.start('s', counter(store))
+    sys.subscribe((refs) => {
+      if (!refs.includes('s')) return
+      const n = sys.read(s)?.data.n
+      if (n > 0) window.push(`rows ${n}`)
+    })
+    const look = () => {
+      const shown = sys.read(s)?.data.n ?? 0
+      ok(shown <= store.durable(), `a reader was shown put ${shown} while the store was durable to ${store.durable()}`)
+      equal(sys.snapshot()['s']?.data.n ?? 0, shown, 'and a snapshot is of the same step')
+      if (store.get('n') > shown) behind += 1
+    }
+    for (let put = 0; put < 3; put += 1) {
+      sys.send(s, { type: 'PUT' })
+      look()
+      // Some are sent together and some after the store has caught up
+      if (put === 1) await sleep(20)
+      look()
+    }
+    const asked = sys.ask(s, 'GET', undefined)
+    look()
+    equal(await asked.outcome, { ok: true, value: 3 }, 'a read that read what was not yet durable waits, and answers')
+    await sys.settled()
+    equal(sys.read(s)?.data.n, 3, 'at rest a reader has every put')
+    equal(
+      window,
+      ['rows 1', 'message 1', 'rows 2', 'message 2', 'rows 3', 'message 3'],
+      'and the window was sent each step’s rows before its message, in the order the steps committed',
+    )
+    ok(behind > 0, 'a reader looked while the store held a put that had not left')
+    equal(defects, [], 'with no defect')
+  })
+
+  // holds: gate.closed-gives-back
+  // holds: gate.closed-ends-asks
+  test(`${name}: a system that is closed gives back what it holds, aborts its work, and ends every ask`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const did = []
+    let rang = 0
+    const busy = state()({
+      data: {},
+      holds: (hold) => ({
+        thing: hold({
+          acquire: () => (did.push('acquire'), 'held'),
+          release: (what) => void did.push(`release ${what}`),
+        }),
+      }),
+      arms: { soon: { after: 30, expired: () => void (rang += 1) } },
+      on: { ARM: (_event, { arm }) => arm('soon') },
+      answers: (answer) => ({
+        SLOW: answer('SLOW', {
+          work: async (_input, { signal }) => {
+            did.push('work began')
+            while (!signal.aborted) await sleep(2)
+            did.push('work saw the abort')
+          },
+          done: () => 'done',
+        }),
+        SAVE: (args) => (store.put('saved', args), 'saved'),
+      }),
+    })
+    const s = sys.start('s', busy)
+    sys.send(s, { type: 'ARM' })
+    equal(defects, [], 'it starts')
+    const slow = sys.ask(s, 'SLOW', undefined)
+    await sleep(10)
+    // Its answer is of a commit the store has not made durable when the system is closed
+    const save = sys.ask(s, 'SAVE', 1)
+    sys.close('the check closed it')
+    ok(sys.closed(), 'it is closed')
+    const [slowed, saved] = await Promise.all([slow.outcome, save.outcome])
+    equal(
+      [slowed.ok, slowed.failure?.kind, saved.ok, saved.failure?.kind],
+      [false, 'unconfirmed', false, 'unconfirmed'],
+      'each ask ends as unconfirmed: one whose work was in flight, and one whose answer was not yet durable',
+    )
+    await sys.settled()
+    await sleep(50)
+    equal(
+      did,
+      ['acquire', 'work began', 'release held', 'work saw the abort'],
+      'what was held is released once, and the work in flight is aborted',
+    )
+    equal(rang, 0, 'and the timer that was set never expires into a step')
+    const late = await sys.ask(s, 'SLOW', undefined).outcome
+    equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'an ask made of it afterwards ends at once, the same')
+  })
+
+  // holds: host.callbacks-contained
+  // holds: publish.reentry-waits
+  test(`${name}: a callback that throws ends nothing early, and what one sends waits for the step to have left`, async (t) => {
+    const faults = []
+    const called = new Set()
+    const order = []
+    const fail = (what) => {
+      called.add(what)
+      throw new Error(`${what} threw`)
+    }
+    const store = sqliteStore()
+    t.after(() => store.close())
+    let again = 0
+    const sys = runtime(kernel)({
+      clock,
+      transact: (run) => run(),
+      onDefect: () => fail('defect'),
+      log: (step) => {
+        order.push(`step ${step.number}`)
+        fail('log')
+      },
+      trace: () => fail('trace'),
+      onFault: (error) => {
+        faults.push(error.message)
+        fail('fault')
+      },
+    })
+    t.after(() => sys.close())
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        on: {
+          PUT: (_event, { data, tell }) => (tell({ peer: 'window' }, { type: 'CHANGED' }), { data: { n: data.n + 1 } }),
+          BAD: () => {
+            throw new Error('the handler failed')
+          },
+        },
+      }),
+    )
+    sys.peer('window', () => {
+      order.push('told')
+      if (again < 2) {
+        again += 1
+        const before = sys.read(s)?.data.n
+        sys.send(s, { type: 'PUT' })
+        equal(sys.read(s)?.data.n, before, 'what a callback sends is not taken while the step that called it leaves')
+      }
+      fail('peer')
+    })
+    sys.subscribe(() => fail('subscriber'))
+    sys.send(s, { type: 'PUT' })
+    sys.send(s, { type: 'BAD' })
+    sys.send(s, { type: 'NOPE' })
+    await sys.settled()
+    equal(sys.read(s)?.data.n, 3, 'every step was taken, the two a callback sent with them')
+    equal(
+      [...called].sort(),
+      ['defect', 'fault', 'log', 'peer', 'subscriber', 'trace'],
+      'every callback was called, and threw',
+    )
+    ok(faults.length >= 6 && faults.every((message) => message.endsWith(' threw')), 'each throw was told as a fault')
+    const told = order.flatMap((entry, at) => (entry === 'told' ? [at] : []))
+    equal(told.length, 3, 'the peer was told of each put')
+    equal(
+      order.filter((entry) => entry.startsWith('step')),
+      order.filter((entry) => entry.startsWith('step')).toSorted((a, b) => a.slice(5) - b.slice(5)),
+      'and the steps are logged in the order they were taken',
+    )
+  })
+
+  // holds: log.carries-no-payload
+  test(`${name}: two systems joined by their ports tie their logs by system and step, and nothing they said`, async (t) => {
+    const logs = { window: [], backend: [] }
+    const make = (side) =>
+      runtime(kernel)({
+        name: side,
+        clock,
+        transact: (run) => run(),
+        log: (step, from) => void logs[side].push({ number: step.number, from }),
+      })
+    const [window, backend] = [make('window'), make('backend')]
+    t.after(() => (window.close(), backend.close()))
+    const carried = []
+    // The transport between them: it carries what a port is handed, which is all the other side is given
+    const wire = (port) => ({
+      tell: (to, event, how) => (carried.push(how), port.tell(to, event, how)),
+      ask: (to, name, args, progress, done, how) => (carried.push(how), port.ask(to, name, args, progress, done, how)),
+      follow: port.follow,
+    })
+    window.attach(wire(backend.port))
+    backend.start(
+      'notes',
+      state()({
+        data: { got: null },
+        on: { SAVE: (event) => ({ data: { got: event.secret } }) },
+        answers: { GET: () => ({ secret: 'answered' }) },
+      }),
+    )
+    const asks = backend.port
+    const page = window.start(
+      'page',
+      state()({
+        data: { answer: null },
+        on: { GO: (_event, { tell }) => tell({ peer: 'notes' }, { type: 'SAVE', secret: 'told' }) },
+        loads: (load) => ({
+          got: load({
+            work: () => new Promise((resolve) => asks.ask('notes', 'GET', { secret: 'asked' }, () => {}, resolve)),
+            done: (outcome) => ({ data: { answer: outcome.ok ? outcome.value : null } }),
+          }),
+        }),
+      }),
+    )
+    window.send(page, { type: 'GO' })
+    await Promise.all([window.settled(), backend.settled()])
+    await window.settled()
+    equal(backend.read(backend.at('notes'))?.data.got, 'told', 'the backend was told')
+    equal(window.read(page)?.data.answer?.value, { secret: 'answered' }, 'and answered the window')
+    const ties = carried.filter((how) => how?.origin !== undefined).map((how) => how.origin)
+    equal(ties.length, 1, 'what the window told carried the step that told it')
+    for (const tie of ties) {
+      equal(Reflect.ownKeys(tie).sort(), ['step', 'system'], 'a tie holds a system and a step, and no more')
+      equal([tie.system, typeof tie.step, Object.isFrozen(tie)], ['window', 'number', true], 'as a name and a number')
+      ok(!JSON.stringify(tie).includes('secret'), 'and nothing of an event, an ask’s arguments or an answer')
+      ok(
+        logs.window.some(({ number }) => number === tie.step),
+        'the step it names is one the window logged',
+      )
+    }
+    equal(
+      logs.backend.filter(({ from }) => from !== undefined).map(({ from }) => from),
+      ties,
+      'the backend logs the step the window caused with its tie',
+    )
+    ok(
+      logs.window.every(({ from }) => from === undefined),
+      'and the window’s own steps have none',
+    )
+  })
+}

@@ -1,0 +1,404 @@
+// What a system adds to the host: names. A peer is told by its name, a view is served by whoever serves views,
+// two systems reach each other by their ports, and a state is stopped by its handle or its owner.
+//
+//   node --test 'checks/**/*.test.mjs'
+import { deepStrictEqual as equal, ok, throws } from 'node:assert'
+import { test } from 'node:test'
+import { state } from '../../door/index.ts'
+import { reference } from '../../reference/index.ts'
+import { runtime } from '../../runtime/index.ts'
+
+const kernels = [['the reference', reference]]
+const clock = { now: () => Date.now(), after: (ms, run) => ((run = setTimeout(run, ms)), () => clearTimeout(run)) }
+
+const make = (t, kernel, options = {}) => {
+  const defects = []
+  const units = []
+  const sys = runtime(kernel)({
+    clock,
+    transact: (run) => (units.push('unit'), run()),
+    onDefect: (defect) => void defects.push(defect.message),
+    ...options,
+  })
+  t.after(() => sys.close())
+  return { sys, defects, units }
+}
+
+const teller = state()({
+  data: { told: 0 },
+  on: {
+    TELL: (event, { data, tell }) => (
+      tell({ peer: event.to }, { type: 'HELLO', n: data.told }),
+      { data: { told: data.told + 1 } }
+    ),
+    HELLO: (event, { data }) => ({ data: { told: data.told + 10 + event.n } }),
+  },
+})
+
+const follower = (feature = 'notes') =>
+  state()({
+    data: { rows: null, on: true },
+    initial: 'open',
+    states: {
+      open: {
+        follows: (follow) => ({
+          rows: follow({ feature, view: 'all', args: () => ({ page: 1 }), updated: (rows) => ({ data: { rows } }) }),
+        }),
+        on: { SHUT: () => ({ at: 'shut' }) },
+      },
+      shut: {},
+    },
+  })
+
+/** Serves views, and says what it was asked and what was stopped. */
+const serving = () => {
+  const asked = []
+  const feeds = []
+  const views = (feature, view, args, rows) => {
+    asked.push([feature, view, args])
+    feeds.push(rows)
+    return () => void asked.push(['stopped', feature, view])
+  }
+  return { asked, feeds, views }
+}
+
+for (const [name, kernel] of kernels) {
+  test(`${name}: a peer is told by its name, and a name is one peer's until it is taken back`, async (t) => {
+    const { sys, defects } = make(t, kernel, { name: 'backend' })
+    const heard = []
+    const s = sys.start('s', teller)
+    const back = sys.peer('window', (event, tie) => void heard.push(['first', event.n, tie.system, typeof tie.step]))
+    sys.peer('other', () => void heard.push(['other']))
+    throws(() => sys.peer('window', () => {}), /window is a peer already/, 'a second peer of one name is refused')
+    sys.send(s, { type: 'TELL', to: 'window' })
+    await sys.settled()
+    equal(heard, [['first', 0, 'backend', 'number']], 'the peer of that name is told, with the step that told it')
+
+    back()
+    sys.send(s, { type: 'TELL', to: 'window' })
+    await sys.settled()
+    equal(defects, ['window was told HELLO, and nothing has that name'], 'a name taken back is no one’s: a defect')
+
+    sys.peer('window', (event) => void heard.push(['second', event.n]))
+    back()
+    sys.send(s, { type: 'TELL', to: 'window' })
+    await sys.settled()
+    equal(heard.at(-1), ['second', 2], 'and taking a name back twice does not take it from the peer that has it now')
+    equal(defects.length, 1, 'with no further defect')
+  })
+
+  test(`${name}: what is told to a name no peer has goes to every system attached, until it is detached`, async (t) => {
+    const { sys, defects } = make(t, kernel, { name: 'window' })
+    const [one, two] = [make(t, kernel), make(t, kernel)]
+    const kids = [one, two].map((other) => other.sys.start('far', teller))
+    const [offOne] = [one, two].map((other) => sys.attach(other.sys.port))
+    const logs = []
+    const three = make(t, kernel, { log: (_step, from) => void logs.push(from) })
+    three.sys.start('far', teller)
+    sys.attach(three.sys.port)
+    const near = []
+    sys.peer('near', (event) => void near.push(event.n))
+    const s = sys.start('s', teller)
+
+    sys.send(s, { type: 'TELL', to: 'far' })
+    await Promise.all([sys, one.sys, two.sys, three.sys].map((each) => each.settled()))
+    equal(
+      [one.sys.read(kids[0])?.data.told, two.sys.read(kids[1])?.data.told],
+      [10, 10],
+      'each system attached is told',
+    )
+    const ties = logs.filter((from) => from !== undefined)
+    equal([ties.length, ties[0]?.system], [1, 'window'], 'with the step that told it')
+
+    sys.send(s, { type: 'TELL', to: 'near' })
+    await Promise.all([sys, one.sys, two.sys].map((each) => each.settled()))
+    equal(
+      [near, one.sys.read(kids[0])?.data.told],
+      [[1], 10],
+      'what is told to a peer’s name goes to the peer, with systems attached, and to it alone',
+    )
+
+    offOne()
+    sys.send(s, { type: 'TELL', to: 'far' })
+    await Promise.all([sys, one.sys, two.sys].map((each) => each.settled()))
+    equal(
+      [one.sys.read(kids[0])?.data.told, two.sys.read(kids[1])?.data.told],
+      [10, 22],
+      'and a system detached is told no more',
+    )
+    equal([defects, one.defects, two.defects], [[], [], []], 'with no defect')
+  })
+
+  test(`${name}: a system attached twice is told once, and is parted when each join has been taken back`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const other = make(t, kernel)
+    const far = other.sys.start('far', teller)
+    const [one, two] = [sys.attach(other.sys.port), sys.attach(other.sys.port)]
+    const s = sys.start('s', teller)
+    /** Tells `far`, and gives what it was told by: ten and the count of the tells before, each time it is told. */
+    const tell = async () => {
+      const before = other.sys.read(far)?.data.told
+      sys.send(s, { type: 'TELL', to: 'far' })
+      await Promise.all([sys.settled(), other.sys.settled()])
+      return other.sys.read(far)?.data.told - before
+    }
+    const told = [await tell()]
+    one()
+    told.push(await tell())
+    // The join that was taken back is taken back once
+    one()
+    told.push(await tell())
+    equal([told, defects], [[10, 11, 12], []], 'it is told once for each tell, while a join is left')
+    two()
+    equal(
+      [await tell(), defects],
+      [0, ['far was told HELLO, and nothing has that name']],
+      'with each taken back nothing is attached, and what is told has nowhere to go',
+    )
+  })
+
+  test(`${name}: a view is served by the system’s own views, or through the first system attached`, async (t) => {
+    const own = serving()
+    const far = serving()
+    const local = make(t, kernel, { views: own.views })
+    const backend = make(t, kernel, { views: far.views })
+    const unused = make(t, kernel, { views: () => ok(false, 'the second system attached is not asked') })
+    local.sys.attach(backend.sys.port)
+
+    const a = local.sys.start('a', follower())
+    equal([own.asked, far.asked], [[['notes', 'all', { page: 1 }]], []], 'a system that serves views serves its own')
+    own.feeds[0](['row'])
+    await local.sys.settled()
+    equal(local.sys.read(a)?.data.rows, ['row'], 'and the rows it has are a step of the state that follows')
+    local.sys.send(a, { type: 'SHUT' })
+    await local.sys.settled()
+    equal(own.asked.at(-1), ['stopped', 'notes', 'all'], 'a state that no longer follows stops the view')
+
+    const window = make(t, kernel)
+    window.sys.attach(backend.sys.port)
+    window.sys.attach(unused.sys.port)
+    const b = window.sys.start('b', follower('files'))
+    equal(far.asked, [['files', 'all', { page: 1 }]], 'one that serves none follows through the first attached')
+    far.feeds[0]([1, 2])
+    await window.sys.settled()
+    equal(window.sys.read(b)?.data.rows, [1, 2], 'whose rows reach the state')
+    window.sys.stop(b)
+    await window.sys.settled()
+    equal(far.asked.at(-1), ['stopped', 'files', 'all'], 'and are stopped through it')
+    equal([local.defects, backend.defects, window.defects], [[], [], []], 'with no defect')
+  })
+
+  test(`${name}: a view nothing serves is a defect, here and in the system it was asked of`, async (t) => {
+    const alone = make(t, kernel)
+    alone.sys.start('a', follower())
+    equal(alone.defects, ['notes all is followed, and nothing serves a view'], 'nothing attached and no views')
+    await alone.sys.stop()
+
+    const backend = make(t, kernel)
+    const window = make(t, kernel)
+    window.sys.attach(backend.sys.port)
+    window.sys.start('b', follower())
+    equal(
+      [window.defects, backend.defects],
+      [[], ['notes all was asked of a system that serves no view']],
+      'the system asked says it serves none',
+    )
+    await window.sys.stop()
+    equal(window.defects, [], 'and what it gave to stop the view stops nothing, and throws nothing')
+  })
+
+  test(`${name}: an ask through a port is told its progress and how it ended, once, with the step that caused it`, async (t) => {
+    const logs = []
+    const { sys, defects } = make(t, kernel, { log: (step, from) => void logs.push([step.number, from]) })
+    let release
+    sys.start(
+      'jobs',
+      state()({
+        data: {},
+        answers: (answer) => ({
+          RUN: answer('RUN', {
+            work: async (input, { progress }) => {
+              progress({ done: 1 })
+              progress({ done: 2 })
+              await new Promise((resolve) => (release = resolve))
+              return input.n * 2
+            },
+            done: (out) => out.value,
+          }),
+          NOW: (args) => args.n + 1,
+        }),
+      }),
+    )
+    const seen = []
+    const ended = []
+    const tie = Object.freeze({ system: 'window', step: 7 })
+    sys.port.ask(
+      'jobs',
+      'RUN',
+      { n: 21 },
+      (updates) => void seen.push(...updates),
+      (outcome) => void ended.push(outcome),
+      {
+        origin: tie,
+      },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    equal([seen, ended], [[{ done: 1 }, { done: 2 }], []], 'its progress is told while it runs')
+    release()
+    await sys.settled()
+    equal(ended, [{ ok: true, value: 42 }], 'and how it ended, once')
+    equal(
+      logs.find(([, from]) => from !== undefined)?.[1],
+      tie,
+      'the step that took the ask is logged with what caused it',
+    )
+
+    const now = []
+    sys.port.ask(
+      'jobs',
+      'NOW',
+      { n: 1 },
+      () => {},
+      (outcome) => void now.push(outcome),
+    )
+    await sys.settled()
+    equal(now, [{ ok: true, value: 2 }], 'an ask with no cause is asked the same')
+    equal(logs.filter(([, from]) => from !== undefined).length, 1, 'and its step has none')
+
+    const gone = []
+    const leave = sys.port.ask(
+      'jobs',
+      'RUN',
+      { n: 1 },
+      () => {},
+      (outcome) => void gone.push(outcome),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    leave()
+    release()
+    await sys.settled()
+    equal(
+      gone.map((outcome) => outcome.ok),
+      [false],
+      'an asker that has gone is given no answer',
+    )
+
+    const mine = []
+    const direct = sys.ask(sys.at('jobs'), 'RUN', { n: 2 }, (updates) => void mine.push(...updates))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    release()
+    equal(
+      [await direct.outcome, mine],
+      [{ ok: true, value: 4 }, [{ done: 1 }, { done: 2 }]],
+      'as one asked by a handle is',
+    )
+
+    const told = []
+    sys.start('s', teller)
+    sys.port.tell('s', { type: 'HELLO', n: 5 }, { origin: tie })
+    sys.port.tell('s', { type: 'HELLO', n: 0 })
+    await sys.settled()
+    equal(sys.read(sys.at('s'))?.data.told, 25, 'what a port is told is sent to the state it names')
+    equal(
+      logs.filter(([, from]) => from !== undefined).length,
+      2,
+      'tied where it says what caused it, and not where not',
+    )
+    equal([defects, told], [[], []], 'with no defect')
+  })
+
+  test(`${name}: a state is stopped by its handle or with its owner, and its handler is run as one unit`, async (t) => {
+    const { sys, defects, units } = make(t, kernel)
+    const given = state()({
+      data: { id: (await import('../../contract/index.ts')).given, n: 0 },
+      on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+    })
+    const a = sys.start('a', given, { id: 'A' })
+    const b = sys.startFor('pack', 'b', given, { id: 'B' })
+    const c = sys.startFor('pack', 'c', given, { id: 'C' })
+    equal([sys.read(a)?.data.id, sys.read(b)?.data.id], ['A', 'B'], 'each is started with what it was given')
+    equal([a.ref, sys.at('a').ref], ['a', 'a'], 'a handle is the address of its state')
+    const before = units.length
+    sys.send(a, { type: 'INC' })
+    await sys.settled()
+    equal([sys.read(a)?.data.n, units.length - before], [1, 1], 'a handler runs in the unit the system was given')
+
+    const changed = []
+    const off = sys.subscribe((refs) => void changed.push(...refs))
+    equal(await sys.drain('pack'), [], 'a drain settles once its owner’s states have stopped')
+    equal(Object.keys(sys.snapshot()), ['a'], 'and stops those alone')
+    equal(changed.sort(), ['b', 'c'], 'a subscriber is told what changed')
+    off()
+    const d = sys.start('d', given, { id: 'D' })
+    equal(await sys.stop(d), [], 'a stop of a handle stops its state')
+    equal([Object.keys(sys.snapshot()), sys.read(d), sys.read(c)], [['a'], undefined, undefined], 'and no other')
+    equal(await sys.stop(), [], 'a stop of none stops them all')
+    equal(
+      [Object.keys(sys.snapshot()), sys.idle(), sys.closed()],
+      [[], true, false],
+      'and the system is idle, and open',
+    )
+    equal(changed.length, 2, 'one that stopped listening was told no more')
+    sys.close()
+    const late = await sys.ask(a, 'ANY', undefined).outcome
+    equal(
+      [sys.closed(), late.failure?.message],
+      [true, 'the system has stopped'],
+      'closed with no reason given, it says it stopped',
+    )
+    equal(defects, [], 'with no defect')
+  })
+  test(`${name}: a system takes the limits it is given, and a callback of a port that throws is a fault`, async (t) => {
+    const faults = []
+    const { sys, defects } = make(t, kernel, {
+      limits: { steps: 2 },
+      onFault: (error, what) => {
+        faults.push([what, error.message])
+        throw new Error('and the report of it threw')
+      },
+    })
+    const s = sys.start('s', teller)
+    sys.send(s, { type: 'HELLO', n: 0 })
+    sys.send(s, { type: 'HELLO', n: 0 })
+    await sys.settled()
+    equal(
+      [sys.read(s)?.data.told, defects.length],
+      [10, 1],
+      'past the steps it was given it takes no more, and says so',
+    )
+
+    const other = make(t, kernel, { onFault: (error, what) => void faults.push([what, error.message]) })
+    other.sys.start('q', state()({ data: {}, answers: { Q: () => 1 } }))
+    const done = []
+    other.sys.port.ask(
+      'q',
+      'Q',
+      undefined,
+      () => {},
+      (outcome) => {
+        done.push(outcome)
+        throw new Error('the transport failed')
+      },
+    )
+    sys.port.ask(
+      's',
+      'Q',
+      undefined,
+      () => {},
+      () => {
+        throw new Error('the other transport failed')
+      },
+    )
+    await Promise.all([sys.settled(), other.sys.settled()])
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(done, [{ ok: true, value: 1 }], 'it was told how the ask ended')
+    equal(
+      faults.toSorted(),
+      [
+        ['done', 'the other transport failed'],
+        ['done', 'the transport failed'],
+      ],
+      'and each throw is a fault, where what reports a fault throws too',
+    )
+  })
+}
