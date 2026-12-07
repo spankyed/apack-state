@@ -204,7 +204,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-checked',
-    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, declares an answer with work on a state that declares a write or under one, postpones what is not a list of names, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, postpones what is not a list of names, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
   },
@@ -516,13 +516,13 @@ export const CLAIMS = [
   },
   {
     id: 'gate.closed-ends-asks',
-    says: 'When the gate halts or is stopped, the runtime ends every ask it delivered that neither an answer that left nor a dropped step has ended: as `lost` after a halt, and as `unconfirmed` after a stop. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept.',
+    says: 'When the gate halts or is stopped, the runtime ends every ask it delivered that nothing has ended: as `lost` after a halt, and as `unconfirmed` after a stop. An ask has ended when an answer to it left, when a step that would have answered it was dropped, or when the runtime told the kernel its asker had gone, which ends it with nothing sent. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept.',
     from: 'review of pull request 194',
     needs: { differential: 4, real: 5 },
   },
   {
     id: 'gate.loss-after-close',
-    says: 'A store that says it kept less than it had said it was durable up to has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped.',
+    says: 'A store that says it kept less than a step that left on its word needed has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped. How far that reaches is the last step that left, not what the store said after the gate closed: a step that was dropped never left, and losing it loses nothing.',
     from: 'review of pull request 194',
     needs: { conformance: 1 },
   },
@@ -588,7 +588,7 @@ export const CLAIMS = [
   },
   {
     id: 'host.step-limit',
-    says: 'Past the limit on steps no handler runs and nothing is a step. A start, an event and an ask are refused with no log, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
+    says: 'Past the limit on steps no handler runs and nothing but a stop is a step. A start, an event and an ask are refused with no log, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
     from: 'docs/design.md, What a step takes from outside',
     needs: BEHAVIOUR,
   },

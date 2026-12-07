@@ -129,14 +129,21 @@ It is `Kernel.gate` in the contract, with a configuration of its own:
   holds that no release that left has given back, takes back every timer. For that an `acquire` output carries its
   `release`.
 - **A closed gate's runtime ends the asks still open.** An ask a durable step took may be waiting on work in flight
-  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered and every
-  answer that left or was dropped, so it ends the rest: `lost` after a halt, `unconfirmed` after a stop. The gate
+  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered, every
+  answer that left or was dropped, and every asker it told the kernel had gone, so it ends the rest: `lost` after a
+  halt, `unconfirmed` after a stop. An ask whose asker left has ended already, with nothing sent, and is not ended
+  again. The gate
   does not name them, since it never learns that an asker has gone.
 - **A stop of the gate need not follow a stop of the kernel.** Where the kernel was stopped first and that step
   left, its asks were answered by it.
-- **A store that kept less than it had said is a loss whenever it says so.** A stop that finds it so is told as a
-  loss is. After the gate has closed it is still a defect, and halts a gate that had only stopped.
-- **A loss of what the store had said was durable is said in the defect.** The steps between have left already.
+- **A store that kept less than a step that left on its word needed is a loss whenever it says so.** A stop that
+  finds it so is told as a loss is. After the gate has closed it is still a defect, and halts a gate that had only
+  stopped.
+- **A loss is measured against the last step that left.** The gate keeps that beside what the store said. A stop
+  below what the store said and not below any step that left is a stop. What the store says is durable after the
+  gate closed lets nothing go, so losing it is no loss of what left.
+- **A loss of what left is said in the defect**, with what the store had said and how far the steps that left on
+  its word go.
 - **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
   work has no output that names the asker.
 
@@ -236,12 +243,15 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A path has at most one write.** A definition with a write under a state that declares one is not started.
 - **A write whose `done` fails is over.** The failure is reported, and the state is then left as any other is.
 - **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for. Past
-  the limit on steps nothing is a step, a start included: it is refused with the limit's one defect and no log.
-- **A state with a write in flight answers nothing that needs work.** A definition with an answer written
-  `{ work, done }` on a state that declares a write, or under one, is not started: whichever settled first would fail
-  the other. An answer with work on a state above the write is held to the rules every move is.
+  the limit on steps nothing but a stop is a step: a start is refused with the limit's one defect and no log.
+- **An answer's `done` beside a write is a move like any other.** Where it would leave a state whose write has not
+  settled it is refused, a defect, and its ask ends `failed`; where the write's `done` leaves a state whose answer's
+  work has not settled, that is the defect of an answering state left. Which happens is decided by which settles
+  first, and no definition is refused for it: what a `done` will do cannot be read from a definition. A state that
+  must not depend on the order postpones the ask while its write is in flight.
 - **A promise is no value a handler gives.** `answered(promise)` and `prepared(promise)` are refused as an `async`
-  handler is.
+  handler is. A promise is what `await` would wait for, an object whose `then` is a function: a field named `then`
+  is data.
 - **What is frozen at its top is frozen through all the same**, data and inputs alike.
 - **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
@@ -285,8 +295,12 @@ contract's definition back, having checked it. The shape says the fields of each
   what its builder returned, and `{}` in its place does not compile.
 - **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has. So is what
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
+  A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
+  compiles.
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
+  A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so
+  a move is asked as if the shape had not said.
 - **Where a shape does not say, a move gives the given fields of every state under its target**, since any of them
   may be the one entered. Children that mark one field with two types then leave nothing to give: the move names
   the child, or the shape says where the state starts.

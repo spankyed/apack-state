@@ -81,6 +81,19 @@ export const synchronous = [
   }),
   loose({
     ...base,
+    // A field named `then` is data: nothing awaits a value whose `then` is not a function
+    answers: {
+      GET: () => answered({ first: 'a', ['then' as const]: 'b' }),
+      SAVE: () => ({ ['then' as const]: { after: 1 } }),
+    },
+  }),
+  loose({
+    ...base,
+    // @ts-expect-error and a value whose `then` is a function is what would be awaited
+    answers: { GET: () => answered({ ['then' as const]: () => {} }) },
+  }),
+  loose({
+    ...base,
     answers: (answer) => ({
       GET: answer('GET', {
         // @ts-expect-error nor is one what prepare hands its work
@@ -249,6 +262,7 @@ export const followsThePath = [
 // Children that mark one field with two types: which of them a move into their parent enters is what its type says
 type Two = { states: { idle: {}; p: { states: { a: { given: { id: string } }; b: { given: { id: number } } } } } }
 type First = { states: { idle: {}; p: { initial: 'a'; states: Two['states']['p']['states'] } } }
+type Either = { states: { idle: {}; p: { initial: 'a' | 'b'; states: Two['states']['p']['states'] } } }
 const p = { initial: 'a', states: { a: { data: { id: given } }, b: { data: { id: given } } } } as const
 export const startsIn = [
   state<Two, E>()({
@@ -295,6 +309,21 @@ export const startsIn = [
       idle: {},
       // @ts-expect-error and not wherever a function picks
       p: { ...p, initial: () => 'a' as const },
+    },
+  }),
+  state<Either, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error a shape that says one of two says neither, so a move must give what both are given
+      idle: { on: { INC: () => ({ at: 'p', data: { id: 'x' } }) } },
+      p: { ...p, initial: 'b' },
+    },
+  }),
+  state<Either, E>()({
+    initial: 'idle',
+    states: {
+      idle: { on: { INC: () => ({ at: 'p.a', data: { id: 'x' } }) } },
+      p: { ...p, initial: (): 'a' | 'b' => 'b' },
     },
   }),
 ]

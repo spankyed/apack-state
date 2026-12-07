@@ -3,6 +3,9 @@ import { answered, define, prepared, type AnyEvent, type Next, type StepScope } 
 import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
+/** A record with a field named `then`, which is data: it is not a function, so nothing could await it. */
+const then = (value: unknown): Record<string, unknown> => ({ [['th', 'en'].join('')]: value })
+
 export const handlers: readonly Case[] = [
   // holds: handler.innermost-first
   {
@@ -201,6 +204,9 @@ export const handlers: readonly Case[] = [
         },
         answers: {
           LATER: () => Promise.resolve(1),
+          PLAN: () => ({ first: 'a', ...then('b') }),
+          KEPT: () => answered(then(null), { data: { n: 1 } }),
+          GIVES: { prepare: () => prepared(then('b')), work: () => {}, done: () => then(1) },
           SAVE: { prepare: () => Promise.resolve(1), work: () => {}, done: () => {} },
           NOW: () => answered(Promise.resolve(1), { at: 'a' }),
           EARLY: { prepare: () => answered(Promise.resolve(1), { at: 'a' }), work: () => {}, done: () => {} },
@@ -253,6 +259,14 @@ export const handlers: readonly Case[] = [
           `${name}: a promise is no answer and no input, and no change is made`,
         )
       }
+      equal(
+        [answersTo(b.ask('s', 'PLAN', 'PLAN'), 'PLAN'), answersTo(b.ask('s', 'KEPT', 'KEPT'), 'KEPT')],
+        [[{ ok: true, value: { first: 'a', ...then('b') } }], [{ ok: true, value: then(null) }]],
+        'a record with a field named then is data: only what could be awaited is a promise',
+      )
+      const gives = only(b.ask('s', 'GIVES', 'GIVES'), 'launch')
+      equal(gives.input, then('b'), 'as what prepare hands its work')
+      equal(answersTo(b.settle(gives.work), 'GIVES'), [{ ok: true, value: then(1) }], 'and what done gives')
       const done = b.settle(only(b.ask('s', 'DONE', 'DONE'), 'launch').work)
       const [late] = answersTo(done, 'DONE')
       ok(

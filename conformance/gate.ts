@@ -309,7 +309,9 @@ export const gate: readonly Case[] = [
       )
 
       const twice = left()
-      equal(told(twice, { kind: 'lost', durable: 2, why: 'one' })[0], ['defect', 'halt'], 'a loss halts')
+      const [once, kept] = told(twice, { kind: 'lost', durable: 2, why: 'one' })
+      equal(once, ['defect', 'halt'], 'a loss halts')
+      ok(!kept.includes('had said'), 'and one that kept every step that left names nothing that has left')
       const [deeper, words] = told(twice, { kind: 'lost', durable: 0, why: 'two' })
       equal(deeper, ['defect'], 'a deeper loss after it is a defect again, and no second halt')
       ok(words.includes('durable up to 2') && words.includes('two'), 'naming what the store had said')
@@ -323,8 +325,32 @@ export const gate: readonly Case[] = [
       const raised = left()
       raised.tell({ kind: 'stop', durable: 2, why: 'closing' })
       raised.tell({ kind: 'durable', upTo: 7 })
-      const [, more] = told(raised, { kind: 'lost', durable: 5, why: 'flush' })
-      ok(more.includes('durable up to 7'), 'what the store says is durable after a stop is held to as well')
+      equal(
+        told(raised, { kind: 'lost', durable: 5, why: 'flush' })[0],
+        [],
+        'what the store says is durable after a close lets nothing go, so losing it loses nothing that left',
+      )
+      const [reached, more] = told(raised, { kind: 'lost', durable: 1, why: 'flush' })
+      equal(reached, ['defect', 'halt'], 'a loss that reaches a step that left is one')
+      ok(
+        more.includes('durable up to 7') && more.includes('steps up to 2 asked for has left'),
+        'naming what the store had said, and how far what left on its word goes',
+      )
+
+      const unsaid = left()
+      unsaid.committed(3, [answer('c')])
+      unsaid.committed(4, [answer('d')])
+      equal(
+        dropped(unsaid.tell({ kind: 'stop', durable: 2, why: 'closing' })).map((step) => step.commit),
+        [3, 4],
+        'a stop drops what it holds',
+      )
+      unsaid.tell({ kind: 'durable', upTo: 4 })
+      equal(
+        told(unsaid, { kind: 'lost', durable: 3, why: 'disk' })[0],
+        [],
+        'and a loss of a step that was dropped is no loss of what left, whatever the store said of it after',
+      )
 
       const lower = left()
       lower.tell({ kind: 'stop', durable: 2, why: 'closing' })
@@ -339,10 +365,42 @@ export const gate: readonly Case[] = [
       equal(told(below, { kind: 'lost', durable: 1, why: 'same' })[0], [], 'a loss leaves the gate at what was kept')
       const above = left()
       above.tell({ kind: 'stop', durable: 5, why: 'closing' })
+      equal(told(above, { kind: 'lost', durable: 3, why: 'flush' })[0], [], 'nothing past the last step left')
       ok(
-        told(above, { kind: 'lost', durable: 3, why: 'flush' })[1].includes('durable up to 5'),
+        told(above, { kind: 'lost', durable: 1, why: 'flush' })[1].includes('durable up to 5'),
         'and a stop leaves it at what the stop found',
       )
+
+      const ahead = gateBench(kernel)
+      ahead.tell({ kind: 'durable', upTo: 5 })
+      ahead.committed(1, [answer('a')])
+      ahead.committed(6, [answer('f')])
+      const early = ahead.tell({ kind: 'stop', durable: 3, why: 'closing' })
+      equal(
+        [
+          early.map((output) => output.kind),
+          dropped(early)[0]?.answers.map(({ outcome }) => !outcome.ok && outcome.failure.kind),
+        ],
+        [['dropped'], ['unconfirmed']],
+        'a stop below what the store said, and not below any step that left, is a stop',
+      )
+
+      const closing = gateBench(kernel)
+      closing.committed(1, [answer('a')])
+      closing.committed(2, [answer('b')])
+      equal(went(closing.tell({ kind: 'stop', durable: 2, why: 'closing' })), [1, 2], 'what a stop lets go has left')
+      equal(
+        told(closing, { kind: 'lost', durable: 1, why: 'disk' })[0],
+        ['defect', 'halt'],
+        'so a loss that reaches it is one',
+      )
+
+      const unheld = gateBench(kernel, false)
+      unheld.committed(1, [answer('a')])
+      unheld.committed(2, [answer('b')])
+      const [plain, unpromised] = told(unheld, { kind: 'lost', durable: 0, why: 'disk' })
+      equal(plain, ['defect', 'halt'], 'with a store that only commits a loss is a defect and a halt')
+      ok(!unpromised.includes('had said'), 'which names no word the store never gave')
     },
   },
 
