@@ -370,6 +370,26 @@ work never calls back.
 - It is one piece of settled work. Section 2.1 owes it every `done` from its first commit, and a drain waits for the
   whole of it (section 5.1).
 
+**Phases or states.** Phases are for a straight line: two or three steps with work between them, through which
+the state takes the same events in the same way. While they run the state's path does not change. That the operation
+is halfway is in `data` and in what the snapshot shows as pending, so a handler that has to act differently in the
+middle of it reads `data` to find out.
+
+An operation is written as states, each declaring its own work, when any of these holds:
+
+- an event means something else while it runs, as a close does in the middle of a restart;
+- what it holds differs from phase to phase, so that one shape of `data` would carry fields that are optional only
+  because of where the operation is;
+- it branches or repeats, which a list cannot say.
+
+The paper has the reason: a component's active path "determines its available fields, handlers and work scopes"
+([state-system-programming.md](../paper/state-system-programming.md), section 3). Phases keep every rule of the
+model, since each `done` is a step and work touches nothing, and they leave that one idea unused. Whoever asked is
+then answered that the operation has begun, and follows the state's view to see it end.
+
+Which of the terminal's operations are a line and which are states was not read. A restart checks at its second step
+whether the terminal was closed meanwhile, which is the first of the three signs.
+
 **What it costs under the gate.** The launch of each phase leaves as any output does (section 4). A `done` that
 writes no rows lets it out at once when nothing is held, and behind the last held commit otherwise. A `done` that
 writes rows holds it for one sync. Which of the terminal's steps write rows was not read.
