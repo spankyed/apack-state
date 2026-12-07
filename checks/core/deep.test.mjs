@@ -114,3 +114,16 @@ test('of two getters, the one a walk into each field as it meets it comes to fir
   const defect = outputs.find((output) => output.kind === 'defect')
   ok(defect?.message.includes('reads deeper through a getter'), `it names the deeper one: ${defect?.message}`)
 })
+
+test('a value that holds itself is walked once, so the getter it names is the one met first all the same', () => {
+  // An ask's args are walked from their top. Under their first field they are met again, then a getter: walked
+  // again from their top there, they would name the getter in their second field
+  const getter = (name) => Object.defineProperty({}, name, { get: () => 1, enumerable: true })
+  const args = { first: { back: undefined, under: getter('deeper') }, second: getter('shallower') }
+  args.first.back = args
+  let config = core.step(core.create(), { at: 1, kind: 'start', ref: 's', state }).config
+  const input = { at: 2, kind: 'ask', to: 's', name: 'ECHO', from: 'q', args }
+  const answer = core.step(config, input).outputs.find((output) => output.kind === 'answer')
+  const message = answer?.outcome.ok === false ? answer.outcome.failure.message : ''
+  ok(message.includes('reads deeper through a getter'), `it names the deeper one: ${message}`)
+})
