@@ -4,6 +4,7 @@
 import { asks } from './asks.ts'
 import type { Case } from './bench.ts'
 import { data } from './data.ts'
+import { drain } from './drain.ts'
 import { edges } from './edges.ts'
 import { gate } from './gate.ts'
 import { handlers } from './handlers.ts'
@@ -36,4 +37,5 @@ export const cases: readonly Case[] = [
   ...progress,
   ...edges,
   ...reconcile,
+  ...drain,
 ]

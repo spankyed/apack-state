@@ -946,6 +946,7 @@ const handle = (
     queue: w.queue.length,
     changes: w.changes.length,
     reloads: w.reloads.length,
+    handled: w.handled.length,
   }
   const moves = w.cfg.running[record.ref]?.moves
   // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
@@ -972,6 +973,7 @@ const handle = (
     w.queue.length = saved.queue
     w.changes.length = saved.changes
     w.reloads.length = saved.reloads
+    w.handled.length = saved.handled
     const refused = error instanceof Refused || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)

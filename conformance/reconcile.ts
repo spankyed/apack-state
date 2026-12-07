@@ -141,10 +141,10 @@ export const reconcile: readonly Case[] = [
       equal(
         of(entered, 'launch').map((launch) => [launch.ref, launch.input]),
         [
-          ['s', undefined],
           ['s/kid', undefined],
+          ['s', undefined],
         ],
-        'and launches its read',
+        'and launches its read, after the work of the state it started',
       )
       b.event('s', { type: 'N', n: 5 } as AnyEvent)
       equal([asked, b.read('s/kid')?.data], [1, { id: '0', n: 0 }], 'a change to data asks it nothing again')
@@ -166,7 +166,7 @@ export const reconcile: readonly Case[] = [
         ],
         'stops following its view, and drops its read with the work of the state it started',
       )
-      equal(handledOf(left), ['event s OFF ok', 'stop s/kid stop ok'], 'in the step that left it')
+      equal(handledOf(left), ['stop s/kid stop ok', 'event s OFF ok'], 'in the step that left it, as part of its move')
       const again = b.event('s', 'ON')
       equal(
         [asked, of(again, 'follow').length, of(again, 'launch').length, running(b)],
@@ -401,8 +401,8 @@ export const reconcile: readonly Case[] = [
       equal(running(b), ['s'], 'leaving the state that started it stops it and everything under it')
       equal(
         handledOf(shut),
-        ['event s SHUT ok', 'stop s/branch/leaf stop ok', 'stop s/branch stop ok'],
-        'innermost first',
+        ['stop s/branch/leaf stop ok', 'stop s/branch stop ok', 'event s SHUT ok'],
+        'innermost first, as part of the move',
       )
       equal(
         [of(shut, 'unfollow').length, of(shut, 'release').map((release) => release.hold), of(shut, 'stopped')],
@@ -632,7 +632,7 @@ export const reconcile: readonly Case[] = [
       const good = b.event('s', { type: 'SET', id: 'y' } as AnyEvent)
       equal(
         [b.read('s/kid')?.data, of(good, 'abort').length, of(good, 'launch').map((launch) => launch.input)],
-        [{ id: 'y', n: 0 }, 2, [{ id: 'y' }, undefined]],
+        [{ id: 'y', n: 0 }, 2, [undefined, { id: 'y' }]],
         'and another value asks again, and is what it now wants',
       )
       ok(launchOf(started, 's/kid') > 0, 'the first launch was the state’s own work')
