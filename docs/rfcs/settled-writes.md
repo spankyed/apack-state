@@ -17,9 +17,10 @@ top-level export or a second kind of thing: it is a contract for work a state al
   `D`, and the declaration that lets a launch go ahead is not built.
 - **Section 2.6 is the next change** after those. It makes an `async` handler not compile, and apack-state's own
   checks and documents move in it.
-- **Nothing is built for work that asks its own state.** Six of the terminal's seven operations are one step, work
-  and one step once section 2.3 is in, and its restart is states (section 2.5). Declared work with several phases
-  is deferred ([phases.md](../deferred/phases.md)) and holds nothing up.
+- **Nothing is built for work that asks its own state.** Six of the terminal's seven operations have one piece of
+  work, and its restart is states (section 2.5). Seven of its 12 sites go once section 2.3 is in. Five stay until
+  the terminal is rewritten, because create, close and restart wait for restore before their first step. Declared
+  work with several phases is deferred ([phases.md](../deferred/phases.md)) and holds nothing up.
 - **Drain is built after that change**, once, on the kernel as it then is. #182 is what it is built from and is
   closed without merging.
 - **apack moves in one change**, which is its pin moving to the commit that has drain. It never pins a commit where
@@ -318,17 +319,41 @@ kernel runs. Neither is built. Read one by one, the sites do not ask for either:
 
 | Operation | Sites | What it is | Becomes |
 |---|---|---|---|
-| Create a terminal | `ALLOCATE_OPENING` :1354, `COMMIT_CREATED` :1390 | A step, the session opened, a step | A two-phase answer |
-| Close a terminal | `BEGIN_CLOSE` :1431 | A step, the session ended, and a removal where the session's exit will not bring one | A two-phase answer |
+| Create a terminal | `ALLOCATE_OPENING` :1354, `COMMIT_CREATED` :1390 | A wait for restore, a step, the session opened, a step | A two-phase answer, once the wait is gone |
+| Close a terminal | `BEGIN_CLOSE` :1431 | A wait for restore, a step, the session ended, and a removal where the session's exit will not bring one | A two-phase answer, once the wait is gone |
 | Resize, asked | `PLAN_RESIZE` :1477, `FINISH_RESIZE` :371 | A step that plans, the session resized, a step that accepts the size if no later resize was planned | A two-phase answer |
 | A client stops fitting | `PLAN_RESIZE` :822, then the same `FINISH_RESIZE` | The same, started by a call | A call |
-| A client is forgotten | `COLLECT_CLIENT_FITS` :770, then a resize for each terminal | One step that plans every terminal, then the resize above once for each | A step that makes one call for each terminal |
-| Restore at start | `ALLOCATE_OPENING` :397 and :488 | For each stored row, a step, a session taken up or opened, a step | A read whose `done` makes one call for each row |
-| Restart a terminal | `BEGIN_RESTART` :570, `ATTACH_RESTARTED` :616, `COMMIT_RESTARTED` :650 | Three steps and two works | States |
+| A client is forgotten | `COLLECT_CLIENT_FITS` :770, then a resize for each terminal | One step that plans every terminal and lists the client's recordings, then the resize above once for each terminal and a close for each recording | A step that makes one call for each |
+| Restore at start | `ALLOCATE_OPENING` :397 and :488 | For each stored row in turn: a step, a session taken up or, where that fails, a second step and a session opened, a step | A step that makes one call for each row, one at a time |
+| Restart a terminal | `BEGIN_RESTART` :570, `ATTACH_RESTARTED` :616, `COMMIT_RESTARTED` :650 | A wait for restore, three steps and two works | States |
 
-Six of the seven begin their `work` by asking for a step. That step is `prepare`, or the handler that makes the call,
-written in the wrong place: a two-phase answer could not take it while `prepare` could not write, which section 2.3
-changes. None of the six has a second piece of work.
+All nine handlers these reach were read. `ALLOCATE_OPENING` adds one to a counter and reads nothing else, so the step
+before the work can take it, twice for a restored row whose session may have to be opened. `PLAN_RESIZE`,
+`COLLECT_CLIENT_FITS`, `BEGIN_CLOSE` and `BEGIN_RESTART` each read, write and decide what the work is given. That is
+a `prepare`, or the handler that makes the call, written in the wrong place: a two-phase answer could not take it
+while `prepare` could not write, which section 2.3 changes. `COMMIT_CREATED`, `FINISH_RESIZE` and `COMMIT_RESTARTED`
+each apply what the work gave and answer, which is a `done`. Only `ATTACH_RESTARTED` stands between two pieces of
+work, so six of the seven operations have one.
+
+Work also sends its state an event without waiting, through the runtime's `dispatch`, at 11 sites. Eight are the last
+thing their work does, which is a `done`. One comes before its work, and two have no work between them and the step
+before. And start is two works: restore, then ending the kept sessions that no terminal claimed, which reads the
+terminals restore committed. That is a second state after `initializing`, and nobody asked for it.
+
+**The wait for restore.** Counting `dispatchStep` sites missed a second way the terminal's work reads its state.
+Eight of its answers begin with `await awaitRestore(…)`, a promise the runtime opens when the state reaches `idle`,
+and six of them read `scope.data` after it. Three only read and answer (`REFRESH_LIST`, `OPEN_TERMINAL_TAB`,
+`REWIND_SEEK`): work that waits, and a `done` that reads. Five do a step's worth before their work. Create checks the
+limit and takes an opening, close and restart run their first step, and `KEEP_TERMINAL` and `REWIND` look the
+terminal up. That step cannot be `prepare`, which runs when the ask arrives, while rows are still being restored.
+
+By the rule below that is states and not phases. The ask means "not yet" in `initializing` and "do it" in `idle`,
+both of which the terminal has, and `restoreReady` is that path kept by hand as a promise. What the library lacks is
+a way for an ask to wait for a state that takes it: one that no active state handles is answered `unavailable`.
+It ends one of two ways, and neither is decided here: `initializing` refuses the five as `not-ready`, which create,
+close and restart already declare, or the kernel holds an ask for a later state. Until the terminal is rewritten,
+each of the five is a two-phase answer whose `work` waits for restore and then asks for its first step through
+`dispatchStep`, which `KEEP_TERMINAL` and `REWIND` do not do today and would have to.
 
 **Phases or states.** An operation with more than one piece of work is a straight line, or it is not.
 
@@ -343,14 +368,15 @@ The paper has the reason: a component's active path "determines its available fi
 ([state-system-programming.md](../paper/state-system-programming.md), section 3). Whoever asked is then answered
 that the operation has begun, and follows the state's view to see it end.
 
-Restart has all three. `ATTACH_RESTARTED` asks whether the terminal was closed while the new session was opening.
+Restart has all three. `ATTACH_RESTARTED` asks whether the terminal was closed while the new session was opening,
+and `COMMIT_RESTARTED` asks again whether it is still live on that session.
 Each terminal's record carries a `state.kind` of `live`, `exited` or `closing`, which is a path kept by hand. The
 work branches on whether a session was taken up again or opened. A second `RESTART_TERMINAL` for the same terminal
 is joined to the first through a map of promises on the runtime. So a terminal is a state of its own, with
 `restarting` a place in it. That is a rewrite of the terminal, and apack's move does not wait for it: until then a
-restart is a two-phase answer whose `prepare` is `BEGIN_RESTART` and whose `work` keeps its two `dispatchStep`
-calls. They reach the state through the runtime's own `dispatch`, which nothing here takes away, and they are the
-one place left where work reaches its state.
+restart keeps its three `dispatchStep` calls inside the `work` of a two-phase answer. With create's first and
+close's, five of the 12 sites are left. They reach the state through the runtime's own `dispatch`, which nothing
+here takes away.
 
 A straight line of two or more works would be declared as phases, which
 [phases.md](../deferred/phases.md) sketches and defers: the census above found no caller for it.
@@ -369,6 +395,9 @@ things in this document cannot reach it:
 - section 2.1 settles a two-phase answer whose asker has left, and says nothing of a plain `async` handler;
 - a drain interrupts `run` (section 5.1);
 - the gate cannot hold what runs after an `await` (section 4).
+
+Five of the terminal's answers do not divide into those three parts: each waits, then reads its state, then works
+(section 2.5).
 
 The change proposed, in four rules:
 
@@ -455,7 +484,7 @@ What it does not settle, section 7's question 3 does.
 | K | 7 | 2.1 and 2.2 |
 | R | 9 | 2.2, and 2.3 where it comes before the work |
 | I | 1 | 2.3 |
-| S | 12 call sites in the terminal | 2.3 for ten of them; restart's two stay until the terminal is states (2.5) |
+| S | 12 call sites in the terminal | 2.3 for seven of them; create's first, close's and restart's three stay until the terminal is states (2.5) |
 
 Two K sites, 611 and 677, come after a second claim, on the pack id a manifest names, taken in the middle of the
 work. It is not a step (section 7, question 5).
@@ -466,8 +495,8 @@ writing the `trustedRepositories` setting. As a two-phase answer the read is `wo
 
 What goes from apack once the sites are moved: both `commitInStep` helpers, `CommitSettlement`,
 `afterCommittedOperation`, `pendingCommits`, the `active` flag, the eleven internal events whose bodies move into
-`done` (eight in the packs system, three in the library), the function on seven of the terminal's nine, and the seven
-`await Promise.resolve()`. `dispatchStep` and `pendingSteps` stay for restart's two events until the terminal is
+`done` (eight in the packs system, three in the library), the function on four of the terminal's nine, and the seven
+`await Promise.resolve()`. `dispatchStep` and `pendingSteps` stay for five of the 12 sites until the terminal is
 states (section 2.5).
 
 ## 3. A write outside the store
@@ -911,8 +940,13 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   whether a button is disabled while its call is pending, which decides whether a cancel followed by the same call
   can be reached; and the busy refusal's order, which is read and was not run.
 - How much of #181's kernel path the calls path would replace (section 6.1).
-- The terminal's 12 call sites were read one by one. All are awaited and are reached from work a state declares, two
-  of them through `scope.outside` in a `run`. A restart's promise is
+- A scan of apack for an `async` function that reads `data` from a parameter after its first `await`, over the 655
+  source files of the built-in pack, the host, the server and the renderer at `1b6afd4107`, found 11. Six are the
+  terminal's answers of section 2.5. The terminal's `run` reads it between its two works. The git watcher's `run`,
+  `pr.MERGE_PR` and `pr.DELETE_BRANCH` read it after their work, as a `done` would, and one is not a handler. The scan
+  does not see `data` taken apart in the parameter list, or a read inside the awaited expression.
+- The terminal's 12 call sites and the nine handlers they reach were read one by one. All are awaited and are
+  reached from work a state declares, two of them through `scope.outside` in a `run`. A restart's promise is
   kept on the runtime and takes no signal, so it outlives its asker, and a second asker awaits steps it did not
   start.
 - Whether there is a function-carrying event the census missed. It reads type literals with a `type` member; an event

@@ -69,33 +69,38 @@ As properties, for the change that builds it:
 
 ## Why it is deferred
 
-**No call site needs it.** The terminal is the only place in apack that asks its own state from inside work, at 12
-call sites in seven operations (read at `monorepo@1b6afd4107`,
-`packages/default-setup/src/features/code/be/features/terminal.ts`):
+**No call site needs it.** The terminal is the only place in apack that asks its own state from inside work and
+waits for the answer, at 12 call sites in seven operations (read at `monorepo@1b6afd4107`,
+`packages/default-setup/src/features/code/be/features/terminal.ts`, with the nine handlers the sites reach):
 
 | Operation | Sites | What it is | Becomes |
 |---|---|---|---|
-| Create a terminal | `ALLOCATE_OPENING` :1354, `COMMIT_CREATED` :1390 | A step, the session opened, a step | One phase |
-| Close a terminal | `BEGIN_CLOSE` :1431 | A step, the session ended, and a removal where the session's exit will not bring one | One phase |
+| Create a terminal | `ALLOCATE_OPENING` :1354, `COMMIT_CREATED` :1390 | A wait for restore, a step, the session opened, a step | One phase, once the wait is gone |
+| Close a terminal | `BEGIN_CLOSE` :1431 | A wait for restore, a step, the session ended, and a removal where the session's exit will not bring one | One phase, once the wait is gone |
 | Resize, asked | `PLAN_RESIZE` :1477, `FINISH_RESIZE` :371 | A step that plans, the session resized, a step that accepts the size if no later resize was planned | One phase |
 | A client stops fitting | `PLAN_RESIZE` :822, then the same `FINISH_RESIZE` | The same, started by a call | One phase |
-| A client is forgotten | `COLLECT_CLIENT_FITS` :770, then a resize for each terminal | One step that plans every terminal, then the resize above once for each | A step that makes one call for each terminal, each one phase |
-| Restore at start | `ALLOCATE_OPENING` :397 and :488 | For each stored row, a step, a session taken up or opened, a step | A read whose `done` makes one call for each row, each one phase |
-| Restart a terminal | `BEGIN_RESTART` :570, `ATTACH_RESTARTED` :616, `COMMIT_RESTARTED` :650 | Three steps and two works | States |
+| A client is forgotten | `COLLECT_CLIENT_FITS` :770, then a resize for each terminal | One step that plans every terminal and lists the client's recordings, then the resize above once for each terminal and a close for each recording | A step that makes one call for each, each one phase |
+| Restore at start | `ALLOCATE_OPENING` :397 and :488 | For each stored row in turn: a step, a session taken up or, where that fails, a second step and a session opened, a step | A step that makes one call for each row, one at a time, each one phase |
+| Restart a terminal | `BEGIN_RESTART` :570, `ATTACH_RESTARTED` :616, `COMMIT_RESTARTED` :650 | A wait for restore, three steps and two works | States |
 
-Six of the seven begin their `work` by asking for a step. That step is `prepare`, or the handler that makes the call,
-written in the wrong place: a two-phase answer could not take it while `prepare` could not write, which section 2.3 of
-the RFC changes. None of the six has a second piece of work.
+Six of the seven have one piece of work. The step they ask for before it is `prepare`, or the handler that makes the
+call, written in the wrong place: a two-phase answer could not take it while `prepare` could not write, which section
+2.3 of the RFC changes. `ALLOCATE_OPENING` adds one to a counter and reads nothing else, so the step before the work
+takes it, twice for a restored row whose session may have to be opened after it could not be taken up.
 
-Restart is the only one that does, and it is not a line. `ATTACH_RESTARTED` asks whether the terminal was closed
-while the new session was opening. Each terminal's record carries a `state.kind` of `live`, `exited` or `closing`,
-which is a path kept by hand. The work branches on whether a session was taken up again or opened, and keeps the
-session only for some. A second `RESTART_TERMINAL` for the same terminal is joined to the first through a map of
-promises on the runtime. By the rule in section 2.5 of the RFC that is states: a terminal that is a state of its own,
-with `restarting` a place in it where a close and a second restart each mean what that place says.
+Restart is the only one with two, and it is not a line. `ATTACH_RESTARTED` asks whether the terminal was closed
+while the new session was opening, and `COMMIT_RESTARTED` asks again whether it is still live on that session. Each
+terminal's record carries a `state.kind` of `live`, `exited` or `closing`, which is a path kept by hand. The work
+branches on whether a session was taken up again or opened, and keeps the session only for some. A second
+`RESTART_TERMINAL` for the same terminal is joined to the first through a map of promises on the runtime. By the rule
+in section 2.5 of the RFC that is states: a terminal that is a state of its own, with `restarting` a place in it
+where a close and a second restart each mean what that place says.
 
-The internal handlers of the nine events were read for three of them (`ATTACH_RESTARTED`, `BEGIN_CLOSE`,
-`FINISH_RESIZE`), and the rest by their call sites.
+**The wait for restore is not a caller either.** Eight of the terminal's answers begin by awaiting a promise the
+runtime opens when the state reaches `idle`, and five of them (create, close, restart, keep, open a recording) then
+do a step's worth before their work. That is a wait, a step, work and a step, with an asker waiting for the end. It
+is not a line through one place: the ask means "not yet" in `initializing` and "do it" in `idle`. By the rule it is
+states, and the trigger below does not name it. Section 2.5 of the RFC has what it leaves open.
 
 **It is a second way to say a sequence.** The library's own way is a path. A list of phases is a small machine inside
 an answer, and it leaves unused the idea that a state's active path "determines its available fields, handlers and
@@ -109,9 +114,9 @@ want a caller before building it, and not a reason against it for a real line.
   while its owner drains is dropped and traced, so this is for work that a start does again, as the terminal's
   restore is.
 - Anything with one of the three signs of section 2.5 is states.
-- apack's restart keeps its two `dispatchStep` calls, inside the `work` of a two-phase answer whose `prepare` is
-  `BEGIN_RESTART`, until the terminal is states. They reach the state through the runtime's own `dispatch`, which no
-  change in the RFC takes away, and they are the one place left where work reaches its state.
+- apack's restart keeps its three `dispatchStep` calls, and create and close their first, inside the `work` of a
+  two-phase answer, until the terminal is states. They reach the state through the runtime's own `dispatch`, which
+  no change in the RFC takes away.
 
 ## Trigger that brings it back
 
