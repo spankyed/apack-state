@@ -6,7 +6,7 @@ import * as path from 'node:path'
 
 /**
  * Each layer: what it is, and the layers it may import. None sees a library but the language's own, but for the
- * models, which `@apackdev/orderings` runs. A `pure` layer
+ * simulated host and the models, which `@apackdev/orderings` schedules. A `pure` layer
  * is one a step runs in: the linter refuses it a promise, a clock and a random number, which the language's own
  * library has (`.oxlintrc.json`, held to this table by `tools/purity.test.mjs`).
  */
@@ -20,9 +20,17 @@ export const LAYERS = {
     is: 'What apack needs, written the way apack would write it',
     sees: ['contract', 'door', 'conformance'],
   },
+  host: {
+    is: 'A kernel driven over a store, a clock and what is outside, each of them a port',
+    sees: ['contract'],
+  },
+  sim: {
+    is: 'The ports of a simulated host: a store, a clock and calls outside, done when a schedule says',
+    sees: ['contract', 'host'],
+  },
   models: {
-    is: 'Small systems on a model host, run under every order their parts can land in',
-    sees: ['contract', 'conformance'],
+    is: 'Small systems on the simulated host, run under every order their parts can land in',
+    sees: ['contract', 'conformance', 'host', 'sim'],
   },
 }
 

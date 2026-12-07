@@ -1,0 +1,631 @@
+// The host: a kernel driven over a store, a clock and whatever is outside. It does what a step's outputs ask once
+// the gate lets the step go, and hands back what that brings as the next input, one input at a time. It is the
+// same program on the simulated store and clock a check gives it as on the real ones a runtime gives it: what
+// differs is in the ports, and nothing here knows which it has.
+import type {
+  AnyEvent,
+  Config,
+  Data,
+  Def,
+  GateConfig,
+  GateInput,
+  Input,
+  Kernel,
+  Limits,
+  Outcome,
+  Output,
+  Signal,
+  StepLog,
+  Time,
+  Unit,
+  Value,
+  WorkFailure,
+} from '../contract/index.ts'
+
+/** An input without its time, which the host reads from its clock. */
+export type Body = Input extends infer I ? (I extends unknown ? Omit<I, 'at'> : never) : never
+
+// ---- The ports ----
+
+/** What the store says of itself after it has been written to. */
+export interface StoreTold {
+  /** It is durable up to this commit. */
+  readonly durable: (upTo: number) => void
+  /** It kept the commits up to `durable` and lost every one after. */
+  readonly lost: (durable: number, why: string) => void
+}
+
+export interface Store {
+  /** Whether it says how far it is durable. Where it does not, a step leaves as it commits. */
+  readonly watermark: boolean
+  /** Runs a handler, and takes back the rows it wrote if it throws. */
+  readonly unit: Unit
+  /** The number of its last commit. It is read after each step, and is above the one before where the step wrote. */
+  readonly committed: () => number
+  /** How far it is durable now. */
+  readonly durable: () => number
+  /** Tells how far it is durable, each time that moves, and of a loss. It gives a way to stop being told. */
+  readonly watch: (told: StoreTold) => () => void
+}
+
+export interface Clock {
+  readonly now: () => Time
+  /** Runs `run` once, `ms` from now, and gives a way to take that back. */
+  readonly after: (ms: number, run: () => void) => () => void
+}
+
+/** How something outside ended: what it gave, or what it threw. */
+export type Landed = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown }
+
+/**
+ * Calls what is outside the kernel: a piece of work, an acquire or a release. `job` is run once, and `landed` is
+ * told once, with what it gave when that was there to give. A port chooses when each of the two happens.
+ */
+export type Calls = (
+  what: 'work' | 'acquire' | 'release',
+  id: number,
+  job: () => unknown,
+  landed: (how: Landed) => void,
+) => void
+
+/** What ties a step of one system to the step of another that it caused: which system, and which step. */
+export interface Tie {
+  readonly system: string
+  readonly step: number
+}
+
+/**
+ * What the host calls out to. Each is optional, and each may throw: a throw is a fault, told to `fault`, and it
+ * ends nothing early and keeps nothing behind it from leaving.
+ */
+export interface Outside {
+  /** A peer is sent an event, with the step that sent it. */
+  readonly peer?: (peer: string, event: AnyEvent, tie: Tie) => void
+  /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
+  readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
+  readonly defect?: (defect: { readonly message: string; readonly ref?: string; readonly error?: unknown }) => void
+  readonly trace?: (about: string, line: string) => void
+  /** A step's log, and the step of another system that caused it where one did. */
+  readonly log?: (step: StepLog, from: Tie | undefined) => void
+  /** A callback threw. */
+  readonly fault?: (error: unknown, what: string) => void
+}
+
+/** What a check watches of a host. A runtime gives none of it, and what one of these throws is not held. */
+export interface Watch {
+  /** The kernel was given an input: what it gave back, and the commit after it. */
+  readonly stepped?: (step: {
+    readonly input: Body
+    readonly outputs: readonly Output[]
+    readonly commit: number
+    readonly wrote: boolean
+  }) => void
+  /** An output is leaving, before it is done. */
+  readonly leaves?: (output: Output, commit: number) => void
+  /** A step the gate held will never leave. */
+  readonly dropped?: (commit: number, why: string) => void
+  /** An ask was ended, each time it was. */
+  readonly ended?: (to: string, outcome: Outcome) => void
+  /** The kernel or the gate was given something, and what that made has been done. */
+  readonly after?: () => void
+}
+
+export interface Ports {
+  readonly kernel: Kernel
+  readonly store: Store
+  readonly clock: Clock
+  /** Without it, a job is run at once and lands when what it gave is there. */
+  readonly calls?: Calls
+  readonly outside?: Outside
+  readonly watch?: Watch
+  readonly limits?: Partial<Limits>
+  /** What this system is called in a tie. */
+  readonly name?: string
+}
+
+// ---- What a host is ----
+
+/** An ask under way. */
+export interface Asking {
+  /** How it ends. It always ends: with an answer, or with why there is none. */
+  readonly outcome: Promise<Outcome>
+  /** Whoever asked has gone: the ask is given up, and nothing is sent for it. */
+  readonly gone: () => void
+}
+
+export interface Host {
+  readonly start: (ref: string, state: Def, given?: Data, owner?: string) => void
+  /** Stops one state an input started, or all of them. It settles, with what was given up, once all is given back. */
+  readonly stop: (ref?: string) => Promise<readonly string[]>
+  /** Stops every state of an owner. It settles, with what was given up, once all they had is given back. */
+  readonly drain: (owner: string) => Promise<readonly string[]>
+  /** Sends a state an event. `from` is the step of another system that caused it. */
+  readonly send: (to: string, event: AnyEvent, from?: Tie) => void
+  readonly ask: (
+    to: string,
+    name: string,
+    args?: unknown,
+    asker?: { readonly from?: string; readonly progress?: (updates: readonly unknown[]) => void },
+  ) => Asking
+  /** Hands the kernel an input as it is: now, or once the outputs that are leaving have left. */
+  readonly input: (input: Body) => void
+  /** What a reader sees: the configuration of the last step that left. */
+  readonly read: (ref: string) => Value | undefined
+  readonly snapshot: () => Readonly<Record<string, Value>>
+  /** What the kernel holds, whether or not it has left. */
+  readonly ahead: (ref: string) => Value | undefined
+  /** Told the addresses that changed, each time a step that changed any leaves. It gives a way to stop. */
+  readonly subscribe: (changed: (refs: readonly string[]) => void) => () => void
+  /** Stops the system: what is durable leaves, the rest is dropped, and everything outside is given back. */
+  readonly close: (why: string) => void
+  readonly closed: () => boolean
+  /** Whether the kernel has nothing in flight and the gate holds no step. */
+  readonly idle: () => boolean
+  /** Settles once nothing is in flight, nothing is held back and nothing outside is still to land. */
+  readonly settled: () => Promise<void>
+  /** The signal of a piece of work or an acquire, by its id. */
+  readonly signal: (id: number) => Signal | undefined
+  /** Every callback that threw. */
+  readonly faults: readonly unknown[]
+}
+
+const failed = (error: unknown): { ok: false; failure: WorkFailure } => ({
+  ok: false,
+  failure: { kind: 'failed', message: error instanceof Error ? error.message : String(error), error },
+})
+
+const direct: Calls = (_what, _id, job, landed) => {
+  let gave: unknown
+  try {
+    gave = job()
+  } catch (error) {
+    landed({ ok: false, error })
+    return
+  }
+  void Promise.resolve(gave).then(
+    (value) => landed({ ok: true, value }),
+    (error: unknown) => landed({ ok: false, error }),
+  )
+}
+
+interface Open {
+  readonly resolve?: (outcome: Outcome) => void
+  readonly progress?: (updates: readonly unknown[]) => void
+}
+
+/** What is held outside for one `acquire`. */
+interface Holding {
+  readonly release: (held: unknown) => unknown
+  /** Whether its acquire has ended, and gave something to give back. */
+  state: 'acquiring' | 'held' | 'failed'
+  kept: unknown
+  /** Whether a release that left has given it back, or is doing so. */
+  released: boolean
+}
+
+export const host = (ports: Ports): Host => {
+  const { kernel, store, clock } = ports
+  const calls = ports.calls ?? direct
+  const outside = ports.outside ?? {}
+  const watch = ports.watch ?? {}
+  const name = ports.name ?? 'system'
+  let config: Config = kernel.create(ports.limits === undefined ? {} : { limits: ports.limits })
+  let shown: Config = config
+  let gate: GateConfig = kernel.gate.create({ watermark: store.watermark })
+  let closed: string | undefined
+  let busy = false
+  let landing = 0
+  let asks = 0
+  const waiting: (() => void)[] = []
+  const faults: unknown[] = []
+  const open = new Map<string, Open>()
+  const signals = new Map<number, { aborted: boolean }>()
+  const live = new Set<number>()
+  const holdings = new Map<number, Holding>()
+  const timers = new Map<number, () => void>()
+  const views = new Map<number, () => void>()
+  const subscribers = new Set<(refs: readonly string[]) => void>()
+  const stops = new Map<string, ((gaveUp: readonly string[]) => void)[]>()
+  const drains = new Map<string, ((gaveUp: readonly string[]) => void)[]>()
+  const rests: (() => void)[] = []
+  /** The step of another system that caused an input, kept until the step it begins is logged. */
+  const ties = new Map<Body, Tie>()
+
+  /** Calls out, and holds what it throws: a callback that throws is a fault and stops nothing. */
+  const safe = <T>(what: string, run: () => T): T | undefined => {
+    try {
+      return run()
+    } catch (error) {
+      faults.push(error)
+      try {
+        outside.fault?.(error, what)
+      } catch {
+        // What reports a fault has thrown too, and there is nobody left to tell
+      }
+      return undefined
+    }
+  }
+
+  const quiet = (): boolean =>
+    !busy &&
+    waiting.length === 0 &&
+    landing === 0 &&
+    (closed !== undefined || (kernel.idle(config) && kernel.gate.idle(gate)))
+
+  const rest = (): void => {
+    if (!quiet()) return
+    for (const settle of rests.splice(0)) settle()
+  }
+
+  /** One thing at a time: what is asked for while another is under way waits for it, in the order asked. */
+  const turn = (run: () => void): void => {
+    if (busy) {
+      waiting.push(run)
+      return
+    }
+    busy = true
+    try {
+      run()
+      for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) next()
+    } finally {
+      busy = false
+    }
+    rest()
+  }
+
+  const end = (to: string, outcome: Outcome): void => {
+    watch.ended?.(to, outcome)
+    const asker = open.get(to)
+    open.delete(to)
+    asker?.resolve?.(outcome)
+  }
+
+  const waiters = (
+    table: Map<string, ((gaveUp: readonly string[]) => void)[]>,
+    key: string,
+    gaveUp: readonly string[],
+  ): void => {
+    const first = table.get(key)?.shift()
+    if (table.get(key)?.length === 0) table.delete(key)
+    first?.(gaveUp)
+  }
+
+  /** Something outside has landed: it is one thing fewer to wait for, whatever is done with it. */
+  const land = (then: () => void): void => {
+    landing -= 1
+    then()
+    rest()
+  }
+
+  const giveBack = (hold: number, holding: Holding): void => {
+    if (holding.released || holding.state !== 'held') return
+    holding.released = true
+    landing += 1
+    calls(
+      'release',
+      hold,
+      () => holding.release(holding.kept),
+      () => land(() => {}),
+    )
+  }
+
+  /**
+   * The gate has closed. With no step, everything outside is given back: every signal is aborted, every timer and
+   * view is taken back, what is held is released once its acquire has ended, and every ask nothing ended is ended.
+   */
+  const shut = (kind: string, why: string): void => {
+    closed = kind
+    for (const signal of signals.values()) signal.aborted = true
+    live.clear()
+    for (const cancel of timers.values()) safe('timer', cancel)
+    timers.clear()
+    for (const stop of views.values()) safe('view', stop)
+    views.clear()
+    for (const [hold, holding] of holdings) giveBack(hold, holding)
+    for (const to of [...open.keys()]) end(to, { ok: false, failure: { kind, message: why } })
+    for (const table of [stops, drains]) {
+      for (const settles of table.values()) for (const settle of settles) settle([])
+      table.clear()
+    }
+  }
+
+  const send = (input: Body): void => turn(() => take(input))
+
+  const act = (output: Output, step: number): void => {
+    switch (output.kind) {
+      case 'publish':
+        for (const told of subscribers) safe('subscriber', () => told(output.changed))
+        break
+      case 'launch': {
+        const signal = { aborted: false }
+        const work = output.work
+        signals.set(work, signal)
+        live.add(work)
+        let asked = 0
+        landing += 1
+        calls(
+          'work',
+          work,
+          () =>
+            output.fn(output.input, {
+              signal,
+              progress: (update) => {
+                if (live.has(work)) send({ kind: 'progress', work, updates: [update] })
+              },
+              ask: (to, ask, args) =>
+                new Promise((resolve) => {
+                  const from = `work ${work} ask ${++asked}`
+                  if (closed !== undefined) {
+                    resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
+                    return
+                  }
+                  open.set(from, { resolve })
+                  send({ kind: 'ask', to, name: ask, args, from, by: work })
+                }),
+            }),
+          (how) =>
+            land(() => {
+              live.delete(work)
+              send({ kind: 'settled', work, outcome: how.ok ? how : failed(how.error) })
+            }),
+        )
+        break
+      }
+      case 'acquire': {
+        const signal = { aborted: false }
+        const hold = output.hold
+        const holding: Holding = { release: output.release, state: 'acquiring', kept: undefined, released: false }
+        signals.set(hold, signal)
+        holdings.set(hold, holding)
+        live.add(hold)
+        landing += 1
+        calls(
+          'acquire',
+          hold,
+          () =>
+            output.fn(output.input, {
+              signal,
+              report: (event) => {
+                if (live.has(hold)) send({ kind: 'reported', hold, event })
+              },
+            }),
+          (how) =>
+            land(() => {
+              holding.state = how.ok ? 'held' : 'failed'
+              if (how.ok) holding.kept = how.value
+              // A gate that closed while this was being acquired asked for nothing, so it is given back here
+              if (closed !== undefined) giveBack(hold, holding)
+              send({ kind: 'acquired', hold, outcome: how.ok ? { ok: true } : failed(how.error) })
+            }),
+        )
+        break
+      }
+      case 'release': {
+        const hold = output.hold
+        const holding = holdings.get(hold)
+        if (holding !== undefined) holding.released = true
+        live.delete(hold)
+        landing += 1
+        calls(
+          'release',
+          hold,
+          () => output.fn(holding?.kept),
+          (how) =>
+            land(() => {
+              holdings.delete(hold)
+              send({ kind: 'released', hold, outcome: how.ok ? { ok: true } : failed(how.error) })
+            }),
+        )
+        break
+      }
+      case 'abort': {
+        const signal = signals.get(output.id)
+        if (signal !== undefined) signal.aborted = true
+        live.delete(output.id)
+        break
+      }
+      case 'follow': {
+        const follow = output.follow
+        const stop = safe('view', () =>
+          outside.view?.(output.feature, output.view, output.args, (rows) => {
+            if (views.has(follow)) send({ kind: 'view', follow, rows })
+          }),
+        )
+        views.set(follow, stop ?? (() => {}))
+        break
+      }
+      case 'unfollow': {
+        const stop = views.get(output.follow)
+        views.delete(output.follow)
+        if (stop !== undefined) safe('view', stop)
+        break
+      }
+      case 'timer': {
+        const timer = output.timer
+        timers.set(
+          timer,
+          clock.after(output.after, () => {
+            timers.delete(timer)
+            send({ kind: 'expired', timer })
+          }),
+        )
+        break
+      }
+      case 'untimer': {
+        const cancel = timers.get(output.timer)
+        timers.delete(output.timer)
+        if (cancel !== undefined) safe('timer', cancel)
+        break
+      }
+      case 'send':
+        safe('peer', () => outside.peer?.(output.peer, output.event, Object.freeze({ system: name, step })))
+        break
+      case 'answer':
+        end(output.to, output.outcome)
+        break
+      case 'progress':
+        safe('progress', () => open.get(output.to)?.progress?.(output.updates))
+        break
+      case 'defect':
+        safe('defect', () =>
+          outside.defect?.({
+            message: output.message,
+            ...(output.ref === undefined ? {} : { ref: output.ref }),
+            ...(output.error === undefined ? {} : { error: output.error }),
+          }),
+        )
+        break
+      case 'trace':
+        safe('trace', () => outside.trace?.(output.about, output.line))
+        break
+      case 'stopped':
+        waiters(stops, output.ref ?? '', output.gaveUp)
+        break
+      case 'drained':
+        waiters(drains, output.owner, output.gaveUp)
+        break
+      case 'ended':
+        break
+      case 'log':
+        break
+    }
+  }
+
+  const into = (input: GateInput, from?: Tie): void => {
+    const stepped = kernel.gate.step(gate, input)
+    gate = stepped.gate
+    for (const output of stepped.outputs) {
+      switch (output.kind) {
+        case 'go': {
+          shown = output.config
+          const log = output.outputs.find((one) => one.kind === 'log')
+          const step = log?.kind === 'log' ? log.step : undefined
+          if (step !== undefined) safe('log', () => outside.log?.(step, from))
+          for (const one of output.outputs) {
+            watch.leaves?.(one, output.commit)
+            act(one, step?.number ?? 0)
+          }
+          break
+        }
+        case 'dropped':
+          watch.dropped?.(output.commit, output.why)
+          for (const answer of output.answers) end(answer.to, answer.outcome)
+          break
+        case 'defect':
+          safe('defect', () => outside.defect?.({ message: output.message }))
+          break
+        case 'halt':
+          shut('lost', 'the system halted: its store lost what it was built on')
+          break
+      }
+    }
+    watch.after?.()
+  }
+
+  const take = (input: Body): void => {
+    const from = ties.get(input)
+    ties.delete(input)
+    if (closed !== undefined) return
+    const before = store.committed()
+    const stepped = kernel.step(config, { ...input, at: clock.now() } as Input, store.unit)
+    const commit = store.committed()
+    if (input.kind === 'ask' && !open.has(input.from)) open.set(input.from, {})
+    if (input.kind === 'asker-gone') open.delete(input.from)
+    watch.stepped?.({ input, outputs: stepped.outputs, commit, wrote: commit !== before })
+    if (stepped.config === config && stepped.outputs.length === 0) {
+      watch.after?.()
+      return
+    }
+    config = stepped.config
+    into(
+      {
+        kind: 'committed',
+        commit,
+        config,
+        outputs: stepped.outputs,
+        ...(input.kind === 'ask' ? { asked: input.from } : {}),
+      },
+      from,
+    )
+  }
+
+  // A store is durable up to what it holds when it is opened, and says so as that moves
+  if (store.watermark) into({ kind: 'durable', upTo: store.durable() })
+  store.watch({
+    durable: (upTo) => turn(() => into({ kind: 'durable', upTo })),
+    lost: (durable, why) => turn(() => into({ kind: 'lost', durable, why })),
+  })
+
+  const waitFor = (
+    table: Map<string, ((gaveUp: readonly string[]) => void)[]>,
+    key: string,
+    input: Body,
+  ): Promise<readonly string[]> =>
+    new Promise((resolve) => {
+      if (closed !== undefined) {
+        resolve([])
+        return
+      }
+      table.set(key, [...(table.get(key) ?? []), resolve])
+      send(input)
+    })
+
+  return {
+    start: (ref, state, given, owner) =>
+      send({
+        kind: 'start',
+        ref,
+        state,
+        ...(given === undefined ? {} : { given }),
+        ...(owner === undefined ? {} : { owner }),
+      }),
+    stop: (ref) => waitFor(stops, ref ?? '', ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
+    drain: (owner) => waitFor(drains, owner, { kind: 'drain', owner }),
+    send: (to, event, from) => {
+      const input: Body = { kind: 'event', to, event }
+      if (from !== undefined) ties.set(input, from)
+      send(input)
+    },
+    ask: (to, ask, args, asker) => {
+      const from = asker?.from ?? `ask ${++asks}`
+      let gone = (): void => {}
+      const outcome = new Promise<Outcome>((resolve) => {
+        if (closed !== undefined) {
+          resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
+          return
+        }
+        open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })
+        gone = () => {
+          if (open.get(from)?.resolve !== resolve) return
+          send({ kind: 'asker-gone', from })
+          resolve({ ok: false, failure: { kind: 'gone', message: 'whoever asked has gone' } })
+        }
+        send({ kind: 'ask', to, name: ask, args, from })
+      })
+      return { outcome, gone: () => gone() }
+    },
+    input: send,
+    read: (ref) => kernel.read(shown, ref),
+    snapshot: () => kernel.snapshot(shown),
+    ahead: (ref) => kernel.read(config, ref),
+    subscribe: (changed) => {
+      subscribers.add(changed)
+      return () => void subscribers.delete(changed)
+    },
+    close: (why) =>
+      turn(() => {
+        if (closed !== undefined) return
+        into({ kind: 'stop', durable: store.durable(), why })
+        if (closed === undefined) shut('unconfirmed', 'the system stopped before this was answered')
+      }),
+    closed: () => closed !== undefined,
+    idle: () => kernel.idle(config) && kernel.gate.idle(gate),
+    settled: () =>
+      new Promise((resolve) => {
+        rests.push(resolve)
+        rest()
+      }),
+    signal: (id) => signals.get(id),
+    faults,
+  }
+}
