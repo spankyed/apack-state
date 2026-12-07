@@ -1,115 +1,28 @@
 name: CI
 
-# Every push to master and every pull request runs OS-independent static checks once on Linux and runs the test suite
-# and consumer smoke test in parallel on Linux, macOS and Windows (plus Chromium browser checks): a state runs in a
-# window and in Node on all three. A newer push to the same branch or pull request cancels the run before it. A run on
-# master that fails opens an issue (the last job).
+# Every push to master and every pull request. The tree holds no code to check, so this holds the one thing it does
+# have to: no workflow here can publish to npm or hold a token for it.
 on:
   push:
     branches: [master]
   pull_request:
+    branches: [master]
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      # Nothing here publishes to npm or holds a token for it
-      - run: npm run workflows:check
-      # Each sibling's packages are named by a release of it, all at one commit, as deps:pin writes them
-      - run: npm run deps:check
-      - run: npm run lint
-      # Every entry in mutants.allowed.json names a line that still exists in src/
-      - run: npm run mutants:check
-      - run: npm run typecheck
-      # The oldest TypeScript the package and its type tests are held to
-      - run: npm run typecheck:floor
-      # What the package offers is what etc/*.api.md and docs/api.md say it is
-      - run: npm run api:check
-      # Each example's graph, read from its types, is what etc/graphs/ says it is
-      - run: npm run graph:check
-      # What a compile error means, as docs/errors.md says it, is what the compiler says of each type test
-      - run: npm run errors:check
-      - run: npm run build
-      # The packed package as published code: its manifest and files (publint), and each entry's types (attw)
-      - run: npm run package:lint
-
-  suite:
-    name: suite (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      # The package as a consumer gets it: packed, installed into a project of its own, each entry imported
-      - run: npm run package:smoke
-
-  # The kernel's checks in a window: Chromium, through vitest's browser mode and Playwright. Every check that does not
-  # need Node itself (elmdb's binding, or a process) runs here as it does in Node.
-  browser:
-    name: browser (chromium)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      # Chromium is kept between runs for the Playwright that installs it; what it needs of the system is installed each time
-      - id: playwright
-        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        id: browsers
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
-      - if: steps.browsers.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-      - if: steps.browsers.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
-      - run: npm run test:browser
-
-  # The one check a merge, and the packages workflow, wait on: every check and suite passed
+  # The one check a merge waits on
   ci-pass:
-    if: always()
-    needs: [checks, suite, browser]
     runs-on: ubuntu-24.04
-    steps:
-      - run: test "${{ needs.checks.result }}" = "success" && test "${{ needs.suite.result }}" = "success" && test "${{ needs.browser.result }}" = "success"
-
-  # Master's result, said where it is seen (.github/scripts/master-status.sh)
-  master:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-    needs: [ci-pass]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: write
     steps:
       - uses: actions/checkout@v4
-      - run: .github/scripts/master-status.sh ${{ (needs.ci-pass.result == 'success') && 'passed' || 'failed' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          WORKFLOW: ${{ github.workflow }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/workflows-check.mjs
