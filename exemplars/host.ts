@@ -1,0 +1,148 @@
+// The least a host does, so that an exemplar runs as it would in apack: it does what each output asks, and hands
+// back what that brings as the next input. One input at a time, a clock moved by hand, and nothing durable.
+import type { AnyEvent, Config, Data, Def, Input, Kernel, Outcome, Output, Unit, Value } from '../contract/index.ts'
+
+type Body = Input extends infer I ? (I extends unknown ? Omit<I, 'at'> : never) : never
+
+export interface Host {
+  readonly start: (ref: string, state: Def, given?: Data) => void
+  readonly stop: (ref?: string) => void
+  readonly send: <E extends AnyEvent>(to: string, event: E) => void
+  /** Asks, and settles with what the ask ends with. */
+  readonly ask: (to: string, name: string, args?: unknown) => Promise<Outcome>
+  readonly read: (ref: string) => Value | undefined
+  /** Settles once whatever was ready to go on has gone on, with what still waits left waiting. */
+  readonly turn: () => Promise<void>
+  /** Settles once nothing launched, acquired or released is still on its way. */
+  readonly settled: () => Promise<void>
+  /** Moves the clock on, expiring the timers that come due, in order. */
+  readonly advance: (ms: number) => void
+  /** Every output so far. */
+  readonly outputs: Output[]
+  readonly defects: () => string[]
+  readonly idle: () => boolean
+}
+
+export const host = (kernel: Kernel, unit?: Unit): Host => {
+  let config: Config = kernel.create()
+  let now = 0
+  let asked = 0
+  const outputs: Output[] = []
+  const signals = new Map<number, { aborted: boolean }>()
+  const held = new Map<number, unknown>()
+  const timers = new Map<number, number>()
+  const askers = new Map<string, (outcome: Outcome) => void>()
+  const flying = new Set<Promise<void>>()
+
+  const failed = (error: unknown) =>
+    ({
+      ok: false,
+      failure: { kind: 'failed', message: error instanceof Error ? error.message : String(error), error },
+    }) as const
+
+  /** Runs `job` later, and takes what it gives or throws as an input. */
+  const later = (job: () => unknown, then: (value: unknown) => Body, otherwise: (error: unknown) => Body): void => {
+    const flight: Promise<void> = Promise.resolve()
+      .then(job)
+      .then(
+        (value) => step(then(value)),
+        (error: unknown) => step(otherwise(error)),
+      )
+      .finally(() => flying.delete(flight))
+    flying.add(flight)
+  }
+
+  const act = (output: Output): void => {
+    switch (output.kind) {
+      case 'launch': {
+        const signal = { aborted: false }
+        signals.set(output.work, signal)
+        later(
+          () => output.fn(output.input, { signal }),
+          (value) => ({ kind: 'settled', work: output.work, outcome: { ok: true, value } }),
+          (error) => ({ kind: 'settled', work: output.work, outcome: failed(error) }),
+        )
+        break
+      }
+      case 'acquire': {
+        const signal = { aborted: false }
+        signals.set(output.hold, signal)
+        const report = (event: AnyEvent): void => step({ kind: 'reported', hold: output.hold, event })
+        later(
+          () => output.fn(output.input, { signal, report }),
+          (value) => {
+            held.set(output.hold, value)
+            return { kind: 'acquired', hold: output.hold, outcome: { ok: true } }
+          },
+          (error) => ({ kind: 'acquired', hold: output.hold, outcome: failed(error) }),
+        )
+        break
+      }
+      case 'release':
+        later(
+          () => output.fn(held.get(output.hold)),
+          () => ({ kind: 'released', hold: output.hold, outcome: { ok: true } }),
+          (error) => ({ kind: 'released', hold: output.hold, outcome: failed(error) }),
+        )
+        break
+      case 'abort': {
+        const signal = signals.get(output.id)
+        if (signal !== undefined) signal.aborted = true
+        break
+      }
+      case 'timer':
+        timers.set(output.timer, now + output.after)
+        break
+      case 'untimer':
+        timers.delete(output.timer)
+        break
+      case 'answer':
+        askers.get(output.to)?.(output.outcome)
+        askers.delete(output.to)
+        break
+      default:
+        break
+    }
+  }
+
+  const step = (input: Body): void => {
+    const stepped = kernel.step(config, { ...input, at: now } as Input, unit)
+    config = stepped.config
+    outputs.push(...stepped.outputs)
+    for (const output of stepped.outputs) act(output)
+  }
+
+  return {
+    start: (ref, state, given) =>
+      step(given === undefined ? { kind: 'start', ref, state } : { kind: 'start', ref, state, given }),
+    stop: (ref) => step(ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
+    send: (to, event) => step({ kind: 'event', to, event }),
+    ask: (to, name, args) =>
+      new Promise((resolve) => {
+        const from = `asker ${++asked}`
+        askers.set(from, resolve)
+        step({ kind: 'ask', to, name, args, from })
+      }),
+    read: (ref) => kernel.read(config, ref),
+    turn: async () => {
+      for (let turns = 0; turns < 16; turns++) await Promise.resolve()
+    },
+    settled: async () => {
+      while (flying.size > 0) await Promise.all(flying)
+    },
+    advance: (ms) => {
+      const until = now + ms
+      for (;;) {
+        const due = [...timers].filter(([, at]) => at <= until).sort((a, b) => a[1] - b[1] || a[0] - b[0])[0]
+        if (due === undefined) break
+        timers.delete(due[0])
+        now = due[1]
+        step({ kind: 'expired', timer: due[0] })
+      }
+      now = until
+    },
+    outputs,
+    defects: () => outputs.flatMap((output) => (output.kind === 'defect' ? [output.message] : [])),
+    idle: () => kernel.idle(config),
+  }
+}

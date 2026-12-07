@@ -52,6 +52,11 @@ linter also refuses `Promise`, `async`, `Date` and `Math.random` (`.oxlintrc.jso
   tell from its absence is removed, not kept for safety.
 - **A case in `conformance/` takes a kernel and throws where it does not do what the contract says.** It uses no
   library, and is marked `// holds: <id>` with the claim it holds.
+- **A program in `type-tests/` must not compile where it is marked `@ts-expect-error`**, and sits beside one that
+  must. Check that the error a new one expects is the one meant: remove the mark and read what the compiler says.
+- **An exemplar in `exemplars/` is something apack does today**, written on the door and run on the kernel it is
+  given by `exemplars/host.ts`. One that is awkward to write is a finding for `docs/design.md`, not a reason to
+  widen the door.
 - **Mutate a copy.** To ask whether the cases would notice a change to the reference, change a copy of the tree
   outside the checkout and run `node --test 'checks/**/*.test.mjs'` there. A case earns its mark when a mutant of
   what it claims fails it.
@@ -61,7 +66,7 @@ linter also refuses `Promise`, `async`, `Date` and `Math.random` (`.oxlintrc.jso
 ```bash
 npm ci                    # the compiler, the formatter and the linter, which the checks run
 npm run check             # everything a change must pass, and all CI runs
-npm run conformance       # the cases against the reference
+npm run conformance       # the cases and the exemplars against the reference
 npm run typecheck         # every layer, by the compiler
 npm run format            # rewrite what the formatter would
 npm run gate -- <stage>   # what a stage's gate still needs; exits 1 while anything is open

@@ -333,22 +333,24 @@ export const host: readonly Case[] = [
         arms: { t: { after: 1, expired: () => void ran.push('expired') } },
         holds: { h: { acquire: () => {}, release: () => {}, acquired: () => void ran.push('acquired') } },
         answers: { SAVE: { work: () => {}, done: () => void ran.push('done') } },
+        on: { CHANGED: () => void ran.push('reported') },
       })
       const b = bench(kernel, { limits: { steps: 2 } })
       const started = b.start('s', state)
       const work = only(b.ask('s', 'SAVE', 'asker'), 'launch').work
       const late = [
+        b.step({ kind: 'reported', hold: only(started, 'acquire').hold, event: { type: 'CHANGED' } }),
         b.step({ kind: 'acquired', hold: only(started, 'acquire').hold, outcome: { ok: true } }),
         b.step({ kind: 'expired', timer: only(started, 'timer').timer }),
         b.settle(work),
       ]
       equal(
         late.map((out) => logOf(out)),
-        [undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
         'each is taken in no step',
       )
       equal(ran, [], 'and runs no handler')
-      const [outcome] = answersTo(late[2] ?? [], 'asker')
+      const [outcome] = answersTo(late[3] ?? [], 'asker')
       ok(
         outcome !== undefined && !outcome.ok && outcome.failure.kind === 'unavailable',
         'the asker is told unavailable',

@@ -1,4 +1,23 @@
 {
   "files": [],
-  "references": [{ "path": "contract" }, { "path": "reference" }, { "path": "conformance" }]
+  "references": [
+    {
+      "path": "contract"
+    },
+    {
+      "path": "reference"
+    },
+    {
+      "path": "conformance"
+    },
+    {
+      "path": "door"
+    },
+    {
+      "path": "type-tests"
+    },
+    {
+      "path": "exemplars"
+    }
+  ]
 }

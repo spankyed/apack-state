@@ -30,9 +30,11 @@ not there to call. In the layers a step runs in, the linter refuses `Promise`, `
 which the language's library has. `tools/layers.mjs` is the table of layers, what each may import and which a step
 runs in.
 
-Three layers are here: the contract (`contract/`), the reference (`reference/`) and the contract as cases
-(`conformance/`), which `checks/reference/` runs against the reference. [What the contract has so
-far](#what-the-contract-has-so-far) is what they cover.
+Six layers are here: the contract (`contract/`), the reference (`reference/`), the contract as cases
+(`conformance/`), which `checks/reference/` runs against the reference, the typed door (`door/`), programs that
+must or must not compile through it (`type-tests/`), and exemplars (`exemplars/`), which `checks/exemplars/` runs on
+the reference. [What the contract has so far](#what-the-contract-has-so-far) is what the first three cover, and
+[the door and the exemplars](#the-door-and-the-exemplars) the rest.
 
 ## The configuration
 
@@ -176,7 +178,7 @@ A state declares:
 | `answers` | A function, or `{ prepare?, work, done }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing |
 | `postpones` | Names kept while the state is active |
 | `arms` | Timers a handler may set |
-| `holds` | What it holds outside, each `{ args?, acquire, release, acquired?, failed? }` |
+| `holds` | What it holds outside, each `{ args?, acquire, release, acquired?, failed? }`. `acquire` is given a `report` |
 | `write` | A write of its own, `{ args?, work, done }`, launched when it is entered |
 | `run` | Standing work, `{ args?, work, done? }`, dropped when it is left |
 | `setup` | What it raises, tells and arms as it is entered |
@@ -188,6 +190,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   when that parent is left: an ask as `unavailable`, an event as a trace. How many one parent keeps is bounded.
 - **What is held** is `acquiring`, then `held`, then `releasing`. A state left while one is being acquired has the
   acquire aborted and what it gives released. The value held stays with the runtime: the kernel knows it by a number.
+- **What is held reports through the `report` its `acquire` is given.** Each event reported arrives as an input,
+  `reported`, and is taken as an event its state raised, so `internal` handles it. One reported after the state was
+  left, or past the limit on steps, takes no step.
 - **A state with a write is left only by the write's `done`.** Until the write settles, any other move out of the
   state is refused, entering it again included. A stop is not refused: it gives the write up, and says so when it
   has finished.
@@ -200,17 +205,56 @@ Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration
 gate; peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
 a function of the data.
 
+## The door and the exemplars
+
+`door/index.ts` is what a pack writes a state through: `state<Shape, Events, Asks, Input>()(definition)` gives the
+contract's definition back, having checked it. The shape says the fields of each state and which of them are given.
+
+- **A handler reads and writes the fields of its own path.** A move into a state must give the fields that state
+  marks `given`, and a field of a state the handler is not in does not compile.
+- **A handler is synchronous.** An `async` function where one goes does not compile.
+- **`postpones` takes the names of the state's events and asks**, and no other string.
+- **A table whose work has types of its own is written through a builder it is given**: `answers: (answer) => ...`,
+  `holds: (hold) => ...`, `write: (write) => write({...})`, `run: (run) => run({...})`. That is what lets the value
+  `args` gives reach `work`, and the value `work` gives reach `done`, with neither written twice.
+- **Work is given its input and a signal, and nothing of its state.**
+
+`type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
+
+An exemplar is something apack does today, written on the door and run on the reference by a small host
+(`exemplars/host.ts`) that does what each output asks. Three are here, and what each settled:
+
+| Exemplar | apack today | Here |
+|---|---|---|
+| `open-files.ts` | A watcher made in `setup`, kept in a module map, pushing events back with `raise`, closed in the function `setup` returns | The watcher is held: acquired and released as declared, reporting through `report` |
+| `transaction.ts` | A second transaction cancels the first's call and takes its place; the first still commits and its result is lost | The write is a state. A second is postponed while one is in flight, so each commits, in order, and each result is seen |
+| `listing.ts` | A handler cancels the read in flight and calls again | The read is standing work of a state the event enters again: the old read is dropped, and no handler cancels anything |
+
+What reading apack for them found:
+
+- **About 45 handlers cancel a call to start another**, in 15 files, and 28 more calls say `whenPending: 'restart'`.
+  Nearly all are reads: listings, queries, checks against GitHub. Those are standing work entered again. A few are
+  writes to git, disk or a database, where the first still happens and only its answer is lost: those are a `write`
+  with the next one postponed.
+- **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
+  `holds` entry. Most push events back, which `report` is for.
+- **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
+
 ## Open
 
 Decided by nobody yet. The exemplars are where each is settled: an exemplar that is awkward to write is a finding
 about one of these.
 
-- **What is held, past the spelling above.** How a held value reaches the work that needs it, how something held
-  reports what happens to it, and whether a change to what its `args` reads releases it and acquires it again.
-- **What apack's 14 sites that cancel one write to start another do** with `write` as above: postpone the second,
-  refuse it, or fold it into the first.
+- **Changing what a live held thing does, without releasing it.** apack's watcher has paths added and removed while
+  it runs, by a handler that reaches the handle. `open-files.ts` filters what is reported in a step instead, which
+  watches more than it needs. Whether a change to what `args` reads releases and acquires again is the same question.
+- **How a held value reaches the work that needs it.** The value stays with the runtime and no exemplar needed it
+  yet.
+- **A handler above a state has to give that state's given fields** whenever it moves, since the door cannot tell
+  whether the move enters the state or stays in it.
+- **Timer names are plain strings at the door**, where the names in `postpones` are checked.
 - **Whether `setup` remains** for what a step may do, an event raised or a timer set on entry, now that it is for
-  nothing outside. The contract has it and has no `onExit`.
+  nothing outside. The contract has it and has no `onExit`. No exemplar here used it.
 - **Whether the gate is a second function**, as above, or part of the step's configuration. This document's choice is
   the former and nothing else rests on it yet.
 - **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's

@@ -113,4 +113,42 @@ export const held: readonly Case[] = [
       )
     },
   },
+
+  // holds: held.reports-while-held
+  {
+    name: 'what is held reports events to its state while it is acquired or held, and none after the state is left',
+    run: (kernel) => {
+      const took: string[] = []
+      const state = define({
+        initial: 'open',
+        states: {
+          open: {
+            holds: { watcher: { acquire: () => {}, release: () => {} } },
+            internal: { CHANGED: () => void took.push('inside') },
+            on: { CHANGED: () => void took.push('outside'), CLOSE: () => ({ at: 'closed' }) },
+          },
+          closed: { internal: { CHANGED: () => void took.push('closed') } },
+        },
+      })
+      const b = bench(kernel)
+      const hold = only(b.start('s', state), 'acquire').hold
+      const report = (): ReturnType<typeof b.step> => b.step({ kind: 'reported', hold, event: { type: 'CHANGED' } })
+
+      equal(
+        logOf(report())?.handled,
+        [{ ref: 's', kind: 'event', name: 'CHANGED', outcome: 'ok' }],
+        'an event reported while it is being acquired is handled, in a step',
+      )
+      b.step({ kind: 'acquired', hold, outcome: OK })
+      report()
+      equal(took, ['inside', 'inside'], 'and while it is held, each as an event the state raised')
+      equal(logOf(b.step({ kind: 'reported', hold: 9999, event: { type: 'CHANGED' } })), undefined, 'none for no hold')
+
+      b.event('s', 'CLOSE')
+      equal(logOf(report()), undefined, 'one reported after its state was left takes no step')
+      b.step({ kind: 'released', hold, outcome: OK })
+      equal(logOf(report()), undefined, 'nor one after it is released')
+      equal(took, ['inside', 'inside'], 'and no handler runs')
+    },
+  },
 ]

@@ -1,0 +1,286 @@
+// The typed door: a definition written against the shape of its data, its events and its asks, checked by the
+// compiler and handed on as the contract's plain definition. Nothing here is known to a kernel: what the types
+// refuse is refused before there is anything to run.
+import {
+  type Answered,
+  type AnyEvent,
+  answered as answeredPlain,
+  define,
+  type Def,
+  type given,
+  type Peer,
+  type Prepared,
+  prepared as preparedPlain,
+  type Refusal,
+  type Time,
+  type Value,
+  type HoldScope,
+  type WorkFailure,
+  type WorkScope,
+} from '../contract/index.ts'
+
+// ---- What a definition is written against ----
+
+/** One ask: what it is given, what it answers, and the kinds it may refuse as. */
+export interface AskShape {
+  readonly args: unknown
+  readonly answer: unknown
+  readonly refuses?: string
+}
+export type Asks = Readonly<Record<string, AskShape>>
+
+/**
+ * The shape of a state: the fields it starts with a value for, the fields whoever enters it must give, and the
+ * states inside it.
+ */
+export interface Shape {
+  readonly data?: object
+  readonly given?: object
+  readonly states?: Readonly<Record<string, Shape>>
+}
+
+type None = Record<never, never>
+type Own<S> = (S extends { readonly data: infer D } ? D : None) & (S extends { readonly given: infer G } ? G : None)
+type Given<S> = S extends { readonly given: infer G } ? G : None
+type Sub<S, K> = S extends { readonly states: infer T } ? (K extends keyof T ? T[K] : never) : never
+type Names<S> = S extends { readonly states: infer T } ? keyof T & string : never
+type Join<H extends string, K extends string> = H extends '' ? K : `${H}.${K}`
+
+/** Every state under `S`, as the path to it. */
+export type Paths<S> = S extends { readonly states: infer T }
+  ? { [K in keyof T & string]: K | `${K}.${Paths<T[K]>}` }[keyof T & string]
+  : never
+
+/** The fields of the states on the path `P` under `S`, `S`'s own included. */
+export type DataAt<S, P extends string> = Own<S> &
+  (P extends '' ? None : P extends `${infer K}.${infer Rest}` ? DataAt<Sub<S, K>, Rest> : DataAt<Sub<S, P>, ''>)
+
+/** What must be given to enter every state on `P` below `S`. */
+type GivenAlong<S, P extends string> = P extends ''
+  ? None
+  : P extends `${infer K}.${infer Rest}`
+    ? Given<Sub<S, K>> & GivenAlong<Sub<S, K>, Rest>
+    : Given<Sub<S, P>>
+
+/**
+ * What a handler of the state at `H` must give to move to `P`: the fields marked as given of every state the move
+ * enters. A state the two paths share is not entered, but for the last of `P`, which is entered again.
+ */
+type Entered<S, P extends string, H extends string> = P extends `${infer K}.${infer Rest}`
+  ? H extends `${K}.${infer Below}`
+    ? Entered<Sub<S, K>, Rest, Below>
+    : H extends K
+      ? GivenAlong<Sub<S, K>, Rest>
+      : GivenAlong<S, P>
+  : GivenAlong<S, P>
+
+type Flat<T> = { readonly [K in keyof T]: T[K] }
+
+/** The change a handler of the state at `H` may return. */
+export type Next<R, H extends string> =
+  | { readonly at?: undefined; readonly data: Partial<Flat<DataAt<R, H>>> }
+  | {
+      [P in Paths<R>]: keyof Entered<R, P, H> extends never
+        ? { readonly at: P; readonly data?: Partial<Flat<DataAt<R, P>>> }
+        : { readonly at: P; readonly data: Flat<Entered<R, P, H>> & Partial<Flat<DataAt<R, P>>> }
+    }[Paths<R>]
+
+// ---- What a handler is given ----
+
+export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+  readonly ref: string
+  readonly at: string
+  readonly data: Flat<DataAt<R, H>>
+  readonly now: Time
+  /** Queues an event for this state, handled in this step once the handler has returned. */
+  readonly raise: (event: E | I) => void
+  readonly tell: (to: string | Peer, event: AnyEvent) => void
+  readonly arm: (name: string, ms?: number) => void
+  readonly disarm: (name: string) => void
+}
+
+export interface AnswerScope<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  Q extends AskShape,
+> extends Scope<R, H, E, I> {
+  readonly refuse: (
+    kind: Q extends { readonly refuses: infer K extends string } ? K : never,
+    message: string,
+    data?: Readonly<Record<string, unknown>>,
+  ) => Refusal
+}
+
+declare const TYPED: unique symbol
+
+/** An answer given at once, with the change that goes with it. */
+export type AnsweredWith<T, N> = Answered & { readonly [TYPED]?: readonly [T, N] }
+/** What `prepare` hands its work, with the change that goes with it. */
+export type PreparedWith<In, N> = Prepared & { readonly [TYPED]?: readonly [In, N] }
+
+/** Answers at once: with a value, or with a refusal that is kept beside the change. */
+export const answered = <T, N = undefined>(answer: T, next?: N): AnsweredWith<T, N> =>
+  answeredPlain(answer, next as never) as AnsweredWith<T, N>
+
+/** What `prepare` hands its work, with a change to make as it launches. */
+export const prepared = <In, N = undefined>(input: In, next?: N): PreparedWith<In, N> =>
+  preparedPlain(input, next as never) as PreparedWith<In, N>
+
+/** What work gave, or how it failed. */
+export type Outcome<Out> =
+  | { readonly ok: true; readonly value: Out }
+  | { readonly ok: false; readonly failure: WorkFailure }
+
+type Ends<R, H extends string, Q extends AskShape> =
+  | Q['answer']
+  | Refusal
+  | AnsweredWith<Q['answer'] | Refusal, Next<R, H> | undefined>
+
+/** Work: a value in and a value out. It is given a signal, and nothing of its state. */
+export type Work<In, Out> = (input: In, scope: WorkScope) => Out | PromiseLike<Out>
+
+declare const BUILT: unique symbol
+/** An entry made by the builder its table is given, so that its work's types are those of one call. */
+export interface Built<Kind extends string> {
+  readonly [BUILT]?: Kind
+}
+
+interface Phases<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, In, Out> {
+  /** A step: it may refuse, answer at once, or say what the work is given and change its state. */
+  readonly prepare?: (
+    args: Q['args'],
+    scope: AnswerScope<R, H, E, I, Q>,
+  ) => In | PreparedWith<In, Next<R, H> | undefined> | AnsweredWith<Q['answer'] | Refusal, Next<R, H> | undefined>
+  readonly work: Work<In, Out>
+  /** A step of its own, run while the answering state is active. */
+  readonly done: (
+    outcome: Outcome<Out>,
+    scope: AnswerScope<R, H, E, I, Q> & { readonly args: Q['args'] },
+  ) => Ends<R, H, Q>
+}
+
+type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = <
+  K extends keyof A & string,
+  In = A[K]['args'],
+  Out = unknown,
+>(
+  name: K,
+  phases: Phases<R, H, E, I, A[K], In, Out>,
+) => Built<`answer ${K}`>
+
+type AnswerTable<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
+  readonly [K in keyof A & string]?:
+    | ((args: A[K]['args'], scope: AnswerScope<R, H, E, I, A[K]>) => Ends<R, H, A[K]>)
+    | Built<`answer ${K}`>
+}
+
+type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (scope: Scope<R, H, E, I>) => Next<R, H> | void
+
+type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = <In = undefined, Held = unknown>(hold: {
+  readonly args?: (data: Flat<DataAt<R, H>>) => In
+  /** Work, given also a way for what it holds to report an event to its state. */
+  readonly acquire: (
+    input: In,
+    scope: Omit<HoldScope, 'report'> & { readonly report: (event: E | I) => void },
+  ) => Held | PromiseLike<Held>
+  readonly release: (held: Held) => unknown
+  readonly acquired?: Step<R, H, E, I>
+  readonly failed?: (failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
+}) => Built<'hold'>
+
+type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = <
+  In = undefined,
+  Out = unknown,
+>(
+  own: {
+    readonly args?: (data: Flat<DataAt<R, H>>) => In
+    readonly work: Work<In, Out>
+  } & (Kind extends 'write'
+    ? { readonly done: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
+    : { readonly done?: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),
+) => Built<Kind>
+
+// ---- A definition ----
+
+type DataKey<S> = keyof Own<S> extends never
+  ? { readonly data?: undefined }
+  : {
+      /** Each field's value on entry, or `given` for one that whoever enters must give. */
+      readonly data: { readonly [K in keyof Own<S>]: K extends keyof Given<S> ? typeof given : Own<S>[K] }
+    }
+
+type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I extends AnyEvent> = S extends {
+  readonly states: infer T
+}
+  ? {
+      readonly initial: Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+      readonly states: { readonly [K in keyof T & string]: Typed<R, Join<H, K>, T[K], E, A, I> }
+    }
+  : { readonly initial?: undefined; readonly states?: undefined }
+
+/** The definition of the state at `H` under the root `R`, checked against their shapes. */
+export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I extends AnyEvent> = DataKey<S> &
+  StatesKey<R, H, S, E, A, I> & {
+    readonly on?: {
+      readonly [T in E['type']]?: (
+        event: Extract<E, { readonly type: T }>,
+        scope: Scope<R, H, E, I>,
+      ) => Next<R, H> | void
+    }
+    /** Handlers of what this state raised itself. */
+    readonly internal?: {
+      readonly [T in I['type']]?: (
+        event: Extract<I, { readonly type: T }>,
+        scope: Scope<R, H, E, I>,
+      ) => Next<R, H> | void
+    }
+    readonly answers?:
+      | AnswerTable<R, H, E, A, I>
+      | ((answer: AnswerBuilder<R, H, E, A, I>) => AnswerTable<R, H, E, A, I>)
+    /** Names kept, unhandled, while this state is active. */
+    readonly postpones?: readonly (E['type'] | (keyof A & string))[]
+    readonly arms?: Readonly<
+      Record<
+        string,
+        { readonly after?: number; readonly whenArmed?: 'restart' | 'ignore'; readonly expired: Step<R, H, E, I> }
+      >
+    >
+    readonly holds?: (hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
+    readonly write?: (write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
+    readonly run?: (run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
+    readonly setup?: (scope: Scope<R, H, E, I>) => undefined
+    readonly invariants?: Readonly<Record<string, (value: Value) => boolean | string>>
+  }
+
+/** A definition a kernel starts, carrying what it was checked against. */
+export type State<S extends Shape, E extends AnyEvent, A extends Asks> = Def & {
+  readonly [TYPED]?: readonly [S, E, A]
+}
+
+const same = <T>(entry: T): T => entry
+const named = <T>(_name: string, entry: T): T => entry
+
+/** The contract's definition of a typed one: each table a builder made is built, and the rest is as written. */
+const plain = (typed: Readonly<Record<string, unknown>>): Def => {
+  const def: Record<string, unknown> = { ...typed }
+  if (typeof typed['answers'] === 'function') def['answers'] = (typed['answers'] as (build: unknown) => unknown)(named)
+  for (const key of ['holds', 'write', 'run']) {
+    if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(same)
+  }
+  const states = typed['states'] as Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined
+  if (states !== undefined) {
+    def['states'] = Object.fromEntries(Object.keys(states).map((name) => [name, plain(states[name] ?? {})]))
+  }
+  return def as Def
+}
+
+/**
+ * Defines a state against the shape of its data `S`, the events it takes `E`, the asks it answers `A` and the
+ * events it raises for itself `I`.
+ */
+export const state =
+  <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
+  (def: Typed<S, '', S, E, A, I>): State<S, E, A> =>
+    define(plain(def as Readonly<Record<string, unknown>>)) as State<S, E, A>

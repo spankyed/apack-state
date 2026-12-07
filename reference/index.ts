@@ -923,6 +923,13 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
   handle(w, record, () => within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(failed, scope))))
 }
 
+/** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
+const reported = (w: Working, id: number, event: AnyEvent): void => {
+  const hold = w.cfg.holds.find((hold) => hold.id === id)
+  if (hold === undefined || (hold.status !== 'acquiring' && hold.status !== 'held') || w.refusing) return
+  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, origin: 'inside' } })
+}
+
 const released = (w: Working, id: number, failed: WorkFailure | undefined): void => {
   const hold = w.cfg.holds.find((hold) => hold.id === id)
   if (hold === undefined || hold.status !== 'releasing') return
@@ -1108,6 +1115,9 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
       break
     case 'acquired':
       acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      break
+    case 'reported':
+      reported(w, input.hold, input.event)
       break
     case 'released':
       released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
