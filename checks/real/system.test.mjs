@@ -7,11 +7,15 @@ import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { state } from '../../door/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
 import { clock, sqliteStore } from './sqlite-store.mjs'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 
 /** A system on a store of its own, closed with the test. */
 const on = (t, kernel, options = {}) => {
@@ -40,6 +44,26 @@ const counter = (store) =>
   })
 
 for (const [name, kernel] of kernels) {
+  // holds: publish.reads-are-stable
+  test(`${name}: an unchanged state reads as the same value, and a snapshot lists its states by name`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const names = ['zeta', 'alpha', 'pack/m9', '10', '2', 'Z']
+    const started = Object.fromEntries(names.map((ref) => [ref, sys.start(ref, counter(store))]))
+    sys.peer('window', () => {})
+    await sys.settled()
+    equal(Object.keys(sys.snapshot()), ['2', '10', 'Z', 'alpha', 'pack/m9', 'zeta'])
+    const before = sys.read(started.alpha)
+    ok(before === sys.read(started.alpha) && before === sys.snapshot().alpha, 'read twice, and listed, it is one value')
+    sys.send(started.zeta, { type: 'PUT' })
+    await sys.settled()
+    ok(before === sys.read(started.alpha), 'and still that value once another state has changed')
+    sys.send(started.alpha, { type: 'PUT' })
+    await sys.settled()
+    const after = sys.read(started.alpha)
+    ok(after !== before && after === sys.snapshot().alpha, 'a state that changed reads as another, the same each time')
+    equal([before.data.n, after.data.n, defects], [0, 1, []])
+  })
+
   // holds: gate.nothing-leaves-above-the-watermark
   // holds: gate.readers-see-what-left
   // holds: publish.rows-before-messages

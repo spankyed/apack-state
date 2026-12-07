@@ -38,7 +38,7 @@ export const LAYERS = {
   },
   package: {
     is: 'What a program imports: the door, the system, a binding for Vue components and what a test uses',
-    sees: ['contract', 'door', 'host', 'runtime', 'reference'],
+    sees: ['contract', 'core', 'door', 'host', 'runtime'],
   },
   models: {
     is: 'Small systems on the simulated host, run under every order their parts can land in',

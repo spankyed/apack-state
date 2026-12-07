@@ -6,9 +6,13 @@ import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
 import { state, stateIn } from '../../door/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 const OK = { ok: true }
 
 for (const [name, kernel] of kernels) {

@@ -7,10 +7,14 @@ import { test } from 'node:test'
 import { everyOrder } from '@apackdev/orderings'
 import { answered, define } from '../../contract/index.ts'
 import { host } from '../../host/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { sim } from '../../sim/index.ts'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 
 /** A clock that counts what it was asked for: every timer set, and each one that ran or was taken back. */
 const counting = (clock) => {
@@ -609,6 +613,92 @@ for (const [name, kernel] of kernels) {
     ok(gone > 0 && asked > 0, `in ${gone} orders the asker went first, and in ${asked} its work asked after the close`)
     ok(orders > 1, `it ran ${orders} order`)
     t.diagnostic(`${orders} orders`)
+  })
+
+  // holds: publish.reads-are-stable
+  test(`${name}: an unchanged state reads as the same value, and a snapshot lists its states by name`, () => {
+    const store = {
+      watermark: false,
+      unit: (run) => run(),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const h = host({ kernel, store, clock: { now: () => 0, after: () => () => {} } })
+    const counts = define({
+      data: { n: 0 },
+      initial: 'low',
+      states: { low: { on: { UP: () => ({ at: 'high' }) } }, high: {} },
+      on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }), SAME: () => {} },
+    })
+    const names = ['zeta', 'alpha', 'pack/m10', 'pack/m9', 'b', '10', '2', 'ä', 'Z', '4294967295', '4294967294', '01']
+    for (const ref of names) h.start(ref, counts)
+    equal(
+      Object.keys(h.snapshot()),
+      ['2', '10', '4294967294', '01', '4294967295', 'Z', 'alpha', 'b', 'pack/m10', 'pack/m9', 'zeta', 'ä'],
+      'array indices first and in their order, then the rest in code-unit order',
+    )
+    const before = h.read('alpha')
+    ok(before === h.read('alpha') && before === h.snapshot().alpha, 'read twice, and listed, it is one value')
+    h.send('b', { type: 'ADD' })
+    h.send('alpha', { type: 'SAME' })
+    ok(before === h.read('alpha'), 'and still that value once another state has changed and it has not')
+    h.send('alpha', { type: 'UP' })
+    const moved = h.read('alpha')
+    ok(moved !== before && moved === h.read('alpha'), 'a state that moved reads as another value, the same each time')
+    equal([before.at, moved.at, moved.data.n], ['low', 'high', 0], 'at where it went')
+    h.send('alpha', { type: 'ADD' })
+    const added = h.read('alpha')
+    ok(added !== moved && added.data !== moved.data, 'and one whose data changed as another again')
+    equal([moved.data.n, added.data.n, added === h.snapshot().alpha], [0, 1, true])
+  })
+
+  // holds: publish.reads-are-stable
+  test(`${name}: a state that moves reads as another value though its kernel keeps its data`, () => {
+    // A kernel may hand out one data object for as long as the fields hold what they did, a move included
+    const kept = new Map()
+    const keeping = (value) => {
+      if (value === undefined) return undefined
+      const key = JSON.stringify(value.data)
+      if (!kept.has(key)) kept.set(key, value.data)
+      return Object.freeze({ at: value.at, data: kept.get(key) })
+    }
+    const keeps = {
+      ...kernel,
+      read: (config, ref) => keeping(kernel.read(config, ref)),
+      snapshot: (config) =>
+        Object.fromEntries(Object.entries(kernel.snapshot(config)).map(([ref, value]) => [ref, keeping(value)])),
+    }
+    const store = {
+      watermark: false,
+      unit: (run) => run(),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const h = host({ kernel: keeps, store, clock: { now: () => 0, after: () => () => {} } })
+    const moves = define({
+      data: { n: 0 },
+      initial: 'low',
+      states: { low: { on: { UP: () => ({ at: 'high' }) } }, high: { on: { DOWN: () => ({ at: 'low' }) } } },
+    })
+    h.start('s', moves)
+    const low = h.read('s')
+    h.send('s', { type: 'UP' })
+    const high = h.read('s')
+    ok(high.data === low.data, 'the kernel kept the data through the move')
+    ok(high !== low && high.at === 'high', 'and the state that moved reads as another value')
+    ok(high === h.read('s') && high === h.snapshot().s, 'the same each time it is read or listed')
+    h.send('s', { type: 'DOWN' })
+    const back = h.read('s')
+    ok(back !== high && back.at === 'low' && back === h.read('s'), 'and back where it was, another again')
+    // Two states the kernel hands one data object are still two values, each kept for its own state
+    h.start('t', moves)
+    h.send('t', { type: 'UP' })
+    const there = h.read('t')
+    ok(there.data === back.data && there.at === 'high', 'the kernel hands both states one data object')
+    ok(h.read('s') === back && h.read('t') === there && h.read('s') === back, 'and each reads as its own value')
+    equal([h.snapshot().s === back, h.snapshot().t === there], [true, true], 'as it does when listed')
   })
 
   test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {

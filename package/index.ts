@@ -1,5 +1,5 @@
 // What a program imports: the door it writes states through, and the system that runs them.
-import { reference } from '../reference/index.ts'
+import { core } from '../core/index.ts'
 import { runtime } from '../runtime/index.ts'
 
 export {
@@ -69,4 +69,4 @@ export const within = <V extends { readonly at: string }, P extends Through<V['a
   shown.at === state || shown.at.startsWith(`${state}.`)
 
 /** Makes a system: the states a program starts, on the store, the clock and the views it is given. */
-export const system = runtime(reference)
+export const system = runtime(core)
