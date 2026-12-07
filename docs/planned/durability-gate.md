@@ -34,23 +34,26 @@ single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gon
 
 - **`transact` never waits for disk sync and never throws after a commit:** the host wires `transactWithReceipt`
   **without** `waitDurable: true`.
-- **Ordered leaving queue (`src/kernel.ts`):** each step's answers, outgoing sends (windows, peers), progress,
-  own-work launches (`calls`, `loads`, timers), and subscriber notifications go into an in-memory leaving queue keyed by
-  the step's own sequence (`seq ?? (readSeq || tailSeq)`), with no cross-epoch arithmetic or watermark cache.
-  - **Snapshot barrier (`readSeq`) and causal barrier:** every receipt carries `readSeq`, the snapshot sequence the
-    unit read, so even a read-only step (`seq === null`) that observed a non-durable commit made by another process
-    (`apack db exec`) waits for `durable(readSeq) === 'durable'` before anything leaves. A zero-write step that read
-    `readSeq === 0` while speculative entries are queued inherits `tailSeq`.
-  - **Every launch waits for durability:** own-work (`calls` and `loads`) launches through the same leaving queue, so no
-    external work launches ahead of durability or for a `lost` suffix.
-  - **Per-entry release and drop wording across epochs:** when `waitDurable` settles, leading entries confirmed
-    `'durable'` release in FIFO order. If a leading entry is `'lost'` (or `waitDurable` rejects), the system stops and
-    each remaining entry being dropped is asked `durable(entry.seq)` and worded by its own answer: `'lost'` reports that
-    the commit was lost before reaching disk; `'durable'` (e.g., committed in a later epoch after recovery) reports that
-    its rows were kept and the system stopped before its output left (must not be retried); `'not_yet'` reports the
-    unknown-outcome refusal.
-  - When a later step throws pre-commit (`WRITE_CONFLICT`), earlier commits already queued in the gate are NOT dropped
-    prematurely; their in-flight `waitDurable` still settles them as durable, lost, or unknown.
+- **Separate execution plane vs external observation plane (`latest` vs `committed`):** `latest` tracks the committed
+  head for pipelined execution, `diffRestarted`, and `host.invariants`, while `committed` (backing `sys.read()` and
+  `sys.snapshot()`), subscribers, answers, outgoing sends, own-work launches (`calls`, `loads`, timers), and `StepLog`
+  advance strictly in FIFO order inside `entry.release()` — so a subscriber (including `src/mirror.ts`) notified of an
+  earlier durable step never observes speculative state from a later un-synced or lost step.
+- **2-variant FIFO queue (`step` + `lost-tail`) with explicit `{ commitSeq, readSeq }`:**
+  - Every `'step'` entry keeps its own `commitSeq: number | null` and `readSeq: number` with no cross-epoch arithmetic
+    or watermark cache. Release waits until every earlier entry has released and `probeDurable(commitSeq ?? readSeq)` is
+    `'durable'` (with `0` treated as `'durable'` and any throw from `durable()` caught cleanly as an unknown failure).
+  - Backward-scan target selection (`pickWaitTarget`) coalesces single-epoch queues onto the tail in O(1) while skipping
+    already-settled tail entries across epochs with zero wasted `waitDurable` calls.
+  - When a later step throws pre-commit (`WRITE_CONFLICT`) while earlier commits are held in `gated`, its stop flush and
+    `StepLog` append as a `'lost-tail'` entry behind them so `StepLog.number` stays strictly monotonic (`1, 2, ...`) and
+    subscribers never receive phantom updates after stop.
+  - When stopping on a lost head or durability error, each dropped `'step'` entry is worded truthfully: zero-write steps
+    (`commitSeq === null`) report that nothing in the database was changed; writing steps ask `probeDurable(commitSeq)`
+    and report `'lost'` (nothing left), `'durable'` (rows were kept; must not retry), or unknown (`'not_yet'` / error).
+  - Whole-system `sys.stop()` acts as an immediate kill-switch: it releases any already-durable prefix, drops remaining
+    unsettled entries truthfully without waiting on a hung disk, clears `committed`, notifies subscribers of all removed
+    refs, and returns to rest immediately.
 - **One wait per group sync, not per step:** while queued entries exist, the kernel awaits durability once on the newest
   pending `seq` (or listens to the frontier signal), coalescing arbitrarily many steps into one wait per group sync.
 - **Pipelined execution (Cloudflare Durable Objects output gate):** subsequent steps keep running while syncs are

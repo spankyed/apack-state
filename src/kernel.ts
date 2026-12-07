@@ -508,14 +508,14 @@ type Work = Item | { kind: 'run'; fn: () => void }
  * A stop waiting outside a step. It is not `Work`, so nothing that turns work away can take it: a system that takes no
  * more steps still ends its states when it is told to.
  */
-type Teardown = { kind: 'stop'; fn: () => void }
+type Teardown = { kind: 'stop'; fn: () => void; readonly all?: true }
 type Queued = Work | Teardown
 
 /**
  * A database's `transact`, which is all the kernel knows of one: either a plain synchronous unit (`<T>(run: () => T) => T`)
  * or an indivisible receipt + durability frontier (`elmdb` v3 on `hardwood`), where `transactWithReceipt` commits without
  * waiting for disk sync and returns `{ value, seq, readSeq }` (`seq: null` when the unit wrote nothing, `readSeq` the
- * snapshot sequence it read), and `durable` / `waitDurable` report the database's monotonic durability watermark.
+ * snapshot sequence it read), and `durable` / `waitDurable` answer each commit's durability in its own epoch.
  */
 export type Transact =
   | (<T>(run: () => T) => T)
@@ -839,7 +839,10 @@ export function system<N extends Net = Net>(host: {
   const running = new Map<string, Running>()
   /** Refs whose `start()` is queued behind an active flush, until `begin()` runs. */
   const starting = new Set<string>()
+  /** Externally published (durable) snapshots backing `sys.read()` and `sys.snapshot()`. */
   const committed = new Map<string, unknown>()
+  /** Committed-head snapshots (identical to `committed` without a durability gate; ahead of `committed` while pipelining). */
+  const latest = durability ? new Map<string, unknown>() : committed
   const listeners: Array<
     (
       changed: readonly string[],
@@ -882,26 +885,37 @@ export function system<N extends Net = Net>(host: {
    * the kernel's own word, which leaves whether or not what it was said while handling was made. `unsaid` is what
    * taking one back has to end: an ask that will now never cross the link.
    */
+  type LostReason = 'pre-commit' | 'durability-lost' | 'kept-stopped' | 'read-stopped'
   const leaving: Array<
     (() => void) & {
-      lost?: (reason?: 'pre-commit' | 'durability-lost' | 'kept-stopped') => void
+      lost?: (reason?: LostReason) => void
       said?: Said
       anyway?: true
       unsaid?: () => void
     }
   > = []
   /**
-   * Durability output gate (prototype for `elmdb` v3 on `hardwood`): committed step outputs ordered by commit `seq`,
-   * released in FIFO order as `durable(seq)` confirms them (with at most one `waitDurable` in flight per group sync),
-   * or dropped with per-entry durability wording when a leading commit is `'lost'` or `waitDurable` fails.
+   * Durability output gate (`elmdb` v3 on `hardwood`): strict FIFO queue of committed step outputs (and any trailing
+   * pre-commit `lost-tail`), keeping `committed`, subscribers, answers, sends, launches, and `StepLog` strictly in step
+   * order and never exposing speculative pipelined state ahead of durability.
    */
-  const gated: Array<{
-    readonly seq: number
-    readonly stepNumber: number
-    readonly release: () => void
-    readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
-    readonly log?: () => void
-  }> = []
+  type GateEntry =
+    | {
+        readonly kind: 'step'
+        readonly stepNumber: number
+        readonly commitSeq: number | null
+        readonly readSeq: number
+        readonly release: () => void
+        readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+        readonly log?: () => void
+      }
+    | {
+        readonly kind: 'lost-tail'
+        readonly stepNumber: number
+        readonly flushStop: () => void
+        readonly log?: () => void
+      }
+  const gated: GateEntry[] = []
   let waitingSeq: number | undefined
   let waitToken = {}
   /**
@@ -1085,7 +1099,7 @@ export function system<N extends Net = Net>(host: {
     }
     leaving.push(
       Object.assign(() => question.end(outcome, wireHow(asked.id, asked.ref)), {
-        lost: (reason?: 'pre-commit' | 'durability-lost' | 'kept-stopped') =>
+        lost: (reason?: LostReason) =>
           question.end(
             refusal(
               'failed',
@@ -1095,7 +1109,9 @@ export function system<N extends Net = Net>(host: {
                   ? "This step's commit was lost before reaching disk and the system stopped; nothing from it had left"
                   : reason === 'kept-stopped'
                     ? "This step's rows were kept, but an earlier commit failed durability and the system stopped before its output left; it must not be retried as though refused"
-                    : "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
+                    : reason === 'read-stopped'
+                      ? 'An earlier commit failed durability and the system stopped; nothing from this step had left and nothing in the database was changed'
+                      : "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
             ),
             wireHow(asked.id, asked.ref),
           ),
@@ -3674,8 +3690,8 @@ export function system<N extends Net = Net>(host: {
     )
     clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
-    // Earlier already-committed entries waiting in `gated` are NOT dropped here: they are still settled by
-    // `waitDurable` and released or dropped according to what disk durability actually reports.
+    // Earlier already-committed entries waiting in `gated` are NOT dropped here: they stay ahead of this stop in
+    // FIFO order and are still settled by `waitDurable` before this step's stop flush and `StepLog` emit.
     if (told) told.status = 'lost'
     for (const leave of leaving.splice(0)) {
       if (!leave.lost) continue
@@ -3685,11 +3701,13 @@ export function system<N extends Net = Net>(host: {
     turnAway(inside.drain(), STOPPED)
     turnAway(held.splice(0), STOPPED)
     for (const ref of [...running.keys()].reverse()) end(ref)
-    const refs = [...changed]
+    const endedRefs = [...changed]
     clearScratch()
-    committed.clear()
+    latest.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
+      const refs = durability ? [...committed.keys()] : endedRefs
+      committed.clear()
       for (const leave of stopLeaving) {
         safely('what leaves as it stops', leave)
         recordSent(told, leave.said)
@@ -3697,26 +3715,57 @@ export function system<N extends Net = Net>(host: {
       for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
     }
   }
-  /** Releases every leading queued output confirmed durable by `durability.durable(seq)` in FIFO order. */
-  const releaseConfirmed = (): void => {
-    let released = 0
-    while (released < gated.length && durability!.durable(gated[released]!.seq) === 'durable') released++
-    const ready = gated.splice(0, released)
+  type DurableProbe = 'durable' | 'not_yet' | 'lost' | { readonly error: unknown }
+  /** Fault-safe durability check: `0` is always durable (empty initial store), and any throw becomes an unknown error. */
+  const probeDurable = (seq: number): DurableProbe => {
+    if (seq === 0) return 'durable'
+    try {
+      return durability!.durable(seq)
+    } catch (error) {
+      return { error }
+    }
+  }
+  /** Computes the truthful per-entry drop reason for a gated step entry. */
+  const dropReasonOf = (entry: Extract<GateEntry, { kind: 'step' }>): Exclude<LostReason, 'pre-commit'> | undefined => {
+    if (entry.commitSeq === null) return 'read-stopped'
+    const status = probeDurable(entry.commitSeq)
+    return status === 'lost' ? 'durability-lost' : status === 'durable' ? 'kept-stopped' : undefined
+  }
+  /**
+   * Releases every leading durable step and any trailing `lost-tail` in strict FIFO order, returning `undefined` when
+   * empty, `'not_yet'` when waiting on an unsettled head, `{ lost }` on a lost head, or `{ error }` if `durable()` threw.
+   */
+  const releaseConfirmed = (): 'not_yet' | { readonly lost: number } | { readonly error: unknown } | undefined => {
     flushing = true
     try {
-      for (const entry of ready) {
-        activeStep = entry.stepNumber
-        entry.release()
-        entry.log?.()
+      while (gated.length > 0) {
+        const head = gated[0]!
+        if (head.kind === 'lost-tail') {
+          gated.shift()
+          activeStep = head.stepNumber
+          head.flushStop()
+          head.log?.()
+          continue
+        }
+        const barrier = head.commitSeq ?? head.readSeq
+        const status = probeDurable(barrier)
+        if (typeof status === 'object') return status
+        if (status === 'lost') return { lost: barrier }
+        if (status !== 'durable') return 'not_yet'
+        gated.shift()
+        activeStep = head.stepNumber
+        head.release()
+        head.log?.()
       }
     } finally {
       activeStep = undefined
       flushing = false
     }
+    return undefined
   }
   /**
-   * Stops the system (if not already stopped by a pre-commit failure) and drops every remaining queued output,
-   * wording each dropped entry by its own `durability.durable(entry.seq)` answer (`'lost'`, `'durable'`, or `'not_yet'`).
+   * Stops the system (if not already stopped by a pre-commit failure) and drops every remaining queued entry in strict
+   * FIFO order, wording each dropped step truthfully by its own `commitSeq` and `probeDurable(commitSeq)` status.
    */
   const settleGatedStop = (defectMessage: string, error?: unknown): void => {
     waitToken = {}
@@ -3725,80 +3774,98 @@ export function system<N extends Net = Net>(host: {
     broken = true
     const dropped = gated.splice(0)
     defect(defectMessage, undefined, error)
-    let stopLeaving: typeof leaving | undefined
-    let refs: string[] | undefined
-    if (!alreadyBroken) {
-      for (const ref of [...running.keys()].reverse()) end(ref)
-      refs = [...changed]
-      clearScratch()
-      committed.clear()
-      stopLeaving = leaving.splice(0)
-    }
+    for (const ref of [...running.keys()].reverse()) end(ref)
+    clearScratch()
+    latest.clear()
+    const stopLeaving = leaving.splice(0)
     flushing = true
     try {
       for (const entry of dropped) {
         activeStep = entry.stepNumber
-        const status = durability!.durable(entry.seq)
-        entry.drop(status === 'lost' ? 'durability-lost' : status === 'durable' ? 'kept-stopped' : undefined)
+        if (entry.kind === 'lost-tail') {
+          entry.flushStop()
+          entry.log?.()
+          continue
+        }
+        entry.drop(dropReasonOf(entry))
         entry.log?.()
       }
       activeStep = undefined
-      if (stopLeaving) for (const leave of stopLeaving) safely('what leaves as it stops', leave)
-      if (refs) for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
+      if (!alreadyBroken) {
+        const refs = [...committed.keys()]
+        committed.clear()
+        for (const leave of stopLeaving) {
+          safely('what leaves as it stops', leave)
+        }
+        for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
+      }
     } finally {
       activeStep = undefined
       flushing = false
     }
     pump()
   }
-  /**
-   * Durability reported `'lost'`: release any genuinely confirmed durable prefix, keep waiting if an earlier commit is
-   * still `'not_yet'`, or otherwise stop and drop every remaining entry worded by its own durability status.
-   */
-  const resolveLost = (target: number): void => {
-    releaseConfirmed()
-    const head = gated[0]
-    if (head && durability!.durable(head.seq) === 'not_yet') {
-      scheduleDurabilityWait(head.seq)
-      pump()
-      return
-    }
-    const firstLost = head ? head.seq : target
+  const failDurability = (error: unknown): void => {
     settleGatedStop(
-      `${called}'s commit seq ${firstLost} was lost before reaching disk, and it has stopped: nothing from seq >= ${firstLost} left.`,
+      `${called}'s durability wait failed, and it has stopped: whether its unsettled commits reached disk is unknown. ${said(error)}`,
+      error,
     )
   }
+  /**
+   * Scans backward from the tail of `gated` for the newest still-`'not_yet'` step so single-epoch queues coalesce onto
+   * the tail in O(1) while cross-epoch queues skip already-settled tail entries without wasted `waitDurable` calls.
+   */
+  const pickWaitTarget = (): number | { readonly error: unknown } | undefined => {
+    for (let i = gated.length - 1; i >= 0; i--) {
+      const entry = gated[i]!
+      if (entry.kind !== 'step') continue
+      const barrier = entry.commitSeq ?? entry.readSeq
+      const status = probeDurable(barrier)
+      if (typeof status === 'object') return status
+      if (status === 'not_yet') return barrier
+    }
+    return undefined
+  }
+  /** Advances the gate after a commit or wait settlement: releases durable prefix, stops on loss/error, or waits. */
+  const advanceGate = (): void => {
+    const drained = releaseConfirmed()
+    if (drained === 'not_yet') scheduleDurabilityWait()
+    else if (drained && 'error' in drained) {
+      failDurability(drained.error)
+      return
+    } else if (drained) {
+      settleGatedStop(
+        `${called}'s commit seq ${drained.lost} was lost before reaching disk, and it has stopped: nothing from seq >= ${drained.lost} left.`,
+      )
+      return
+    }
+    pump()
+  }
   /** Coalesces arbitrarily many queued steps into a single `waitDurable` per group sync. */
-  const scheduleDurabilityWait = (explicitTarget?: number): void => {
-    if (waitingSeq !== undefined || gated.length === 0) return
-    const target = explicitTarget ?? gated[gated.length - 1]!.seq
+  const scheduleDurabilityWait = (): void => {
+    if (waitingSeq !== undefined) return
+    const picked = pickWaitTarget()
+    if (picked === undefined) {
+      advanceGate()
+      return
+    }
+    if (typeof picked === 'object') {
+      failDurability(picked.error)
+      return
+    }
+    const target = picked
     const token = waitToken
     waitingSeq = target
     const settle = (outcome: 'durable' | 'lost' | 'error', error?: unknown): void => {
       putOff(durabilityLane, () => {
         if (token !== waitToken) return
         waitingSeq = undefined
-        if (outcome === 'durable') {
-          const before = gated.length
-          releaseConfirmed()
-          const head = gated[0]
-          if (head && durability!.durable(head.seq) === 'lost') {
-            resolveLost(head.seq)
-            return
-          }
-          scheduleDurabilityWait(head && gated.length === before ? head.seq : undefined)
-          pump()
-          return
-        }
         if (outcome === 'error') {
           releaseConfirmed()
-          settleGatedStop(
-            `${called}'s durability wait failed, and it has stopped: whether its unsettled commits reached disk is unknown. ${said(error)}`,
-            error,
-          )
+          failDurability(error)
           return
         }
-        resolveLost(target)
+        advanceGate()
       })
     }
     try {
@@ -3844,67 +3911,125 @@ export function system<N extends Net = Net>(host: {
     for (const ref of refs) {
       const top = running.get(ref)
       if (!top) continue
-      const snapshot = committed.get(ref)
+      const snapshot = latest.get(ref)
       const atLabel = (snapshot as { at?: string }).at || '(root)'
       for (let active: Active | undefined = top.root; active; active = active.inside)
         checkDefInvariants(ref, snapshot, atLabel, active.def)
     }
   }
   /**
-   * Routes a committed step through the durability output gate without comparing sequences across epochs:
-   * each writing step uses its own `commitSeq`, a read-only step uses `readSeq` (falling back to `tailSeq` when
-   * `readSeq === 0` while speculative entries are queued), and release is always decided per entry by `durable(seq)`.
+   * Routes a committed step through the durability output gate: releases synchronously only when un-gated or when
+   * `gated` is empty and `probeDurable(commitSeq ?? readSeq)` is `'durable'`. Whole-system `stopAll` flushes any
+   * durable prefix, settles remaining unsettled entries truthfully without waiting on a hung disk, and finishes stopping.
    */
+  /**
+   * Synchronously drains any remaining durability-gated entries during a whole-system `sys.stop()`: releases any
+   * genuinely durable prefix first, drops unsettled `'step'` entries truthfully, and flushes any queued `'lost-tail'`.
+   */
+  const flushStopAllGate = (): void => {
+    waitToken = {}
+    waitingSeq = undefined
+    const alreadyFlushing = flushing
+    flushing = true
+    try {
+      while (gated.length > 0) {
+        const head = gated[0]!
+        if (head.kind === 'lost-tail' || probeDurable(head.commitSeq ?? head.readSeq) !== 'durable') break
+        gated.shift()
+        activeStep = head.stepNumber
+        head.release()
+        head.log?.()
+      }
+      for (const entry of gated.splice(0)) {
+        activeStep = entry.stepNumber
+        if (entry.kind === 'lost-tail') {
+          entry.flushStop()
+          entry.log?.()
+          continue
+        }
+        entry.drop(dropReasonOf(entry))
+        entry.log?.()
+      }
+    } finally {
+      activeStep = undefined
+      flushing = alreadyFlushing
+    }
+  }
   const gateCommit = (
     commitSeq: number | null,
     readSeq: number,
     stepNumber: number,
-    prepared: { readonly release: () => void; readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void },
+    prepared: {
+      readonly release: () => void
+      readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+      readonly flushStopAll: () => void
+    },
     emitLog: (() => void) | undefined,
-  ): number | 'wait' | undefined => {
+    stopAll: boolean,
+  ): 'wait' | 'advance' | { readonly error: unknown } | undefined => {
     if (!durability) {
       prepared.release()
       emitLog?.()
       return undefined
     }
-    const tailSeq = gated.length > 0 ? gated[gated.length - 1]!.seq : 0
-    const effectiveSeq = commitSeq ?? (readSeq || tailSeq)
-    const state = durability.durable(effectiveSeq)
-    if (state === 'durable' && gated.length === 0) {
+    if (stopAll) {
+      flushStopAllGate()
+      activeStep = stepNumber
+      prepared.flushStopAll()
+      emitLog?.()
+      return undefined
+    }
+    const barrier = commitSeq ?? readSeq
+    const status = probeDurable(barrier)
+    if (status === 'durable' && gated.length === 0) {
       prepared.release()
       emitLog?.()
       return undefined
     }
     gated.push({
-      seq: effectiveSeq,
+      kind: 'step',
       stepNumber,
+      commitSeq,
+      readSeq,
       release: prepared.release,
       drop: prepared.drop,
       ...(emitLog ? { log: emitLog } : {}),
     })
-    return state === 'lost' ? effectiveSeq : 'wait'
+    return typeof status === 'object' ? status : status === 'lost' ? 'advance' : 'wait'
   }
   const prepareCommit = (
     told: typeof logging,
   ): {
     readonly check: () => void
     readonly release: () => void
-    readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
+    readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+    readonly flushStopAll: () => void
   } => {
     let committedRefs: string[] | undefined
+    let deltas: Array<readonly [string, unknown | undefined]> | undefined
+    let pendingNotify:
+      | {
+          readonly refs: string[]
+          readonly which: Record<string, readonly string[]>
+          readonly where: Record<string, Changes>
+        }
+      | undefined
     if (changed.size) {
       const refs = [...changed]
       committedRefs = refs
       changed.clear()
+      if (durability) deltas = []
       for (const ref of refs) {
-        const before = restarted.has(ref) ? (committed.get(ref) as { at?: string; data: Plain } | undefined) : undefined
+        const before = restarted.has(ref) ? (latest.get(ref) as { at?: string; data: Plain } | undefined) : undefined
         const top = running.get(ref)
         if (top) {
           const after = valueOf(top) as { at?: string; data: Plain }
-          committed.set(ref, after)
+          latest.set(ref, after)
+          deltas?.push([ref, after])
           if (before) diffRestarted(ref, before, after)
         } else {
-          committed.delete(ref)
+          latest.delete(ref)
+          deltas?.push([ref, undefined])
         }
       }
       restarted.clear()
@@ -3912,6 +4037,7 @@ export function system<N extends Net = Net>(host: {
       fields.clear()
       const where = dict(places)
       places.clear()
+      pendingNotify = { refs, which, where }
       if (told)
         told.changed = dict(
           refs.map(
@@ -3923,24 +4049,33 @@ export function system<N extends Net = Net>(host: {
                   moved: where[ref]?.moved ?? false,
                   pending: where[ref]?.pending ?? false,
                   armed: where[ref]?.armed ?? false,
-                  at: (committed.get(ref) as { at?: string } | undefined)?.at ?? '',
+                  at: (latest.get(ref) as { at?: string } | undefined)?.at ?? '',
                 },
               ] as const,
           ),
         )
-      leaving.push(() => {
-        for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where))
-      })
     }
     const now = leaving.splice(0)
+    const applyDeltas = (): void => {
+      if (!deltas) return
+      for (const [ref, snap] of deltas) {
+        if (snap === undefined) committed.delete(ref)
+        else committed.set(ref, snap)
+      }
+    }
     return {
       check: () => {
         if (host.invariants && committedRefs) checkInvariants(committedRefs)
       },
       release: () => {
+        applyDeltas()
         for (const leave of now) {
           safely('what leaves at the commit', leave)
           recordSent(told, leave.said)
+        }
+        if (pendingNotify) {
+          const { refs, which, where } = pendingNotify
+          for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, which, where))
         }
       },
       drop: (reason) => {
@@ -3950,6 +4085,16 @@ export function system<N extends Net = Net>(host: {
           safely('what leaves at the commit', () => leave.lost!(reason))
           recordSent(told, leave.said, true)
         }
+      },
+      flushStopAll: () => {
+        const refs = [...committed.keys()]
+        committed.clear()
+        for (const leave of now) {
+          safely('what leaves as it stops', leave)
+          recordSent(told, leave.said)
+        }
+        if (refs.length > 0)
+          for (const listener of [...listeners]) safely('a subscriber', () => listener(refs, dict(), dict()))
       },
     }
   }
@@ -3970,7 +4115,7 @@ export function system<N extends Net = Net>(host: {
     return undefined
   }
   /** One step: something from outside, then everything it caused inside, then the commit. */
-  const step = (first: () => void, stopping = false): void => {
+  const step = (first: () => void, stopping = false, stopAll = false): void => {
     stepping = true
     const log = host.log
     // Whether everything was handled. A throw before that is the kernel's own; one after is `transact` failing.
@@ -3981,7 +4126,8 @@ export function system<N extends Net = Net>(host: {
       | {
           readonly check: () => void
           readonly release: () => void
-          readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
+          readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+          readonly flushStopAll: () => void
         }
       | undefined
     let commitSeq: number | null = null
@@ -4097,22 +4243,32 @@ export function system<N extends Net = Net>(host: {
     flushing = true
     const number = ++logged
     const emitLog = log && told ? () => safely('the step log', () => log({ number, systemId, ...told! })) : undefined
-    let gateOutcome: number | 'wait' | undefined
+    let gateOutcome: 'wait' | 'advance' | { readonly error: unknown } | undefined
     try {
       if (stepCommitted && host.afterTransact) safely('afterTransact', () => host.afterTransact!())
       if (lostFlush) {
-        lostFlush()
-        emitLog?.()
+        if (gated.length > 0) {
+          gated.push({
+            kind: 'lost-tail',
+            stepNumber: number,
+            flushStop: lostFlush,
+            ...(emitLog ? { log: emitLog } : {}),
+          })
+        } else {
+          lostFlush()
+          emitLog?.()
+        }
       } else if (prepared) {
         prepared.check()
-        gateOutcome = gateCommit(commitSeq, readSeq, number, prepared, emitLog)
+        gateOutcome = gateCommit(commitSeq, readSeq, number, prepared, emitLog, stopAll)
       }
     } finally {
       activeStep = undefined
       flushing = false
     }
-    if (typeof gateOutcome === 'number') resolveLost(gateOutcome)
+    if (gateOutcome === 'advance') advanceGate()
     else if (gateOutcome === 'wait') scheduleDurabilityWait()
+    else if (typeof gateOutcome === 'object') failDurability(gateOutcome.error)
   }
   /**
    * Whether what a delivery belongs to is no longer held: the state no longer follows, awaits, has pending
@@ -4144,8 +4300,10 @@ export function system<N extends Net = Net>(host: {
       }
       if (next.kind === 'stop') {
         outside.shift()
-        // A system that stopped after a step's transaction failed has ended every state already, and has nothing left to stop.
-        if (!broken) step(next.fn, true)
+        // A system that stopped after a step's transaction failed has ended every state already; only a whole-system
+        // stop drains any still-gated tail waiting behind an unsettled durability barrier.
+        if (!broken) step(next.fn, true, next.all ?? false)
+        else if (next.all) flushStopAllGate()
         continue
       }
       // Nothing more is taken: an ask that was waiting to be is answered, or it would wait for good.
@@ -4167,12 +4325,12 @@ export function system<N extends Net = Net>(host: {
       }
     }
   }
-  const run = (fn: () => void, stopping = false): void => {
+  const run = (fn: () => void, stopping = false, stopAll = false): void => {
     if (stepping) {
       fn()
       return
     }
-    outside.push(stopping ? { kind: 'stop', fn } : { kind: 'run', fn })
+    outside.push(stopping ? { kind: 'stop', fn, ...(stopAll ? { all: true as const } : {}) } : { kind: 'run', fn })
     pump()
   }
   const arrive = (item: Item): void => {
@@ -4315,9 +4473,13 @@ export function system<N extends Net = Net>(host: {
     idle: () => pending === 0 && !due && gated.length === 0 && !stepping && !flushing && !outside.any,
     stop: (of) => {
       if (of === undefined) {
-        run(() => {
-          for (const ref of [...running.keys()].reverse()) end(ref)
-        }, true)
+        run(
+          () => {
+            for (const ref of [...running.keys()].reverse()) end(ref)
+          },
+          true,
+          true,
+        )
         return
       }
       const cannotStopChild = (starterRef: string): string =>
