@@ -186,14 +186,16 @@ const comparesWithoutRunning = (env: GraphEnv, p: TS.BinaryExpression, top: TS.N
 const isKernelCall = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache): boolean =>
   isStateDefinitionCall(env, call, cache.library)
 
-const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'arms'])
-/** Table builders whose returned table and entry option objects stay inside the kernel (`answers`'s `done` returns to the asker, so `'answers'` is excluded from `TABLES`). */
-const BUILDER_TABLES: ReadonlySet<string> = new Set([...TABLES, 'answers'])
-/** The tables a state's handlers are written in, and the handlers written on it, each of which returns what happens next. */
+/** The tables of declarations a builder returns, each entry made by what the table is handed. */
+const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'holds'])
+/** The state's own work, made by what its key is handed, from one object of options. */
+const OWN_WORK: ReadonlySet<string> = new Set(['write', 'run'])
+/** Builders whose returned table and entry option objects stay inside the kernel (`answers`'s `done` returns to the asker, so `'answers'` is excluded from `TABLES`). */
+const BUILDER_TABLES: ReadonlySet<string> = new Set([...TABLES, ...OWN_WORK, 'answers'])
+/** The tables a state's handlers are written in, each of which returns what happens next. */
 const HANDLER_TABLES: ReadonlySet<string> = new Set(['on', 'internal'])
-const STATE_HANDLERS: ReadonlySet<string> = new Set(['run', 'failed'])
-/** The handlers written in a table entry's options, each of which returns what happens next. */
-const ENTRY_HANDLERS: ReadonlySet<string> = new Set(['done', 'progress', 'updated', 'expired'])
+/** The handlers written in a declaration's options or a timer's entry, each of which returns what happens next. */
+const ENTRY_HANDLERS: ReadonlySet<string> = new Set(['done', 'progress', 'updated', 'expired', 'acquired', 'failed'])
 
 /** The node a value is where it is written, past the brackets and what it is said to be around it. */
 const outermost = (env: GraphEnv, node: TS.Node): TS.Node => {
@@ -232,24 +234,55 @@ const returnsToKernel = (env: GraphEnv, fn: TS.SignatureDeclaration, cache: Spre
   const key = propName(env, prop.name)
   if (key === undefined) return false
   const obj = prop.parent
-  if (BUILDER_TABLES.has(key) || STATE_HANDLERS.has(key)) return isStateObject(env, obj, cache, depth)
+  if (BUILDER_TABLES.has(key)) return isStateObject(env, obj, cache, depth)
   const placed = outermost(env, obj)
   const holder = placed.parent
   if (!holder) return false
   if (ts.isPropertyAssignment(holder) && holder.initializer === placed) {
     const table = propName(env, holder.name)
-    return (
-      table !== undefined &&
-      HANDLER_TABLES.has(table) &&
-      ts.isObjectLiteralExpression(holder.parent) &&
-      isStateObject(env, holder.parent, cache, depth + 1)
-    )
+    if (table !== undefined && HANDLER_TABLES.has(table))
+      return ts.isObjectLiteralExpression(holder.parent) && isStateObject(env, holder.parent, cache, depth + 1)
+    // A timer's `expired`, in its entry of its state's `arms`.
+    return key === 'expired' && isArmsTable(env, holder.parent, cache, depth + 1)
   }
   return (
     ENTRY_HANDLERS.has(key) &&
     ts.isCallExpression(holder) &&
     holder.arguments.includes(placed as TS.Expression) &&
-    isTableEntry(env, holder, cache, depth, TABLES)
+    (isTableEntry(env, holder, cache, depth, TABLES) || isOwnWork(env, holder, cache, depth))
+  )
+}
+
+/** Whether an object written out is the `arms` of a state, each of whose entries is a timer's. */
+const isArmsTable = (env: GraphEnv, table: TS.Node, cache: SpreadCache, depth: number): boolean => {
+  const { ts } = env
+  if (!ts.isObjectLiteralExpression(table)) return false
+  const placed = outermost(env, table)
+  const holder = placed.parent
+  return Boolean(
+    holder &&
+    ts.isPropertyAssignment(holder) &&
+    holder.initializer === placed &&
+    propName(env, holder.name) === 'arms' &&
+    isStateObject(env, holder.parent, cache, depth + 1),
+  )
+}
+
+/**
+ * Whether a call is a state's own `write` or `run`, made by what its key is handed, in a definition the kernel is
+ * given.
+ */
+const isOwnWork = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache, depth: number): boolean => {
+  const { ts } = env
+  const fn = outermost(env, call).parent
+  if (!fn || !ts.isArrowFunction(fn) || !fn.parent || !ts.isPropertyAssignment(fn.parent)) return false
+  const kind = propName(env, fn.parent.name)
+  return (
+    kind !== undefined &&
+    OWN_WORK.has(kind) &&
+    madeByHelper(env, call.expression, fn, kind as TableKind, cache) &&
+    depth < DEEPEST &&
+    isStateObject(env, fn.parent.parent, cache, depth + 1)
   )
 }
 
@@ -461,7 +494,11 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
         isReadOnlyConst(env, p, cache, depth + 1),
       )
     if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression))
-      return isKernelCall(env, p, cache) || isTableEntry(env, p, cache, depth, BUILDER_TABLES)
+      return (
+        isKernelCall(env, p, cache) ||
+        isTableEntry(env, p, cache, depth, BUILDER_TABLES) ||
+        isOwnWork(env, p, cache, depth)
+      )
     if (ts.isReturnStatement(p)) {
       const fn = enclosingFunction(ts, p)
       return Boolean(fn && !frozen && returnsToKernel(env, fn, cache, depth))
@@ -996,10 +1033,10 @@ export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCac
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
 
-export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms' | 'answers'
+export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'holds' | 'answers' | 'write' | 'run'
 
+/** What a table of calls is handed: one of these makes each of its entries. */
 const CALL_HELPERS = new Set(['single', 'each', 'many'])
-const ARM_HELPERS = new Set(['single', 'each'])
 
 const destructuredHelperKey = (ts: TsModule, decl: TS.BindingElement): string | undefined => {
   if (!decl.propertyName) return ts.isIdentifier(decl.name) ? decl.name.text : undefined
@@ -1071,10 +1108,10 @@ const tableUses = (env: GraphEnv, table: TS.ArrowFunction, cache: SpreadCache): 
 }
 
 /**
- * Whether an entry of a table of declarations is made by what the table is handed: `load(...)` for function helpers
- * (`starts`, `follows`, `loads`), or `single(...)` / `helpers.single(...)` of helper members for object helpers
- * (`calls`, `arms`), where nothing in the table gives that parameter another value or writes what it holds, nor hands
- * the object holding them to anything (`tableUses`).
+ * Whether a declaration is made by what its table or its key is handed: `load(...)` for a function (`answers`,
+ * `starts`, `follows`, `loads`, `holds`, `write`, `run`), or `single(...)` / `helpers.single(...)` of what `calls` is
+ * handed, where nothing in the table gives that parameter another value or writes what it holds, nor hands the object
+ * holding them to anything (`tableUses`).
  */
 export const madeByHelper = (
   env: GraphEnv,
@@ -1086,14 +1123,14 @@ export const madeByHelper = (
   const { ts, checker } = env
   const named = unwrapParens(ts, callee)
   if (!named) return false
-  if (tableKind !== 'calls' && tableKind !== 'arms') {
+  if (tableKind !== 'calls') {
     if (!ts.isIdentifier(named)) return false
     const symbol = checker.getSymbolAtLocation(named)
     return Boolean(
       symbol && isTableParam(ts, symbol.valueDeclaration, table) && !tableUses(env, table, cache).written.has(symbol),
     )
   }
-  const allowed = tableKind === 'calls' ? CALL_HELPERS : ARM_HELPERS
+  const allowed = CALL_HELPERS
   if (ts.isPropertyAccessExpression(named)) {
     if (!allowed.has(named.name.text)) return false
     const from = unwrapParens(ts, named.expression)

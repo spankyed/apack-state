@@ -1,12 +1,11 @@
 // Static analysis of states written on the kernel. Nothing here runs one: it asks the TypeScript checker what each
 // handler can return, reads the moves off those types, and reads who each state reaches off its code.
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type * as TS from 'typescript'
 import { analyseFile } from './analyse.ts'
 import { composeGraphs } from './compose.ts'
-import { createCachedProgram, loadTs, readConfigOptions } from './program.ts'
+import { createCachedProgram, loadTs, loadTsFrom, readConfigOptions } from './program.ts'
 import { createGraphEnv } from './types.ts'
 
 export { composeGraphs } from './compose.ts'
@@ -271,19 +270,18 @@ const findProgramSourceFile = (
 }
 
 const loadMatchingTs = (baseDir: string, sample: TS.SourceFile | undefined): ReturnType<typeof loadTs> => {
-  for (const dir of [baseDir, process.cwd()]) {
-    try {
-      const candidate = createRequire(join(dir, 'package.json'))('typescript') as ReturnType<typeof loadTs>
-      if (!sample || candidate.isSourceFile(sample)) return candidate
-    } catch {
-      // Try next TypeScript resolution root.
-    }
+  try {
+    return loadTsFrom(
+      [join(baseDir, 'package.json'), join(process.cwd(), 'package.json'), import.meta.url],
+      (candidate) => !sample || candidate.isSourceFile(sample),
+    )
+  } catch (error) {
+    if (!sample) throw error
+    throw new Error(
+      'options.program was created with a different TypeScript version than the one loaded by @apackdev/state/graph',
+      { cause: error },
+    )
   }
-  const own = createRequire(import.meta.url)('typescript') as ReturnType<typeof loadTs>
-  if (!sample || own.isSourceFile(sample)) return own
-  throw new Error(
-    'options.program was created with a different TypeScript version than the one loaded by @apackdev/state/graph',
-  )
 }
 
 const analyseWithProgram = (

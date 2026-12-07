@@ -20,7 +20,6 @@ import {
 import { graphText, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
-  getTypeArguments,
   hasStaticTarget,
   isChildCall,
   isDeclName,
@@ -28,7 +27,9 @@ import {
   isNonComputedProtoProp,
   isPureTypeNode,
   isScopeReceiver,
+  inLibrary,
   isStateBuilderCall,
+  stateTypeOf,
   joinPath,
   literalsOf,
   memberOf,
@@ -47,16 +48,20 @@ import {
   type GraphEnv,
 } from './types.ts'
 import { createNudgeCollector } from './nudges.ts'
-import { waitsOf, type UnownedFinding } from './waits.ts'
 
-const VERBS = new Set(['tell', 'ask', 'broadcast', 'call', 'cancel', 'arm', 'disarm', 'reload'])
+const VERBS = new Set(['tell', 'ask', 'call', 'cancel', 'arm', 'disarm', 'reload'])
 const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
-/** What a state's work is listed under, where it goes by what it returns. */
-const WORK = '(its work ends)'
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
+
+/** The tables of declarations a state's builder returns, an entry for each name. */
+const BUILT_KINDS = ['starts', 'follows', 'loads', 'calls', 'holds'] as const
+type BuiltKind = (typeof BUILT_KINDS)[number]
+const isBuiltKind = (name: string): name is BuiltKind => (BUILT_KINDS as readonly string[]).includes(name)
+/** The state's own work, one to a state, which what its key is handed makes. */
+type OwnKind = 'write' | 'run'
 
 interface TimerEntry {
   readonly key: string
@@ -77,8 +82,6 @@ interface Site {
   readonly timer?: string
   /** The timers one of whose `expired` it is, where which is not known: it runs once any of them is armed. */
   readonly anyOf?: readonly string[]
-  /** A `failed`, which runs only where there is work to fail. */
-  readonly ofWork?: true
   readonly moves: Set<string>
   readonly arms: Set<string>
   anywhere: boolean
@@ -99,7 +102,6 @@ const computeReachability = (
   declared: readonly string[],
   declaredTimers: readonly TimerEntry[],
   initialOf: ReadonlyMap<string, readonly string[] | 'any'>,
-  working: ReadonlySet<string>,
   sites: ReadonlyMap<string, Site>,
   followAnywhere = true,
 ): { liveStates: Set<string>; liveTimers: Set<string>; ran: Set<Site> } => {
@@ -137,7 +139,7 @@ const computeReachability = (
       ? liveTimers.has(at.timer)
       : at.anyOf
         ? at.anyOf.some((key) => liveTimers.has(key))
-        : liveStates.has(at.state) && (!at.ofWork || working.has(at.state))
+        : liveStates.has(at.state)
   const ran = new Set<Site>()
   enter('')
   for (let more = true; more;) {
@@ -311,6 +313,21 @@ const analyseState = (
     }
     return undefined
   }
+  /** Whether what is called is the `report` of what a `hold` acquires with: it reports to the state that holds it. */
+  const holdReport = (callee: TS.Node): boolean => {
+    const holds = (receiver: TS.Node): boolean => {
+      const t = checker.getTypeAtLocation(receiver)
+      return Boolean(
+        t.getProperty('signal') && t.getProperty('report') && !t.getProperty('ask') && !t.getProperty('tell'),
+      )
+    }
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === 'report' && holds(callee.expression)
+    if (!ts.isIdentifier(callee)) return false
+    const decl = symbolOfExpr(env, callee)?.valueDeclaration
+    if (!decl || !ts.isBindingElement(decl) || !ts.isObjectBindingPattern(decl.parent)) return false
+    const key = decl.propertyName ? propName(env, decl.propertyName) : callee.text
+    return key === 'report' && holds(decl.parent)
+  }
   const isScopeChildCall = (expr: TS.Node, scopeCtx?: ScopeContext): expr is TS.CallExpression => {
     if (isChildCall(env, expr)) return true
     if (!scopeCtx || !ts.isCallExpression(expr) || !expr.arguments.length) return false
@@ -406,15 +423,12 @@ const analyseState = (
       else uncertain.delete(msg)
     }
   }
-  /** What a state's work waits for outside its scope, and where it goes on past its own cancelling. */
-  const unowned: UnownedFinding[] = []
   const nudges = createNudgeCollector(env, library)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
 
   const declared: string[] = []
   const childrenOf = new Map<string, Set<string>>()
-  const startsStates: string[] = []
   const startedChildrenSet = new Set<string>()
   const selfEventsSet = new Set<string>()
   const reportedEventsSet = new Set<string>()
@@ -423,24 +437,16 @@ const analyseState = (
   const hasTimerAround = (path: string): boolean => declaredTimers.some((t) => around(t.within, path))
   const hasTimerWithin = (path: string): boolean => declaredTimers.some((t) => around(path, t.within))
 
-  /** `seen` is each shape this one is inside: a shape that holds itself is read once, and none past `DEEPEST`. */
+  /** The entries a table builder's type says it gives. */
+  const entriesOf = (builder: TS.Type): string[] =>
+    builder.getCallSignatures().flatMap((sig) =>
+      sig
+        .getReturnType()
+        .getProperties()
+        .map((entry) => entry.name),
+    )
+  /** The states the shape declares, `seen` each shape this one is inside: one that holds itself is read once. */
   const survey = (of: TS.Type, within: string, seen: readonly TS.Type[] = []): void => {
-    const started = of.getProperty('starts')
-    if (started) {
-      for (const each of typeOf(env, started).getProperties()) {
-        const forEach = typeOf(env, each).getProperty('_each') ? ' (each)' : ''
-        startsStates.push(`${each.name}${forEach}${within ? ` in ${within}` : ''}`)
-        placed.push({ path: within, kind: 'starts', name: `${each.name}${forEach}`, detail: '' })
-      }
-    }
-    const armed = of.getProperty('arms')
-    if (armed) {
-      for (const each of typeOf(env, armed).getProperties()) {
-        const entry: TimerEntry = { key: timerKey(within, each.name), name: each.name, within }
-        declaredTimers.push(entry)
-        byTimerKey.set(entry.key, entry)
-      }
-    }
     const states = of.getProperty('states')
     if (!states) return
     const inside = [...seen, of]
@@ -455,6 +461,38 @@ const analyseState = (
     }
   }
   survey(shape, '')
+  /** What each state starts, by name, and whether it starts one for each key its `each` gives (`eachStarts`). */
+  const startsDeclared: Array<{ readonly name: string; readonly within: string }> = []
+  const eachStarts = new Set<string>()
+  /**
+   * The timers and the states started that the definition declares, by its type: what its `arms` table names, and
+   * what its `starts` builder returns, in each state its `states` holds.
+   */
+  const surveyDef = (of: TS.Type, within: string, depth = 1): void => {
+    const armed = of.getProperty('arms')
+    if (armed) {
+      for (const each of real(env, typeOf(env, armed)).flatMap((table) => table.getProperties())) {
+        const entry: TimerEntry = { key: timerKey(within, each.name), name: each.name, within }
+        if (byTimerKey.has(entry.key)) continue
+        declaredTimers.push(entry)
+        byTimerKey.set(entry.key, entry)
+      }
+    }
+    const started = of.getProperty('starts')
+    if (started) {
+      for (const builder of real(env, typeOf(env, started)))
+        for (const name of entriesOf(builder))
+          if (!startsDeclared.some((one) => one.name === name && one.within === within))
+            startsDeclared.push({ name, within })
+    }
+    const states = of.getProperty('states')
+    if (!states || depth >= DEEPEST) return
+    for (const inner of real(env, typeOf(env, states)).flatMap((table) => table.getProperties())) {
+      const innerType = real(env, typeOf(env, inner))[0]
+      if (innerType) surveyDef(innerType, joinPath(within, inner.name), depth + 1)
+    }
+  }
+  surveyDef(def, '')
 
   const resolveTimer = (fromPath: string, name: string): string | undefined => {
     for (let at = fromPath; ;) {
@@ -467,7 +505,7 @@ const analyseState = (
   }
 
   const sites = new Map<string, Site>()
-  const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf' | 'ofWork'>): Site => {
+  const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf'>): Site => {
     let found = sites.get(key)
     if (!found) {
       found = {
@@ -485,7 +523,6 @@ const analyseState = (
   }
   /** What a state takes, hears and does while it is the case: its tables, `run`, `setup`, and what its calls, reads and views come back to. */
   const handlersIn = (path: string): Site => siteAt(`in\n${path}`, { state: path })
-  const failedIn = (path: string): Site => siteAt(`failed\n${path}`, { state: path, ofWork: true })
   const expiredOf = (key: string): Site =>
     siteAt(`expired\n${key}`, { state: key.slice(0, key.indexOf('\n')), timer: key })
   /**
@@ -524,7 +561,6 @@ const analyseState = (
       const timer = byTimerKey.get(at.timer)
       return timer ? where(timer.within, `${timer.name} (expired)`) : at.state || 'this state'
     }
-    if (at.ofWork) return where(at.state, '(its work fails)')
     if (at.anyOf) return where(at.state, 'arms')
     return at.state || 'this state'
   }
@@ -533,8 +569,6 @@ const analyseState = (
     at.armsAround = true
     unreadArms.push({ at, message: `could not statically read which timers ${label} arms`, node })
   }
-  /** The states with work that can fail: a `run` or a `setup`. */
-  const working = new Set<string>()
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
   /** States whose `initial` is read where it is written. */
@@ -635,32 +669,26 @@ const analyseState = (
     return singleStringLiteral(checker.getTypeAtLocation(node))
   }
   /**
-   * Reads a static target ref and target kind from a `tell`/`ask`/`broadcast` target argument (`'ref'` or `{ surface: 'ref' }`),
-   * returning `'peer'` for `{ peer }` targets. Respects `overwrittenByUnread` on object literals.
+   * Reads a static target ref from a `tell`/`ask` target argument: a name (`'ref'`), or a peer's (`{ peer: 'ref' }`).
+   * Respects `overwrittenByUnread` on object literals.
    */
-  const staticTargetOf = (
-    node: TS.Node,
-  ): { readonly target: string; readonly kind: 'system' | 'surface' } | 'peer' | undefined => {
+  const staticTargetOf = (node: TS.Node): { readonly target: string; readonly kind: 'system' } | undefined => {
     const str = staticString(node)
     if (str !== undefined) return { target: str, kind: 'system' }
     const unwrapped = unwrapTransparentOrFreeze(env, node)
     if (unwrapped && ts.isObjectLiteralExpression(unwrapped)) {
       const flat = flattenObjectLiteral(env, unwrapped, spreadCache)
       const peerProp = findFlattenedOption(flat, 'peer')
-      if (peerProp) return peerProp.overwrittenByUnread ? undefined : 'peer'
-      const surfaceProp = findFlattenedOption(flat, 'surface')
-      if (surfaceProp) {
-        if (surfaceProp.overwrittenByUnread || surfaceProp.entry.kind !== 'prop') return undefined
-        const surface = staticString(propValue(surfaceProp.entry.node))
-        return surface !== undefined ? { target: surface, kind: 'surface' } : undefined
+      if (peerProp) {
+        if (peerProp.overwrittenByUnread || peerProp.entry.kind !== 'prop') return undefined
+        const peer = staticString(propValue(peerProp.entry.node))
+        return peer !== undefined ? { target: peer, kind: 'system' } : undefined
       }
     }
-    const t = checker.getTypeAtLocation(node)
-    if (t.getProperty('peer')) return 'peer'
-    const surfaceProp = t.getProperty('surface')
-    if (surfaceProp) {
-      const surface = singleStringLiteral(typeOf(env, surfaceProp))
-      return surface !== undefined ? { target: surface, kind: 'surface' } : undefined
+    const peerProp = checker.getTypeAtLocation(node).getProperty('peer')
+    if (peerProp) {
+      const peer = singleStringLiteral(typeOf(env, peerProp))
+      return peer !== undefined ? { target: peer, kind: 'system' } : undefined
     }
     return undefined
   }
@@ -683,46 +711,14 @@ const analyseState = (
     if (!prop) return undefined
     return singleStringLiteral(typeOf(env, prop))
   }
-  /** Extracts child state titles/bindings referenced inside a `starts` builder or object literal. */
-  const readStartedChildren = (made: TS.Node | undefined): void => {
-    if (!made) return
-    const recordChildExpr = (expr: TS.Node | undefined): void => {
-      if (!expr) return
-      const u = unwrapTransparentOrFreeze(env, expr) ?? expr
-      if (ts.isIdentifier(u)) startedChildrenSet.add(u.text)
-      else if (ts.isPropertyAccessExpression(u)) startedChildrenSet.add(u.name.text)
-      const t = checker.getTypeAtLocation(u)
-      const [shapeType] = getTypeArguments(env, t)
-      const aliasName = shapeType?.aliasSymbol?.name
-      if (aliasName) startedChildrenSet.add(aliasName)
-    }
-    const readObj = (obj: TS.ObjectLiteralExpression): void => {
-      for (const item of flattenObjectLiteral(env, obj, spreadCache)) {
-        if (item.kind !== 'prop') continue
-        const val = propValue(item.node)
-        if (!val) continue
-        const u = unwrapTransparentOrFreeze(env, val) ?? val
-        if (ts.isCallExpression(u) && u.arguments[0]) recordChildExpr(u.arguments[0])
-        else recordChildExpr(u)
-      }
-    }
-    const u = unwrapTransparentOrFreeze(env, made) ?? made
-    if (ts.isObjectLiteralExpression(u)) {
-      readObj(u)
-      return
-    }
-    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) {
-      const body = unwrapParens(ts, u.body) ?? u.body
-      if (ts.isObjectLiteralExpression(body)) {
-        readObj(body)
-      } else if (ts.isBlock(body)) {
-        for (const stmt of body.statements) {
-          if (!ts.isReturnStatement(stmt) || !stmt.expression) continue
-          const ret = unwrapTransparentOrFreeze(env, stmt.expression) ?? stmt.expression
-          if (ts.isObjectLiteralExpression(ret)) readObj(ret)
-        }
-      }
-    }
+  /** The title or the name of a state started: what it is called where it is written, and its shape's name. */
+  const recordStarted = (expr: TS.Node): void => {
+    const u = unwrapTransparentOrFreeze(env, expr) ?? expr
+    if (ts.isIdentifier(u)) startedChildrenSet.add(u.text)
+    else if (ts.isPropertyAccessExpression(u)) startedChildrenSet.add(u.name.text)
+    const [shapeType] = stateTypeOf(env, checker.getTypeAtLocation(u))?.args ?? []
+    const aliasName = shapeType?.aliasSymbol?.name
+    if (aliasName) startedChildrenSet.add(aliasName)
   }
   /**
    * Inspects a `load`/`call` `done` handler for explicit `outcome.failure.kind` branching without a fallback/default.
@@ -955,22 +951,18 @@ const analyseState = (
         const resolvedTarget = unwrapConst(env, target)
         const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
         reachesSet.add(`${verb} ${childCall ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`)
-        if (!childCall && (verb === 'tell' || verb === 'ask' || verb === 'broadcast')) {
+        if (!childCall && (verb === 'tell' || verb === 'ask')) {
           const resolved = staticTargetOf(target)
-          if (resolved !== 'peer') {
-            const edgeName = verb === 'ask' ? staticString(inner.arguments[1]) : staticEventType(inner.arguments[1])
-            const targetKind =
-              verb === 'broadcast' ? 'surface' : verb === 'ask' ? 'system' : (resolved?.kind ?? 'system')
-            edges.push({
-              kind: verb,
-              ...(resolved !== undefined ? { target: resolved.target } : {}),
-              targetKind,
-              ...(edgeName !== undefined ? { name: edgeName } : {}),
-              fromState: at.state,
-              ...(fromAsk !== undefined ? { fromAsk } : {}),
-              ...atNode(inner),
-            })
-          }
+          const edgeName = verb === 'ask' ? staticString(inner.arguments[1]) : staticEventType(inner.arguments[1])
+          edges.push({
+            kind: verb,
+            ...(resolved !== undefined ? { target: resolved.target } : {}),
+            targetKind: 'system',
+            ...(edgeName !== undefined ? { name: edgeName } : {}),
+            fromState: at.state,
+            ...(fromAsk !== undefined ? { fromAsk } : {}),
+            ...atNode(inner),
+          })
         }
         if (verb === 'arm') {
           // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
@@ -999,6 +991,9 @@ const analyseState = (
           const evType = staticEventType(inner.arguments[0]) ?? '*'
           if (extraVerb === 'raise') selfEventsSet.add(evType)
           else reportedEventsSet.add(evType)
+        } else if (holdReport(callee)) {
+          // What a state holds reports to that state, as a handler of it raises.
+          selfEventsSet.add(staticEventType(inner.arguments[0]) ?? '*')
         }
       }
     }
@@ -1130,14 +1125,6 @@ const analyseState = (
    * a move the graph says cannot happen.
    */
   const heardByType: Array<{ readonly path: string; readonly on: string; readonly table: string }> = []
-  /** The entries a table builder's type says it gives. */
-  const entriesOf = (builder: TS.Type): string[] =>
-    builder.getCallSignatures().flatMap((sig) =>
-      sig
-        .getReturnType()
-        .getProperties()
-        .map((entry) => entry.name),
-    )
   /**
    * Each `initial` as its type says, where the definition is not read where it is written: one read there is read as
    * written, which says no more than its type and often less.
@@ -1165,32 +1152,46 @@ const analyseState = (
         node,
       )
     }
+    // An answer, or what `prepare` hands its work, that comes with a change: the change the door typed it with.
+    const ofLibrary = (value: TS.Type, brand: string): TS.Symbol | undefined =>
+      value
+        .getProperties()
+        .find((prop) => prop.name.startsWith(brand) && inLibrary(prop.declarations?.[0]?.getSourceFile(), library))
     const changes = returned.filter(
       (value) =>
         Boolean(value.getProperty('next')) &&
-        value
-          .getProperties()
-          .some(
-            (prop) =>
-              prop.name.startsWith('__@ANSWERED@') &&
-              prop.declarations !== undefined &&
-              prop.declarations[0]!.getSourceFile() === library,
-          ),
+        Boolean(ofLibrary(value, '__@ANSWERED@') ?? ofLibrary(value, '__@PREPARED@')),
     )
-    const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
+    const nexts = changes.flatMap((value) => {
+      const typed = ofLibrary(value, '__@TYPED@')
+      const tuple = typed && real(env, typeOf(env, typed)).find((each) => checker.isTupleType(each))
+      const change = tuple && checker.getTypeArguments(tuple as TS.TypeReference)[1]
+      return real(env, change ?? typeOf(env, value.getProperty('next')!))
+    })
     if (nexts.length) read(nexts, path, label, here, table, node)
   }
 
+  /** What each entry of a table of declarations hears with, by the table's name. */
+  const HEARD: Readonly<Record<string, readonly string[]>> = {
+    calls: ['done', 'progress'],
+    loads: ['done', 'progress'],
+    follows: ['updated'],
+    holds: ['acquired', 'failed'],
+  }
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
       const kinds = real(env, typeOf(env, property))
       const type = kinds[0]
       if (!type) continue
-      if (property.name === 'calls' || property.name === 'loads' || property.name === 'follows') {
-        const hears = property.name === 'follows' ? ['updated'] : ['done', 'progress']
+      const heard = HEARD[property.name]
+      if (heard) {
         for (const entry of entriesOf(type))
-          for (const each of hears) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
+          for (const each of heard) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
+      }
+      if (property.name === 'write' || property.name === 'run') {
+        for (const each of ['done', 'progress'])
+          heardByType.push({ path, on: `${property.name} (${each})`, table: property.name })
       }
       if (property.name === 'on' || property.name === 'internal') {
         for (const h of type.getProperties()) {
@@ -1219,18 +1220,6 @@ const analyseState = (
           readAnswerReturns(returned, path, label, here, 'answers', h.valueDeclaration)
         }
         if (askNames.length) answersByPath.set(path, askNames)
-      } else if (property.name === 'run') {
-        heardByType.push({ path, on: WORK, table: '' })
-        working.add(path)
-        const returned = returnedBy(type) ?? []
-        if (returned.length) read(returned, path, WORK, here, '', property.valueDeclaration)
-      } else if (property.name === 'failed') {
-        heardByType.push({ path, on: '(its work fails)', table: '' })
-        const failed = failedIn(path)
-        const returned = returnedBy(type)
-        if (returned) read(returned, path, '(its work fails)', failed, '', property.valueDeclaration)
-      } else if (property.name === 'setup') {
-        working.add(path)
       } else if (property.name === 'initial') {
         const readInitial = readInitialTypes(kinds)
         initialByType.set(path, {
@@ -1326,11 +1315,7 @@ const analyseState = (
           noteUncertain(reason, node)
         },
       })
-      // An ask's handler is not read for this: its state is still the case when whoever asked has gone, and what
-      // it goes on to do then is its own to do.
-      if (table === '' && on === WORK) waitsOf(env, fn, path ? `work in ${path}` : 'work', unowned)
-      const nudgeLabel = on === WORK ? 'run' : on === '(its work fails)' ? 'failed' : on
-      nudges.inspectHandler(fn.body!, written, path, nudgeLabel, table)
+      nudges.inspectHandler(fn.body!, written, path, on, table)
     }
   }
 
@@ -1437,6 +1422,17 @@ const analyseState = (
             markUnknown(`could not statically read ${where(path, `${label}.${opt.name}`)}`, opt.node)
           } else if (opt === doneFound?.entry || opt.name === 'prepare') {
             scanHandler(opt.node, here, 1, item.name)
+            // What `prepare` returns may be `prepared(...)` or `answered(...)` with a change, as what `done` returns may.
+            if (opt.name === 'prepare' && opt.kind === 'prop') {
+              const prepareNode = ts.isPropertyAssignment(opt.node) ? opt.node.initializer : opt.node
+              if (!isNothing(prepareNode)) {
+                const prepareReturned = real(env, checker.getTypeAtLocation(prepareNode)).flatMap(
+                  (fn) => returnedBy(fn) ?? [],
+                )
+                readAnswerReturns(prepareReturned, path, label, here, name, opt.node)
+                handler(opt.node, here, path, label, name)
+              }
+            }
           } else {
             scan(opt.node, here, undefined, item.name)
           }
@@ -1603,20 +1599,14 @@ const analyseState = (
     return `concurrency ${limit ?? shown(raw)}`
   }
 
-  const readArmEntry = (
-    entry: TS.PropertyAssignment & { initializer: TS.CallExpression },
-    entryName: string,
-    path: string,
-  ): void => {
+  /** A timer's entry in its state's `arms`: what it is armed for, how it takes being armed again, and its `expired`. */
+  const readArmEntry = (entry: TS.PropertyAssignment, entryName: string, path: string): void => {
     const expired = expiredOf(timerKey(path, entryName))
-    const given = unwrapTransparentOrFreeze(env, entry.initializer.arguments[0])
-    // No options, written as `undefined`, are no options written at all.
-    const armOpts = given && isNothing(given) ? undefined : given
-    const helper = helperOf(entry.initializer.expression)
+    const armOpts = unwrapTransparentOrFreeze(env, entry.initializer)
     let msLabel = 'ms at arm'
     let ignoredWhileArmed = false
+    let keyed = false
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
-      scan(entry.initializer.expression, expired)
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
       for (const item of entries) {
@@ -1646,6 +1636,16 @@ const analyseState = (
       const whenArmedTypes = whenArmed ? heldTypes(whenArmed) : []
       if (whenArmedTypes.length && whenArmedTypes.every((m) => m.isStringLiteral() && m.value === 'ignore'))
         ignoredWhileArmed = true
+      // One timer for each key it is armed with only where that is what `each` certainly says.
+      const eachOption = optionOf(entries, 'each')
+      const each =
+        eachOption && eachOption !== '?' && eachOption.kind === 'prop' ? propValue(eachOption.node) : undefined
+      const eachTypes = each ? heldTypes(unwrapTransparentOrFreeze(env, each) ?? each) : []
+      if (
+        eachTypes.length &&
+        eachTypes.every((m) => m.flags & ts.TypeFlags.BooleanLiteral && checker.typeToString(m) === 'true')
+      )
+        keyed = true
       const expiredFound = findFlattenedOption(entries, 'expired')
       const expiredProp = expiredFound?.entry.node
       if (expiredFound?.entry.kind === 'accessor' || (!expiredFound && hasAccessor)) {
@@ -1662,7 +1662,7 @@ const analyseState = (
       if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
     } else {
       scan(entry.initializer, expired)
-      if (armOpts) {
+      if (armOpts && !isNothing(armOpts)) {
         // Options written elsewhere: what is read of them is what their type says, for the moves listed.
         unreadHandler(expired)
         noteUncertain(`could not statically read ${where(path, `arms.${entryName}`)}`, armOpts)
@@ -1678,7 +1678,7 @@ const analyseState = (
     const arm: StateGraph['arms'][number] = {
       name: entryName,
       in: path,
-      kind: helper === 'each' ? 'each' : 'single',
+      kind: keyed ? 'each' : 'single',
       after: msLabel,
       whenArmed: ignoredWhileArmed ? 'ignore' : 'restart',
     }
@@ -1726,79 +1726,79 @@ const analyseState = (
     scan(inner, here)
   }
 
-  const readTableEntry = (
-    entry: TS.ObjectLiteralElementLike,
-    name: 'follows' | 'loads' | 'calls' | 'arms',
-    made: TS.ArrowFunction,
+  /** What each table of declarations made by a builder hears with: the option, and where its scope is given. */
+  const HEARS: Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>> = {
+    follows: { updated: 1 },
+    loads: { done: 1, progress: 1 },
+    calls: { done: 1, progress: 1 },
+    holds: { acquired: 0, failed: 1 },
+    starts: {},
+    write: { done: 1, progress: 1 },
+    run: { done: 1, progress: 1 },
+  }
+
+  /**
+   * The options a declaration is made with, by what made it: `follow`, `hold`, `start` and the state's own `write` and
+   * `run` are handed one object, and so is a `load` of work; a load or a call that asks is handed whom it asks, the ask
+   * and then its options.
+   */
+  const optionsOf = (
+    call: TS.CallExpression,
+    name: OwnKind | BuiltKind,
+  ): { readonly own: boolean; readonly first?: TS.Node; readonly second?: TS.Node; readonly opts?: TS.Node } => {
+    const given = call.arguments
+    const firstArg = unwrapTransparentOrFreeze(env, given[0])
+    const own =
+      name !== 'loads' && name !== 'calls'
+        ? true
+        : given.length === 1 && Boolean(firstArg && ts.isObjectLiteralExpression(firstArg))
+    if (own) return { own, ...(firstArg ? { opts: firstArg } : {}) }
+    return {
+      own,
+      ...(given[0] ? { first: given[0] } : {}),
+      ...(given[1] ? { second: given[1] } : {}),
+      ...(given[2] ? { opts: unwrapTransparentOrFreeze(env, given[2]) ?? given[2] } : {}),
+    }
+  }
+
+  /**
+   * One declaration made by what its table, or its key, is handed: the entry `entryName` of a table, or the state's
+   * own `write` or `run`, whose name is its key's.
+   */
+  const readDeclaration = (
+    call: TS.CallExpression,
+    name: OwnKind | BuiltKind,
+    entryName: string,
     path: string,
     here: Site,
-    unplaced: Site,
-    unreadEntries: () => void,
+    entry: TS.Node,
   ): void => {
-    // What a table builder returns is read entry by entry as it is written: a spread in it is not read, whatever it is.
-    if (ts.isSpreadAssignment(entry)) {
-      noteUncertain(
-        `spread in ${where(path, name)} could not be statically read: write each of its entries out, made by what ${name} is handed`,
-        entry,
-      )
-      if (name === 'arms') dropArms((arm) => arm.in === path)
-      unreadEntries()
-      scan(entry, unplaced)
-      return
-    }
-    const entryName = entry.name ? propName(env, entry.name) : undefined
-    if (name === 'arms' && entryName !== undefined) timerNodes.set(timerKey(path, entryName), entry.name!)
+    const { own, first, second, opts } = optionsOf(call, name)
+    const ownWork = name === 'write' || name === 'run'
+    const entryLabel = where(path, ownWork ? name : `${name}.${entryName}`)
+    const heardAt = HEARS[name]
+    const heardKeys = Object.keys(heardAt)
+    const labelOf = (heard: string): string => `${entryName} (${heard})`
     if (
-      isNonComputedProtoProp(env, entry) ||
-      !ts.isPropertyAssignment(entry) ||
-      !ts.isCallExpression(entry.initializer) ||
-      entryName === undefined ||
-      !madeByHelper(env, entry.initializer.expression, made, name, spreadCache)
+      (!own && (!first || !second)) ||
+      !opts ||
+      !ts.isObjectLiteralExpression(opts) ||
+      call.arguments.some((arg) => ts.isSpreadElement(arg))
     ) {
-      noteUncertain(
-        `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
-        entry,
-      )
-      if (name === 'arms')
-        dropArms((arm, key) => (entryName === undefined ? arm.in === path : key === timerKey(path, entryName)))
-      // What is written in a timer's entry is its `expired`, which runs once that timer is armed.
-      const expired =
-        name === 'arms' && entryName !== undefined && byTimerKey.has(timerKey(path, entryName))
-          ? expiredOf(timerKey(path, entryName))
-          : undefined
-      if (expired) unreadHandler(expired)
-      else if (name !== 'arms' && entryName !== undefined) unreadHandler(here, where(path, `${name}.${entryName}`))
-      else unreadEntries()
-      scan(entry, expired ?? (entryName === undefined ? unplaced : here))
-      return
-    }
-    if (name === 'arms') {
-      readArmEntry(entry as TS.PropertyAssignment & { initializer: TS.CallExpression }, entryName, path)
-      return
-    }
-    const given = entry.initializer.arguments
-    // A read or a write of the state's own is given as a single options object holding `work`.
-    const firstArg = unwrapTransparentOrFreeze(env, given[0])
-    const own = name !== 'follows' && given.length === 1 && Boolean(firstArg && ts.isObjectLiteralExpression(firstArg))
-    const first = own ? undefined : given[0]
-    const second = own ? undefined : given[1]
-    const opts = own ? firstArg : unwrapTransparentOrFreeze(env, given[2])
-    const entryLabel = where(path, `${name}.${entryName}`)
-    if ((!own && (!first || !second)) || !opts || !ts.isObjectLiteralExpression(opts)) {
-      scan(entry.initializer, here)
+      scan(call, here)
       noteUncertain(`could not statically read ${entryLabel}`, entry)
       unreadHandler(here, entryLabel)
+      for (const heard of heardKeys) handlerAt(path, labelOf(heard), name).unknown = true
       return
     }
-    scan(entry.initializer.expression, here)
+    scan(call.expression, here)
     if (first) scan(first, here)
     if (second) scan(second, here)
     const entries = flattenObjectLiteral(env, opts, spreadCache)
-    const heardKeys = name === 'follows' ? ['updated'] : ['done', 'progress']
     let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
     for (const item of entries) {
-      if (item.kind === 'prop' && heardKeys.includes(item.name)) scanHandler(item.node, here, 1)
+      if (item.kind === 'prop' && item.name in heardAt) scanHandler(item.node, here, heardAt[item.name]!)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         noteUncertain(unreadPropNote(item.node, entryLabel), item.node)
@@ -1809,14 +1809,24 @@ const analyseState = (
         unreadHandler(here, entryLabel)
       }
     }
-    const eachOption = name === 'calls' ? undefined : optionOf(entries, 'each')
+    /** What is written for an option, where it is read as written: not where a getter beside it may write it. */
+    const written = (key: string): TS.Node | undefined => {
+      const found = optionOf(entries, key)
+      return found && found !== '?' && found.kind === 'prop' && !hasAccessor ? propValue(found.node) : undefined
+    }
+    if (name === 'starts') {
+      const child = written('state')
+      if (child) recordStarted(child)
+    }
+    const eachOption = name === 'calls' || name === 'holds' || ownWork ? undefined : optionOf(entries, 'each')
     const each = eachOption === '?' ? undefined : unwrapTransparentOrFreeze(env, propValue(eachOption?.node))
     const eachKey = each && !isNothing(each) ? each : undefined
-    const helper = helperOf(entry.initializer.expression)
+    if (name === 'starts' && (eachKey || eachOption === '?')) eachStarts.add(`${path}\n${entryName}`)
+    const helper = helperOf(call.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
-    const fromOption = name === 'calls' ? undefined : optionOf(entries, 'from')
+    const fromOption = name === 'calls' || name === 'holds' || ownWork ? undefined : optionOf(entries, 'from')
     const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
-    const whenPendingOption = helper !== 'many' ? optionOf(entries, 'whenPending') : undefined
+    const whenPendingOption = name === 'calls' && helper !== 'many' ? optionOf(entries, 'whenPending') : undefined
     const concurrencyOption =
       name === 'calls'
         ? helper === 'each' || helper === 'many'
@@ -1846,17 +1856,33 @@ const analyseState = (
           ]
             .filter((part): part is string => part !== undefined)
             .join(', ')
-        : parts.length
-          ? anyUnread(entries) && !hasUnknownOption
-            ? `${parts.join(', ')}, ?`
-            : parts.join(', ')
-          : anyUnread(entries)
-            ? 'from ?'
-            : 'once'
-    const detail = `${own ? 'work' : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`}, ${depends}`
-    if (!own) {
-      const edgeTarget = staticString(first)
-      const edgeName = staticString(second)
+        : name === 'holds' || ownWork
+          ? anyUnread(entries)
+            ? '?'
+            : ''
+          : parts.length
+            ? anyUnread(entries) && !hasUnknownOption
+              ? `${parts.join(', ')}, ?`
+              : parts.join(', ')
+            : anyUnread(entries)
+              ? 'from ?'
+              : 'once'
+    const feature = name === 'follows' ? written('feature') : undefined
+    const view = name === 'follows' ? written('view') : undefined
+    const what =
+      name === 'follows'
+        ? `${feature ? nodeText(ts, unwrapTransparentOrFreeze(env, feature) ?? feature) : '?'} ${view ? nodeText(ts, unwrapTransparentOrFreeze(env, view) ?? view) : '?'}`
+        : name === 'starts'
+          ? undefined
+          : own
+            ? name === 'holds'
+              ? undefined
+              : 'work'
+            : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`
+    const detail = [what, depends].filter(Boolean).join(', ')
+    if (name === 'follows' || !own) {
+      const edgeTarget = name === 'follows' ? feature && staticString(feature) : staticString(first)
+      const edgeName = name === 'follows' ? view && staticString(view) : staticString(second)
       const doneEntry = name === 'follows' ? undefined : findFlattenedOption(entries, 'done')
       const handledRefusals =
         doneEntry?.entry.kind === 'prop' && !doneEntry.overwrittenByUnread
@@ -1869,20 +1895,19 @@ const analyseState = (
         ...(edgeName !== undefined ? { name: edgeName } : {}),
         fromState: path,
         ...(handledRefusals !== undefined ? { handledRefusals } : {}),
-        ...atNode(entry.initializer),
+        ...atNode(call),
       })
     }
-    ;(name === 'follows' ? follows : name === 'loads' ? loads : calls).push(
-      `${entryName}${path ? ` in ${path}` : ''}: ${detail}`,
-    )
-    placed.push({ path, kind: name, name: entryName, detail })
+    const listed = name === 'follows' ? follows : name === 'loads' ? loads : name === 'calls' ? calls : undefined
+    listed?.push(`${entryName}${path ? ` in ${path}` : ''}: ${detail}`)
+    if (name !== 'starts') placed.push({ path, kind: name, name: entryName, detail })
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
       if (found?.entry.kind === 'accessor' || (!found && hasAccessor)) {
-        handlerAt(path, `${entryName} (${hears})`, name).unknown = true
+        handlerAt(path, labelOf(hears), name).unknown = true
       } else if (heard) {
-        handler(heard, here, path, `${entryName} (${hears})`, name)
+        handler(heard, here, path, labelOf(hears), name)
       }
       // One that may be `undefined`, or one of two functions, moves as each function it may be does.
       const heardNode = heard && (ts.isPropertyAssignment(heard) ? heard.initializer : heard)
@@ -1892,9 +1917,104 @@ const analyseState = (
             return by ? [by] : []
           })
         : []
-      if (returned.length) read(returned.flat(), path, `${entryName} (${hears})`, here, name, heard)
-      if (found?.overwrittenByUnread) handlerAt(path, `${entryName} (${hears})`, name).unknown = true
+      if (returned.length) read(returned.flat(), path, labelOf(hears), here, name, heard)
+      if (found?.overwrittenByUnread) handlerAt(path, labelOf(hears), name).unknown = true
     }
+  }
+
+  /** An entry of a table of declarations its builder returns: one made by what the table is handed, or unread. */
+  const readTableEntry = (
+    entry: TS.ObjectLiteralElementLike,
+    name: BuiltKind,
+    made: TS.ArrowFunction,
+    path: string,
+    here: Site,
+    unreadEntries: () => void,
+  ): void => {
+    // What a table builder returns is read entry by entry as it is written: a spread in it is not read, whatever it is.
+    if (ts.isSpreadAssignment(entry)) {
+      noteUncertain(
+        `spread in ${where(path, name)} could not be statically read: write each of its entries out, made by what ${name} is handed`,
+        entry,
+      )
+      unreadEntries()
+      scan(entry, here)
+      return
+    }
+    const entryName = entry.name ? propName(env, entry.name) : undefined
+    if (
+      isNonComputedProtoProp(env, entry) ||
+      !ts.isPropertyAssignment(entry) ||
+      !ts.isCallExpression(entry.initializer) ||
+      entryName === undefined ||
+      !madeByHelper(env, entry.initializer.expression, made, name, spreadCache)
+    ) {
+      noteUncertain(
+        `could not statically read ${where(path, `${name}.${entryName ?? (entry.name ? entry.name.getText() : '?')}`)}`,
+        entry,
+      )
+      if (entryName !== undefined) {
+        unreadHandler(here, where(path, `${name}.${entryName}`))
+        for (const heard of Object.keys(HEARS[name])) handlerAt(path, `${entryName} (${heard})`, name).unknown = true
+      } else unreadEntries()
+      scan(entry, here)
+      return
+    }
+    readDeclaration(entry.initializer, name, entryName, path, here, entry)
+  }
+
+  /** A state's `arms`, a table of its timers by name, each written out as an object or named. */
+  const readArmsTable = (made: TS.Node | undefined, property: TS.Node, path: string): void => {
+    const unplaced = someExpiredIn(path)
+    const unreadTimers = (): void => {
+      for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
+    }
+    if (!made || !ts.isObjectLiteralExpression(made)) {
+      noteUncertain(`could not statically read ${where(path, 'arms')}`, made ?? property)
+      dropArms((arm) => arm.in === path)
+      unreadTimers()
+      scan(property, unplaced)
+      return
+    }
+    for (const item of flattenObjectLiteral(env, made, spreadCache)) {
+      if (item.kind === 'unread') {
+        noteUncertain(unreadPropNote(item.node, where(path, 'arms')), item.node)
+        if (!isNonComputedProtoProp(env, item.node)) dropArms((arm) => arm.in === path)
+        unreadTimers()
+        scan(item.node, unplaced)
+        continue
+      }
+      timerNodes.set(timerKey(path, item.name), item.node.name)
+      const expired = byTimerKey.has(timerKey(path, item.name)) ? expiredOf(timerKey(path, item.name)) : unplaced
+      if (item.kind === 'accessor' || !ts.isPropertyAssignment(item.node)) {
+        noteUncertain(`could not statically read ${where(path, `arms.${item.name}`)}`, item.node)
+        dropArms((_, key) => key === timerKey(path, item.name))
+        unreadHandler(expired)
+        handlerAt(path, `${item.name} (expired)`, 'arms').unknown = true
+        scan(item.node, expired)
+        continue
+      }
+      readArmEntry(item.node, item.name, path)
+    }
+  }
+
+  /** A state's own `write` or `run`: what its key is handed makes it, from one object written out. */
+  const readOwnWork = (made: TS.Node | undefined, property: TS.Node, name: OwnKind, path: string, here: Site): void => {
+    const body = made && ts.isArrowFunction(made) ? unwrapParens(ts, made.body) : undefined
+    if (
+      !made ||
+      !ts.isArrowFunction(made) ||
+      !body ||
+      !ts.isCallExpression(body) ||
+      !madeByHelper(env, body.expression, made, name, spreadCache)
+    ) {
+      noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
+      unreadHandler(here, where(path, name))
+      for (const heard of Object.keys(HEARS[name])) handlerAt(path, `${name} (${heard})`, name).unknown = true
+      scan(property, here)
+      return
+    }
+    readDeclaration(body, name, name, path, here, property)
   }
 
   const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
@@ -1928,14 +2048,19 @@ const analyseState = (
         readHandlerTable(made, here, path, name, property)
         continue
       }
-      if (name === 'setup' || name === 'run' || name === 'failed') {
-        // What a `setup` returns is how it cleans up, not where the state goes.
-        if (name === 'setup') {
-          const setupFn = unreadBy(property, here, false, where(path, 'setup'))
-          if (setupFn) nudges.inspectHandler(setupFn.body!, property, path, 'setup')
-        } else if (name === 'run') handler(property, here, path, WORK)
-        else handler(property, failedIn(path), path, '(its work fails)')
-        scanHandler(property, name === 'failed' ? failedIn(path) : here, name === 'failed' ? 1 : 0)
+      if (name === 'setup') {
+        // A `setup` returns nothing: it moves nowhere, and what it does is told, raised, armed or started.
+        const setupFn = unreadBy(property, here, false, where(path, 'setup'))
+        if (setupFn) nudges.inspectHandler(setupFn.body!, property, path, 'setup')
+        scanHandler(property, here, 0)
+        continue
+      }
+      if (name === 'write' || name === 'run') {
+        readOwnWork(made, property, name, path, here)
+        continue
+      }
+      if (name === 'arms') {
+        readArmsTable(made, property, path)
         continue
       }
       if (name === 'initial') {
@@ -2015,37 +2140,30 @@ const analyseState = (
         for (const inner of flattenObjectLiteral(env, made, spreadCache)) readSubstateEntry(inner, path, here)
         continue
       }
-      if (name === 'starts') {
-        readStartedChildren(made)
+      if (!isBuiltKind(name)) {
         scan(property, here)
         continue
       }
-      if (name !== 'follows' && name !== 'loads' && name !== 'calls' && name !== 'arms') {
-        scan(property, here)
-        continue
-      }
-      // What a table of declarations hears with, where it is not read: the `expired` of each timer the state declares,
-      // which runs once that timer is armed, and for the rest what the state hears while it is the case.
+      // What a table of declarations hears with, where it is not read: what the state hears while it is the case.
       const unreadEntries = (): void => {
-        if (name !== 'arms') unreadHandler(here, where(path, name))
-        else for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
+        unreadHandler(here, where(path, name))
+        for (const entry of heardByType)
+          if (entry.path === path && entry.table === name) handlerAt(entry.path, entry.on, entry.table).unknown = true
       }
-      // Where what is written in the table is not the entry of one name: among timers, the `expired` of one of them.
-      const unplaced = name === 'arms' ? someExpiredIn(path) : here
       if (!made || !ts.isArrowFunction(made)) {
         noteUncertain(`could not statically read ${where(path, name)}`, property)
         unreadEntries()
-        scan(property, unplaced)
+        scan(property, here)
         continue
       }
       const body = unwrapParens(ts, made.body)
       if (!body || !ts.isObjectLiteralExpression(body)) {
         noteUncertain(`could not statically read ${where(path, name)}`, body ?? made.body)
         unreadEntries()
-        scan(property, unplaced)
+        scan(property, here)
         continue
       }
-      for (const entry of body.properties) readTableEntry(entry, name, made, path, here, unplaced, unreadEntries)
+      for (const entry of body.properties) readTableEntry(entry, name, made, path, here, unreadEntries)
     }
   }
 
@@ -2083,7 +2201,7 @@ const analyseState = (
       if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
-  const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, working, sites)
+  const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, sites)
   const caused = computeDeadCauses(
     declared,
     declaredTimers,
@@ -2096,14 +2214,7 @@ const analyseState = (
   )
   const collectHeldBack = (): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
     if (!inlineDef) return []
-    const { liveStates: knownLiveStates, ran } = computeReachability(
-      declared,
-      declaredTimers,
-      initialOf,
-      working,
-      sites,
-      false,
-    )
+    const { liveStates: knownLiveStates, ran } = computeReachability(declared, declaredTimers, initialOf, sites, false)
     const suppressed = new Set(declared.filter((name) => liveStates.has(name) && !knownLiveStates.has(name)))
     const by = [...new Set([...ran].flatMap((at) => [...at.anywhereBy]))].join(', ')
     return [...suppressed]
@@ -2130,6 +2241,11 @@ const analyseState = (
     unknown.push({ from, on: each.on })
   }
   const initials: Record<string, readonly string[] | 'any'> = Object.fromEntries(initialOf)
+  const startsStates = startsDeclared.map(({ name, within }) => {
+    const each = eachStarts.has(`${within}\n${name}`) ? ' (each)' : ''
+    placed.push({ path: within, kind: 'starts', name: `${name}${each}`, detail: '' })
+    return `${name}${each}${within ? ` in ${within}` : ''}`
+  })
   const reaches = [...reachesSet]
   const findings: GraphFinding[] = []
   const addFinding = (kind: GraphFinding['kind'], message: string, node?: TS.Node): void => {
@@ -2142,7 +2258,6 @@ const analyseState = (
     for (const taken of asks) if (!takes.has(taken)) addFinding('defect', `nothing takes ${taken}`, callNode)
   }
   for (const entry of caused) addFinding('defect', entry.message, entry.node)
-  for (const entry of unowned) addFinding('defect', entry.message, entry.node)
   for (const [note, node] of uncertain) addFinding('uncertain', note, node)
   for (const entry of heldBack) addFinding('uncertain', entry.message, entry.node)
   for (const entry of nudges.finish()) {
@@ -2421,15 +2536,9 @@ export const analyseFile = (
     return cache
   }
   const visitCall = (node: TS.CallExpression): boolean => {
-    const returned = checker.getTypeAtLocation(node)
-    const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
-    if (
-      returned.symbol?.name !== 'State' ||
-      !returned.getProperty('def') ||
-      !returned.getProperty('_') ||
-      !isStateBuilderCall(env, node, stateFile)
-    )
-      return false
+    const made = stateTypeOf(env, checker.getTypeAtLocation(node))
+    const stateFile = made?.library
+    if (!made || !isStateBuilderCall(env, node, stateFile)) return false
     const directive = leadingSuppressDirective(ts, source, node)
     if (directive) {
       const pos = source.getLineAndCharacterOfPosition(node.getStart(source))
@@ -2442,7 +2551,7 @@ export const analyseFile = (
       })
       return true
     }
-    const [shapeType, eventType, askType] = getTypeArguments(env, returned)
+    const [shapeType, eventType, askType] = made.args
     if (!shapeType) return false
     const builder = unwrapConst(env, node.expression)
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined

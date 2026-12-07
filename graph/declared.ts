@@ -28,6 +28,7 @@ import {
 } from './literal.ts'
 import {
   constOf,
+  inLibrary,
   isAnswered,
   isInlineFn,
   isNonComputedProtoProp,
@@ -242,20 +243,25 @@ const isAmbient = (env: GraphEnv, decl: TS.Node | undefined): boolean => {
 // ── Under `strict`: what a value is made from ──────────────────────────────────────────────────────────────────────
 
 const libraries = new WeakMap<TS.Program, TS.SourceFile | null>()
-/** The file the package's `State` is declared in: `library`, or the one that declares `answered` and `forNet`. */
+/** The file the package's `State` is declared in: `library`, or the one that declares `answered` and `stateIn`. */
 const libraryOf = (env: GraphEnv, given: TS.SourceFile | undefined): TS.SourceFile | undefined => {
   if (given) return given
   let found = libraries.get(env.program)
   if (found === undefined) {
     const { ts } = env
     const declares = (file: TS.SourceFile, name: string): boolean =>
-      file.statements.some((s) => ts.isFunctionDeclaration(s) && s.name?.text === name)
+      file.statements.some(
+        (s) =>
+          (ts.isFunctionDeclaration(s) && s.name?.text === name) ||
+          (ts.isVariableStatement(s) &&
+            s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)),
+      )
     found =
       env.program
         .getSourceFiles()
         .find(
           (file) =>
-            !env.program.isSourceFileDefaultLibrary(file) && declares(file, 'answered') && declares(file, 'forNet'),
+            !env.program.isSourceFileDefaultLibrary(file) && declares(file, 'answered') && declares(file, 'stateIn'),
         ) ?? null
     libraries.set(env.program, found)
   }
@@ -273,7 +279,9 @@ const libraryOf = (env: GraphEnv, given: TS.SourceFile | undefined): TS.SourceFi
 const uncheckedIn = (r: Reading, expr: TS.Node): TS.Node | undefined => {
   const { ts, checker } = r.env
   const library = libraryOf(r.env, r.library)
-  const dir = library && library.fileName.slice(0, library.fileName.lastIndexOf('/') + 1)
+  // The package's files are the layers beside the one its `State` is declared in.
+  const layers = library && library.fileName.slice(0, library.fileName.lastIndexOf('/'))
+  const dir = layers && layers.slice(0, layers.lastIndexOf('/') + 1)
   const unchecked = (decl: TS.Node | undefined): boolean =>
     isAmbient(r.env, decl) &&
     !(dir ? decl!.getSourceFile().fileName.startsWith(dir) : decl!.getSourceFile() === library)
@@ -297,7 +305,7 @@ const uncheckedIn = (r: Reading, expr: TS.Node): TS.Node | undefined => {
     if (ts.isPropertyAccessExpression(node)) return at(node.expression)
     if (ts.isElementAccessExpression(node)) return first([node.expression, node.argumentExpression])
     if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node)) {
-      if (ts.isCallExpression(node) && isAnswered(r.env, node.expression, library))
+      if (ts.isCallExpression(node) && isAnswered(r.env, node.expression, library, true))
         return node.arguments[1] ? at(node.arguments[1]) : undefined
       const decl = checker.getResolvedSignature(node)?.declaration
       if (unchecked(decl)) return node
@@ -721,9 +729,24 @@ const resultFix = (r: Reading, expr: TS.Node): string => {
   return `${typed} with an at it must have (at: undefined where it stays), or return an object written out`
 }
 
+/**
+ * The change an answer comes with, by its type: the one the door typed it with (`AnsweredWith<T, N>`'s `N`), where it
+ * was, and its `next` where not.
+ */
+const nextOf = (r: Reading, m: TS.Type): TS.Type | undefined => {
+  const { checker } = r.env
+  const library = libraryOf(r.env, r.library)
+  const typed = m
+    .getProperties()
+    .find((prop) => prop.name.startsWith('__@TYPED@') && inLibrary(prop.valueDeclaration?.getSourceFile(), library))
+  const tuple = typed && members(checker.getTypeOfSymbol(typed)).find((each) => checker.isTupleType(each))
+  const change = tuple && checker.getTypeArguments(tuple as TS.TypeReference)[1]
+  return change ?? typeUnder(r, m, 'next')
+}
+
 const answerNextOf = (r: Reading, m: TS.Type, text: string, expr: TS.Node): Names => {
   const { ts } = r.env
-  const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
+  const next = m.flags & r.env.flags.opaque ? undefined : nextOf(r, m)
   if (!next || Boolean(next.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))
     return {
       why: `the answer ${shown(expr)} is ${text}, which may be answered(...) with a move; return answered(answer), an object written out, or answered(answer, next) where it moves`,
@@ -801,7 +824,11 @@ const isBrandedAnswered = (r: Reading, m: TS.Type): boolean => {
   const library = libraryOf(r.env, r.library)
   return m
     .getProperties()
-    .some((prop) => prop.name.startsWith('__@ANSWERED@') && prop.valueDeclaration!.getSourceFile() === library)
+    .some(
+      (prop) =>
+        (prop.name.startsWith('__@ANSWERED@') || prop.name.startsWith('__@PREPARED@')) &&
+        inLibrary(prop.valueDeclaration!.getSourceFile(), library),
+    )
 }
 
 /** Whether a result of `type` is read for a move at all: an answer only where it may be `answered(...)`. */
@@ -810,7 +837,7 @@ const carries = (r: Reading, type: Typed, mode: Mode): boolean =>
   kept(r.env, type, PRESENT | AWAITED).some((m) => {
     if (cannotBeAnswered(r, m)) return false
     if (isBrandedAnswered(r, m)) return true
-    const next = m.flags & r.env.flags.opaque ? undefined : typeUnder(r, m, 'next')
+    const next = m.flags & r.env.flags.opaque ? undefined : nextOf(r, m)
     return (
       !next ||
       kept(r.env, next, PRESENT).some(
@@ -1045,7 +1072,7 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
     return movesOfChecked(r, declaredTypesOf(r, e), mode, mask, e)
   }
   if (ts.isCallExpression(e)) {
-    if (isAnswered(r.env, e.expression, r.library) && mode === 'answer') {
+    if (isAnswered(r.env, e.expression, r.library, true) && mode === 'answer') {
       const [first, next] = e.arguments
       if (first && !ts.isSpreadElement(first)) {
         if (!next) return NONE

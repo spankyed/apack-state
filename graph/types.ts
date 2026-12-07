@@ -146,9 +146,10 @@ export const symbolOfExpr = (env: GraphEnv, node: TS.Node): TS.Symbol | undefine
 export const resolveAlias = (env: GraphEnv, symbol: TS.Symbol | undefined): TS.Symbol | undefined =>
   symbol && symbol.flags & env.ts.SymbolFlags.Alias ? env.checker.getAliasedSymbol(symbol) : symbol
 
+/** Whether a value is a handler's scope: what tells, raises, arms and starts, as the kernel hands every handler. */
 export const isScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
   const t = env.checker.getTypeAtLocation(expr)
-  return Boolean(t?.getProperty('tell') && t?.getProperty('broadcast') && t?.getProperty('onExit'))
+  return Boolean(t?.getProperty('tell') && t?.getProperty('raise') && t?.getProperty('arm') && t?.getProperty('child'))
 }
 
 const isWorkScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
@@ -212,13 +213,14 @@ export const unwrapConst = (env: GraphEnv, expr: TS.Node): TS.Node => {
   return current
 }
 
+const CHILD = new Set(['child'])
+
+/** Whether a call is a scope's `child(...)`, by whatever name it was taken off the scope under. */
 export const isChildCall = (env: GraphEnv, expr: TS.Node): expr is TS.CallExpression =>
   env.ts.isCallExpression(expr) &&
   expr.arguments.length > 0 &&
   ((env.ts.isIdentifier(expr.expression) && expr.expression.text === 'child') ||
-    (env.ts.isPropertyAccessExpression(expr.expression) &&
-      expr.expression.name.text === 'child' &&
-      isScopeReceiver(env, expr.expression.expression)))
+    memberOf(env, expr.expression, CHILD) !== undefined)
 
 export const hasStaticTarget = (env: GraphEnv, target: TS.Node): boolean => {
   const { ts, checker } = env
@@ -228,8 +230,7 @@ export const hasStaticTarget = (env: GraphEnv, target: TS.Node): boolean => {
   if (ts.isObjectLiteralExpression(resolvedTarget)) {
     const prop = resolvedTarget.properties.find(
       (p): p is TS.PropertyAssignment | TS.ShorthandPropertyAssignment =>
-        (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
-        (p.name.getText() === 'peer' || p.name.getText() === 'surface'),
+        (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name.getText() === 'peer',
     )
     if (prop) return hasStaticTarget(env, ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer)
   }
@@ -314,13 +315,44 @@ export const isObjectFreeze = (env: GraphEnv, expr: TS.Node): expr is TS.CallExp
   return Boolean(decl && program.isSourceFileDefaultLibrary(decl.getSourceFile()))
 }
 
-/** Whether what is called is the `answered` of this package, by whatever name it was imported under. */
-export const isAnswered = (env: GraphEnv, callee: TS.Node, library: TS.SourceFile | undefined): boolean => {
+/**
+ * Whether a file is the package's own, given the file its `State` is declared in: that file, or the contract's beside
+ * it, which declares what an answer is (`Answered`) and the definition a `State` is (`Def`).
+ */
+export const inLibrary = (file: TS.SourceFile | undefined, library: TS.SourceFile | undefined): boolean => {
+  if (!file || !library) return false
+  if (file === library) return true
+  const cut = (name: string): string => name.slice(0, name.lastIndexOf('/'))
+  const door = cut(library.fileName)
+  return cut(file.fileName) === `${cut(door)}/contract`
+}
+
+/** Whether a declaration is one the package's file declares under `name`: a function, or a `const` given one. */
+const declaredAs = (env: GraphEnv, decl: TS.Declaration | undefined, names: ReadonlySet<string>): boolean => {
+  const { ts } = env
+  if (!decl) return false
+  if (ts.isFunctionDeclaration(decl)) return Boolean(decl.name && names.has(decl.name.text))
+  return ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && names.has(decl.name.text)
+}
+
+const ANSWERS = new Set(['answered'])
+const CHANGES = new Set(['answered', 'prepared'])
+
+/**
+ * Whether what is called is the `answered` of this package, by whatever name it was imported under, or with
+ * `prepared` too, the other that is handed a change beside what it carries.
+ */
+export const isAnswered = (
+  env: GraphEnv,
+  callee: TS.Node,
+  library: TS.SourceFile | undefined,
+  orPrepared = false,
+): boolean => {
   const inner = unwrapParens(env.ts, callee)
   if (!inner) return false
   const decl = resolveAlias(env, env.checker.getSymbolAtLocation(inner))?.valueDeclaration
   return Boolean(
-    decl && env.ts.isFunctionDeclaration(decl) && decl.name?.text === 'answered' && decl.getSourceFile() === library,
+    decl && declaredAs(env, decl, orPrepared ? CHANGES : ANSWERS) && inLibrary(decl.getSourceFile(), library),
   )
 }
 
@@ -357,7 +389,39 @@ export const namedFunction = (
   return ts.isIdentifier(made) ? namedFunction(env, checker.getSymbolAtLocation(made), seen) : undefined
 }
 
-/** Whether a 1-arg call returning `State` is calling a builder from `state()` / `forNet()` (including compiled `.d.ts` facades whose `FunctionTypeNode` was inlined by `tsc --declaration`), not a user factory like `makeCounter(1)`. */
+/**
+ * What a type is where it is a definition the package's `state` made, `State<S, E, A>`: the file that declares it,
+ * and its shape, its events and its asks. A `State` is known by the one key only that file can write, held in the
+ * `State` it declares: a type of another file that is called `State` is not one.
+ */
+export const stateTypeOf = (
+  env: GraphEnv,
+  type: TS.Type,
+): { readonly library: TS.SourceFile; readonly args: readonly TS.Type[] } | undefined => {
+  const { ts, checker } = env
+  for (const prop of type.getProperties()) {
+    if (!prop.name.startsWith('__@TYPED@')) continue
+    const decl = prop.declarations?.[0]
+    let owner: TS.Node | undefined = decl?.parent
+    while (
+      owner &&
+      (ts.isTypeLiteralNode(owner) || ts.isIntersectionTypeNode(owner) || ts.isParenthesizedTypeNode(owner))
+    )
+      owner = owner.parent
+    if (!decl || !owner || !ts.isTypeAliasDeclaration(owner) || owner.name.text !== 'State') continue
+    const held = checker.getTypeOfSymbol(prop)
+    const tuple = real(env, held).find((m) => checker.isTupleType(m))
+    if (!tuple) return undefined
+    return { library: decl.getSourceFile(), args: checker.getTypeArguments(tuple as TS.TypeReference) }
+  }
+  return undefined
+}
+
+/**
+ * Whether a 1-arg call returning `State` is calling what `state()` or `stateIn()` gives (including a compiled `.d.ts`
+ * facade whose function type was written out by `tsc --declaration`), not a factory of the program's like
+ * `makeCounter(1)`.
+ */
 export const isStateBuilderCall = (
   env: GraphEnv,
   node: TS.CallExpression,
@@ -373,7 +437,13 @@ export const isStateBuilderCall = (
   if (!sigFile.isDeclarationFile) return false
   const refsDef = (t: TS.Type | undefined): boolean => {
     if (!t) return false
-    if (t.aliasSymbol?.name === 'Def' && t.aliasSymbol.declarations?.[0]?.getSourceFile() === stateFile) return true
+    const alias = t.aliasSymbol
+    if (
+      alias &&
+      (alias.name === 'Typed' || alias.name === 'Def') &&
+      inLibrary(alias.declarations?.[0]?.getSourceFile(), stateFile)
+    )
+      return true
     if (t.isIntersection()) return t.types.some((part) => refsDef(part))
     const base = checker.getBaseConstraintOfType(t)
     return Boolean(base && base !== t && refsDef(base))
@@ -383,6 +453,9 @@ export const isStateBuilderCall = (
   const param = sig.parameters[0]
   return Boolean(param && refsDef(checker.getTypeOfSymbolAtLocation(param, sigDecl)))
 }
+
+/** The builders of the package's file: `state<S>()` is called once before the definition, `stateIn<N>()<S>()` twice. */
+const BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'stateIn' }
 
 const isLibraryStateBuilder = (
   env: GraphEnv,
@@ -406,22 +479,19 @@ const isLibraryStateBuilder = (
   const decl = sym?.valueDeclaration
   if (!decl) return false
   if (decl.getSourceFile() === stateFile) {
-    if (callCount === 1 && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'state')
-      return true
-    return callCount === 2 && ts.isFunctionDeclaration(decl) && decl.name?.text === 'forNet'
+    const name = BUILDERS[callCount]
+    return name !== undefined && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === name
   }
   if (ts.isVariableDeclaration(decl) && Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer)
     return isLibraryStateBuilder(env, decl.initializer, stateFile, callCount, seen)
   return false
 }
 
-/** Whether a call expression is a verified library `state()(...)` / `forNet()(...)` state-definition call. */
+/** Whether a call expression is the package's `state()(...)` or `stateIn()()(...)`, a definition it makes. */
 export const isStateDefinitionCall = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): boolean => {
   if (node.arguments.length !== 1) return false
-  const returned = env.checker.getTypeAtLocation(node)
-  const stateFile = returned.symbol?.declarations?.[0]?.getSourceFile()
-  if (!stateFile || (library && stateFile !== library)) return false
-  if (returned.symbol?.name !== 'State' || !returned.getProperty('def') || !returned.getProperty('_')) return false
+  const made = stateTypeOf(env, env.checker.getTypeAtLocation(node))
+  if (!made || (library && made.library !== library)) return false
   const sigFile = env.checker.getResolvedSignature(node)?.declaration?.getSourceFile()
-  return sigFile === stateFile && isLibraryStateBuilder(env, node.expression, stateFile)
+  return sigFile === made.library && isLibraryStateBuilder(env, node.expression, made.library)
 }

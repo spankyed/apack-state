@@ -1,5 +1,5 @@
 // The canonical text of one state's graph: an outline of its states, nested as they are, each with what it holds.
-// A state's handlers, its initial child, and what it answers, starts, follows, loads, calls and arms are written
+// A state's handlers, its initial child, and what it answers, starts, holds, works at, follows, loads, calls and arms are written
 // under it, one to a line, so a change to one state changes the lines under that state and no others.
 import type { StateGraph } from './index.ts'
 import { joinPath } from './types.ts'
@@ -7,7 +7,7 @@ import { joinPath } from './types.ts'
 /** What a state declares by name, written under the state that declares it. */
 export interface PlacedEntry {
   readonly path: string
-  readonly kind: 'answers' | 'starts' | 'follows' | 'loads' | 'calls' | 'arms'
+  readonly kind: 'answers' | 'starts' | 'holds' | 'write' | 'run' | 'follows' | 'loads' | 'calls' | 'arms'
   readonly name: string
   /** What it is read from and how it runs, as the entry's line says after its name; `''` for nothing. */
   readonly detail: string
@@ -33,15 +33,24 @@ export interface GraphTextInput {
   readonly findings: readonly string[]
 }
 
-/** The labels the analysis gives a state's own work ending and failing. */
-const WORK_ENDS = '(its work ends)'
-const WORK_FAILS = '(its work fails)'
-
 /** The order entries are written in under a state, whatever order they are written in the source. */
-const KINDS: ReadonlyArray<PlacedEntry['kind']> = ['answers', 'starts', 'follows', 'loads', 'calls', 'arms']
+const KINDS: ReadonlyArray<PlacedEntry['kind']> = [
+  'answers',
+  'starts',
+  'holds',
+  'write',
+  'run',
+  'follows',
+  'loads',
+  'calls',
+  'arms',
+]
 /** What each kind of entry hears, as the analysis labels its handlers `<name> (<heard>)`. */
 const HEARS: Partial<Record<PlacedEntry['kind'], readonly string[]>> = {
   answers: ['answering'],
+  holds: ['acquired', 'failed'],
+  write: ['done', 'progress'],
+  run: ['done', 'progress'],
   follows: ['updated'],
   loads: ['done', 'progress'],
   calls: ['done', 'progress'],
@@ -72,7 +81,6 @@ export function graphText(input: GraphTextInput): string {
     const children = childrenOf.get(path)
     const entries = KINDS.flatMap((kind) => placed.filter((each) => each.path === path && each.kind === kind))
     const mine = handled.filter((each) => each.path === path)
-    const isWork = (each: HandledEntry, label: string): boolean => each.table === '' && each.on === label
     const owner = (each: HandledEntry): { entry: PlacedEntry; heard: string } | undefined => {
       const split = each.on.lastIndexOf(' (')
       if (split < 0 || !each.on.endsWith(')')) return undefined
@@ -90,14 +98,14 @@ export function graphText(input: GraphTextInput): string {
       lines.push(`${pad}initial → ${targets.join(' | ')}`)
     }
     for (const each of mine) {
-      if (isWork(each, WORK_ENDS) || isWork(each, WORK_FAILS) || owner(each)) continue
+      if (owner(each)) continue
       const label = each.table === 'on' || each.table === 'internal' ? `${each.table} ${each.on}` : each.on
       lines.push(`${pad}${outcome(label, each)}`)
     }
-    for (const each of mine) if (isWork(each, WORK_ENDS)) lines.push(`${pad}${outcome('run ends', each)}`)
-    for (const each of mine) if (isWork(each, WORK_FAILS)) lines.push(`${pad}${outcome('run fails', each)}`)
     for (const entry of entries) {
-      lines.push(`${pad}${entry.kind} ${entry.name}${entry.detail ? `: ${entry.detail}` : ''}`)
+      // A state's own work is one to a state, and is named by its kind alone.
+      const named = entry.kind === entry.name ? entry.kind : `${entry.kind} ${entry.name}`
+      lines.push(`${pad}${named}${entry.detail ? `: ${entry.detail}` : ''}`)
       for (const each of mine) {
         const found = owner(each)
         if (found?.entry === entry) lines.push(`${pad}  ${outcome(found.heard, each)}`)

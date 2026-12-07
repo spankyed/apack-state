@@ -101,14 +101,34 @@ const statIfPresent = (fileName: string): { readonly mtimeMs: number; readonly s
   }
 }
 
-/** Loads the peer `typescript` module from the target project or this package. */
-export const loadTs = (fromDir: string): TsModule => {
-  try {
-    return createRequire(join(fromDir, 'package.json'))('typescript') as TsModule
-  } catch {
-    return createRequire(import.meta.url)('typescript') as TsModule
+/**
+ * Every `typescript` a resolution root reaches, in order: the target project's, then this package's. One without a
+ * compiler API, as TypeScript 7 has none, is passed over, and an error names the versions found when none has one.
+ */
+export const loadTsFrom = (roots: readonly string[], accept: (ts: TsModule) => boolean = () => true): TsModule => {
+  const found = new Set<string>()
+  for (const root of roots) {
+    let candidate: TsModule
+    try {
+      candidate = createRequire(root)('typescript') as TsModule
+    } catch {
+      continue
+    }
+    if (typeof candidate.createProgram !== 'function') {
+      found.add(`${String(candidate.version)} (no compiler API)`)
+      continue
+    }
+    if (accept(candidate)) return candidate
+    found.add(candidate.version)
   }
+  throw new Error(
+    `@apackdev/state/graph needs typescript's compiler API, from a version >=5.7.0 <7` +
+      (found.size ? `; found ${[...found].join(', ')}` : '; none resolves'),
+  )
 }
+
+/** Loads the peer `typescript` module from the target project or this package. */
+export const loadTs = (fromDir: string): TsModule => loadTsFrom([join(fromDir, 'package.json'), import.meta.url])
 
 // Expected when parsing a tsconfig solely for compiler options: no matched inputs (readDirectory returns []) or a
 // not-yet-present extended config file.
