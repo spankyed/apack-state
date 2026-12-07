@@ -11,7 +11,7 @@ if (title === undefined) {
   console.error(`Expected a stage, one of ${STAGES.map(([number]) => number).join(', ')}`)
   process.exit(2)
 }
-const { problems, held } = readTree()
+const { problems, held } = await readTree()
 if (problems.length > 0) {
   console.error(`The ledger and the tree disagree:\n${problems.join('\n')}`)
   process.exit(1)

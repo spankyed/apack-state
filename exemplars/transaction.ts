@@ -41,7 +41,6 @@ export const explorer = (execute: Execute) =>
     },
   })
 
-// holds: write.is-a-state
 export const run = async (kernel: Kernel): Promise<void> => {
   const began: string[] = []
   const finish = new Map<string, (result: string) => void>()

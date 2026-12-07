@@ -10,7 +10,7 @@ if (mode !== '--write' && mode !== '--check') {
   console.error('Expected --write or --check')
   process.exit(2)
 }
-const { problems, held } = readTree()
+const { problems, held } = await readTree()
 if (problems.length > 0) {
   console.error(`The ledger cannot be rendered (tools/claims.mjs):\n${problems.join('\n')}`)
   process.exit(1)

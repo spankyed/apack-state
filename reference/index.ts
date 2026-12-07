@@ -88,7 +88,13 @@ interface TimerEntry {
 }
 
 type Item =
-  | { readonly kind: 'event'; readonly event: AnyEvent; readonly origin: 'outside' | 'inside' }
+  | {
+      readonly kind: 'event'
+      readonly event: AnyEvent
+      readonly origin: 'outside' | 'inside'
+      /** What reported it, where something held did. */
+      readonly hold?: number
+    }
   | { readonly kind: 'ask'; readonly name: string; readonly args: unknown; readonly from: string }
 
 /**
@@ -217,8 +223,48 @@ const defsOn = (root: Def, path: readonly string[]): Def[] => {
 const whereOf = (ref: string, path: readonly string[]): string => (path.length === 0 ? ref : `${ref}:${path.join('.')}`)
 
 /** What is wrong with a definition, found before anything is started from it. */
-const wrong = (def: Def, above: readonly string[], where: string): string | undefined => {
+/** What is wrong with what a state declares to be called: each must be a function where one is needed. */
+const uncallable = (def: Def, where: string): string | undefined => {
+  const fn = (value: unknown): boolean => typeof value === 'function'
+  const maybe = (value: unknown): boolean => value === undefined || fn(value)
+  for (const kind of ['write', 'run'] as const) {
+    const own = decl(def, kind)
+    if (own === undefined) continue
+    if (!fn(own.work)) return `${where} declares a ${kind} with no work`
+    if (kind === 'write' ? !fn(own.done) : !maybe(own.done)) return `${where} declares a ${kind} with no done`
+    if (!maybe(own.args)) return `${where} declares a ${kind} whose args is not a function`
+  }
+  for (const [name, hold] of Object.entries(decl(def, 'holds') ?? {})) {
+    if (!fn(hold?.acquire) || !fn(hold.release)) return `${where} holds ${name} with no acquire or no release`
+    if (!maybe(hold.args) || !maybe(hold.acquired) || !maybe(hold.failed))
+      return `${where} holds ${name} with an args, acquired or failed that is not a function`
+  }
+  for (const [name, answerer] of Object.entries(decl(def, 'answers') ?? {})) {
+    if (fn(answerer)) continue
+    const two = answerer as Partial<TwoPhase> | null | undefined
+    if (!fn(two?.work) || !fn(two?.done)) return `${where} answers ${name} with no work or no done`
+    if (!maybe(two?.prepare)) return `${where} answers ${name} with a prepare that is not a function`
+  }
+  for (const table of ['on', 'internal'] as const) {
+    for (const [name, handler] of Object.entries(decl(def, table) ?? {})) {
+      if (!fn(handler)) return `${where} handles ${name} with what is not a function`
+    }
+  }
+  for (const [name, arm] of Object.entries(decl(def, 'arms') ?? {})) {
+    if (!fn(arm?.expired)) return `${where} arms ${name} with no expired`
+  }
+  if (!maybe(decl(def, 'setup'))) return `${where} declares a setup that is not a function`
+  return undefined
+}
+
+const wrong = (def: Def, above: readonly string[], where: string, writes?: string): string | undefined => {
   if (!Object.isFrozen(def)) return `${where} is not frozen, as what define builds is`
+  const called = uncallable(def, where)
+  if (called !== undefined) return called
+  if (decl(def, 'write') !== undefined) {
+    if (writes !== undefined) return `${where} declares a write, and so does ${writes} above it`
+    writes = where
+  }
   const fields = fieldsOf(def)
   for (const field of fields) {
     if (field === '__proto__') return `${where} declares a field named __proto__`
@@ -235,7 +281,7 @@ const wrong = (def: Def, above: readonly string[], where: string): string | unde
     return `${where} starts in ${initial}, which is not one of its states`
   for (const name of names) {
     if (name.includes('.') || name === '') return `${where} has a state named \`${name}\``
-    const found = wrong(must(own(states, name)), [...above, ...fields], `${where}.${name}`)
+    const found = wrong(must(own(states, name)), [...above, ...fields], `${where}.${name}`, writes)
     if (found !== undefined) return found
   }
   return undefined
@@ -554,10 +600,12 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     now: w.now,
     raise: (event) => {
       alive()
+      freeze(event)
       w.queue.push({ ref, item: { kind: 'event', event, origin: 'inside' } })
     },
     tell: (to: string | Peer, event) => {
       alive()
+      freeze(event)
       if (typeof to === 'string') w.queue.push({ ref: to, item: { kind: 'event', event, origin: 'outside' } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
     },
@@ -688,11 +736,23 @@ const keep = (w: Working, r: Running, depth: number, queued: Queued): void => {
   w.out.push({ kind: 'trace', about: 'kept', line: `${where} postpones ${name}` })
 }
 
+/** What is held under `id` while it may report: from when its acquire begins until its state is left. */
+const reporting = (w: Working, id: number): HoldEntry | undefined =>
+  w.cfg.holds.find((hold) => hold.id === id && (hold.status === 'acquiring' || hold.status === 'held'))
+
 const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): void => {
   const r = w.cfg.running[queued.ref]
   const type: unknown = item.event?.type
   if (r === undefined || typeof type !== 'string') {
     w.out.push({ kind: 'trace', about: 'ignored', line: `${queued.ref}: nothing runs there to take ${String(type)}` })
+    return
+  }
+  if (item.hold !== undefined && !reporting(w, item.hold)) {
+    w.out.push({
+      kind: 'trace',
+      about: 'dropped',
+      line: `${whereOf(r.ref, r.path)}: ${type} was reported by what it no longer holds`,
+    })
     return
   }
   const defs = defsOn(r.def, r.path)
@@ -925,9 +985,9 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
 
 /** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
 const reported = (w: Working, id: number, event: AnyEvent): void => {
-  const hold = w.cfg.holds.find((hold) => hold.id === id)
-  if (hold === undefined || (hold.status !== 'acquiring' && hold.status !== 'held') || w.refusing) return
-  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, origin: 'inside' } })
+  const hold = reporting(w, id)
+  if (hold === undefined || w.refusing) return
+  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, origin: 'inside', hold: id } })
 }
 
 const released = (w: Working, id: number, failed: WorkFailure | undefined): void => {
@@ -942,10 +1002,11 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
 // ---- Starting and stopping ----
 
 const start = (w: Working, ref: string, state: Def, give: Data): void => {
-  if (w.cfg.running[ref] !== undefined)
-    return defect(w, `${ref}: a state runs there already, so nothing was started`, { ref })
-  const problem = wrong(state, [], ref)
-  if (problem !== undefined) return defect(w, `${problem}, so nothing was started`, { ref })
+  const problem = w.cfg.running[ref] === undefined ? wrong(state, [], ref) : `${ref}: a state runs there already`
+  if (problem !== undefined) {
+    w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
+    return defect(w, `${problem}, so nothing was started`, { ref, inStep: true })
+  }
   handle(w, { ref, kind: 'start', name: 'start' }, () => {
     const run = nextId(w)
     place(w, { ref, run, def: state, path: [], entered: [], data: Object.freeze({}), moves: 0 }, -1, [], give, true)
@@ -1090,6 +1151,12 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
       answer(w, input.from, failure('unavailable', `the system takes no more steps, so ${input.name} was not taken`))
     return finish(w, config)
   }
+
+  // What an input hands a handler is frozen through, so that a handler cannot make the input another input
+  if (input.kind === 'event') freeze(input.event)
+  if (input.kind === 'ask') freeze(input.args)
+  if (input.kind === 'settled') freeze(input.outcome)
+  if (input.kind === 'reported') freeze(input.event)
 
   switch (input.kind) {
     case 'start':
