@@ -401,7 +401,65 @@ export interface Stepped {
  */
 export type Unit = <T>(run: () => T) => T
 
+// ---- The gate ----
+
+/** One thing the gate is told. */
+export type GateInput =
+  /**
+   * A step committed. `commit` is its commit's number, or for a step that wrote nothing the number its snapshot was
+   * read at. `asked` is who made the ask the step took, where its input was an ask.
+   */
+  | {
+      readonly kind: 'committed'
+      readonly commit: number
+      readonly outputs: readonly Output[]
+      readonly asked?: string
+    }
+  /** The store is durable up to this commit. */
+  | { readonly kind: 'durable'; readonly upTo: number }
+  /** The store kept the commits up to `durable` and lost every one after. */
+  | { readonly kind: 'lost'; readonly durable: number; readonly why: string }
+  /** The system is stopping, with the store durable up to `durable`. */
+  | { readonly kind: 'stop'; readonly durable: number; readonly why: string }
+
+export type GateOutput =
+  /** A step may leave: do what its outputs ask, in their order. */
+  | { readonly kind: 'go'; readonly commit: number; readonly outputs: readonly Output[] }
+  /**
+   * A step will never leave. None of its outputs is done, and each of its askers, the one whose ask it took and
+   * those it answered, is answered with why instead.
+   */
+  | {
+      readonly kind: 'dropped'
+      readonly commit: number
+      readonly why: string
+      readonly answers: readonly { readonly to: string; readonly outcome: Outcome }[]
+    }
+  | { readonly kind: 'defect'; readonly message: string }
+  /** Stop the system: its store lost what the configuration was built on. */
+  | { readonly kind: 'halt' }
+
+declare const GATE: unique symbol
+/** What the gate holds, as a value only that gate reads. A step never changes the one it was given. */
+export interface GateConfig {
+  readonly [GATE]: never
+}
+
+/**
+ * Holds the outputs of steps that committed until the store is durable past them. A step leaves when the store is
+ * durable up to its commit and every step committed before it has left. Once it has halted or stopped it holds
+ * nothing: a step committed after is dropped as it arrives.
+ */
+export interface Gate {
+  /** `watermark` is whether the store says how far it is durable. Where it does not, a step leaves as it commits. */
+  create(setup: { readonly watermark: boolean }): GateConfig
+  step(gate: GateConfig, input: GateInput): { readonly gate: GateConfig; readonly outputs: readonly GateOutput[] }
+  /** Whether it holds no step. */
+  idle(gate: GateConfig): boolean
+}
+
 export interface Kernel {
+  readonly gate: Gate
   create(setup?: Setup): Config
   step(config: Config, input: Input, unit?: Unit): Stepped
   /** What a reader sees at an address, or `undefined` where nothing runs. */

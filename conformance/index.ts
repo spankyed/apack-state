@@ -4,6 +4,7 @@
 import { asks } from './asks.ts'
 import type { Case } from './bench.ts'
 import { data } from './data.ts'
+import { gate } from './gate.ts'
 import { handlers } from './handlers.ts'
 import { held } from './held.ts'
 import { host } from './host.ts'
@@ -28,4 +29,5 @@ export const cases: readonly Case[] = [
   ...held,
   ...timers,
   ...host,
+  ...gate,
 ]

@@ -110,7 +110,21 @@ Its inputs are a step committed (with the commit's number, or for a step that wr
 was read at), the store durable up to a number, a commit lost (with why), and a stop. Its outputs are the steps'
 outputs, or for a step that is dropped, the failure each of its asks ends with.
 
-With a store that only commits there is no gate, and a step's outputs leave when its commit returns.
+It is `Kernel.gate` in the contract, with a configuration of its own:
+
+- **A step leaves when the store is durable up to its commit and every step committed before it has left.** So a
+  refused ask, whose step wrote nothing and read a commit already durable, still waits behind a step that is not.
+- **A loss says how far the store kept.** What is held up to there leaves as it was. Each step after is dropped:
+  none of its outputs is done, and the asker whose ask it took and every asker it answered is told `lost`, with the
+  store's reason. Then a defect, then `halt`, which tells the runtime to stop the system.
+- **A stop says how far the store is durable**, as the runtime found it. What is held up to there leaves; the rest
+  is dropped the same way with `unconfirmed`: it committed, and nobody learned whether it was kept.
+- **After a halt or a stop the gate holds nothing.** A step committed after is dropped as it arrives.
+- **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
+  work has no output that names the asker.
+
+With a store that only commits the gate is made with `watermark: false`, holds nothing, and a step's outputs leave
+when its commit returns.
 
 ## The runtime
 
@@ -201,8 +215,8 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **`prepare` may not leave the state that answers.** The change it returns is refused if it does.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
-Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain; the
-gate; peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
+Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
+peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
 a function of the data.
 
 ## The door and the exemplars
@@ -255,10 +269,20 @@ about one of these.
 - **Timer names are plain strings at the door**, where the names in `postpones` are checked.
 - **Whether `setup` remains** for what a step may do, an event raised or a timer set on entry, now that it is for
   nothing outside. The contract has it and has no `onExit`. No exemplar here used it.
-- **Whether the gate is a second function**, as above, or part of the step's configuration. This document's choice is
-  the former and nothing else rests on it yet.
 - **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's
   progress into one input, as above, or the kernel is told of frames.
+
+## Decided while the owner was away
+
+Each was the owner's to decide, was needed to go on, and can be reversed:
+
+- **The gate is a second function with a configuration of its own**, `Kernel.gate`, not part of the step's.
+- **A loss and a stop each carry how far the store is durable**, so the gate lets go what was kept and drops only
+  the rest.
+- **An ask dropped at a stop fails as `unconfirmed`, and at a loss as `lost`.** Neither says nothing changed.
+- **What is held reports through `report`**, given to `acquire`.
+- **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
+  `core/`.
 
 ## Not in the first build
 
