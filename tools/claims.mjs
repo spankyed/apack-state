@@ -83,13 +83,13 @@ export const CLAIMS = [
   // ---- A step ----
   {
     id: 'step.input-frozen',
-    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. A plain value that reads a key through a getter, at any depth, is not one value and is taken nowhere: a definition holding one is not defined, a change holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed, while an acquire or a release that says it went well did, whatever else it says. What is not taken is left as it was, none of it frozen. An input’s own fields are each read once and through no getter, and an input that reads one through a getter is a defect and nothing else. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
+    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. A plain value that reads a key through a getter, at any depth, is not one value and is taken nowhere: a definition holding one is not defined, a change holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed, while an acquire or a release that does not say it failed is taken to have gone well, whatever else it says, so that what may be held is released. A value that says a key is a field and reads it through a getter is found once it is frozen, when it can no longer say so. What is not taken is left as it was, none of it frozen. An input’s own fields are each read once and through no getter, and an input that reads one through a getter is a defect and nothing else. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
     from: 'review of pull request 192',
     needs: BEHAVIOUR,
   },
   {
     id: 'step.function',
-    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs, and it never throws. That is for inputs and data that are plain values, and for values that are not plain as long as their owner keeps them unchanged.',
+    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs, and it never throws, whatever it is handed: what is no input, one that is not a plain object, is of no kind or does not say what its kind must, is a defect and gives back the configuration it was given, and work that ended without saying how has failed. That is for inputs and data that are plain values, and for values that are not plain as long as their owner keeps them unchanged.',
     from: `${RFC} §11 rule 1`,
     needs: BEHAVIOUR,
   },
@@ -152,7 +152,7 @@ export const CLAIMS = [
 
   {
     id: 'handler.said-in-order',
-    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said.',
+    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said. What it says is an event, a table whose `type` is text; a handler that says what is none has failed, and nothing it did is kept.',
     from: `${PAPER} §5.2; ${API}, Handler & work scopes`,
     needs: BEHAVIOUR,
   },

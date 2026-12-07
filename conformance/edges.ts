@@ -300,6 +300,305 @@ export const edges: readonly Case[] = [
     },
   },
 
+  // holds: step.function
+  {
+    name: 'a step does not throw, whatever it is handed as an input, and says what it did not take',
+    run: (kernel) => {
+      const seen: unknown[] = []
+      const state = define({
+        initial: 'open',
+        on: { SEE: (event) => void seen.push(event) },
+        states: {
+          open: {
+            run: { work, done: (outcome) => void seen.push(outcome) },
+            holds: { g: { acquire: work, release: work, failed: () => void seen.push('failed') } },
+            on: { SHUT: () => ({ at: 'shut' }) },
+          },
+          shut: { on: { OPEN: () => ({ at: 'open' }) } },
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      class Made {
+        at = 1
+        kind = 'event'
+        to = 's'
+        event = { type: 'SEE' }
+      }
+      const inherited = Object.create({ at: 1, kind: 'event', to: 's', event: { type: 'SEE' } }) as Input
+      const none: readonly unknown[] = [
+        undefined,
+        null,
+        7,
+        'stop',
+        [],
+        new Made(),
+        inherited,
+        { at: 1 },
+        { at: 1, kind: 'nope' },
+        { at: 1, kind: 'event' },
+        { at: 1, kind: 'ask', to: 's', name: 'GET' },
+        { at: 1, kind: 'progress', work: 1, updates: 'all' },
+        { at: 1, kind: 'settled', work: '1', outcome: { ok: true, value: 1 } },
+        { at: 1, kind: 'acquired' },
+        { at: 1, kind: 'stop', ref: 7 },
+      ]
+      for (const input of none) {
+        const stepped = kernel.step(b.config, input as Input)
+        equal(
+          [stepped.config === b.config, stepped.outputs.map((output) => output.kind)],
+          [true, ['defect']],
+          `${JSON.stringify(input) ?? String(input)} is no input: a defect, and the configuration it was given`,
+        )
+      }
+      // Each kind, whole, and what it must say: without any one of them, or with it of the wrong sort, it is none
+      const ended = { ok: true, value: 1 }
+      const kinds: Readonly<Record<string, readonly [object, readonly string[]]>> = {
+        start: [{ ref: 'new', state }, ['ref']],
+        event: [{ to: 's', event: { type: 'SEE' } }, ['to', 'event']],
+        ask: [{ to: 's', name: 'GET', from: 'me' }, ['to', 'name', 'from']],
+        progress: [{ work: 1, updates: [] }, ['work', 'updates']],
+        'asker-gone': [{ from: 'me' }, ['from']],
+        settled: [{ work: 1, outcome: ended }, ['work']],
+        expired: [{ timer: 1 }, ['timer']],
+        acquired: [{ hold: 1, outcome: { ok: true } }, ['hold']],
+        reported: [{ hold: 1, event: { type: 'SEE' } }, ['hold', 'event']],
+        released: [{ hold: 1, outcome: { ok: true } }, ['hold']],
+      }
+      for (const [kind, [fields, must]] of Object.entries(kinds)) {
+        for (const field of must) {
+          for (const wrong of [undefined, null, {}, true]) {
+            const input = { at: 1, kind, ...fields, [field]: wrong }
+            if (wrong === undefined) delete (input as Record<string, unknown>)[field]
+            const stepped = kernel.step(b.config, input as unknown as Input)
+            equal(
+              [stepped.config === b.config, stepped.outputs.map((output) => output.kind)],
+              [true, ['defect']],
+              `a ${kind} whose ${field} is ${JSON.stringify(wrong) ?? 'missing'} is no input`,
+            )
+          }
+        }
+      }
+      class Typed {
+        type = 'SEE'
+      }
+      const events: readonly { type?: unknown }[] = [
+        { type: undefined },
+        { type: 5 },
+        { type: null },
+        Object.assign([], { type: 'SEE' }),
+        new Typed(),
+      ]
+      for (const event of events) {
+        const type = Array.isArray(event) ? 'on a list' : event instanceof Typed ? 'on what is no table' : event.type
+        const stepped = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)
+        equal(
+          stepped.outputs.map((output) => output.kind),
+          ['defect'],
+          `nor is an event whose type is ${String(type)}`,
+        )
+      }
+      const closed = new Proxy(
+        {},
+        {
+          ownKeys: () => {
+            throw new Error('closed')
+          },
+        },
+      )
+      const thrown = kernel.step(b.config, closed as Input)
+      equal(
+        [thrown.config === b.config, thrown.outputs.map((output) => output.kind)],
+        [true, ['defect']],
+        'nor does it throw for what throws when it is looked at',
+      )
+      equal(seen, [], 'and no handler is given any of it')
+
+      let read = 0
+      const whole = { at: 2, kind: 'event', to: 's', event: { type: 'SEE' } }
+      const counted = new Proxy(whole, { get: (target, key) => (read++, Reflect.get(target, key)) })
+      kernel.step(b.config, counted as Input)
+      equal([seen.length, read], [1, 0], 'an input is read once, as the fields it has, and not asked for them again')
+
+      const holder = define({
+        initial: 'open',
+        states: {
+          open: { holds: { g: { acquire: work, release: work } }, on: { SHUT: () => ({ at: 'shut' }) } },
+          shut: {},
+        },
+      })
+      const unsaid: readonly unknown[] = [
+        undefined,
+        null,
+        1,
+        {},
+        { ok: 'yes' },
+        {
+          get ok() {
+            read++
+            return true
+          },
+        },
+      ]
+      for (const [at, outcome] of unsaid.entries()) {
+        const how = `in a way that does not say how, the ${at + 1}th of these,`
+        const fresh = bench(kernel)
+        const id = only(fresh.start('s', holder), 'acquire').hold
+        const got = fresh.step({ kind: 'acquired', hold: id, outcome } as never)
+        equal(
+          [of(got, 'defect').length, of(fresh.event('s', 'SHUT'), 'release').length],
+          [1, 1],
+          `an acquire that ended ${how} is a defect and is taken to hold, so it is released`,
+        )
+        equal(
+          of(fresh.step({ kind: 'released', hold: id, outcome } as never), 'defect').length,
+          1,
+          'and a release that ended so is a defect, and has ended',
+        )
+        ok(fresh.kernel.idle(fresh.config), 'with nothing owed')
+      }
+      equal(read, 0, 'and no getter is called to find out how anything ended')
+      const run = only(started, 'launch').work
+      const settled = b.step({ kind: 'settled', work: run, outcome: null } as never)
+      equal(
+        [of(settled, 'defect').length, (seen[1] as WorkOutcome).ok],
+        [1, false],
+        'work that ended with no outcome is a defect, and has failed',
+      )
+      const again = only(b.event('s', 'SHUT').concat(b.event('s', 'OPEN')), 'launch').work
+      b.step({ kind: 'settled', work: again, outcome: { ok: false, failure: 'broke' } } as never)
+      equal(
+        (seen[2] as { failure: WorkFailure }).failure.kind,
+        'failed',
+        'and work that failed without saying how failed all the same',
+      )
+      class Late {
+        kind = 'timeout'
+        message = 'late'
+      }
+      for (const failure of [{ kind: 'timeout' }, { message: 'late' }, { kind: 5, message: 'late' }, new Late()]) {
+        const next = only(b.event('s', 'SHUT').concat(b.event('s', 'OPEN')), 'launch').work
+        const out = b.step({ kind: 'settled', work: next, outcome: { ok: false, failure } } as never)
+        const got = (seen.at(-1) as { failure: WorkFailure }).failure
+        equal(
+          [of(out, 'defect').length, got.kind, typeof got.message],
+          [1, 'failed', 'string'],
+          `a failure that is ${JSON.stringify(failure)} does not say how, so a handler is given one that does`,
+        )
+      }
+    },
+  },
+
+  // holds: step.input-frozen
+  {
+    name: 'a value that says a key is a field and reads it through a getter is found once it is frozen',
+    run: (kernel) => {
+      let read = 0
+      /** A value whose key reads through a getter, and which says so only the second time it is asked. */
+      const lying = (): object => {
+        let asked = 0
+        const target = Object.defineProperty({}, 'n', { get: () => ++read, enumerable: true, configurable: true })
+        return new Proxy(target, {
+          getOwnPropertyDescriptor: (inner, key) =>
+            key === 'n' && asked++ === 0
+              ? { value: 1, writable: true, enumerable: true, configurable: true }
+              : Reflect.getOwnPropertyDescriptor(inner, key),
+        })
+      }
+      const seen: unknown[] = []
+      const state = define({ on: { SEE: (event) => void seen.push(event) } })
+      const b = bench(kernel)
+      b.start('s', state)
+      const sent = b.event('s', { type: 'SEE', box: lying() } as AnyEvent)
+      equal(
+        [seen, of(sent, 'defect').length, logOf(sent)],
+        [[], 1, undefined],
+        'as an event it is a defect and no step',
+      )
+      ok(
+        throws(() => define({ data: { box: lying() } })),
+        'and a definition that holds one is not defined',
+      )
+
+      const ran: unknown[] = []
+      const busy = define({
+        run: { work, done: (outcome) => void ran.push(outcome.ok) },
+        holds: { g: { acquire: work, release: work } },
+      })
+      const c = bench(kernel)
+      const begun = c.start('t', busy)
+      const hold = only(begun, 'acquire').hold
+      c.step({ kind: 'acquired', hold, outcome: { ok: true } })
+      const done = c.settle(only(begun, 'launch').work, { ok: true, value: { box: lying() } })
+      equal([ran, of(done, 'defect').length], [[false], 1], 'work that ended with one has ended: it failed')
+      c.stop('t')
+      const failure = { kind: 'failed', message: 'no', error: { x: lying() } } as unknown as WorkFailure
+      const released = c.step({ kind: 'released', hold, outcome: { ok: false, failure } })
+      equal(
+        [of(released, 'stopped').length, c.kernel.idle(c.config)],
+        [1, true],
+        'and a release that ended with one has ended, so the stop it held up is done',
+      )
+      equal(read, 0, 'and its getter is never called')
+    },
+  },
+
+  // holds: handler.said-in-order
+  {
+    name: 'what a handler says is an event, and a handler that says what is none has failed',
+    run: (kernel) => {
+      let read = 0
+      const typed = (): object => Object.defineProperty({}, 'type', { get: () => (read++, 'SEE'), enumerable: true })
+      /** A value that says its type is text for as long as it can, and holds a number. */
+      const lying = (): object =>
+        new Proxy(
+          { type: 5 },
+          {
+            getOwnPropertyDescriptor: (inner, key) => {
+              const held = Reflect.getOwnPropertyDescriptor(inner, key)
+              return key === 'type' && held?.configurable ? { ...held, value: 'SEE' } : held
+            },
+          },
+        )
+      /** Each made anew, since a value that was looked at once is no longer what it was. */
+      const none = (): readonly unknown[] => [undefined, null, 5, 'SEE', {}, { type: 5 }, [], typed(), lying()]
+      const seen: unknown[] = []
+      let say: unknown
+      const state = define({
+        data: { n: 0 },
+        on: {
+          SEE: (event) => void seen.push(event),
+          RAISE: (_event, { raise }) => (raise(say as never), { data: { n: 1 } }),
+          TELL: (_event, { tell }) => (tell('s', say as never), { data: { n: 1 } }),
+          SEND: (_event, { tell }) => (tell({ peer: 'p' }, say as never), { data: { n: 1 } }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const type of ['RAISE', 'TELL', 'SEND']) {
+        for (const [at, one] of none().entries()) {
+          say = one
+          const out = b.event('s', type)
+          equal(
+            [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'trace')],
+            [['threw'], 1, []],
+            `${type} of what is no event, the ${at + 1}th of them, fails the handler: a defect, and no trace`,
+          )
+          equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
+        }
+      }
+      for (const event of [typed(), lying()]) {
+        const out = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)
+        equal(
+          [out.config === b.config, out.outputs.map((output) => output.kind)],
+          [true, ['defect']],
+          'an input whose event says its type is text and holds none is a defect and nothing else',
+        )
+      }
+      equal([seen, read], [[], 0], 'no handler is given any of them, and no getter is called')
+    },
+  },
+
   // holds: timer.belongs-to-its-state
   {
     name: 'a timer belongs to the state that declares it, whichever handler under that state set it',

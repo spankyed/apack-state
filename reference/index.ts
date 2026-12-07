@@ -28,6 +28,7 @@ import {
   type Output,
   type Peer,
   Refusal,
+  type Settled,
   type Setup,
   type Stepped,
   type StepScope,
@@ -353,7 +354,13 @@ const frozen = (value: unknown, seen: Set<object>): void => {
   if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
   seen.add(value)
   Object.freeze(value)
-  for (const key of Reflect.ownKeys(value)) frozen(Object.getOwnPropertyDescriptor(value, key)?.value, seen)
+  for (const key of Reflect.ownKeys(value)) {
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held === undefined) continue
+    // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+    frozen(held.value, seen)
+  }
 }
 
 /**
@@ -364,6 +371,17 @@ const frozen = (value: unknown, seen: Set<object>): void => {
 const freeze = (value: unknown): void => {
   single(value)
   frozen(value, new Set())
+}
+
+/**
+ * Freezes what is handed over as an event, and throws for what is none: a table whose `type` is a field that
+ * holds text. It is looked at once frozen, when it can no longer say of its type what is not so.
+ */
+const eventOf = (value: unknown): AnyEvent => {
+  freeze(value)
+  if (!table(value) || typeof value['type'] !== 'string')
+    throw new Refused('it is not an event, which is a table whose type is text')
+  return value as unknown as AnyEvent
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
@@ -685,6 +703,14 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     w.out.push({ kind: 'untimer', timer: set.id })
     return true
   }
+  /** What a handler says is an event, or the handler has failed. */
+  const said = (event: unknown): void => {
+    try {
+      eventOf(event)
+    } catch (error) {
+      throw new Error(`${where}: what it said was not taken: ${textOf(error)}`)
+    }
+  }
   const scope: StepScope = {
     ref,
     at: r.path.join('.'),
@@ -692,12 +718,12 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     now: w.now,
     raise: (event) => {
       alive()
-      freeze(event)
+      said(event)
       w.queue.push({ ref, item: { kind: 'event', event, origin: 'inside' } })
     },
     tell: (to: string | Peer, event) => {
       alive()
-      freeze(event)
+      said(event)
       if (typeof to === 'string') w.queue.push({ ref: to, item: { kind: 'event', event, origin: 'outside' } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
     },
@@ -1377,12 +1403,64 @@ const create = (setup: Setup = {}): Config =>
     stopping: [],
   })
 
+const text = (value: unknown): boolean => typeof value === 'string'
+const count = (value: unknown): boolean => typeof value === 'number'
+
+/** What each kind of input must say for a step to be taken on it. What it carries is looked at where it is used. */
+const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = {
+  start: { ref: text },
+  stop: { ref: (value) => value === undefined || text(value) },
+  event: { to: text },
+  ask: { to: text, name: text, from: text },
+  progress: { work: count, updates: Array.isArray },
+  'asker-gone': { from: text },
+  settled: { work: count },
+  expired: { timer: count },
+  acquired: { hold: count },
+  reported: { hold: count },
+  released: { hold: count },
+}
+
 /**
- * An input as the fields it held when it arrived: each is read once, here, and no getter is called to read it. An
- * input that reads a field through a getter is not one input, and what is wrong with it is given instead.
+ * How something ended, as an outcome made here from what the input said, each field read once. What cannot be
+ * read is `wrong`. Work that ended in what cannot be read failed. An acquire or a release gives nothing but
+ * whether it went well, so one that does not say it failed is taken to have gone well: that reading leaks
+ * nothing, since what may be held is then released.
  */
-const arrived = (input: unknown): Input | string => {
-  if (typeof input !== 'object' || input === null) return 'it is not an input'
+const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled; wrong?: string } => {
+  const read = (field: string): unknown => {
+    const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, field) : undefined
+    return held !== undefined && 'value' in held ? held.value : undefined
+  }
+  let wrong: string | undefined
+  try {
+    // Frozen here, so that what hides a getter from one look is found now, while how it ended can still be said
+    freeze(outcome)
+  } catch (error) {
+    wrong = textOf(error)
+  }
+  const failed = (message: string): { outcome: WorkOutcome; wrong: string } => ({
+    outcome: { ok: false, failure: { kind: 'failed', message } },
+    wrong: message,
+  })
+  const ok = read('ok')
+  if (typeof ok !== 'boolean') wrong ??= 'it does not say whether it went well'
+  if (kind !== 'settled' && ok !== false) return { outcome: { ok: true }, ...(wrong === undefined ? {} : { wrong }) }
+  if (wrong !== undefined) return failed(wrong)
+  if (ok === true) return { outcome: { ok: true, value: read('value') } }
+  const failure = read('failure')
+  if (!table(failure) || !text(failure['kind']) || !text(failure['message']))
+    return failed('it failed, and does not say how')
+  return { outcome: { ok: false, failure: failure as unknown as WorkFailure } }
+}
+
+/**
+ * An input as the fields it held when it arrived: each is read once, here, and no getter is called to read it.
+ * What is no input is not taken, and what is wrong with it is given instead: one that is not a plain object, one
+ * that reads a field through a getter, one of no kind, and one that does not say what its kind must.
+ */
+const arrived = (input: unknown): { input: Input; wrong?: string } | string => {
+  if (!table(input)) return 'it is not a plain object'
   const fields: Record<string, unknown> = {}
   for (const key of Object.keys(input)) {
     const held = Object.getOwnPropertyDescriptor(input, key)
@@ -1390,13 +1468,28 @@ const arrived = (input: unknown): Input | string => {
     if (!('value' in held)) return `it reads ${key} through a getter, so it is not one input`
     fields[key] = held.value
   }
-  return fields as unknown as Input
+  const kind = fields['kind']
+  const says = typeof kind === 'string' ? own(SAYS, kind) : undefined
+  if (says === undefined) return `its kind is ${String(kind)}, which is no kind of input`
+  for (const [field, right] of Object.entries(says)) {
+    if (!right(fields[field])) return `it is a ${String(kind)} whose ${field} is ${String(fields[field])}`
+  }
+  if (kind !== 'settled' && kind !== 'acquired' && kind !== 'released') return { input: fields as unknown as Input }
+  const { outcome, wrong } = ended(kind, fields['outcome'])
+  fields['outcome'] = outcome
+  return { input: fields as unknown as Input, ...(wrong === undefined ? {} : { wrong }) }
 }
 
 const step = (config: Config, given: Input, unit: Unit = (run) => run()): Stepped => {
   const cfg = open(config)
-  const read = arrived(given)
-  const input = typeof read === 'string' ? ({ at: cfg.now, kind: 'stop' } satisfies Input) : read
+  let read: ReturnType<typeof arrived>
+  try {
+    read = arrived(given)
+  } catch (error) {
+    // Looking at what was handed over threw, which no value does
+    read = `it could not be read: ${textOf(error)}`
+  }
+  const input = typeof read === 'string' ? ({ at: cfg.now, kind: 'stop' } satisfies Input) : read.input
   const w: Working = {
     cfg,
     input,
@@ -1417,6 +1510,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     defect(w, `an input was not taken: ${read}`)
     return finish(w, config)
   }
+  if (read.wrong !== undefined) defect(w, `an input did not say how something ended: ${read.wrong}`)
 
   if (w.refusing && (input.kind === 'start' || input.kind === 'event' || input.kind === 'ask')) {
     if (!cfg.spent) {
@@ -1429,64 +1523,52 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   }
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
-  let taken = input
   try {
-    if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
+    if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
     if (input.kind === 'ask') freeze(input.args)
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
-    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
   } catch (error) {
-    // An input that is not one value is not taken as it is: no handler sees it
+    // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)
     defect(w, `an input was not taken: ${why}`)
-    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
-      // What ended has still ended. Work that gave what is not one value failed. An acquire or a release gives
-      // nothing, so one that says it went well did: what was acquired is held, and will be released
-      const held = Object.getOwnPropertyDescriptor(Object(input.outcome), 'ok')
-      const went = held?.value === true
-      const failed = { ok: false, failure: { kind: 'failed', message: why } } as const
-      taken =
-        input.kind === 'settled' ? { ...input, outcome: failed } : { ...input, outcome: went ? { ok: true } : failed }
-    } else {
-      if (input.kind === 'ask') answer(w, input.from, failure('failed', `${input.name} was not taken: ${why}`))
-      return finish(w, config)
-    }
+    if (input.kind === 'ask') answer(w, input.from, failure('failed', `${input.name} was not taken: ${why}`))
+    return finish(w, config)
   }
 
-  switch (taken.kind) {
+  switch (input.kind) {
     case 'start':
-      start(w, taken.ref, taken.state, taken.given === undefined ? {} : taken.given)
+      start(w, input.ref, input.state, input.given === undefined ? {} : input.given)
       break
     case 'stop':
-      stop(w, taken.ref)
+      stop(w, input.ref)
       break
     case 'event':
-      w.queue.push({ ref: taken.to, item: { kind: 'event', event: taken.event, origin: 'outside' } })
+      w.queue.push({ ref: input.to, item: { kind: 'event', event: input.event, origin: 'outside' } })
       break
     case 'ask':
-      ask(w, taken)
+      ask(w, input)
       break
     case 'progress':
-      progress(w, taken.work, taken.updates)
+      progress(w, input.work, input.updates)
       break
     case 'asker-gone':
-      gone(w, (from) => from === taken.from)
+      gone(w, (from) => from === input.from)
       break
     case 'settled':
-      settled(w, taken.work, taken.outcome)
+      settled(w, input.work, input.outcome)
       break
     case 'expired':
-      expired(w, taken.timer)
+      expired(w, input.timer)
       break
     case 'acquired':
-      acquired(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
+      acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
       break
     case 'reported':
-      reported(w, taken.hold, taken.event)
+      reported(w, input.hold, input.event)
       break
     case 'released':
-      released(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
+      released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
       break
   }
   drain(w)
