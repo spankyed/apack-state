@@ -14,21 +14,23 @@ Where the rewrite stands. One file, rewritten as it moves; the history is in git
 
 | | Holds | State |
 |---|---|---|
-| 191 | The claims ledger, the design, one check command | Three passes: 1, 2, 1 defects, fixed. Waiting for a fourth |
-| 192 | The contract, the reference, the first cases | Three passes: 7, 6, 3 defects, fixed. Waiting for a fourth |
-| 193 | The typed door, three exemplars, what is held reporting | Three passes: 6, 2, 1 defects, fixed. Waiting for a fourth |
-| 194 | The durability gate: contract, reference, cases | Three passes: 6, 4, 2 defects, fixed. Waiting for a fourth |
-| 196 | Progress from work, asks made by work, the depth of asks | One pass: 2 defects, fixed. Waiting for a second |
-| 197 | The 16 edges the reference shared with core | Open on 196, not yet reviewed |
+| 191 | The claims ledger, the design, one check command | Six passes; the sixth found nothing. Waiting for CI |
+| 192 | The contract, the reference, the first cases | Four passes; the fourth found nothing |
+| 193 | The typed door, three exemplars, what is held reporting | Five passes; the fifth found nothing |
+| 194 | The durability gate: contract, reference, cases | Four passes; the fourth found nothing |
+| 196 | Progress from work, asks made by work, the depth of asks | Five passes; the fifth found nothing |
+| 197 | The edges the reference shared with core | Eight passes, each fixed. Waiting for a ninth |
+| reconcile | `starts`, `follows`, `loads`, a drain, states a state starts | Open on 197, not yet reviewed |
 | 195 | `core/` for the contract as of 193, by core-kernel | Reviewed twice: 2 defects fixed, then 1 of its own and 16 shared |
 
-Nothing has merged. Each merges into `master` in this order once a full pass finds nothing and CI is green.
+Nothing has merged. 191 to 196 have no open finding and merge into `master` in that order, each once CI is green
+with `master` as its base. CI for 191 sat queued on GitHub for over an hour on 2026-12-07: runners, not the change.
 
 ## Gates
 
 | Stage | Open |
 |---|---|
-| 1 | 9 needs: reconciling declarations (4), a drain (2), rows before messages, standing or settled work, a stop of one top-level state |
+| 1 | None on the reconcile branch; 9 needs on every branch below it |
 | 2 to 6 | Not begun, but for `core/`'s first slice in 195 |
 
 `npm run gate -- 1` lists each.
@@ -39,12 +41,21 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 
 - What a handler returns as data is frozen whether or not the change is made. This replaced a claim that a refused
   change leaves its values unfrozen, which cannot hold without copying every value.
-- Values that are not plain objects or arrays are opaque to a kernel: not frozen, not read.
+- Values that are not plain objects or arrays are opaque to a kernel: not frozen, not read. A plain value that
+  reads a key through a getter is taken nowhere.
+- What is no input is a defect, and `step` does not throw for it. Work that does not say how it ended failed; an
+  acquire or a release that does not say it failed is taken to have gone well, so what may be held is released.
+- A handler that raises or tells what is no event has failed.
 - An ask made by work is answered `abandoned` when that work ends or is dropped.
 - A loss at the gate is measured against the last step that left, not what the store said after the gate closed.
 - A write beside an answer with work is not refused in the definition: the order they settle in decides.
 - A timer belongs to the state that declares it, not the state whose handler set it.
 - `create` throws for a limit that is no count, and `define` throws for a table it cannot settle.
+- A state another started is stopped only by its starter's data; a `stop` naming it is a defect. Its own stop is
+  said as `stopped` where its starter goes on.
+- A drain waits for everything under its owner, whichever stop left it, and refuses that owner's starts meanwhile.
+- A delivery that sets a field its declaration is asked from is refused as a circle, only while its state stays
+  active.
 
 ## Not verified
 
@@ -52,4 +63,7 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - The ledger reads a suite's list and a project's files with a reader of its own, not the compiler. It refuses what
   it does not read, and was run against the suites on these branches and its own fixtures only.
 - core-kernel has been sent each contract change through 197 and has not yet pushed a `core/` that follows them.
-- The door's types were not changed for 197: a function that could be awaited is refused by the reference only.
+- The door's types were not changed for 197 or for reconciling: a function that could be awaited is refused by the
+  reference only, and `starts`, `follows` and `loads` are not typed through the door.
+- clean-room wrote `/tmp/tsconfig.json` during a pass and removed it; whether a file of that name was there before
+  is not known.

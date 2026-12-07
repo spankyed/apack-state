@@ -502,8 +502,8 @@ export const step: readonly Case[] = [
         on: {
           GO: (_event, { raise }) => {
             raise({ type: 'GO' })
-            raise(null as never)
-            raise({} as never)
+            raise({ type: 'OTHER' })
+            raise({ type: 'GO' })
           },
         },
       })
@@ -514,7 +514,7 @@ export const step: readonly Case[] = [
       equal(
         of(out, 'trace').filter((trace) => trace.about === 'dropped').length,
         3,
-        'and each event it had not reached is dropped, one that has no type among them',
+        'and each event it had not reached is dropped, whether or not anything handles it',
       )
       equal(logOf(b.event('s', 'GO'))?.status, 'halted', 'and the next input is taken')
     },

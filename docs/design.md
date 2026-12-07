@@ -316,13 +316,48 @@ Settled in it, each a claim in [claims.md](claims.md):
   and gives back the configuration it was given. `step` does not throw for it. Work that ended without saying how has
   failed. How something ended is frozen as it is read, so a value that hides a getter from the first look is found
   while the kernel can still say the work ended: it failed.
+- **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
+  its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
+  failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
   and does not throw on leaves the handler failed, and a unit that throws by itself fails the handler it ran.
 
-Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
-peers beyond an event sent to one; views; a change written as a function of the data.
+Reconciling, in the contract and the reference:
+
+- **What a state starts, follows and loads is asked of its data.** Each declaration is asked when its state is entered
+  and again after a step that set a field named in its `from` to another value; without `from` it is asked once.
+  `each` gives its keys and `args` what each is given. What it asked for before and asks for still, under the same key
+  with args that hold the same, goes on as it is.
+- **Three passes, in this order, each only when the one before has nothing left and the step has nothing queued**:
+  begin what is asked for and not there; end what is asked for with other args or was told to reload, for the first
+  pass to begin anew; end what is no longer asked for. Starting a state can queue more, so a key a later handler of
+  the step puts back was never ended. This is what `reconcile.kept-identity` needs, and a single pass does not give
+  it.
+- **A state another started** runs at `<ref>/<name>`, or `<ref>/<name>/<key>`. Its `report` reaches its starter as an
+  event the starter raised. It is stopped with the state that declares it, as part of that move or stop, and a `stop`
+  input naming it is a defect that stops nothing: it follows from its starter's data. Where its starter goes on, its
+  stop is said as a `stopped` of its own once nothing it left is owed, so what it gave up is named.
+- **A start counts against the step's budget**, as any handler run does. A step halted while starting begins the rest
+  in a later step. A state that cannot be started, or whose address is taken, is a defect and is not tried again until
+  what it is asked from changes.
+- **A declaration that cannot be asked** (its `each` or `args` throws, gives keys that are not text or one twice,
+  gives what could be awaited, or gives a state what is not its fields) is one defect; what it has live goes on, and
+  it is not asked again for the same values. A reload that cannot be asked launches nothing again.
+- **A circle.** A delivery of a declaration, `updated`, `done` or `progress`, that sets a field the declaration is
+  asked from while its state stays active is refused: nothing it did is kept, what the declaration has live is ended,
+  and it asks for nothing more until its state is entered again.
+- **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
+  key alone. Several in one step are one. A read the step itself launched has not begun to run, so a reload leaves it
+  be. A handler that fails takes its reload with it.
+- **A drain** stops every state its owner's start inputs began, with what they started, and ends when no work and
+  nothing held under that owner is left, whichever stop left it. Until then a start for that owner is refused. An
+  owner is a name the host gives a start; the kernel reads nothing into it.
+- **A stop waits for everything under the states it stopped**, the work and holds of what they started included.
+
+Not there yet: the door's types for `starts`, `follows` and `loads`; peers beyond an event sent to one; a change
+written as a function of the data.
 
 ## The door and the exemplars
 
