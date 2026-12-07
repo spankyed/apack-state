@@ -898,6 +898,27 @@ export const edges: readonly Case[] = [
           equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
         }
       }
+      // Whom it tells is an address or a peer, each text
+      const nobody: readonly unknown[] = [
+        undefined,
+        null,
+        5,
+        {},
+        [],
+        { peer: 5 },
+        { peer: undefined },
+        { started: 's' },
+      ]
+      for (const [at, to] of nobody.entries()) {
+        misuse = ({ tell }) => tell(to as never, { type: 'SEE' })
+        const out = b.event('s', 'CAUGHT')
+        equal(
+          [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'send')],
+          [['threw'], 1, []],
+          `telling what is neither an address nor a peer, the ${at + 1}th of them, fails the handler, and sends nothing`,
+        )
+        equal([b.read('s')?.data, seen], [{ n: 0 }, []], 'so nothing it did is kept, and no state is told')
+      }
       const misuses: readonly (readonly [string, (scope: StepScope) => void])[] = [
         ['raises what is no event', ({ raise }) => raise({} as never)],
         ['tells a state what is no event', ({ tell }) => tell('s', {} as never)],
@@ -928,6 +949,15 @@ export const edges: readonly Case[] = [
       ok(
         only(b.event('s', 'CAUGHT'), 'defect').message.includes('what it said was not taken'),
         'and the defect says the first thing its scope refused',
+      )
+      // A peer's name is read once, so one that reads as text and then as something else is the text it read as
+      let named = 0
+      const once = Object.defineProperty({}, 'peer', { get: () => (named++ === 0 ? 'p' : 5), enumerable: true })
+      misuse = ({ tell }) => tell(once as never, { type: 'SEE' })
+      equal(
+        [only(b.event('s', 'CAUGHT'), 'send').peer, named, b.read('s')?.data],
+        ['p', 1, { n: 1 }],
+        'a peer’s name is read once, and the handler that told it goes on',
       )
       for (const event of [typed(), lying(), new Typed()]) {
         const out = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)

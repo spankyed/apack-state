@@ -156,7 +156,7 @@ export const CLAIMS = [
 
   {
     id: 'handler.said-in-order',
-    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said. What it says is an event, a plain object whose `type` is text; a handler that says what is none has failed, and nothing it did is kept. Whatever a handler’s scope refuses to do fails the handler, whether or not the handler catches what was thrown.',
+    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said. What it says is an event, a plain object whose `type` is text, and whom it tells is a state by its address, which is text, or a peer as `{ peer }` whose name is text; a handler that says what is none, or tells what is neither, has failed, and nothing it did is kept. Whatever a handler’s scope refuses to do fails the handler, whether or not the handler catches what was thrown.',
     from: `${PAPER} §5.2; ${API}, Handler & work scopes`,
     needs: BEHAVIOUR,
   },

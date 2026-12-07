@@ -325,6 +325,22 @@ for (const [name, kernel] of kernels) {
         }),
     })
     equal(await ending(hooked), 'failed: "worse" is not a ref', 'and so has work that asked it after it had awaited')
+    // Work that asks it before it awaits anything rejects, and its rejection is the one thing to hear
+    const unheard = []
+    const hears = (error) => void unheard.push(error.message)
+    process.on('unhandledRejection', hears)
+    const first = define({
+      data: {},
+      run: (run) => run({ work: async (_input, { ask }) => (await ask('Bad Name', 'X', undefined), 1) }),
+    })
+    const launch = only(bench(kernel).start('pack/s', first), 'launch')
+    const settled = launch.fn(launch.input, scope)
+    equal(typeof settled?.then, 'function', 'work that gives a promise gives one, whatever it asked')
+    equal(await ending(first), 'failed: "Bad Name" is not a ref', 'as has work that asked it before it awaited')
+    await settled.catch(() => {})
+    await new Promise((resolve) => setImmediate(resolve))
+    process.off('unhandledRejection', hears)
+    equal(unheard, [], 'and nothing it rejected with is left unheard')
     equal(await ending(asking(['worse'], () => 7)), 'failed: "worse" is not a ref', 'and work that gives a value')
     equal(await run(asking(['log'], all)), [OK], 'and work launched after it is not failed by it')
   })

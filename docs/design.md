@@ -537,6 +537,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   kernel, and no rule over the text tells a state's address from a name once one is handed to another state: the
   door would resolve a sibling's address. So the door gives a handler in a net the address in a value only `child`
   makes, and resolves all text. A state with no net is given text.
+- **Addresses are compared by what they hold.** `child` makes a value each time it is asked, so two of one state
+  are equal by `started` and not by `===`. One value for each address would hold only for as long as nothing
+  copied it, and what an event carries to another system is a copy.
+- **What is told is an address or a peer, and anything else fails the handler.** A kernel took whatever was not
+  text as a peer and sent to no name. A state with no net that is handed a net's address is told so, as a defect.
 - **A name `resolve` refuses fails the work that asked it, as it fails a handler.** A name there is none of is a
   mistake in the definition and no way an ask ends, so it is not an outcome work could take a fallback from: the
   ask throws, and work that catches it has failed all the same once it ends. An ask that was made always ends
