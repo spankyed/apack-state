@@ -49,3 +49,7 @@ export const inside = [
   // @ts-expect-error a state the shape does not have
   within(shown, 'gone'),
 ]
+
+declare const wide: { readonly at: string; readonly data: { readonly n: number } }
+/** What is typed as being at any text is not narrowed away. */
+export const anywhere = within(wide, 'a.b') && (wide.data.n satisfies number)

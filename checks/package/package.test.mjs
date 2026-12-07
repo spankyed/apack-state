@@ -4,7 +4,7 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { isRefusal, state, system, within } from '../../package/index.ts'
+import { defined, isRefusal, state, system, within } from '../../package/index.ts'
 import { connect, defectGuard, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 
@@ -286,4 +286,10 @@ test('a reader is within a state it is at or inside, and nowhere a name only beg
   sys.send(s, { type: 'MOVE', to: 'opened' })
   equal([within(at(), 'open'), within(at(), 'opened'), within(at(), 'ope')], [false, true, false])
   equal([isRefusal(null), isRefusal({ kind: 'no' })], [false, false], 'and what is no refusal is told apart')
+  const made = state()({ data: { n: 0 } })
+  equal(
+    [defined(made), defined(Object.freeze({ data: { n: 0 } })), defined(null)],
+    [true, false, false],
+    'what the door built is told from a table that looks like it',
+  )
 })

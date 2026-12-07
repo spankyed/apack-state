@@ -182,7 +182,7 @@ export interface Host {
   readonly idle: () => boolean
   /** Settles once nothing is in flight, nothing is held back and nothing outside is still to land. */
   readonly settled: () => Promise<void>
-  /** The signal of a piece of work or an acquire, by its id. */
+  /** The signal of a piece of work or an acquire that has not ended, by its id. */
   readonly signal: (id: number) => Signal | undefined
   /** Every callback that threw. */
   readonly faults: readonly unknown[]
@@ -349,8 +349,10 @@ export const host = (ports: Ports): Host => {
    */
   const shut = (kind: string, why: string): void => {
     closed = kind
-    for (const signal of signals.values()) abort(signal)
+    // What is aborted is no longer live as its listeners run. Each signal leaves the table as its work or acquire
+    // lands, which it does whether or not the system has closed
     live.clear()
+    for (const signal of signals.values()) abort(signal)
     // Giving one up takes it from the table, so the table is read before any is
     for (const work of Array.from(asking.keys())) abandon(work, { ok: false, failure: { kind, message: why } })
     for (const cancel of timers.values()) safe('timer', cancel)
@@ -367,8 +369,11 @@ export const host = (ports: Ports): Host => {
     }
   }
 
-  /** Aborts a signal. What listens to it is the work's own, and one that throws is a fault. */
-  const abort = (signal: Aborts): void => void safe('signal', () => signal.abort())
+  /**
+   * Aborts a signal. What listens to it is the work's own, and aborting hands a listener's error to no caller: one
+   * that throws is the program's uncaught error, as it is of any signal.
+   */
+  const abort = (signal: Aborts): void => signal.abort()
 
   /** Gives up every ask a piece of work has made of a peer, each ended as `outcome`. */
   const abandon = (work: number, outcome: Outcome): void => {
@@ -471,6 +476,7 @@ export const host = (ports: Ports): Host => {
           (how) =>
             land(() => {
               live.delete(work)
+              signals.delete(work)
               abandon(work, ended('the work that asked has ended'))
               send({ kind: 'settled', work, outcome: how.ok ? how : failed(how.error) })
             }),
@@ -498,6 +504,7 @@ export const host = (ports: Ports): Host => {
             }),
           (how) =>
             land(() => {
+              signals.delete(hold)
               holding.state = how.ok ? 'held' : 'failed'
               if (how.ok) holding.kept = how.value
               // A gate that closed while this was being acquired asked for nothing, so it is given back here
@@ -527,8 +534,9 @@ export const host = (ports: Ports): Host => {
       }
       case 'abort': {
         const signal = signals.get(output.id)
-        if (signal !== undefined) abort(signal)
+        // What was dropped is no longer live as its listeners run, so one that asks a peer asks nothing
         live.delete(output.id)
+        if (signal !== undefined) abort(signal)
         abandon(output.id, ended('the work that asked was dropped'))
         break
       }

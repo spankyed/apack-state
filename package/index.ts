@@ -3,6 +3,7 @@ import { reference } from '../reference/index.ts'
 import { runtime } from '../runtime/index.ts'
 
 export {
+  defined,
   given,
   isRefusal,
   type AnyEvent,
@@ -59,12 +60,13 @@ type Through<A> = A extends `${infer H}.${infer T}` ? H | `${H}.${Through<T>}` :
 
 /**
  * Whether what a reader was shown is at a state or anywhere inside it. It narrows what was shown to the places
- * under that state, so the fields that are there can be read.
+ * under that state, so the fields that are there can be read. What is typed as being at any text is left as it is.
  */
 export const within = <V extends { readonly at: string }, P extends Through<V['at']>>(
   shown: V,
   state: P,
-): shown is Extract<V, { readonly at: P | `${P}.${string}` }> => shown.at === state || shown.at.startsWith(`${state}.`)
+): shown is string extends V['at'] ? V : Extract<V, { readonly at: P | `${P}.${string}` }> =>
+  shown.at === state || shown.at.startsWith(`${state}.`)
 
 /** Makes a system: the states a program starts, on the store, the clock and the views it is given. */
 export const system = runtime(reference)

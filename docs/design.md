@@ -612,6 +612,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   and with no system joined a peer is `unavailable`, as a name nothing runs under is.
 - **Work asks a state its own started by the `Started` it was handed**, as a handler tells one.
 - **Work and an acquire are given a real `AbortSignal`**, typed as one where the program is compiled against one.
+  What listens to it is the program's: a listener that throws is its uncaught error, as it is of any signal, and
+  no fault of the host's, which cannot catch it. A signal is kept while what it was given to runs: work that ended
+  and what was acquired are told nothing when the system closes, and what was dropped is no longer live as its
+  listeners run, so one that asks a peer asks nothing.
+- **`defined` is the package's too**: apack tells a state the door built from a table that looks like one.
 - **Timers stay one to a name.** apack has seven keyed timers; each becomes one timer over the soonest of the
   deadlines its state keeps, which needs nothing new of a kernel.
 - **A view that fails is the program's to say in its rows**: apack's rows are its own envelope, ok or not.

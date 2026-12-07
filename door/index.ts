@@ -160,8 +160,17 @@ type Ask<N extends Net> = [N] extends [never]
         name: Q,
         args: Shaped<AsksOfPeer<N, K>[Q]>['args'],
       ): PromiseLike<AskEnded<Shaped<AsksOfPeer<N, K>[Q]>>>
-      /** A state this one started answers what its definition says, which its address does not carry. */
-      (to: Started, name: string, args: unknown): PromiseLike<AskEnded<AskShape>>
+      /**
+       * A state this one started answers what its definition says, which its address does not carry: its answer is
+       * unknown, and it may refuse as any kind.
+       */
+      (
+        to: Started,
+        name: string,
+        args: unknown,
+      ): PromiseLike<
+        { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly failure: AskFailure }
+      >
     }
 type Own<S> = (S extends { readonly data: infer D } ? D : None) & Given<S>
 /** The fields a state must be given. Each is given, so one its shape writes with a `?` is read as written without. */

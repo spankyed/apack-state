@@ -881,6 +881,63 @@ for (const [name, kernel] of kernels) {
     await tick()
     equal([asked, went], [['CLOSED'], ['CLOSED']], 'an ask given up while it was being made is given up, once')
     equal(ends[1]?.failure?.kind, 'unconfirmed', 'and ends as its system did')
+    // What listens to a signal runs once its work is no longer live, and work that has ended has no signal left
+    const heard = []
+    const fired = []
+    const lone = []
+    let waits
+    const listens = host({ kernel, store, clock, outside: { ask: (_peer, name) => (heard.push(name), () => {}) } })
+    listens.start(
+      's',
+      define({
+        holds: {
+          kept: {
+            acquire: (_input, { signal }) => void signal.addEventListener('abort', () => fired.push('hold')),
+            release: () => {},
+          },
+        },
+        answers: {
+          HANG: {
+            work: (_input, { ask, signal }) => {
+              signal.addEventListener(
+                'abort',
+                () => void ask({ peer: 'far' }, 'CANCEL', undefined).then((end) => lone.push(end)),
+              )
+              return new Promise(() => {})
+            },
+            done: () => 'never',
+          },
+          QUICK: {
+            work: (n, { signal }) => (signal.addEventListener('abort', () => fired.push(n)), n),
+            done: (outcome) => outcome.value,
+          },
+          WAITS: {
+            work: async (_input, { ask }) => {
+              await new Promise((resolve) => (waits = resolve))
+              lone.push(await ask({ peer: 'far' }, 'AFTER', undefined))
+            },
+            done: () => 'never',
+          },
+        },
+      }),
+    )
+    const hangs = listens.ask('s', 'HANG')
+    equal((await listens.ask('s', 'QUICK', 1).outcome).value, 1)
+    await tick()
+    hangs.gone()
+    await tick()
+    equal([heard, lone.map((end) => end.failure?.kind)], [[], ['abandoned']], 'a listener of dropped work asks nobody')
+    void listens.ask('s', 'WAITS')
+    await tick()
+    listens.close('closed')
+    equal(fired, [], 'and work that ended and what was acquired are told nothing as their system closes')
+    waits()
+    await tick()
+    equal(
+      [heard, lone[1]?.failure?.kind],
+      [[], 'unconfirmed'],
+      'work that asks once its system has closed ends as it did',
+    )
     // A host given no way to ask a peer
     const alone = host({ kernel, store, clock })
     const said = []

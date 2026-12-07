@@ -216,6 +216,22 @@ export const kept = [
   }),
 ]
 
+// What a started state refuses as is read by its kind, which its address does not say
+export const refusedByAStarted = stateIn<Pack>()<Keeps, { type: 'KEEP' }>()({
+  data: { kid: null },
+  loads: (load) => ({
+    read: load({
+      from: ['kid'],
+      args: (data) => data.kid,
+      work: async (kid: Started, { ask }) => {
+        const read = await ask(kid, 'READ', { path: 'a' })
+        return !read.ok && read.failure.kind === 'busy' ? 1 : 0
+      },
+      done: () => {},
+    }),
+  }),
+})
+
 // A state that says nothing of what it can reach is as it was: an address is text, and text is told
 export const open = [
   state<{ data: { n: number } }, { type: 'GO' }>()({
