@@ -1,5 +1,5 @@
 // What a schedule armed the way apack's brain arms one does across a night's sleep. Beside
-// docs/rfcs/settled-writes.md (section 11, "A schedule names a time of day"). It drives the `TestClock` of a built
+// docs/rfcs/settled-writes.md (section 11.5, "A schedule names a time of day"). It drives the `TestClock` of a built
 // `@apackdev/clock`, whose checkout is the one argument:
 //
 //   node docs/rfcs/settled-writes-schedule-sleep.mjs /path/to/apack-clock

@@ -1,5 +1,5 @@
 // A model of one launch rule, checked over every interleaving it can reach. Beside docs/rfcs/settled-writes.md
-// (section 11, "a state that holds the work below it"). It imports nothing:
+// (section 11.3, "A state that holds the work under its parent"). It imports nothing:
 //
 //   node docs/rfcs/settled-writes-hold-model.mjs
 //
