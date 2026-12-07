@@ -595,11 +595,11 @@ export const host = (ports: Ports): Host => {
       const from = asker?.from ?? `ask ${++asks}`
       let gone = (): void => {}
       const outcome = new Promise<Outcome>((resolve) => {
+        open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })
         if (closed !== undefined) {
-          resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
+          end(from, { ok: false, failure: { kind: closed, message: 'the system has stopped' } })
           return
         }
-        open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })
         gone = () => {
           if (open.get(from)?.resolve !== resolve) return
           send({ kind: 'asker-gone', from })

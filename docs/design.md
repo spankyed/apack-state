@@ -21,8 +21,9 @@ under [Open](#open).
 |---|---|---|
 | The kernel | The step, reconciliation and the gate, as functions over plain data | Nothing: no promise, timer, clock, random number or store |
 | The reference | The same contract as the simplest program that meets it | Nothing |
-| The simulated host | A store that loses commits, a clock, a link that drops, work that settles when a seed says | The kernel's inputs and outputs |
-| The runtime | The kernel driven over a real store, clock and transport | The kernel, and the host |
+| The host | The loop that drives a kernel over a store, a clock and what is outside, each handed to it as a port | The contract |
+| The simulated ports | A store that confirms late or loses a commit, a clock, and work that lands when a schedule says | The contract and the host |
+| The runtime | The host on a real store, clock and transport | The kernel, and the host |
 
 Each part is a TypeScript project of its own in one package, so an import that crosses a layer the wrong way does not
 compile. Every project is compiled with no library but the language's own, so `setTimeout`, `process` and `fetch` are
@@ -30,11 +31,12 @@ not there to call. In the layers a step runs in, the linter refuses `Promise`, `
 which the language's library has. `tools/layers.mjs` is the table of layers, what each may import and which a step
 runs in.
 
-Six layers are here: the contract (`contract/`), the reference (`reference/`), the contract as cases
+Nine layers are here: the contract (`contract/`), the reference (`reference/`), the contract as cases
 (`conformance/`), which `checks/reference/` runs against the reference, the typed door (`door/`), programs that
-must or must not compile through it (`type-tests/`), and exemplars (`exemplars/`), which `checks/exemplars/` runs on
-the reference. [What the contract has so far](#what-the-contract-has-so-far) is what the first three cover, and
-[the door and the exemplars](#the-door-and-the-exemplars) the rest.
+must or must not compile through it (`type-tests/`), exemplars (`exemplars/`), which `checks/exemplars/` runs on
+the reference, the host (`host/`), the simulated ports (`sim/`), and the models (`models/`), which `checks/models/`
+runs on the two. [What the contract has so far](#what-the-contract-has-so-far) is what the first three cover,
+[the door and the exemplars](#the-door-and-the-exemplars) the next three, and [the models](#the-models) the rest.
 
 ## The configuration
 
@@ -151,6 +153,12 @@ With a store that only commits the gate is made with `watermark: false`, holds n
 when its commit returns.
 
 ## The runtime
+
+The host (`host/`) is this loop, written once over ports: a store, a clock, the calls outside, and what it calls
+back. It knows nothing of which ports it has. `sim/` gives it ports a schedule of `@apackdev/orderings` runs, so a
+check runs it under every order, under orders drawn from a seed, or under one order again; the runtime gives it real
+ones. So what the models and the host's own checks hold is held of the program a runtime runs, and what is left to
+stage 5 is the ports.
 
 A loop, and the only code that awaits:
 
@@ -458,9 +466,15 @@ and at rest, and a failure names the order that broke it.
 - **The kernel in a model is the reference**, and later `core/`: `models/index.ts` gives each model the kernel to run.
   A model of the protocol alone, written apart from any kernel, would be a second statement of the contract to keep
   true.
-- **The model host** (`models/world.ts`) does what a runtime does and no more: one input at a time, an input sent
-  while outputs leave queued behind them, a step's outputs done only when the gate lets it go, and a reader shown the
-  configuration of the last step that left. Stage 4 holds the simulated host to the same, and stage 5 the runtime.
+- **The model host is the host** (`host/`) on the simulated ports (`sim/`), and `models/world.ts` is what a model
+  reads of it: one input at a time, an input sent while outputs leave queued behind them, a step's outputs done only
+  when the gate lets it go, and a reader shown the configuration of the last step that left. Stage 5 gives the same
+  host real ports.
+- **What only a host can hold is checked on it** in `checks/differential/host.test.mjs`, under every order: that a
+  gate that closes gives back what is outside and ends every ask, that a callback that throws ends nothing early,
+  and that what ties two systems' logs names a system and a step and nothing they said.
+- **The store confirms a commit by itself or a group at once**, on a lane each, so a model sees a store that is
+  durable past one held step and not the next.
 - **A timer that was taken back still expires in a model.** Its expiry was on its way, and the kernel is to take none
   of it.
 - **A step commits to the store when a handler wrote a row.** A step that wrote none carries the commit it read at.
@@ -508,7 +522,15 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   count what a halted step left to begin. Each is above, under what the contract has so far.
 - **An event is a plain object, and what a scope refuses fails its handler** though the handler catches it.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
-  `core/`.
+  `core/`. The owner lifted the clean room on 2026-12-07: anyone may read anything, and what stays is that whoever
+  writes a part does not review it.
+- **The host is one program over ports**, and the simulated host is that program on simulated ports. A model host
+  apart from it would be a second driver to keep true, and the first to be wrong unseen.
+- **The kernel is held to the reference input by input in `checks/core/`**, by the session that writes `core/`, on
+  programs drawn from a seed. That check is measured with the mutants of the reference before any claim is marked
+  held by it, and no second generator of programs is written.
+- **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
+- **An ask made of a system that has closed ends at once**, as the kind its close was.
 
 ## Not in the first build
 
