@@ -1,6 +1,7 @@
 // The files a TypeScript project names for its compiler, read from its tsconfig.json without the compiler: `files`,
 // `include` and `exclude`, each taken from the nearest config of the `extends` chain that sets it. A file the compiler
-// reaches only because an included one imports it is not one the project names. What is not read here is refused
+// reaches only because an included one imports it is not one the project names. Nor is a file the compiler names and
+// does not check: a declaration file, and one that says `@ts-nocheck`. What is not read here is refused
 // rather than guessed: an `extends` that is not one relative path, a pattern that leaves its config's directory, and
 // a `**` that is not a whole segment.
 import * as fs from 'node:fs'
@@ -10,6 +11,10 @@ import { codeOf } from './source.mjs'
 // What the compiler reads without `allowJs`, which is not read here
 const COMPILED = /\.(?:[cm]?ts|tsx)$/
 const WILD = /[*?]/
+// A file with no program in it that could fail to compile
+const DECLARES = /\.d\.[cm]?ts$/
+// A wildcard does not stand for a name that begins with a dot, a file's or a directory's
+const SHOWN = '(?!\\.)'
 
 /** A tsconfig.json as data: JSON that may hold comments and a comma before a closing bracket. */
 function parsed(file) {
@@ -52,12 +57,13 @@ function pattern(written, { excludes }) {
   if (segments.at(-1) === '**') segments.push('*')
   const body = segments
     .map((segment, index) => {
-      if (segment === '**') return '(?:[^/]+/)*'
+      if (segment === '**') return `(?:${SHOWN}[^/]+/)*`
       const text = segment
         .replace(/[.+^$()|[\]{}\\]/g, '\\$&')
         .replace(/\*/g, '[^/]*')
         .replace(/\?/g, '[^/]')
-      return index === segments.length - 1 ? text : `${text}/`
+      const named = /^[*?]/.test(segment) ? `${SHOWN}${text}` : text
+      return index === segments.length - 1 ? named : `${named}/`
     })
     .join('')
   // What is excluded takes everything under it along
@@ -65,7 +71,8 @@ function pattern(written, { excludes }) {
 }
 
 /**
- * Whether the project of the tsconfig.json at `config` names a file, as a function of the file's absolute path. It
+ * Whether the project of the tsconfig.json at `config` names a file and checks it, as a function of the file's
+ * absolute path. It
  * throws where the config is not there, is not JSON, or says something that is not read here.
  */
 export function projectIncludes(config) {
@@ -99,5 +106,8 @@ export function projectIncludes(config) {
   const excluded =
     matcher('exclude', true) ??
     ((file) => file.split(path.sep).includes('node_modules') || (built !== undefined && under(built, file)))
-  return (file) => COMPILED.test(file) && (listed.has(file) || (included(file) && !excluded(file)))
+  const named = (file) => COMPILED.test(file) && (listed.has(file) || (included(file) && !excluded(file)))
+  // A file that asks not to be checked is taken at its word wherever it says so: this errs towards not counting
+  const checked = (file) => !DECLARES.test(file) && !fs.readFileSync(file, 'utf8').includes('@ts-nocheck')
+  return (file) => named(file) && checked(file)
 }

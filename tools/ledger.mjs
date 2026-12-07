@@ -227,7 +227,7 @@ function uncompiled(root, kinds, mark, { includes, not }) {
   const kind = kindOf(mark.file, kinds)
   if (includes === undefined) return `as ${kind}, ${not}`
   if (includes(path.join(root, mark.file))) return undefined
-  return `in ${mark.file}, which its project ${kinds[kind].project} does not name, so nothing compiles it`
+  return `in ${mark.file}, which its project ${kinds[kind].project} does not name or does not check, so nothing compiles it`
 }
 
 /**
