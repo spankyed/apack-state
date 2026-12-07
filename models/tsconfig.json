@@ -1,6 +1,22 @@
 {
   "extends": "../tsconfig.base.json",
-  "compilerOptions": { "rootDir": ".", "outDir": "../dist/models" },
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../dist/models"
+  },
   "include": ["*.ts"],
-  "references": [{ "path": "../contract" }, { "path": "../conformance" }]
+  "references": [
+    {
+      "path": "../contract"
+    },
+    {
+      "path": "../conformance"
+    },
+    {
+      "path": "../host"
+    },
+    {
+      "path": "../sim"
+    }
+  ]
 }

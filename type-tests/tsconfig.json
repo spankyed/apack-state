@@ -11,6 +11,12 @@
     },
     {
       "path": "../door"
+    },
+    {
+      "path": "../host"
+    },
+    {
+      "path": "../runtime"
     }
   ]
 }

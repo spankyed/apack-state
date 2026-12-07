@@ -24,6 +24,15 @@
     },
     {
       "path": "models"
+    },
+    {
+      "path": "host"
+    },
+    {
+      "path": "sim"
+    },
+    {
+      "path": "runtime"
     }
   ]
 }

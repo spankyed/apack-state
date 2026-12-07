@@ -1,0 +1,448 @@
+// A definition that says what it can reach, on the reference: every name a handler tells, every name its work asks
+// and every feature it follows is the name `resolve` gives, wherever in the definition the handler is.
+//
+//   node --test 'checks/**/*.test.mjs'
+import { deepStrictEqual as equal, ok, throws } from 'node:assert'
+import { test } from 'node:test'
+import { bench, logOf, of, only } from '../../conformance/bench.ts'
+import { state, stateIn } from '../../door/index.ts'
+import { reference } from '../../reference/index.ts'
+
+const kernels = [['the reference', reference]]
+const OK = { ok: true }
+
+for (const [name, kernel] of kernels) {
+  test(`${name}: a handler of every kind tells, asks and follows by the name it was resolved to`, () => {
+    const resolved = []
+    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    /** What every handler does: tells a state by its bare name where it is, and a peer the same. */
+    const says = (where) => (scope) => {
+      scope.tell('log', { type: 'FROM', where })
+      scope.tell({ peer: 'window' }, { type: 'FROM', where })
+    }
+    const at =
+      (where, place) =>
+      (...given) =>
+        void says(where)(given[place])
+    const asked = []
+    const work = async (_input, { ask }) => void asked.push(await ask('log', 'COUNT', undefined))
+    const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
+    const all = define({
+      data: { n: 0 },
+      setup: at('setup', 0),
+      on: {
+        GO: at('on', 1),
+        RAISE: (_event, { raise }) => raise({ type: 'INNER' }),
+        ARM: (_event, { arm }) => arm('t'),
+        KID: (_event, { tell, child }) => tell(child('kid'), { type: 'ANY' }),
+        IN: () => ({ at: 'in' }),
+      },
+      internal: { INNER: at('internal', 1) },
+      answers: (answer) => ({
+        NOW: (_args, scope) => (says('answer')(scope), 'now'),
+        SLOW: answer('SLOW', {
+          prepare: (_args, scope) => (says('prepare')(scope), 1),
+          work,
+          done: at('answer done', 1),
+        }),
+      }),
+      arms: { t: { after: 1, expired: at('expired', 0) } },
+      holds: (hold) => ({
+        h: hold({ acquire: () => 1, release: () => {}, acquired: at('acquired', 0) }),
+        bad: hold({ acquire: () => 1, release: () => {}, failed: at('failed', 1) }),
+      }),
+      run: (run) => run({ work, progress: at('run progress', 1), done: at('run done', 1) }),
+      follows: (follow) => ({ rows: follow({ feature: 'notes', view: 'all', updated: at('updated', 1) }) }),
+      loads: (load) => ({ page: load({ work, progress: at('load progress', 1), done: at('load done', 1) }) }),
+      starts: (start) => ({ kid: start({ state: kid }) }),
+      initial: 'out',
+      states: {
+        out: {},
+        in: { setup: at('inner setup', 0), write: (write) => write({ work, done: at('write done', 1) }) },
+      },
+    })
+    const log = state()({
+      data: { from: [] },
+      on: { FROM: (event, { data }) => ({ data: { from: [...data.from, event.where] } }) },
+      answers: { COUNT: (_args, { data }) => data.from.length },
+    })
+
+    const b = bench(kernel)
+    b.start('pack/log', log)
+    const started = b.start('pack/all', all)
+    equal(only(started, 'follow').feature, 'pack/notes', 'the feature it follows is the one it resolved to')
+    const [run, page] = of(started, 'launch')
+    const [held, bad] = of(started, 'acquire').map((acquire) => acquire.hold)
+    b.event('pack/all', 'GO')
+    b.event('pack/all', 'RAISE')
+    b.step({ kind: 'expired', timer: only(b.event('pack/all', 'ARM'), 'timer').timer })
+    b.ask('pack/all', 'NOW', 'me')
+    const slow = only(b.ask('pack/all', 'SLOW', 'you'), 'launch')
+    b.settle(slow.work)
+    b.step({ kind: 'acquired', hold: held, outcome: OK })
+    b.step({ kind: 'acquired', hold: bad, outcome: { ok: false, failure: { kind: 'failed', message: 'no' } } })
+    for (const launch of [run, page]) {
+      b.step({ kind: 'progress', work: launch.work, updates: [1] })
+      b.settle(launch.work)
+    }
+    b.step({ kind: 'view', follow: only(started, 'follow').follow, rows: [] })
+    b.settle(only(b.event('pack/all', 'IN'), 'launch').work)
+    b.event('pack/all', 'KID')
+
+    const every = [
+      'setup',
+      'on',
+      'internal',
+      'expired',
+      'answer',
+      'prepare',
+      'answer done',
+      'acquired',
+      'failed',
+      'run progress',
+      'run done',
+      'load progress',
+      'load done',
+      'updated',
+      'inner setup',
+      'write done',
+    ]
+    equal(b.read('pack/log')?.data.from, every, 'each told the state the name resolves to, from where it is')
+    equal(
+      of(b.all, 'send').map((send) => [send.peer, send.event.where]),
+      every.map((where) => ['pack/window', where]),
+      'and the peer the name resolves to',
+    )
+    equal(b.read('pack/all/kid')?.data.told, 1, 'an address `child` gave is told as it is')
+    equal(new Set(resolved), new Set(['log', 'window', 'notes']), 'and is not handed to resolve')
+
+    // What work asks is asked of the name it resolves to
+    const asks = []
+    const scope = { signal: { aborted: false }, progress: () => {}, ask: async (to, ask) => (asks.push([to, ask]), OK) }
+    return Promise.all([run, page, slow].map((launch) => launch.fn(launch.input, scope))).then(() => {
+      equal(asks, Array(3).fill(['pack/log', 'COUNT']), 'by its own work, a read’s and an answer’s')
+      equal(asked, [OK, OK, OK], 'and is given how the ask ended')
+    })
+  })
+
+  test(`${name}: a scope handed on by a spread has every member, in a handler and in work`, async () => {
+    const define = stateIn((bare) => `pack/${bare}`)()
+    const helper = (scope) => scope.tell({ peer: 'window' }, { type: 'FROM', n: scope.data.n })
+    const seen = []
+    const spread = define({
+      data: { n: 1 },
+      on: { GO: (_event, scope) => helper({ ...scope, extra: 1 }) },
+      // Work with no `done`, which asks
+      run: (run) =>
+        run({
+          work: async (_input, scope) => {
+            const all = { ...scope }
+            seen.push(typeof all.signal, typeof all.progress)
+            await all.ask('log', 'X', undefined)
+          },
+        }),
+    })
+    const b = bench(kernel)
+    const launch = only(b.start('pack/s', spread), 'launch')
+    equal(only(b.event('pack/s', 'GO'), 'send'), { kind: 'send', peer: 'pack/window', event: { type: 'FROM', n: 1 } })
+    const asks = []
+    await launch.fn(launch.input, { signal: {}, progress: () => {}, ask: async (to) => void asks.push(to) })
+    equal([seen, asks], [['object', 'function'], ['pack/log']], 'work is handed all it was given, and asks by the name')
+  })
+
+  test(`${name}: a name that resolve refuses fails its handler, though the handler caught it`, () => {
+    const refusing = (bare) => {
+      if (bare === 'nobody' || bare === 'nothing') throw new Error(`no feature ${bare}`)
+      return `pack/${bare}`
+    }
+    const state = stateIn(refusing)()({
+      data: { n: 0 },
+      on: {
+        GO: (event, { tell, data }) => {
+          try {
+            // A peer that is text is resolved, whatever else of what was told cannot be read
+            if (event.peer === 'trapped')
+              tell(
+                {
+                  peer: 'nobody',
+                  get started() {
+                    throw new Error('unread')
+                  },
+                },
+                { type: 'X' },
+              )
+            else if (event.peer) tell({ peer: 'nobody' }, { type: 'X' })
+            else tell('nobody', { type: 'X' })
+          } catch {
+            // Caught, and it has failed all the same
+          }
+          try {
+            tell('nothing', { type: 'X' })
+          } catch {
+            // A second, which is not the one the handler is failed by
+          }
+          tell({ peer: 'window' }, { type: 'X' })
+          return { data: { n: data.n + 1 } }
+        },
+        FINE: (_event, { data }) => ({ data: { n: data.n + 1 } }),
+      },
+    })
+    const b = bench(kernel)
+    b.start('pack/s', state)
+    for (const peer of [false, true, 'trapped']) {
+      const refused = b.event('pack/s', { type: 'GO', peer })
+      equal(
+        [logOf(refused)?.handled.map((handled) => handled.outcome), of(refused, 'send'), b.read('pack/s')?.data.n],
+        [['threw'], [], 0],
+        'the handler has failed, and nothing it did is kept',
+      )
+      const defects = of(refused, 'defect').map((defect) => defect.message)
+      equal(defects.length, 1, 'with one defect')
+      equal(
+        [defects[0].includes('no feature nobody'), defects[0].includes('no feature nothing')],
+        [true, false],
+        'which says what resolve said of the first name it refused',
+      )
+    }
+    b.event('pack/s', 'FINE')
+    equal(b.read('pack/s')?.data.n, 1, 'and the handler after it is not failed by it')
+  })
+
+  test(`${name}: an address child gave is told as it is by whoever holds it, and text is a name wherever it points`, () => {
+    const resolved = []
+    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const counts = { data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } }
+    const kid = state()(counts)
+    // A sibling that is handed an address in an event, and tells it
+    const hands = define({ data: {}, on: { SIB: (event, { tell }) => tell(event.to, { type: 'ANY' }) } })
+    const gave = []
+    const keeper = define({
+      data: { kid: null, keys: ['a/b'] },
+      starts: (start) => ({
+        kid: start({ state: kid }),
+        each: start({ each: (data) => data.keys, state: kid }),
+        hands: start({ state: hands }),
+      }),
+      on: {
+        KEEP: (_event, { child }) => {
+          gave.push(Object.isFrozen(child('kid')))
+          return { data: { kid: [child('kid'), child('each', 'a/b')] } }
+        },
+        TELL: (_event, { tell, data }) => data.kid.forEach((address) => tell(address, { type: 'ANY' })),
+        HAND: (_event, { tell, child }) => tell(child('hands'), { type: 'SIB', to: child('kid') }),
+        // Text is a name, though it is spelled as the address of a state this one started
+        TEXT: (_event, { tell }) => tell('pack/p/kid', { type: 'ANY' }),
+        PEER: (_event, { tell }) => tell({ peer: 'pack/p/x' }, { type: 'ANY' }),
+      },
+    })
+    const b = bench(kernel)
+    b.start('pack/p', keeper)
+    b.start('pack/pack/p/kid', kid)
+    b.event('pack/p', 'KEEP')
+    const [first, second] = b.read('pack/p')?.data.kid ?? []
+    equal(
+      [first, second, gave],
+      [{ started: 'pack/p/kid' }, { started: 'pack/p/each/a%2Fb' }, [true]],
+      'what child gives says the address, and is no text',
+    )
+    b.event('pack/p', 'TELL')
+    b.event('pack/p', 'TELL')
+    equal(
+      [b.read('pack/p/kid')?.data.told, b.read('pack/p/each/a%2Fb')?.data.told, resolved],
+      [2, 2, []],
+      'each is told, in a handler that did not ask for it, and resolve is handed neither',
+    )
+    b.event('pack/p', 'HAND')
+    equal(
+      [b.read('pack/p/kid')?.data.told, resolved],
+      [3, []],
+      'a state handed the address of one it did not start tells it as it is',
+    )
+    b.event('pack/p', 'TEXT')
+    equal(
+      [b.read('pack/pack/p/kid')?.data.told, b.read('pack/p/kid')?.data.told, resolved],
+      [1, 3, ['pack/p/kid']],
+      'and text is resolved, and tells the state its name resolves to',
+    )
+    equal(only(b.event('pack/p', 'PEER'), 'send').peer, 'pack/pack/p/x', 'as a peer written the same way is')
+  })
+
+  test(`${name}: what work asks is resolved whatever the name, and a name resolve refuses fails the work`, async () => {
+    const refusing = (bare) => {
+      if (bare === 'Bad Name' || bare === 'worse') throw new Error(`"${bare}" is not a ref`)
+      return `pack/${bare}`
+    }
+    const define = stateIn(refusing)()
+    const went = []
+    /** Work that asks each name in turn, catches what an ask throws, and goes on. */
+    const asking = (names, how) =>
+      define({
+        data: {},
+        run: (run) =>
+          run({
+            work: (_input, { ask }) => {
+              const each = names.map((to) => {
+                try {
+                  return ask(to, 'X', undefined)
+                } catch (error) {
+                  went.push(`caught ${error.message}`)
+                  return 'refused'
+                }
+              })
+              return how(each)
+            },
+          }),
+      })
+    const asks = []
+    const scope = { signal: {}, progress: () => {}, ask: async (to) => (asks.push(to), OK) }
+    const run = (def) => {
+      const launch = only(bench(kernel).start('pack/s', def), 'launch')
+      return launch.fn(launch.input, scope)
+    }
+    const all = (each) => Promise.all(each)
+    equal(await run(asking(['other/log'], all)), [OK], 'work whose names resolve gives what it gave')
+    equal(asks, ['pack/other/log'], 'having asked a name with a `/` resolved as any is')
+    equal(run(asking([], () => 7)), 7, 'and work that gives a value at once gives it at once')
+
+    /** How work ended: what it gave, or what it failed with, thrown as it was called or once it had settled. */
+    const ending = async (def) => {
+      try {
+        return await run(def)
+      } catch (error) {
+        return `failed: ${error.message}`
+      }
+    }
+    equal(
+      await ending(asking(['log', 'Bad Name', 'worse', 'log'], all)),
+      'failed: "Bad Name" is not a ref',
+      'work that caught a refused name has failed, with the first refused',
+    )
+    equal(went, ['caught "Bad Name" is not a ref', 'caught "worse" is not a ref'], 'each ask of one threw')
+    equal(asks, ['pack/other/log', 'pack/log', 'pack/log'], 'and nobody was asked it')
+    // Work that asks the name only once it has awaited something has failed when it settles
+    const hooked = define({
+      data: {},
+      run: (run) =>
+        run({
+          work: async (_input, { ask }) => {
+            await ask('log', 'X', undefined)
+            try {
+              await ask('worse', 'X', undefined)
+            } catch {
+              // Caught, once it had awaited
+            }
+            return 'went on'
+          },
+        }),
+    })
+    equal(await ending(hooked), 'failed: "worse" is not a ref', 'and so has work that asked it after it had awaited')
+    // Work that asks it before it awaits anything rejects, and its rejection is the one thing to hear
+    const unheard = []
+    const hears = (error) => void unheard.push(error.message)
+    process.on('unhandledRejection', hears)
+    const first = define({
+      data: {},
+      run: (run) => run({ work: async (_input, { ask }) => (await ask('Bad Name', 'X', undefined), 1) }),
+    })
+    const launch = only(bench(kernel).start('pack/s', first), 'launch')
+    const settled = launch.fn(launch.input, scope)
+    equal(typeof settled?.then, 'function', 'work that gives a promise gives one, whatever it asked')
+    equal(await ending(first), 'failed: "Bad Name" is not a ref', 'as has work that asked it before it awaited')
+    await settled.catch(() => {})
+    await new Promise((resolve) => setImmediate(resolve))
+    process.off('unhandledRejection', hears)
+    equal(unheard, [], 'and nothing it rejected with is left unheard')
+    equal(await ending(asking(['worse'], () => 7)), 'failed: "worse" is not a ref', 'and work that gives a value')
+    equal(await run(asking(['log'], all)), [OK], 'and work launched after it is not failed by it')
+  })
+
+  test(`${name}: what is neither a name, a peer nor an address is refused as it is by a state with no net`, () => {
+    const resolved = []
+    const throwing = () => Object.defineProperty({}, 'peer', { get: () => ok(false, 'its peer cannot be read') })
+    const none = [
+      undefined,
+      null,
+      5,
+      true,
+      {},
+      [],
+      { peer: 5 },
+      { started: 5 },
+      { peer: undefined },
+      { started: { peer: 'far' } },
+      { started: 'pack/kid', peer: 5 },
+      throwing(),
+    ]
+    const telling = (make) =>
+      make({
+        data: { n: 0 },
+        on: {
+          GO: (event, { tell, data }) => {
+            try {
+              tell(none[event.at], { type: 'X' })
+            } catch {
+              // Caught, and it has failed all the same
+            }
+            return { data: { n: data.n + 1 } }
+          },
+        },
+      })
+    const ends = (def) => {
+      const b = bench(kernel)
+      b.start('pack/s', def)
+      return none.map((_to, at) => {
+        const out = b.event('pack/s', { type: 'GO', at })
+        return [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'send')]
+      })
+    }
+    const plain = ends(telling(state()))
+    equal(
+      ends(telling(stateIn((bare) => (resolved.push(bare), `pack/${bare}`))())),
+      plain,
+      'each ends as it does there',
+    )
+    equal(
+      [plain.every(([outcomes, defects]) => outcomes[0] === 'threw' && defects === 1), resolved],
+      [true, []],
+      'which is as a handler that has failed, and nothing of it is handed to resolve',
+    )
+  })
+
+  test(`${name}: a feature that is no text is refused as it is by a state with no net`, () => {
+    const follows = (make) =>
+      make({ follows: (follow) => ({ r: follow({ feature: 7, view: 'all', updated: () => {} }) }) })
+    const started = (def) => of(bench(kernel).start('pack/s', def), 'defect').map((defect) => defect.message)
+    let plain
+    let named
+    try {
+      plain = started(follows(state()))
+    } catch (error) {
+      plain = error.message
+    }
+    try {
+      named = started(follows(stateIn((bare) => `pack/${bare}`)()))
+    } catch (error) {
+      named = error.message
+    }
+    equal(named, plain, 'what it is told is what the other is told')
+    throws(() => equal(plain, []), 'and it is told something')
+  })
+
+  test(`${name}: a definition given no resolve tells the names it wrote`, () => {
+    const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
+    const gave = []
+    const plain = stateIn()()({
+      starts: (start) => ({ kid: start({ state: kid }) }),
+      on: {
+        GO: (_event, { tell }) => tell({ peer: 'window' }, { type: 'HI' }),
+        KID: (_event, { tell, child }) => (gave.push(child('kid')), tell(child('kid'), { type: 'ANY' })),
+      },
+    })
+    const b = bench(kernel)
+    b.start('s', plain)
+    equal(only(b.event('s', 'GO'), 'send').peer, 'window', 'as it wrote it')
+    b.event('s', 'KID')
+    equal(b.read('s/kid')?.data.told, 1, 'and a state it started by the address child gave')
+    equal(gave, [{ started: 's/kid' }], 'which is the value a net’s types say it is')
+  })
+}
