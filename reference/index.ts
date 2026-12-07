@@ -13,6 +13,7 @@ import {
   type Config,
   type Data,
   type Def,
+  defined,
   given,
   type Handled,
   type Hold,
@@ -236,36 +237,51 @@ const defsOn = (root: Def, path: readonly string[]): Def[] => {
 
 const whereOf = (ref: string, path: readonly string[]): string => (path.length === 0 ? ref : `${ref}:${path.join('.')}`)
 
-/** What is wrong with a definition, found before anything is started from it. */
 /** What is wrong with what a state declares to be called: each must be a function where one is needed. */
 const uncallable = (def: Def, where: string): string | undefined => {
   const fn = (value: unknown): boolean => typeof value === 'function'
   const maybe = (value: unknown): boolean => value === undefined || fn(value)
-  for (const kind of ['write', 'run'] as const) {
-    const own = decl(def, kind)
-    if (own === undefined) continue
-    if (!fn(own.work)) return `${where} declares a ${kind} with no work`
-    if (kind === 'write' ? !fn(own.done) : !maybe(own.done)) return `${where} declares a ${kind} with no done`
-    if (!maybe(own.args)) return `${where} declares a ${kind} whose args is not a function`
+  for (const key of ['on', 'internal', 'answers', 'arms', 'holds', 'invariants', 'data', 'states'] as const) {
+    const declared: unknown = decl(def, key)
+    if (declared !== undefined && !table(declared)) return `${where} declares ${key} that is not a table`
   }
-  for (const [name, hold] of Object.entries(decl(def, 'holds') ?? {})) {
-    if (!fn(hold?.acquire) || !fn(hold.release)) return `${where} holds ${name} with no acquire or no release`
-    if (!maybe(hold.args) || !maybe(hold.acquired) || !maybe(hold.failed))
+  for (const kind of ['write', 'run'] as const) {
+    const own: unknown = decl(def, kind)
+    if (own === undefined) continue
+    if (!table(own)) return `${where} declares a ${kind} that is not a declaration`
+    if (!fn(own['work'])) return `${where} declares a ${kind} with no work`
+    if (kind === 'write' ? !fn(own['done']) : !maybe(own['done'])) return `${where} declares a ${kind} with no done`
+    if (!maybe(own['args'])) return `${where} declares a ${kind} whose args is not a function`
+    if (!maybe(own['progress'])) return `${where} declares a ${kind} whose progress is not a function`
+  }
+  for (const [name, hold] of Object.entries<unknown>(decl(def, 'holds') ?? {})) {
+    if (!table(hold) || !fn(hold['acquire']) || !fn(hold['release']))
+      return `${where} holds ${name} with no acquire or no release`
+    if (!maybe(hold['args']) || !maybe(hold['acquired']) || !maybe(hold['failed']))
       return `${where} holds ${name} with an args, acquired or failed that is not a function`
   }
-  for (const [name, answerer] of Object.entries(decl(def, 'answers') ?? {})) {
+  for (const [name, answerer] of Object.entries<unknown>(decl(def, 'answers') ?? {})) {
     if (fn(answerer)) continue
-    const two = answerer as Partial<TwoPhase> | null | undefined
-    if (!fn(two?.work) || !fn(two?.done)) return `${where} answers ${name} with no work or no done`
-    if (!maybe(two?.prepare)) return `${where} answers ${name} with a prepare that is not a function`
+    if (!table(answerer) || !fn(answerer['work']) || !fn(answerer['done']))
+      return `${where} answers ${name} with no work or no done`
+    if (!maybe(answerer['prepare'])) return `${where} answers ${name} with a prepare that is not a function`
   }
-  for (const table of ['on', 'internal'] as const) {
-    for (const [name, handler] of Object.entries(decl(def, table) ?? {})) {
+  for (const key of ['on', 'internal'] as const) {
+    for (const [name, handler] of Object.entries(decl(def, key) ?? {})) {
       if (!fn(handler)) return `${where} handles ${name} with what is not a function`
     }
   }
-  for (const [name, arm] of Object.entries(decl(def, 'arms') ?? {})) {
-    if (!fn(arm?.expired)) return `${where} arms ${name} with no expired`
+  for (const [name, arm] of Object.entries<unknown>(decl(def, 'arms') ?? {})) {
+    if (!table(arm) || !fn(arm['expired'])) return `${where} arms ${name} with no expired`
+    const after = arm['after']
+    if (after !== undefined && !(typeof after === 'number' && Number.isFinite(after) && after >= 0))
+      return `${where} arms ${name} for ${String(after)}, which is not a time to wait`
+    const whenArmed = arm['whenArmed']
+    if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore')
+      return `${where} arms ${name} to ${String(whenArmed)} when it is set, which is neither restart nor ignore`
+  }
+  for (const [name, holds] of Object.entries(decl(def, 'invariants') ?? {})) {
+    if (!fn(holds)) return `${where} declares an invariant ${name} that is not a function`
   }
   if (!maybe(decl(def, 'setup'))) return `${where} declares a setup that is not a function`
   const postpones: unknown = decl(def, 'postpones')
@@ -275,7 +291,7 @@ const uncallable = (def: Def, where: string): string | undefined => {
 }
 
 const wrong = (def: Def, above: readonly string[], where: string, writes?: string): string | undefined => {
-  if (!Object.isFrozen(def)) return `${where} is not frozen, as what define builds is`
+  if (!table(def)) return `${where} is not a definition`
   if (decl(def, 'write') !== undefined) {
     if (writes !== undefined) return `${where} declares a write, and so does ${writes} above it`
     writes = where
@@ -298,7 +314,7 @@ const wrong = (def: Def, above: readonly string[], where: string, writes?: strin
     return `${where} starts in ${initial}, which is not one of its states`
   for (const name of names) {
     if (name.includes('.') || name === '') return `${where} has a state named \`${name}\``
-    const found = wrong(must(own(states, name)), [...above, ...fields], `${where}.${name}`, writes)
+    const found = wrong(own(states, name) as Def, [...above, ...fields], `${where}.${name}`, writes)
     if (found !== undefined) return found
   }
   return undefined
@@ -306,22 +322,38 @@ const wrong = (def: Def, above: readonly string[], where: string, writes?: strin
 
 // ---- Data ----
 
+/** Whether a value is a plain object or an array: what a kernel reads into and freezes. Anything else is opaque. */
+const plain = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === null || proto === Object.prototype || Array.isArray(value)
+}
+
+/** A table of declarations or fields: a plain object that is no array. */
+const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && plain(value)
+
+/** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
+const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
+
 /**
  * Freezes a value through its plain objects and arrays. One that is frozen already is walked all the same, since
  * what is frozen at its top may hold what is not; `seen` is what ends a walk of a value that holds itself.
  */
 const freeze = (value: unknown, seen = new Set<object>()): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value)) return
-  const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== null && proto !== Object.prototype && !Array.isArray(value)) return
+  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
   seen.add(value)
   Object.freeze(value)
-  for (const key of Object.keys(value)) freeze((value as Record<string, unknown>)[key], seen)
+  // Every own key, whatever it is and whether or not it is listed, and no getter is called to look
+  for (const key of Reflect.ownKeys(value)) {
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held !== undefined && 'value' in held) freeze(held.value, seen)
+  }
 }
 
-/** Whether a value is what `await` would wait for: an object whose `then` is a function. A field named `then` is data. */
+/** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
 const thenable = (value: unknown): boolean =>
-  typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
+  ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
+  typeof (value as { then?: unknown }).then === 'function'
 
 /** The fields a state at `depth` may read: its own and those of the states above it. */
 const visible = (r: Running, depth: number): Data => {
@@ -512,11 +544,7 @@ const place = (
     for (const field of fieldsOf(def)) {
       declared.add(field)
       if (depth > keep) touched.add(field)
-      const value = Object.hasOwn(give, field)
-        ? give[field]
-        : depth <= keep
-          ? r.data[field]
-          : must(decl(def, 'data'))[field]
+      const value = lists(give, field) ? give[field] : depth <= keep ? r.data[field] : must(decl(def, 'data'))[field]
       if (value === given) throw new Refused(`${whereOf(r.ref, path)} is entered without its field ${field}`)
       data[field] = value
     }
@@ -573,9 +601,10 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   for (const key of Object.keys(next)) {
     if (key !== 'at' && key !== 'data') throw new Refused(`a change has no ${key}`)
   }
-  const give: unknown = next.data ?? {}
-  if (typeof give !== 'object' || give === null || Array.isArray(give))
-    throw new Refused('the data of a change is its fields')
+  const give: unknown = next.data === undefined ? {} : next.data
+  if (!table(give)) throw new Refused('the data of a change is its fields')
+  // What a handler returns is the kernel's from here, whether or not the change is made
+  freeze(give)
   const r = current(w, ref)
 
   if (next.at === undefined) {
@@ -608,8 +637,11 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
 
 // ---- Handlers ----
 
-/** Runs `body` with a scope for the state at `depth`, and ends the scope when it returns. */
-function within<T>(w: Working, ref: string, depth: number, body: (scope: StepScope) => T): T {
+/**
+ * Runs `body`, a handler, with a scope for the state at `depth`, and ends the scope when it returns: before the
+ * change it returned is made, so nothing the move calls can use it.
+ */
+function within<T>(w: Working, ref: string, depth: number, body: (scope: StepScope, answering: AnswerScope) => T): T {
   const r = current(w, ref)
   const where = whereOf(ref, r.path.slice(0, depth))
   let live = true
@@ -667,17 +699,19 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       takeBack(timerAt(name).entry, name)
     },
   }
+  const answering: AnswerScope = {
+    ...scope,
+    refuse: (kind: string, message: string, data?: Data) => {
+      alive()
+      return new Refusal(kind, message, data)
+    },
+  }
   try {
-    return body(scope)
+    return body(scope, answering)
   } finally {
     live = false
   }
 }
-
-const answerScope = (scope: StepScope): AnswerScope => ({
-  ...scope,
-  refuse: (kind: string, message: string, data?: Data) => new Refusal(kind, message, data),
-})
 
 /** What was kept under a running state goes to the front of the queue, oldest first. Its path has just changed. */
 const requeue = (w: Working, ref: string): void => {
@@ -702,9 +736,25 @@ const handle = (
   w.count++
   const saved = { cfg: w.cfg, out: w.out.length, queue: w.queue.length, changes: w.changes.length }
   const moves = w.cfg.running[record.ref]?.moves
+  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
+  const thrown: { error?: unknown } = {}
+  let threw = false
   try {
-    w.unit(body)
+    w.unit(() => {
+      try {
+        body()
+      } catch (error) {
+        threw = true
+        thrown.error = error
+        throw error
+      }
+    })
   } catch (error) {
+    if (!threw) thrown.error = error
+    threw = true
+  }
+  if (threw) {
+    const error = thrown.error
     w.cfg = saved.cfg
     w.out.length = saved.out
     w.queue.length = saved.queue
@@ -803,7 +853,11 @@ const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): 
       (item.origin === 'inside' ? own(decl(def, 'internal'), type) : undefined) ?? own(decl(def, 'on'), type)
     if (handler === undefined) continue
     return handle(w, { ref: r.ref, kind: 'event', name: type }, () =>
-      within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(item.event, scope))),
+      apply(
+        w,
+        r.ref,
+        within(w, r.ref, depth, (scope) => handler(item.event, scope)),
+      ),
     )
   }
   w.out.push({ kind: 'trace', about: 'ignored', line: `${whereOf(r.ref, r.path)} does not handle ${type}` })
@@ -825,31 +879,36 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
     handle(
       w,
       record,
-      () =>
-        within(w, r.ref, depth, (scope) => {
-          if (typeof answerer === 'function') {
-            ended.outcome = conclude(w, r.ref, answerer(item.args, answerScope(scope)))
+      () => {
+        if (typeof answerer === 'function') {
+          ended.outcome = conclude(
+            w,
+            r.ref,
+            within(w, r.ref, depth, (_scope, answering) => answerer(item.args, answering)),
+          )
+          return
+        }
+        const entry = must(r.entered[depth])
+        let input = item.args
+        const prepare = answerer.prepare
+        if (prepare !== undefined) {
+          const made = within(w, r.ref, depth, (_scope, answering) => prepare(item.args, answering))
+          if (isRefusal(made) || isAnswered(made)) {
+            ended.outcome = conclude(w, r.ref, made)
             return
           }
-          const entry = must(r.entered[depth])
-          let input = item.args
-          if (answerer.prepare !== undefined) {
-            const made = answerer.prepare(item.args, answerScope(scope))
-            if (isRefusal(made) || isAnswered(made)) {
-              ended.outcome = conclude(w, r.ref, made)
-              return
-            }
-            if (isPrepared(made)) {
-              if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
-              apply(w, r.ref, made.next)
-              input = made.input
-            } else if (thenable(made)) {
-              throw new Refused('a handler is synchronous')
-            } else input = made
-            if (!current(w, r.ref).entered.includes(entry)) {
-              throw new Refused(`the prepare of ${item.name} left the state that answers it`)
-            }
+          if (isPrepared(made)) {
+            if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+            apply(w, r.ref, made.next)
+            input = made.input
+          } else if (thenable(made)) {
+            throw new Refused('a handler is synchronous')
+          } else input = made
+          if (!current(w, r.ref).entered.includes(entry)) {
+            throw new Refused(`the prepare of ${item.name} left the state that answers it`)
           }
+        }
+        {
           const id = nextId(w)
           const where = whereOf(r.ref, r.path.slice(0, depth))
           w.cfg = {
@@ -873,7 +932,8 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
             ],
           }
           w.out.push({ kind: 'launch', work: id, ref: r.ref, fn: answerer.work, input })
-        }),
+        }
+      },
       (error) => {
         ended.outcome = failedAsk(w, record, error)
       },
@@ -934,14 +994,20 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   w.cfg = { ...w.cfg, work: w.cfg.work.filter((other) => other !== work) }
   if (!work.flying) return joined(w)
   gone(w, (_from, by) => by === work.id, workEnded)
-  if (w.refusing) {
-    if (work.from !== undefined)
-      answer(w, work.from, failure('unavailable', `the system takes no more steps, so ${work.name} was not finished`))
-    return
-  }
   const r = current(w, work.ref)
   const depth = r.entered.indexOf(work.entry)
   const def = must(defsOn(r.def, r.path)[depth])
+  const unhandled = (): void => {
+    if (!outcome.ok)
+      defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
+  }
+  if (w.refusing) {
+    if (work.from !== undefined)
+      answer(w, work.from, failure('unavailable', `the system takes no more steps, so ${work.name} was not finished`))
+    // No handler runs, and a failure nothing was declared to handle is a defect all the same
+    if (work.kind !== 'answer' && must(decl(def, work.kind)).done === undefined) unhandled()
+    return
+  }
 
   if (work.kind === 'answer') {
     const two = must(own(decl(def, 'answers'), work.name)) as TwoPhase
@@ -951,9 +1017,11 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
       w,
       record,
       () =>
-        within(w, r.ref, depth, (scope) => {
-          ended.outcome = conclude(w, r.ref, two.done(outcome, { ...answerScope(scope), args: work.args }))
-        }),
+        void (ended.outcome = conclude(
+          w,
+          r.ref,
+          within(w, r.ref, depth, (_scope, answering) => two.done(outcome, { ...answering, args: work.args })),
+        )),
       (error) => {
         ended.outcome = failedAsk(w, record, error)
       },
@@ -969,13 +1037,13 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   }
 
   const done = must(decl(def, work.kind)).done
-  if (done === undefined) {
-    if (!outcome.ok)
-      defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
-    return
-  }
+  if (done === undefined) return unhandled()
   handle(w, { ref: r.ref, kind: 'done', name: work.kind }, () =>
-    within(w, r.ref, depth, (scope) => apply(w, r.ref, done(outcome, scope))),
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, depth, (scope) => done(outcome, scope)),
+    ),
   )
 }
 
@@ -1006,7 +1074,11 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
     const handler = must(decl(must(defsOn(r.def, r.path)[depth]), work.kind)).progress
     if (handler === undefined) return
     handle(w, { ref: r.ref, kind: 'progress', name: work.kind }, () =>
-      within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(update, scope))),
+      apply(
+        w,
+        r.ref,
+        within(w, r.ref, depth, (scope) => handler(update, scope)),
+      ),
     )
   }
 }
@@ -1020,7 +1092,11 @@ const expired = (w: Working, id: number): void => {
   const depth = r.entered.indexOf(timer.entry)
   const arm = must(own(decl(must(defsOn(r.def, r.path)[depth]), 'arms'), timer.name))
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name }, () =>
-    within(w, r.ref, depth, (scope) => apply(w, r.ref, arm.expired(scope))),
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, depth, (scope) => arm.expired(scope)),
+    ),
   )
 }
 
@@ -1042,15 +1118,22 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
   }
 
   w.cfg = { ...w.cfg, holds: failed === undefined ? [...others, { ...hold, status: 'held' }] : others }
-  if (w.refusing) return
   const r = current(w, hold.ref)
   const depth = r.entered.indexOf(hold.entry)
   const declared = must(own(decl(must(defsOn(r.def, r.path)[depth]), 'holds'), hold.name))
   const record = { ref: r.ref, kind: 'acquired', name: hold.name } as const
+  // Past the limit no handler runs, and a failure nothing was declared to handle is a defect all the same
+  if (w.refusing && (failed === undefined || declared.failed !== undefined)) return
   if (failed === undefined) {
     const handler = declared.acquired
     if (handler !== undefined)
-      handle(w, record, () => within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(scope))))
+      handle(w, record, () =>
+        apply(
+          w,
+          r.ref,
+          within(w, r.ref, depth, (scope) => handler(scope)),
+        ),
+      )
     return
   }
   const handler = declared.failed
@@ -1060,7 +1143,13 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
     })
     return
   }
-  handle(w, record, () => within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(failed, scope))))
+  handle(w, record, () =>
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, depth, (scope) => handler(failed, scope)),
+    ),
+  )
 }
 
 /** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
@@ -1082,7 +1171,14 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
 // ---- Starting and stopping ----
 
 const start = (w: Working, ref: string, state: Def, give: Data): void => {
-  const problem = w.cfg.running[ref] === undefined ? wrong(state, [], ref) : `${ref}: a state runs there already`
+  const problem =
+    w.cfg.running[ref] !== undefined
+      ? `${ref}: a state runs there already`
+      : !defined(state)
+        ? `${ref} was not built by define`
+        : !table(give)
+          ? `${ref} is given what is not its fields`
+          : wrong(state, [], ref)
   if (problem !== undefined) {
     w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
     return defect(w, `${problem}, so nothing was started`, { ref, inStep: true })
@@ -1232,9 +1328,22 @@ const finish = (w: Working, before: Config): Stepped => {
 
 const DEFAULTS: Limits = { budget: 1000, keep: 64, steps: Number.POSITIVE_INFINITY, asks: 64 }
 
+/** The limits a configuration is made with, or a throw for one that is no count. */
+const limitsOf = (setup: Setup): Limits => {
+  const limits = { ...DEFAULTS, ...setup.limits }
+  const least = { budget: 1, keep: 0, steps: 0, asks: 1 } as const
+  for (const name of Object.keys(least) as (keyof Limits)[]) {
+    const limit: unknown = limits[name]
+    const count = typeof limit === 'number' && (Number.isInteger(limit) || limit === Number.POSITIVE_INFINITY)
+    if (!count || limit < least[name])
+      throw new TypeError(`the limit ${name} is ${String(limit)}, and is a whole number of at least ${least[name]}`)
+  }
+  return limits
+}
+
 const create = (setup: Setup = {}): Config =>
   close({
-    limits: { ...DEFAULTS, ...setup.limits },
+    limits: limitsOf(setup),
     now: Number.NEGATIVE_INFINITY,
     ids: 0,
     steps: 0,
@@ -1253,7 +1362,8 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
     cfg,
     input,
     unit,
-    now: Math.max(cfg.now, input.at),
+    // Time does not go back, and an `at` that is no number gives no time
+    now: typeof input.at === 'number' && input.at > cfg.now ? input.at : cfg.now,
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
@@ -1276,15 +1386,15 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
   }
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
-  if (input.kind === 'event') freeze(input.event)
+  if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
   if (input.kind === 'ask') freeze(input.args)
-  if (input.kind === 'settled') freeze(input.outcome)
-  if (input.kind === 'reported') freeze(input.event)
+  if (input.kind === 'start') freeze(input.given)
   if (input.kind === 'progress') freeze(input.updates)
+  if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
 
   switch (input.kind) {
     case 'start':
-      start(w, input.ref, input.state, input.given ?? {})
+      start(w, input.ref, input.state, input.given === undefined ? {} : input.given)
       break
     case 'stop':
       stop(w, input.ref)

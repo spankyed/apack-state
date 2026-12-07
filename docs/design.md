@@ -275,6 +275,34 @@ Settled in it, each a claim in [claims.md](claims.md):
   then releases what it holds, in the order each came to be held. States are left innermost first, so across states
   what was entered last is given back first.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
+- **A limit is a count.** `budget` and `asks` are whole numbers of at least 1, `keep` and `steps` of at least 0, or
+  no limit at all. `create` throws for one that is not, so no step is halted before it ran a handler.
+- **A scope dies when its handler returns**, before the change the handler returned is made. An `initial`, an
+  `args` or a `setup` the move calls cannot raise, tell, arm or refuse through a scope kept from the handler.
+- **What a handler returns is the kernel's.** The data of a change is frozen through when it is returned, whether
+  or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
+  `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
+  every value copied. This replaces "what it was handed stays unfrozen".
+- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every
+  own key, text or symbol, listed or not, and calls no getter. Any other value, a class instance, a `Map`, a date,
+  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error
+  and work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they
+  are left alone.
+- **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
+  move or without. Data that is no plain table, `null` included, is refused.
+- **What could be awaited** is an object or a function whose `then` is a function.
+- **A timer belongs to the state that declares it**, whichever handler on or under that state set it. Its
+  `expired` runs as that state's handler, so it lives as long as that state does.
+- **Past the limit on steps a failure nothing handles is still a defect.** No handler runs for it.
+- **A definition is checked whole before anything is started**: every table is a table, every function a
+  function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
+  no definition makes `step` throw.
+- **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field
+  through a getter. A kernel starts only what `define` built, which `defined` tells; a definition frozen by hand
+  is refused.
+- **Time.** An input whose `at` is no number is given the time of the step before it.
+- **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
+  and does not throw on leaves the handler failed, and a unit that throws by itself fails the handler it ran.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
 peers beyond an event sent to one; views; a change written as a function of the data.

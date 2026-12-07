@@ -1,0 +1,513 @@
+// The edges of the contract: what a kernel does with a scope kept past its handler, a value that is not plain, a
+// definition that is not one, a limit that is no count, a time that is no number and a unit that keeps a throw.
+import {
+  answered,
+  define,
+  given,
+  prepared,
+  type AnswerScope,
+  type AnyEvent,
+  type Def,
+  type Input,
+  type Next,
+  type StepScope,
+  type WorkFailure,
+} from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, rows, type Case } from './bench.ts'
+import { equal, ok, throws } from './expect.ts'
+
+const work = (): void => {}
+const failed = { ok: false, failure: { kind: 'failed', message: 'broke' } } as const
+
+/** A value `await` would wait for that is a function, not an object. */
+const callable = (): unknown =>
+  Object.assign(() => {}, { [['th', 'en'].join('')]: (resolve: (v: unknown) => void) => resolve(1) })
+
+export const edges: readonly Case[] = [
+  // holds: handler.scope-ends-with-it
+  {
+    name: 'a scope is dead once its handler has returned, before the change it returned is made',
+    run: (kernel) => {
+      let stashed: StepScope | undefined
+      let kept: AnswerScope | undefined
+      const used: boolean[] = []
+      const late = (use: (scope: StepScope) => void): void => {
+        const scope = stashed
+        if (scope !== undefined) used.push(throws(() => use(scope)))
+      }
+      const state = define({
+        initial: 'a',
+        data: { n: 0 },
+        arms: { t: { after: 10, expired: () => ({ data: { n: 1 } }) } },
+        internal: { LATE: () => ({ data: { n: 5 } }) },
+        answers: {
+          KEEP: (_args, scope) => {
+            kept = scope
+            return 1
+          },
+        },
+        on: {
+          GO: (event, scope): Next => {
+            stashed = scope
+            return { at: (event as AnyEvent & { to: string }).to }
+          },
+        },
+        states: {
+          a: {},
+          b: {
+            initial: () => {
+              late((scope) => scope.raise({ type: 'LATE' }))
+              late((scope) => scope.arm('t'))
+              return 'x'
+            },
+            states: { x: {} },
+          },
+          c: {
+            run: {
+              args: () => {
+                late((scope) => scope.arm('t'))
+                late((scope) => scope.tell('s', { type: 'LATE' }))
+                return 1
+              },
+              work,
+            },
+          },
+          d: { initial: () => (stashed?.raise({ type: 'LATE' }), 'x'), states: { x: {} } },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const into = b.event('s', { type: 'GO', to: 'b' } as AnyEvent)
+      equal(used, [true, true], 'what a move calls to choose where it starts cannot use the handler’s scope')
+      equal([b.read('s')?.at, b.read('s')?.data['n']], ['b.x', 0], 'so nothing was raised through it')
+      equal(of(into, 'timer'), [], 'and no timer was set through it')
+      b.event('s', { type: 'GO', to: 'c' } as AnyEvent)
+      equal(used, [true, true, true, true], 'nor can the args of what the move starts')
+      const out = b.event('s', { type: 'GO', to: 'd' } as AnyEvent)
+      equal(
+        [logOf(out)?.handled[0]?.outcome, b.read('s')?.at],
+        ['threw', 'c'],
+        'and a use that is not caught fails the handler whose move called it',
+      )
+
+      b.ask('s', 'KEEP', 'k')
+      ok(
+        throws(() => kept?.refuse('k', 'm')),
+        'what an answerer was given to refuse with is dead with the rest',
+      )
+    },
+  },
+
+  // holds: step.input-frozen
+  {
+    name: 'every input is frozen through before anything sees it: a failure, what a start gives, and every own key',
+    run: (kernel) => {
+      let wrote = false
+      const state = define({
+        data: { box: given },
+        initial: (data) => {
+          wrote = !throws(() => {
+            ;(data['box'] as { n: number }).n++
+          })
+          return 'a'
+        },
+        holds: {
+          g: {
+            acquire: work,
+            release: work,
+            failed: (failure) => {
+              try {
+                ;(failure as { message: string }).message = 'changed'
+              } catch {
+                // frozen, as it must be
+              }
+            },
+          },
+        },
+        on: { SEE: () => {} },
+        states: { a: {} },
+      })
+      const box = { n: 1 }
+      const config = kernel.create()
+      const input: Input = { at: 1, kind: 'start', ref: 's', state, given: { box } }
+      const first = kernel.step(config, input)
+      const second = kernel.step(config, input)
+      equal(wrote, false, 'what a start gives cannot be written to by the initial that chooses by it')
+      equal(
+        [kernel.read(first.config, 's')?.data, kernel.read(second.config, 's')?.data],
+        [{ box: { n: 1 } }, { box: { n: 1 } }],
+        'so the same start from the same configuration starts the same state',
+      )
+
+      const b = bench(kernel)
+      const hold = only(b.start('s', state, { box: { n: 1 } }), 'acquire').hold
+      const failure: WorkFailure = { kind: 'failed', message: 'broke' }
+      b.step({ kind: 'acquired', hold, outcome: { ok: false, failure } })
+      equal(failure.message, 'broke', 'a failure handed to failed cannot be written to')
+      ok(Object.isFrozen(failure), 'being frozen')
+
+      const mark = Symbol('mark')
+      const under = { deep: [1] }
+      const hidden = { deep: [2] }
+      let read = 0
+      const event = { type: 'SEE', [mark]: under } as AnyEvent
+      Object.defineProperty(event, 'hidden', { value: hidden, enumerable: false })
+      Object.defineProperty(event, 'computed', { get: () => ++read, enumerable: true })
+      b.event('s', event)
+      ok(Object.isFrozen(under) && Object.isFrozen(under.deep), 'what is under a symbol key is frozen through')
+      ok(Object.isFrozen(hidden) && Object.isFrozen(hidden.deep), 'and what is under a key that is not listed')
+      equal(read, 0, 'and no getter is called to look')
+    },
+  },
+
+  // holds: timer.belongs-to-its-state
+  {
+    name: 'a timer belongs to the state that declares it, whichever handler under that state set it',
+    run: (kernel) => {
+      const state = define({
+        data: { rang: 0 },
+        initial: 'p',
+        states: {
+          p: {
+            arms: { t: { after: 10, expired: (scope) => ({ data: { rang: (scope.data['rang'] as number) + 1 } }) } },
+            initial: 'a',
+            states: {
+              a: { on: { SET: (_event, { arm }) => arm('t'), NEXT: () => ({ at: 'p.b' }) } },
+              b: { on: { OUT: () => ({ at: 'q' }) } },
+            },
+          },
+          q: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const timer = only(b.event('s', 'SET'), 'timer').timer
+      equal(of(b.event('s', 'NEXT'), 'untimer'), [], 'leaving the state whose handler set it does not take it back')
+      b.step({ kind: 'expired', timer })
+      equal(b.read('s')?.data['rang'], 1, 'and its expiry is handled by the state that declares it')
+
+      b.event('s', { type: 'OUT' })
+      const again = bench(kernel)
+      again.start('s', state)
+      const set = only(again.event('s', 'SET'), 'timer').timer
+      again.event('s', 'NEXT')
+      equal(
+        of(again.event('s', 'OUT'), 'untimer'),
+        [{ kind: 'untimer', timer: set }],
+        'leaving the state that declares it takes it back',
+      )
+    },
+  },
+
+  // holds: work.unhandled-failure-is-a-defect
+  {
+    name: 'past the limit on steps a failure nothing was declared to handle is still a defect, and runs nothing',
+    run: (kernel) => {
+      let ran = 0
+      const bare = define({ run: { work }, holds: { g: { acquire: work, release: work } } })
+      const b = bench(kernel, { limits: { steps: 1 } })
+      const started = b.start('s', bare)
+      const run = only(started, 'launch').work
+      const hold = only(started, 'acquire').hold
+      const settled = b.settle(run, failed)
+      equal(
+        [of(settled, 'defect').length, logOf(settled)],
+        [1, undefined],
+        'a run that fails with no done is a defect and no step',
+      )
+      const acquired = b.step({ kind: 'acquired', hold, outcome: failed })
+      equal(
+        [of(acquired, 'defect').length, logOf(acquired)],
+        [1, undefined],
+        'and so is an acquire that fails with no failed',
+      )
+
+      const handled = define({
+        run: { work, done: () => void ran++ },
+        holds: { g: { acquire: work, release: work, failed: () => void ran++ } },
+      })
+      const c = bench(kernel, { limits: { steps: 1 } })
+      const begun = c.start('s', handled)
+      equal(
+        [
+          c.settle(only(begun, 'launch').work, failed),
+          c.step({ kind: 'acquired', hold: only(begun, 'acquire').hold, outcome: failed }),
+          ran,
+        ],
+        [[], [], 0],
+        'a failure something was declared to handle is none, though its handler does not run',
+      )
+    },
+  },
+
+  // holds: data.definition-checked
+  {
+    name: 'a definition that is not one is refused as it is started, whatever is wrong with it, and nothing throws',
+    run: (kernel) => {
+      const expired = (): void => {}
+      const broken: readonly [string, unknown, unknown?][] = [
+        ['a write that is nothing', { write: null }],
+        ['a run that is nothing', { run: null }],
+        ['a state that is nothing', { initial: 'a', states: { a: null } }],
+        ['a state that is a number', { initial: 'a', states: { a: 5 } }],
+        ['states that are nothing', { initial: 'a', states: null }],
+        ['holds written as a list', { holds: [] }],
+        ['a table of handlers that is nothing', { on: null }],
+        ['data that is no table', { data: 5 }],
+        ['an initial that is neither a name nor a function', { initial: 5, states: { a: {} } }],
+        ['a timer armed for no time', { arms: { t: { expired, after: 'x' } } }],
+        ['a timer armed for a negative time', { arms: { t: { expired, after: -1 } } }],
+        ['a timer that does neither thing when armed', { arms: { t: { expired, whenArmed: 'twice' } } }],
+        ['a timer that is nothing', { arms: { t: null } }],
+        ['an invariant that is no function', { invariants: { i: 5 } }],
+        ['progress that is no function', { run: { work, progress: 5 } }],
+        ['a hold that is nothing', { holds: { g: null } }],
+        ['an answer that is nothing', { answers: { GET: null } }],
+        ['what is given that is not fields', {}, 5],
+        ['what is given that is a list', {}, []],
+      ]
+      for (const [what, def, gives] of broken) {
+        const b = bench(kernel)
+        const state = define(def as Def)
+        const out =
+          gives === undefined ? b.start('s', state) : b.step({ kind: 'start', ref: 's', state, given: gives as never })
+        equal(
+          [b.read('s'), of(out, 'defect').length, logOf(out)?.handled],
+          [undefined, 1, [{ ref: 's', kind: 'start', name: 'start', outcome: 'refused' }]],
+          `${what}: refused, as one defect, in a step that says so`,
+        )
+      }
+      const fine = define({ arms: { t: { expired, after: 0, whenArmed: 'ignore' } }, invariants: { i: () => true } })
+      const b = bench(kernel)
+      b.start('s', fine)
+      equal(b.read('s')?.at, '', 'and one with nothing wrong is started')
+    },
+  },
+
+  // holds: data.definition-frozen
+  {
+    name: 'a table that could change after it was defined is not defined, and only what define built is started',
+    run: (kernel) => {
+      class Table {
+        X = (): void => {}
+      }
+      let calls = 0
+      const getter = Object.defineProperty({}, 'on', { get: () => (calls++, {}), enumerable: true })
+      ok(
+        throws(() => define({ on: new Table() as never })),
+        'a table that is an instance of a class is not defined',
+      )
+      ok(
+        throws(() => define({ initial: 'a', states: { a: { answers: new Table() as never } } })),
+        'wherever it is',
+      )
+      ok(
+        throws(() => define(getter as Def)),
+        'nor is a definition that reads a table through a getter',
+      )
+      ok(
+        throws(() => define({ holds: { g: Object.defineProperty({}, 'acquire', { get: () => work }) as never } })),
+        'nor an entry that reads a function through one',
+      )
+      equal(calls, 0, 'and no getter is called to find out')
+
+      const byHand = Object.freeze({ on: Object.freeze({ X: () => {} }) })
+      const b = bench(kernel)
+      const out = b.start('s', byHand)
+      equal([b.read('s'), of(out, 'defect').length], [undefined, 1], 'a definition frozen by hand is not started')
+      const shared = define({ data: { when: new Date(0) }, on: { X: () => {} } })
+      b.start('t', shared)
+      equal(b.read('t')?.at, '', 'and a value in data that is not plain is the definition’s to hold')
+    },
+  },
+
+  // holds: handler.returns-a-change
+  {
+    name: 'the data of a change is a table of fields, and its fields are the ones it lists',
+    run: (kernel) => {
+      const unlisted = (fields: Record<string, unknown>): object => {
+        const data = {}
+        for (const [field, value] of Object.entries(fields)) Object.defineProperty(data, field, { value })
+        return data
+      }
+      const state = define({
+        data: { n: 0 },
+        initial: 'a',
+        on: {
+          NOTHING: () => ({ data: null }) as unknown as Next,
+          MAP: () => ({ data: new Map([['n', 1]]) }) as unknown as Next,
+          LATER: () => ({ data: Promise.resolve({ n: 1 }) }) as unknown as Next,
+          QUIET: () => ({ data: unlisted({ n: 7 }) }) as Next,
+          INTO: () => ({ at: 'b', data: unlisted({ id: 'x' }) }) as Next,
+          MOVED: () => ({ at: 'a', data: unlisted({ n: 7 }) }) as Next,
+        },
+        states: { a: {}, b: { data: { id: given } } },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const type of ['NOTHING', 'MAP', 'LATER']) {
+        const out = b.event('s', type)
+        equal(
+          [logOf(out)?.handled[0]?.outcome, of(out, 'defect').length, b.read('s')?.data],
+          ['refused', 1, { n: 0 }],
+          `${type}: data that is not a table of fields is refused`,
+        )
+      }
+      equal(
+        [logOf(b.event('s', 'QUIET'))?.changed, b.read('s')?.data],
+        [{}, { n: 0 }],
+        'a field a change does not list is not set',
+      )
+      equal(logOf(b.event('s', 'INTO'))?.handled[0]?.outcome, 'refused', 'nor given to a state a move enters')
+      const moved = logOf(b.event('s', 'MOVED'))
+      equal(
+        [moved?.changed['s']?.fields, b.read('s')?.data],
+        [[], { n: 0 }],
+        'and a move sets and logs the same fields: the ones listed',
+      )
+    },
+  },
+
+  // holds: handler.returns-a-change
+  {
+    name: 'a function that could be awaited is refused wherever a promise is',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        answers: {
+          PLAIN: () => callable(),
+          BESIDE: () => answered(callable(), { at: 'b' }),
+          MADE: { prepare: () => callable(), work, done: () => 1 },
+          GIVEN: { prepare: () => prepared(callable(), { at: 'b' }), work, done: () => 1 },
+        },
+        on: { CHANGE: () => callable() as Next },
+        states: { a: {}, b: {} },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const name of ['PLAIN', 'BESIDE', 'MADE', 'GIVEN']) {
+        const out = b.ask('s', name, name)
+        const [outcome] = answersTo(out, name)
+        equal(
+          [outcome?.ok === false && outcome.failure.kind, of(out, 'launch'), b.read('s')?.at],
+          ['failed', [], 'a'],
+          `${name}: the ask fails, nothing is launched and no change is made`,
+        )
+      }
+      equal(logOf(b.event('s', 'CHANGE'))?.handled[0]?.outcome, 'refused', 'and it is no change either')
+    },
+  },
+
+  // holds: host.limits-are-counts
+  {
+    name: 'a limit is a count, and a configuration is not made with one that is not',
+    run: (kernel) => {
+      const bad: readonly Record<string, unknown>[] = [
+        { budget: 0 },
+        { budget: -1 },
+        { budget: 1.5 },
+        { budget: Number.NaN },
+        { budget: '5' },
+        { asks: 0 },
+        { keep: -1 },
+        { steps: -1 },
+        { steps: Number.NEGATIVE_INFINITY },
+      ]
+      for (const limits of bad) {
+        ok(
+          throws(() => kernel.create({ limits: limits as never })),
+          `${JSON.stringify(limits)} makes no configuration`,
+        )
+      }
+      const least = bench(kernel, { limits: { budget: 1, asks: 1, keep: 0, steps: 0 } })
+      equal(of(least.start('s', define({})), 'defect').length, 1, 'the least of each does, and holds: no step is taken')
+      const most = bench(kernel, {
+        limits: { budget: Number.POSITIVE_INFINITY, asks: Number.POSITIVE_INFINITY, keep: Number.POSITIVE_INFINITY },
+      })
+      most.start('s', define({}))
+      equal(most.read('s')?.at, '', 'and no limit at all is one')
+
+      const one = bench(kernel, { limits: { budget: 1 } })
+      one.start('s', define({ on: { A: (_event, { raise }) => raise({ type: 'B' }), B: () => {} } }))
+      const out = one.event('s', 'A')
+      equal(
+        [logOf(out)?.status, logOf(out)?.handled.length, of(out, 'defect')[0]?.step],
+        ['halted', 1, logOf(out)?.number],
+        'so a halted step ran a handler, and its defect names a step that is logged',
+      )
+    },
+  },
+
+  // holds: host.time-never-goes-back
+  {
+    name: 'an input whose time is no number is given the time of the step before it, and later steps go on',
+    run: (kernel) => {
+      const seen: number[] = []
+      const state = define({ on: { NOW: (_event, { now }) => void seen.push(now) } })
+      let config = kernel.create()
+      const at = (time: unknown): number | undefined => {
+        const input = { at: time, kind: 'event', to: 's', event: { type: 'NOW' } } as Input
+        const stepped = kernel.step(config, input)
+        config = stepped.config
+        return logOf(stepped.outputs)?.now
+      }
+      config = kernel.step(config, { at: 10, kind: 'start', ref: 's', state }).config
+      const logged = [Number.NaN, 100, undefined, '300', 200].map(at)
+      equal(seen, [10, 100, 100, 100, 200], 'a time that is no number moves nothing')
+      equal(logged, [10, 100, 100, 100, 200], 'and is logged as the time the step had')
+    },
+  },
+
+  // holds: step.whole-or-none
+  {
+    name: 'a handler that throws leaves nothing whether or not the store’s unit throws on',
+    run: (kernel) => {
+      const store = rows()
+      const state = define({
+        data: { n: 0 },
+        arms: { t: { after: 5, expired: () => {} } },
+        on: {
+          BAD: (_event, { arm, raise }) => {
+            arm('t')
+            raise({ type: 'MORE' })
+            store.put('k', 1)
+            throw new Error('boom')
+          },
+          MORE: () => ({ data: { n: 1 } }),
+        },
+      })
+      // A unit that takes back its rows and keeps the throw to itself
+      const quiet = bench(kernel, {
+        unit: <T>(run: () => T): T => {
+          try {
+            return store.unit(run)
+          } catch {
+            return undefined as T
+          }
+        },
+      })
+      quiet.start('s', state)
+      const out = quiet.event('s', 'BAD')
+      equal(logOf(out)?.handled, [{ ref: 's', kind: 'event', name: 'BAD', outcome: 'threw' }], 'it is logged as thrown')
+      equal(
+        [of(out, 'timer'), quiet.read('s')?.data, store.all(), of(out, 'defect').length],
+        [[], { n: 0 }, {}, 1],
+        'and the timer it set, the event it raised and its row are gone, as a defect',
+      )
+
+      // A unit that fails by itself fails the handler
+      const failing = bench(kernel, {
+        unit: <T>(run: () => T): T => {
+          run()
+          throw new Error('the store could not commit')
+        },
+      })
+      const started = failing.start('s', state)
+      equal(
+        [logOf(started)?.handled[0]?.outcome, failing.read('s')],
+        ['threw', undefined],
+        'and a unit that throws by itself leaves nothing of the handler it ran',
+      )
+    },
+  },
+]

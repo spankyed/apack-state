@@ -11,6 +11,11 @@
 
 export type Time = number
 export type AnyEvent = { readonly type: string }
+/**
+ * A state's fields. A kernel reads into and freezes plain objects and arrays, through every own key. Any other
+ * value, a class instance, a `Map`, a date, bytes, an error, is opaque to it: never frozen and never read, and
+ * whoever hands it over keeps it unchanged. The same holds for what an input carries.
+ */
 export type Data = Readonly<Record<string, unknown>>
 
 /** What a reader sees of one running state: where it is, as a path from its root (`''` at the root), and its data. */
@@ -40,7 +45,10 @@ export interface Peer {
   readonly peer: string
 }
 
-/** What a step's handler may do. Every member is dead once the handler has returned. */
+/**
+ * What a step's handler may do. Every member is dead once the handler has returned, before the change it returned
+ * is made: nothing that change calls, an `initial`, an `args` or a `setup`, can use it.
+ */
 export interface StepScope {
   /** The running state's address. */
   readonly ref: string
@@ -216,7 +224,10 @@ export interface Hold {
   readonly failed?: (failure: WorkFailure, scope: StepScope) => Next | void
 }
 
-/** A timer a handler sets by name. */
+/**
+ * A timer a handler sets by name. It belongs to the state that declares it, whichever handler on or under that
+ * state set it: it is taken back when that state is left or entered again.
+ */
 export interface Arm {
   readonly after?: number
   /** What setting it does while it is set: start it again (the default), or nothing. */
@@ -260,20 +271,72 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
   if (typeof value !== 'object' || value === null || seen.has(value) || !isPlain(value)) return
   seen.add(value)
   Object.freeze(value)
-  for (const key of Object.keys(value)) freezeThrough((value as Record<string, unknown>)[key], seen)
+  for (const key of Reflect.ownKeys(value)) {
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held !== undefined && 'value' in held) freezeThrough(held.value, seen)
+  }
+}
+
+/** The tables of a definition whose entries are tables themselves. */
+const NESTED = ['answers', 'arms', 'holds'] as const
+const TABLES = ['data', 'on', 'internal', 'invariants', 'write', 'run', ...NESTED] as const
+
+/**
+ * Refuses a table a definition could not be given once through: one that is not a plain object, which freezing
+ * does not reach, and one with a field read through a getter, which may answer differently each time.
+ */
+const settle = (value: unknown, what: string): void => {
+  if (typeof value !== 'object' || value === null) return
+  if (!isPlain(value)) throw new TypeError(`${what} is not a plain object, so it could change after it was defined`)
+  for (const key of Reflect.ownKeys(value)) {
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held !== undefined && !('value' in held))
+      throw new TypeError(`${what} reads ${String(key)} through a getter, so it could change after it was defined`)
+  }
+}
+
+const settleDef = (def: unknown, what: string, seen: Set<object>): void => {
+  if (typeof def !== 'object' || def === null || seen.has(def)) return
+  seen.add(def)
+  settle(def, what)
+  const own = def as Readonly<Record<string, unknown>>
+  for (const key of TABLES) settle(own[key], `${what}'s ${key}`)
+  for (const key of NESTED) {
+    const entries = own[key]
+    if (typeof entries !== 'object' || entries === null) continue
+    for (const [name, entry] of Object.entries(entries)) settle(entry, `${what}'s ${key} ${name}`)
+  }
+  const states = own['states']
+  settle(states, `${what}'s states`)
+  if (typeof states !== 'object' || states === null) return
+  for (const [name, state] of Object.entries(states)) settleDef(state, `${what}.${name}`, seen)
+}
+
+const DEFINED: unique symbol = Symbol.for('@apackdev/state/defined')
+/** Every definition `define` built, kept where every copy of this module finds it. */
+const built = (): WeakSet<object> => {
+  const shared = globalThis as { [DEFINED]?: WeakSet<object> }
+  return (shared[DEFINED] ??= new WeakSet())
 }
 
 /**
- * A definition as a value: frozen, with every plain object and array reached from it through its own enumerable
- * keys. A kernel starts nothing that was not built here.
+ * A definition as a value: frozen, with every plain object and array reached from it through its own keys. It
+ * throws for a table that is not a plain object or that reads a field through a getter. A kernel starts nothing
+ * that was not built here, which `defined` tells.
  */
 export const define = <D extends Def>(def: D): D => {
+  settleDef(def, 'the definition', new Set())
   freezeThrough(def, new Set())
+  if (typeof def === 'object' && def !== null) built().add(def)
   return def
 }
 
+/** Whether `define` built this definition. */
+export const defined = (def: unknown): boolean => typeof def === 'object' && def !== null && built().has(def)
+
 // ---- What a kernel is given ----
 
+/** Each is a whole number or `Infinity`: `budget` and `asks` at least 1, `keep` and `steps` at least 0. */
 export interface Limits {
   /** How many handlers one step may run before it is halted. Each update of a batch of progress is one. */
   readonly budget: number
@@ -304,7 +367,10 @@ export type Outcome =
  * One thing that happened, with the time it happened at. An ask names its asker by a token of the asker's own,
  * which is all the kernel knows of it and what its answer is addressed to.
  */
-export type Input = { readonly at: Time } & (
+export type Input = {
+  /** Time never goes back: a step's time is the latest any input gave. An `at` that is no number gives none. */
+  readonly at: Time
+} & (
   | { readonly kind: 'start'; readonly ref: string; readonly state: Def; readonly given?: Data }
   /** Stops one running state, or all of them. */
   | { readonly kind: 'stop'; readonly ref?: string }
@@ -423,7 +489,9 @@ export interface Stepped {
 
 /**
  * The store's unit: runs `run`, and takes back the rows it wrote if it throws. A kernel runs each handler in one,
- * so a handler that fails leaves no row. Without a store it is `(run) => run()`.
+ * so a handler that fails leaves no row. Without a store it is `(run) => run()`. A kernel sees for itself whether
+ * `run` threw, so a unit that takes back its rows and does not throw on leaves the handler as failed as one that
+ * does; a unit that throws by itself fails the handler too.
  */
 export type Unit = <T>(run: () => T) => T
 

@@ -13,7 +13,7 @@ class Thing {
 export const data: readonly Case[] = [
   // holds: data.frozen
   {
-    name: 'data is frozen through before a handler sees it, and a refused change freezes nothing',
+    name: 'data is frozen through before a handler sees it, and what a handler returns is frozen whether or not it is taken',
     run: (kernel) => {
       const seen: boolean[] = []
       const handed = { deep: [1] }
@@ -81,7 +81,10 @@ export const data: readonly Case[] = [
       const out = b.event('s', 'BAD')
       equal(of(out, 'defect').length, 1, 'a change to a field no state declares is refused')
       ok(b.read('s')?.data['extra'] === kept, 'and is not made')
-      ok(!Object.isFrozen(handed) && !Object.isFrozen(handed.deep), 'and what it handed over stays unfrozen')
+      ok(
+        Object.isFrozen(handed) && Object.isFrozen(handed.deep),
+        'and what it handed over is frozen all the same: a handler gives up what it returns',
+      )
     },
   },
 
@@ -148,24 +151,24 @@ export const data: readonly Case[] = [
     name: 'only own enumerable keys are declarations, and a name from outside finds nothing inherited',
     run: (kernel) => {
       const ran: string[] = []
-      const on: Record<string, Handler> = Object.create({ INHERITED: () => void ran.push('inherited') })
-      on['OWN'] = () => void ran.push('own')
-      on['SET'] = () => ({ data: { n: 1 } })
+      const on: Record<string, Handler> = { OWN: () => void ran.push('own'), SET: () => ({ data: { n: 1 } }) }
       Object.defineProperty(on, 'HIDDEN', { value: () => void ran.push('hidden'), enumerable: false })
       const state = define({ data: { n: 0 }, on, answers: { GET: () => 1 } })
-      // A definition frozen by hand, whose handlers are its prototype's and not its own
-      const heir: Def = Object.freeze(
-        Object.create({ on: { INHERITED: () => void ran.push('a definition’s inherited') } }),
+      const inherits: Record<string, Handler> = Object.create({ INHERITED: () => void ran.push('inherited') })
+      ok(
+        throws(() => define({ on: inherits })),
+        'a table with a prototype of its own is not defined: freezing would not reach what it inherits',
+      )
+      ok(
+        throws(() => define(Object.create({ on: {} }) as Def)),
+        'nor is a definition with one',
       )
 
       const b = bench(kernel)
       b.start('constructor', state)
-      for (const type of ['INHERITED', 'HIDDEN', 'toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      for (const type of ['HIDDEN', 'toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
         equal(logOf(b.event('constructor', type)), undefined, `an event named ${type} is handled by nothing`)
       }
-      b.start('heir', heir)
-      equal(b.read('heir')?.at, '', 'a definition with a prototype is started')
-      equal(logOf(b.event('heir', 'INHERITED')), undefined, 'and what it inherits is no declaration')
       b.event('constructor', 'OWN')
       equal(ran, ['own'], 'only the handler the table itself declares ran')
       for (const name of ['toString', 'constructor', '__proto__']) {
@@ -182,7 +185,7 @@ export const data: readonly Case[] = [
       equal(b.read('__proto__')?.data, { n: 0 }, 'a state runs at an address named __proto__')
       const snapshot = kernel.snapshot(b.config)
       ok(Object.getPrototypeOf(snapshot) === null, 'the map of running states has no prototype')
-      equal(Object.keys(snapshot).sort(), ['__proto__', 'constructor', 'heir'], 'and holds what was started')
+      equal(Object.keys(snapshot).sort(), ['__proto__', 'constructor'], 'and holds what was started')
       const changed = logOf(b.event('__proto__', 'SET'))?.changed
       ok(
         changed !== undefined && Object.getPrototypeOf(changed) === null,
@@ -194,7 +197,7 @@ export const data: readonly Case[] = [
 
   // holds: data.frozen
   {
-    name: 'what is read is frozen wherever it is read, and a move that is refused freezes nothing it was handed',
+    name: 'what is read is frozen wherever it is read, and what a refused move was handed is frozen like any other',
     run: (kernel) => {
       const bare: { inner: object } = Object.assign(Object.create(null), { inner: { x: 1 } })
       const handed = { list: [1] }
@@ -215,7 +218,7 @@ export const data: readonly Case[] = [
       ok(Object.isFrozen(bare) && Object.isFrozen(bare.inner), 'an object with no prototype is frozen through')
       equal([wrote, b.read('s')?.data['n']], [false, 0], 'what an initial chooses by cannot be written to')
       equal(of(b.event('s', 'MOVE'), 'defect').length, 1, 'a move to no state is refused')
-      ok(!Object.isFrozen(handed) && !Object.isFrozen(handed.list), 'and what it was handed stays unfrozen')
+      ok(Object.isFrozen(handed) && Object.isFrozen(handed.list), 'and what it was handed is frozen all the same')
       ok(Object.isFrozen(kernel.snapshot(b.config)), 'and a snapshot is frozen as each state in it is')
     },
   },
