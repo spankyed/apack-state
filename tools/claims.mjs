@@ -33,7 +33,11 @@ export const KINDS = {
     dir: 'exemplars',
     suite: { index: 'exemplars/index.ts', list: 'exemplars' },
   },
-  model: { is: 'Every state of a small model of the protocol, visited', dir: 'models' },
+  model: {
+    is: 'A small system on a model host, run under every order its parts can land in',
+    dir: 'models',
+    suite: { index: 'models/index.ts', list: 'models' },
+  },
   differential: {
     is: 'The kernel on the simulated host, held to the reference on programs drawn from a seed',
     dir: 'checks/differential',

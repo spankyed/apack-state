@@ -1,0 +1,70 @@
+// Every model: a small system run under every order its parts can land in, with what must hold in each.
+import { ended, ends, kept } from './asks.ts'
+import { loss, stop, watermark } from './gate.ts'
+import type { Model } from './kit.ts'
+import { coherent, drain, follows, reentry } from './observed.ts'
+import { stale, timers } from './stale.ts'
+import { dropped, held, standing, write } from './work.ts'
+
+export type { Model } from './kit.ts'
+
+export const models: readonly Model[] = [
+  // holds: step.stale-takes-none
+  { name: 'what comes back after its state was left takes no step, in whatever order it comes', run: stale },
+  // holds: timer.belongs-to-its-state
+  {
+    name: 'a timer goes with the state that declares it, and one taken back or set again is never handled',
+    run: timers,
+  },
+  // holds: work.dropped-is-awaited
+  { name: 'work that is dropped is aborted, gives nothing, and is waited for until it settles', run: dropped },
+  // holds: work.standing-or-settled
+  {
+    name: 'standing work ends with its state, and settled work has its done run while its state is active',
+    run: standing,
+  },
+  // holds: write.is-a-state
+  { name: 'a write holds its state until its done has run, whatever tries to leave it and whenever', run: write },
+  // holds: held.declared
+  // holds: held.release-is-awaited
+  { name: 'what a state holds is acquired once it is entered, released once it is left, and waited for', run: held },
+  // holds: answer.ends-once
+  // holds: answer.done-while-active
+  { name: 'an ask ends once, and its done runs for as long as the state that answers is active', run: ends },
+  // holds: postpone.keeps
+  // holds: postpone.handled-in-order
+  { name: 'what a state postpones is kept, and handled in the order it came once the path moves on', run: kept },
+  // holds: postpone.ends-with-the-parent
+  { name: 'what a state kept ends when its parent is left: an ask as unavailable, an event dropped', run: ended },
+  // holds: gate.nothing-leaves-above-the-watermark
+  // holds: gate.in-commit-order
+  // holds: gate.read-only-step-waits-for-what-it-read
+  {
+    name: 'nothing of a step leaves before the store is durable past it, and steps leave in the order they committed',
+    run: watermark,
+  },
+  // holds: gate.loss-is-reported
+  // holds: answer.lost-commit-says-so
+  {
+    name: 'a commit the store lost leaves nothing: its ask ends as lost, its work is never launched, and the system stops',
+    run: loss,
+  },
+  // holds: gate.stop-keeps-what-is-durable
+  { name: 'a stop lets go what is durable as it was, and drops the rest with why', run: stop },
+  // holds: publish.coherent
+  // holds: publish.rows-before-messages
+  { name: 'a reader sees a step whole or not at all, and a window is sent its rows before its message', run: coherent },
+  // holds: publish.reentry-waits
+  {
+    name: 'an input sent while a step’s outputs are leaving is taken as a later step, once they have left',
+    run: reentry,
+  },
+  // holds: reconcile.follows-data
+  { name: 'what runs, what is followed and what is read follow from data after every step', run: follows },
+  // holds: drain.waits-for-everything
+  // holds: drain.launches-nothing
+  {
+    name: 'a drain ends only when everything under its owner has settled, and nothing is launched under it meanwhile',
+    run: drain,
+  },
+]
