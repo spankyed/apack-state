@@ -147,21 +147,16 @@ export interface System {
   readonly closed: () => boolean
 }
 
-/** A store for a system given none: each step that ran is a commit, and is durable as it returns. */
+/** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
 const kept = (unit: Unit): Store => {
   let commit = 0
-  let ran = false
   return {
     watermark: false,
     unit: (run) => {
-      ran = true
+      commit += 1
       return unit(run)
     },
-    committed: () => {
-      if (ran) commit += 1
-      ran = false
-      return commit
-    },
+    committed: () => commit,
     durable: () => commit,
     watch: () => () => {},
   }
@@ -174,6 +169,13 @@ export const runtime =
     const peers = new Map<string, Peer>()
     const attached = new Set<Port>()
     const defect = (told: Defect): void => options.onDefect?.(told)
+    const fault = (error: unknown, what: string): void => {
+      try {
+        options.onFault?.(error, what)
+      } catch {
+        // What reports a fault has thrown too, and there is nobody left to tell
+      }
+    }
 
     const h = host({
       kernel,
@@ -210,7 +212,8 @@ export const runtime =
       tell: (to, event, how) => h.send(to, event, how?.origin),
       ask: (to, name, args, progress, done, how) => {
         const asking = h.ask(to, name, args, { progress, ...(how?.origin === undefined ? {} : { caused: how.origin }) })
-        void asking.outcome.then(done)
+        // `done` is another system's or a transport's: one that throws is a fault, and ends nothing
+        void asking.outcome.then(done).catch((error: unknown) => fault(error, 'done'))
         return asking.gone
       },
       follow: (feature, view, args, rows) => {

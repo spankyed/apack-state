@@ -15,7 +15,10 @@ export const LAYERS = {
   reference: { is: 'The contract as the simplest program that meets it', sees: ['contract'], pure: true },
   conformance: { is: 'The contract as cases, run against every kernel', sees: ['contract'] },
   door: { is: 'A definition written against its shape, checked by the compiler', sees: ['contract'], pure: true },
-  'type-tests': { is: 'Programs the door must refuse, and ones it must take', sees: ['contract', 'door'] },
+  'type-tests': {
+    is: 'Programs the door must refuse, and ones it must take',
+    sees: ['contract', 'door', 'host', 'runtime'],
+  },
   exemplars: {
     is: 'What apack needs, written the way apack would write it',
     sees: ['contract', 'door', 'conformance'],
