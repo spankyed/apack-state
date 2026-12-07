@@ -2,6 +2,9 @@
 // definitions, with every output, every readable state and whether anything is in flight compared after each input.
 // Functions are compared by identity.
 //
+// Two things are not drawn, since the reference throws out of a step for them and nothing could be compared: two
+// declarations of one running state that give the same address, and a reload under a key that is a symbol.
+//
 //   node --test 'checks/core/differential.test.mjs'
 //
 // A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/core/differential.test.mjs` runs that one again.
@@ -68,6 +71,9 @@ const late = () => {
   else if (how === 'tell') scope.tell('s', { type: 'GO' })
   else if (how === 'arm') scope.arm('t1')
   else if (how === 'disarm') scope.disarm('t1')
+  else if (how === 'report') scope.report({ type: 'GO' })
+  else if (how === 'child') scope.child('kid', 'k1')
+  else if (how === 'reload') scope.reload('rows')
   else scope.refuse?.('late', 'a refusal made after its handler returned')
 }
 
@@ -81,8 +87,14 @@ const run = (program, scope) => {
     else if (op === 'tell') scope.tell(a, b)
     else if (op === 'arm') scope.arm(a, b)
     else if (op === 'disarm') scope.disarm(a)
-    else if (op === 'put') rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}`)
-    else if (op === 'poke') program.bag.n++
+    else if (op === 'report') scope.report(a)
+    else if (op === 'reload') scope.reload(a, b)
+    // The address a state names is compared as a row: it is all a handler makes of it
+    else if (op === 'child') rows.put(`child ${a} ${b}`, scope.child(a, b))
+    else if (op === 'put') {
+      const key = 'key' in scope ? `:${scope.key}` : ''
+      rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}${key}`)
+    } else if (op === 'poke') program.bag.n++
     else if (op === 'pokeData' && typeof scope.data.n === 'object') (scope.data.n[SYM] ?? scope.data.n).deep.push(1)
     else if (op === 'stash') stashed = { scope, how: a }
     else if (op === 'throw') throw new Error(a)
@@ -233,6 +245,99 @@ const writer = define({
   },
 })
 
+// ---- Definitions whose data says what they start, follow and load ----
+
+const updated = (rows, scope) => run(rows?.program, scope)
+
+/** The keys a declaration is asked under: whatever the state's `want` holds for it, a list of keys or not. */
+const keysFor = (name) => (data) => {
+  late()
+  const keys = data.want?.[name]?.keys
+  if (keys === 'throw') throw new Error('the each was asked to throw')
+  return keys === undefined ? [] : keys
+}
+
+/** What a declaration is given: what `want` holds for it, under the key where there is one. */
+const given1 = (wanted, key) => {
+  const args = key === undefined ? wanted : wanted?.[key]
+  if (args === 'throw') throw new Error('the args were asked to throw')
+  // Not one value, made here: a change that held it would not have been made
+  if (args === 'reads') return reads(false)
+  if (args === 'awaits') return thenable
+  return args
+}
+const argsFor = (name) => (data, key) => given1(data.want?.[name]?.args, key)
+const argsOne = (field, name) => (data) => given1(data[field]?.[name], undefined)
+
+const timers = { t1: { after: 4, expired }, t2: { after: 2, whenArmed: 'ignore', expired } }
+
+const leaf = define({
+  data: { n: 0, plan: null },
+  setup,
+  on: { GO: on, PING: on },
+  arms: timers,
+  holds: { h: bare },
+  run: { work },
+})
+
+const kid = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase },
+  arms: timers,
+  holds: { h1: hold },
+  starts: { grand: { from: ['want'], args: argsOne('want', 'grand'), state: leaf } },
+  loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done, progress } },
+})
+
+const host = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  initial: 'out',
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase },
+  arms: { ...timers, t3: { expired } },
+  starts: {
+    kid: { from: ['want'], each: keysFor('kid'), args: argsFor('kid'), state: kid },
+    solo: { from: ['want', 'n'], args: argsOne('want', 'solo'), state: kid },
+    always: { state: leaf },
+  },
+  follows: {
+    feed: { from: ['want'], each: keysFor('feed'), args: argsFor('feed'), feature: 'f', view: 'feed', updated },
+    one: { feature: 'f', view: 'one', updated },
+  },
+  loads: {
+    rows: { from: ['want'], each: keysFor('rows'), args: argsFor('rows'), work, done, progress },
+    once: { work, done },
+  },
+  states: {
+    out: { on: { GO: on } },
+    in: {
+      data: { iw: null },
+      postpones: ['KEEPME'],
+      on: { PING: on },
+      starts: { deep: { from: ['iw'], args: argsOne('iw', 'deep'), state: leaf } },
+      follows: { near: { from: ['iw', 'n'], args: argsOne('iw', 'near'), feature: 'f', view: 'near', updated } },
+      loads: { inner: { from: ['iw'], args: argsOne('iw', 'inner'), work, done } },
+    },
+  },
+})
+
+// A state that starts one of its own kind, as deep as its data says
+const again = {
+  data: { n: 0, plan: null, want: null },
+  setup,
+  on: { GO: on, PING: on },
+  arms: timers,
+  loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done } },
+  starts: { me: { from: ['want'], args: argsOne('want', 'me') } },
+}
+again.starts.me.state = again
+define(again)
+
 /** What `define` makes of a definition, or nothing where it refuses to build it. */
 const built = (def) => {
   try {
@@ -267,6 +372,26 @@ const broken = [
     { run: { work, progress: 1 } },
     { write: { work, done, progress: 'no' } },
     { initial: 'a', states: { a: { initial: 'b', states: { b: { internal: [] } } } } },
+    { starts: [] },
+    { starts: { a: null } },
+    { starts: { a: { state: 5 } } },
+    { starts: { a: { state: { on: 5 } } } },
+    { starts: { a: { state: { data: { n: 0 } }, each: 1 } } },
+    { starts: { a: { state: {}, args: 'no' } } },
+    { starts: { a: { state: {}, from: 'n' } } },
+    { data: { n: 0 }, starts: { a: { state: {}, from: ['n', 'zzz'] } } },
+    { initial: 'a', states: { a: { data: { ax: 1 } } }, loads: { rows: { from: ['ax'], work, done } } },
+    { starts: { a: { state: { starts: { b: { state: { run: { done } } } } } } } },
+    { starts: { a: { state: { initial: 'x', states: {} } } } },
+    { follows: { a: { view: 'v', updated } } },
+    { follows: { a: { feature: 'f', view: 'v' } } },
+    { follows: { a: { feature: 'f', view: 7, updated } } },
+    { follows: 7 },
+    { loads: { a: { work } } },
+    { loads: { a: { done } } },
+    { loads: { a: { work, done, progress: 1 } } },
+    { loads: { a: 'rows' } },
+    { initial: 'a', states: { a: { loads: { a: { work, done, from: [1] } } } } },
   ]
     .map(built)
     .filter((def) => def !== undefined),
@@ -331,8 +456,51 @@ const SHAPES = new Map([
   ],
 ])
 
-const DEFS = [tree, tree, flat, writer]
+const WANTS = ['n', 'plan', 'want', 'bad']
+for (const [state, shape] of [
+  [
+    host,
+    {
+      fields: [...WANTS, 'iw'],
+      paths: [
+        ['out', WANTS],
+        ['in', [...WANTS, 'iw']],
+        ['in', [...WANTS, 'iw']],
+      ],
+      declares: ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'deep'],
+    },
+  ],
+  [kid, { fields: WANTS, paths: [], declares: ['grand', 'sub'] }],
+  [leaf, { fields: ['n', 'plan'], paths: [] }],
+  [again, { fields: ['n', 'plan', 'want'], paths: [], declares: ['me', 'sub'] }],
+]) {
+  SHAPES.set(state, { ...shape, starts: [undefined, {}, { n: 1 }], wants: state !== leaf })
+}
+
+const DEFS = [tree, flat, writer, host, host, host, kid, again]
 const REFS = ['s', '1', '__proto__']
+// Where the states that states start run, and what each is, were its starter a `host` or an `again`
+const UNDER = [
+  ['s/kid/k1', kid],
+  ['s/kid/k2', kid],
+  ['s/solo', kid],
+  ['s/always', leaf],
+  ['s/deep', leaf],
+  ['s/kid/k1/grand', leaf],
+  ['s/solo/grand', leaf],
+  ['s/me', again],
+  ['s/me/me', again],
+  ['1/kid/k1', kid],
+  ['1/solo', kid],
+  ['1/me', again],
+]
+/** What a state at an address a state started is, by the name it was started under. */
+const under = (ref) => (/\/(grand|always|deep)$/.test(ref) ? leaf : ref.endsWith('/me') ? again : kid)
+const KEYS = ['k1', 'k2', 'k3']
+// What is declared, and what is not; a key, none, and what is no key
+const DECLARED = ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'sub', 'deep', 'me', 'nope']
+const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 5]
+const OWNERS = [undefined, undefined, 'o1', 'o1', 'o2']
 const ASKERS = ['q1', 'q2', 'q3']
 const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', 'WHAT', 'toString']
 const NAMES = ['GET', 'GET', 'SLOW', 'SLOW', 'QUICK', 'KEEPME', 'WHAT', 'constructor']
@@ -341,7 +509,7 @@ const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
 const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'prepared', 'prepared', 'thenable']
-const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse']
+const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload']
 // What a handler that was not synchronous would return
 const thenable = Promise.resolve()
 // And a record with a field named `then` that holds data, which nothing could await: a value like any other
@@ -382,7 +550,44 @@ const unlisted = () => Object.defineProperty({}, 'n', { value: 5, enumerable: fa
 
 // ---- What a sequence is drawn from ----
 
+/** What one declaration is given: the fields of a state, what asks for nothing, and what cannot be asked for. */
+const drawArgs = (rng) => {
+  const roll = rng.next()
+  if (roll < 0.5) return { n: rng.below(2) }
+  if (roll < 0.62) return {}
+  if (roll < 0.78) return rng.pick([null, false, undefined])
+  if (roll < 0.84) return { n: 1, want: { sub: { n: rng.below(2) }, grand: rng.chance(0.6) ? {} : null, me: {} } }
+  if (roll < 0.88) return { n: { deep: [rng.below(2)] } }
+  if (roll < 0.92) return { zzz: 1 }
+  return rng.pick([7, 'text', [1], 'throw', 'reads', 'awaits', { n: given }])
+}
+
+/** The keys a declaration is asked under, and what it is given under each. */
+const drawKeyed = (rng) => {
+  const roll = rng.next()
+  const keys =
+    roll < 0.06
+      ? rng.pick(['throw', 'k1', 7, null, ['k1', 'k1'], [1], ['k1', undefined], [, 'k2']])
+      : KEYS.filter(() => rng.chance(0.5)).sort(() => rng.next() - 0.5)
+  if (rng.chance(0.05)) return { keys, args: rng.pick(['throw', undefined, null, 7]) }
+  const args = {}
+  for (const key of KEYS) args[key] = drawArgs(rng)
+  return { keys, args }
+}
+
+/** What a state's data asks for: each declaration's keys and what it is given, by its name. */
+const drawWant = (rng) => {
+  if (rng.chance(0.12)) return rng.pick([null, null, 7, {}])
+  const want = {}
+  for (const name of ['kid', 'feed', 'rows']) if (rng.chance(0.75)) want[name] = drawKeyed(rng)
+  for (const name of ['solo', 'grand', 'sub', 'me', 'deep', 'near', 'inner']) {
+    if (rng.chance(0.6)) want[name] = drawArgs(rng)
+  }
+  return want
+}
+
 const drawValue = (rng, field, depth, shape) => {
+  if (field === 'want' || field === 'iw') return drawWant(rng)
   if (field === 'first') return rng.pick(['a', 'a', 'b', 'c', 'c', 'nope', 7])
   if (field === 'inv') return rng.pick([true, true, true, true, false, 'said no', 'throw'])
   if (field === 'bad') return rng.chance(0.2)
@@ -440,11 +645,21 @@ function drawProgram(rng, depth, shape) {
     const roll = rng.next()
     if (roll < 0.25) ops.push(['raise', drawEvent(rng, depth, shape)])
     else if (roll < 0.4) {
-      ops.push(['tell', rng.chance(0.2) ? { peer: 'window' } : rng.pick(REFS), drawEvent(rng, depth, undefined)])
+      const to = rng.chance(0.2) ? { peer: 'window' } : rng.chance(0.15) ? rng.pick(UNDER)[0] : rng.pick(REFS)
+      ops.push(['tell', to, drawEvent(rng, depth, undefined)])
     } else if (roll < 0.64) ops.push(['arm', rng.pick(TIMERS), rng.pick(WAITS)])
     else if (roll < 0.76) ops.push(['disarm', rng.pick(TIMERS)])
-    else if (roll < 0.95) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
-    else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
+    else if (roll < 0.87) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
+    else if (roll < 0.905) ops.push(['report', drawEvent(rng, depth, undefined)])
+    else if (roll < 0.95) {
+      // Mostly of what the state at hand declares: a name nothing declares fails the handler
+      const names = shape?.declares
+      if (names === undefined && rng.chance(0.85)) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
+      else {
+        const name = names !== undefined && rng.chance(0.85) ? rng.pick(names) : rng.pick(DECLARED)
+        ops.push([roll < 0.935 ? 'reload' : 'child', name, rng.pick(KEYED)])
+      }
+    } else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
     else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
     else if (roll < 0.985) ops.push([rng.chance(0.5) ? 'poke' : 'pokeData'])
     else if (roll < 0.993) ops.push(['stash', rng.pick(LATE)])
@@ -470,8 +685,12 @@ const failed = (rng, shape) => ({
 const drawStart = (rng, flight, ref, state) => {
   const shape = SHAPES.get(state)
   const start = { kind: 'start', ref, state }
+  const owner = rng.pick(OWNERS)
+  if (owner !== undefined) start.owner = owner
   const give = shape === undefined || rng.chance(0.15) ? undefined : rng.pick(shape.starts)
   if (rng.chance(0.03)) start.given = rng.pick([null, 5, [1], new Map([['n', 1]]), unlisted()])
+  // A state whose data asks for something is mostly started asking for it
+  else if (shape?.wants === true && rng.chance(0.75)) start.given = { ...give, want: drawWant(rng) }
   else if (give !== undefined) start.given = give
   else if (rng.chance(0.3)) {
     start.given = {}
@@ -493,19 +712,31 @@ const drawInput = (rng, flight, index) => {
     used.push(id)
     return id
   }
-  // Mostly the two addresses a sequence starts something at
-  const ref = () => (rng.chance(0.9) ? REFS[rng.below(2)] : rng.pick(REFS))
+  // Mostly the two addresses a sequence starts something at, and now and then where what they start runs
+  const ref = () => {
+    const roll = rng.next()
+    if (roll < 0.7) return REFS[rng.below(2)]
+    if (roll < 0.9 && flight.under.size > 0) return rng.pick([...flight.under])
+    return roll < 0.95 ? rng.pick(UNDER)[0] : rng.pick(REFS)
+  }
+  const shapeAt = (to) => flight.shapes.get(to) ?? (to.includes('/') ? SHAPES.get(under(to)) : undefined)
   // What comes back belongs to one address or the other, and which is not known here
   const either = () => flight.shapes.get(REFS[rng.below(2)])
   const event = () => {
     const to = ref()
-    return { kind: 'event', to, event: drawEvent(rng, 3, flight.shapes.get(to)) }
+    return { kind: 'event', to, event: drawEvent(rng, 3, shapeAt(to)) }
   }
   if (index < 2) return drawStart(rng, flight, REFS[index], rng.pick(DEFS))
   const roll = rng.next()
   // Something that comes back is drawn where something is on its way, and now and then where nothing is
   const nothing = (list) => list.length === 0 && rng.chance(0.85)
-  if (roll < 0.3) return event()
+  if (roll < 0.24) return event()
+  if (roll < 0.285) {
+    // The rows of a view: mostly of one that is followed, now and then of one that never was or is no longer
+    const follow = flight.follows.length > 0 && rng.chance(0.9) ? rng.pick(flight.follows) : rng.below(60)
+    return { kind: 'view', follow, rows: rng.chance(0.1) ? rng.pick([null, 7, [1]]) : drawTold(rng, either()) }
+  }
+  if (roll < 0.3) return { kind: 'drain', owner: rng.pick(['o1', 'o1', 'o2', 'nobody']) }
   if (roll < 0.44) {
     const to = ref()
     const ask = {
@@ -513,7 +744,7 @@ const drawInput = (rng, flight, index) => {
       to,
       name: rng.pick(NAMES),
       from: rng.pick(ASKERS),
-      args: drawTold(rng, flight.shapes.get(to)),
+      args: drawTold(rng, shapeAt(to)),
     }
     // Now and then work asks: mostly work that is on its way, and often the last launched, which is likely the
     // work of an answer, so that asks nest under the asks that work answers
@@ -556,16 +787,19 @@ const drawInput = (rng, flight, index) => {
     return { kind: 'released', hold: some(flight.releasing, flight.used), outcome }
   }
   if (roll < 0.92) {
-    const to = rng.pick(REFS)
+    // Now and then at an address a state would start one at, which is then taken
+    const under = rng.chance(0.1) ? rng.pick(UNDER) : undefined
+    const to = under?.[0] ?? rng.pick(REFS)
     flight.shapes.delete(to)
-    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : rng.pick(DEFS))
+    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(DEFS)))
   }
   if (roll < 0.96) {
     if (rng.chance(0.25)) {
       flight.shapes.clear()
       return { kind: 'stop' }
     }
-    const to = rng.pick(REFS)
+    // Now and then a state another started, which is its starter's to stop
+    const to = rng.chance(0.15) ? rng.pick(UNDER)[0] : rng.pick(REFS)
     flight.shapes.delete(to)
     return { kind: 'stop', ref: to }
   }
@@ -584,6 +818,7 @@ const spoil = (input, top, bad) => {
   if (input.kind === 'ask') return { ...input, args: top ? bad : { ...input.args, held: bad } }
   if (input.kind === 'start') return { ...input, given: top ? bad : { n: 1, held: [bad] } }
   if (input.kind === 'progress') return { ...input, updates: [...input.updates, bad] }
+  if (input.kind === 'view') return { ...input, rows: top ? bad : { ...input.rows, held: bad } }
   if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
     return { ...input, outcome: top ? { ok: true, value: bad } : { ...input.outcome, held: bad } }
   }
@@ -658,24 +893,53 @@ const note = (flight, outputs) => {
     else if (output.kind === 'release') flight.releasing.push(output.hold)
     else if (output.kind === 'timer') flight.timers.push(output.timer)
     else if (output.kind === 'untimer') flight.timers = flight.timers.filter((timer) => timer !== output.timer)
+    else if (output.kind === 'follow') flight.follows.push(output.follow)
+    else if (output.kind === 'unfollow') flight.follows = flight.follows.filter((follow) => follow !== output.follow)
+    else if (output.kind === 'log') {
+      // The states that states started, which run for as long as the log says they are somewhere
+      for (const [ref, changed] of Object.entries(output.step.changed)) {
+        if (!ref.includes('/')) continue
+        if (changed.at === undefined) flight.under.delete(ref)
+        else flight.under.add(ref)
+      }
+    }
   }
 }
 
+/** An input as text, for a failure to name. A definition is not written out: one may start its own kind. */
 const show = (input) =>
-  JSON.stringify(input, (_, value) =>
-    typeof value === 'function' ? '[function]' : typeof value === 'symbol' ? String(value) : value,
+  JSON.stringify(input, (key, value) =>
+    key === 'state'
+      ? '[definition]'
+      : typeof value === 'function'
+        ? '[function]'
+        : typeof value === 'symbol'
+          ? String(value)
+          : value,
   )
 
 /** Counts what the sequences reached, for `STATS=1`: each kind of output, each handler by how it ended. */
-const tally = (seen, outputs) => {
+const tally = (seen, outputs, began) => {
   const count = (key) => seen.set(key, (seen.get(key) ?? 0) + 1)
   for (const output of outputs) {
+    if (output.kind === 'drained' && began !== 'drain') count('drained, once what it waited for had settled')
+    if (output.kind === 'stopped' && began !== 'stop') count('stopped, later than the step that stopped it')
     count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
     if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
+    if (output.kind === 'trace' && output.about === 'ignored') {
+      const why = ['nothing runs there', 'does not handle', 'reported to nobody'].find((why) =>
+        output.line.includes(why),
+      )
+      count(`trace ignored: ${why}`)
+    }
     if (output.kind === 'trace' && output.line.includes('said was dropped')) count('trace dropped: the rest of a batch')
     if (output.kind === 'answer' && !output.outcome.ok && output.outcome.failure.message.includes('has ended'))
       count('answer abandoned: the work that asked ended')
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
+    if (output.kind === 'stopped' || output.kind === 'drained')
+      count(
+        `${output.kind}, ${output.ref?.includes('/') ? 'a state a state started, ' : ''}gave up ${Math.min(output.gaveUp.length, 3)}`,
+      )
     if (output.kind === 'answer' && output.outcome.ok && JSON.stringify(output.outcome.value)?.includes(`"${THEN}"`))
       count('answer ok, with a field named then')
     if (output.kind === 'launch' && JSON.stringify(output.input)?.includes(`"${THEN}"`))
@@ -734,7 +998,17 @@ const sequence = (seed, seen) => {
     calls: 0,
     stashed: undefined,
   }))
-  const flight = { work: [], acquiring: [], held: [], releasing: [], timers: [], used: [], shapes: new Map() }
+  const flight = {
+    work: [],
+    acquiring: [],
+    held: [],
+    releasing: [],
+    timers: [],
+    follows: [],
+    under: new Set(),
+    used: [],
+    shapes: new Map(),
+  }
   let now = 0
   let steps = 0
 
@@ -782,7 +1056,7 @@ const sequence = (seed, seen) => {
 
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
     deepStrictEqual(core.snapshot(ours.config), reference.snapshot(theirs.config), `the states differ: ${where}`)
-    for (const ref of REFS) {
+    for (const ref of [...REFS, ...UNDER.map(([at]) => at)]) {
       deepStrictEqual(core.read(ours.config, ref), reference.read(theirs.config, ref), `${ref} differs: ${where}`)
     }
     ok(core.idle(ours.config) === reference.idle(theirs.config), `whether anything is in flight differs: ${where}`)
@@ -809,7 +1083,7 @@ const sequence = (seed, seen) => {
 
     note(flight, theirs.outputs)
     if (theirs.outputs.some((output) => output.kind === 'log')) steps++
-    if (seen !== undefined) tally(seen, theirs.outputs)
+    if (seen !== undefined) tally(seen, theirs.outputs, drawn.kind)
   }
   return steps
 }

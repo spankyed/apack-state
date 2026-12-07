@@ -13,6 +13,7 @@ import {
   type Data,
   type Def,
   defined,
+  type Follows,
   given,
   type Handled,
   type Handler,
@@ -22,7 +23,9 @@ import {
   isPrepared,
   isRefusal,
   type Kernel,
+  type KeyedScope,
   type Limits,
+  type Loads,
   type Next,
   type Outcome,
   type Output,
@@ -39,10 +42,10 @@ import {
   type WorkFailure,
   type WorkOutcome,
 } from '../contract/index.ts'
-import { compile, type Node } from './definition.ts'
+import { compile, type Declaration, type Node } from './definition.ts'
 import { gate } from './gate.ts'
 import { ascending, drop, each, empty, get, type Key, type PMap, put } from './map.ts'
-import { freeze, lists, Refused, table, thenable } from './value.ts'
+import { freeze, lists, plain, Refused, table, thenable } from './value.ts'
 
 // ---- The configuration ----
 
@@ -100,6 +103,8 @@ interface Level {
   readonly write: number
   /** What the state under it postponed, by the order it was kept in. */
   readonly kept: PMap<Item>
+  /** What it starts, follows and loads: the place of each, as its state declares them. */
+  readonly decls: readonly number[]
 }
 
 /** One state running at an address. */
@@ -114,8 +119,12 @@ interface Running {
   readonly value: Value
   /** What the root postponed. */
   readonly kept: PMap<Item>
-  /** How much work and how many holds this run has that are not yet crossed off. */
-  readonly owed: number
+  /** The address of the state that started it, where a state did. */
+  readonly starter: string | undefined
+  /** Its run and the runs of the states it was started under, the outermost first. */
+  readonly line: readonly number[]
+  /** Whoever the state an input started belongs to, and so everything started under it. */
+  readonly owner: string | undefined
 }
 
 /** Work that was launched and has not settled. Not `flying`, it was dropped and is only waited for. */
@@ -125,8 +134,14 @@ interface WorkEntry {
   readonly ref: string
   readonly depth: number
   readonly where: string
-  readonly kind: 'answer' | 'write' | 'run'
+  readonly kind: 'answer' | 'write' | 'run' | 'load'
   readonly name: string
+  /** The runs it is owed under: its state's, and those that state was started under. */
+  readonly line: readonly number[]
+  /** Whoever its state belongs to, which a drain waits by. */
+  readonly owner: string | undefined
+  /** The place of the declaration a read was launched for, or 0. */
+  readonly decl: number
   readonly flying: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
@@ -154,6 +169,8 @@ interface HoldEntry {
   readonly hold: Hold
   /** When it came to be held, among everything kept in order; 0 until then. */
   readonly since: number
+  readonly line: readonly number[]
+  readonly owner: string | undefined
 }
 
 interface TimerEntry {
@@ -177,19 +194,65 @@ interface Asker {
   readonly kept: PMap<KeptAt>
 }
 
-/** A run that was stopped and is still owed something. */
-interface Gone {
-  readonly owed: number
-  readonly stop: number
-}
-
-/** A stop that waits for what it dropped to settle and what was held to be released. */
+/** A stop that waits for what it dropped to settle and what was held to be released. With an owner, a drain. */
 interface Stopping {
   readonly ref: string | undefined
+  readonly owner: string | undefined
   readonly gaveUp: readonly string[]
-  /** How many of its runs are still owed something. */
+  /** How many of the runs it stopped are still owed something. A drain waits by its owner instead. */
   readonly runs: number
 }
+
+/** What belongs to one owner, so that a drain finds it without looking at anyone else's. */
+interface Owner {
+  /** The states an input started for it that run, by run, each with its address. */
+  readonly tops: PMap<string>
+  /** How much work and how many holds of its states have not settled. */
+  readonly owed: number
+  /** The drains that wait for that to reach nothing. */
+  readonly drains: readonly number[]
+}
+
+/** One thing a declaration asks for, under one key: `at` is its place among the keys its `each` gave. */
+interface Wanted {
+  readonly key: string | undefined
+  readonly args: unknown
+  readonly at: number
+}
+
+/** One thing a declaration has live: a state it started, a view it follows or a read it launched. */
+interface Live {
+  readonly key: string | undefined
+  readonly args: unknown
+  /** The run of the state, the follow, or the work. */
+  readonly id: number
+  /** The address of a state it started. */
+  readonly ref: string | undefined
+}
+
+/** Something a state declares under `starts`, `follows` or `loads`, for as long as that state is active. */
+interface Decl {
+  /** Its place among all that is declared, in the order it came to be: what is asked first is asked first. */
+  readonly place: number
+  readonly ref: string
+  /** The depth of the state that declares it, and which of that state's declarations it is. */
+  readonly depth: number
+  readonly index: number
+  /** What the fields it is asked from held when it was last asked, or `undefined` before it has been. */
+  readonly values: readonly unknown[] | undefined
+  /** The keys it was last asked under, in the order its `each` gave them. */
+  readonly asked: readonly (string | undefined)[]
+  /** What it asked for when it was last asked, by key. */
+  readonly wanted: PMap<Wanted>
+  /** What it has live, by id, and the id of what is live under each key. */
+  readonly live: PMap<Live>
+  readonly keys: PMap<number>
+  /** Its own delivery set a field it is asked from, so it asks nothing more. */
+  readonly circle: boolean
+}
+
+/** What of a declaration is to be brought to what it asks for: all of it, or what is under some keys. */
+type Todo = true | PMap<true>
 
 interface Cfg {
   readonly limits: Limits
@@ -211,8 +274,23 @@ interface Cfg {
   readonly askers: PMap<Asker>
   /** What each piece of work that asked is owed, by its id. An ask made by work is under both. */
   readonly askedBy: PMap<Asker>
-  readonly gone: PMap<Gone>
+  /**
+   * What is owed under each run, where anything is: its own work and holds that have not settled, and one for each
+   * state it started under which something is owed. A run that is owed nothing is not here.
+   */
+  readonly under: PMap<number>
+  /** The stop each stopped run is waited for by, while something is owed under it. */
+  readonly waits: PMap<number>
+  /** The stops and drains that have not finished, by the place each was given in order. */
   readonly stopping: PMap<Stopping>
+  /** What belongs to each owner, by its name. */
+  readonly owners: PMap<Owner>
+  /** What states declare to follow from their data, by place. */
+  readonly decls: PMap<Decl>
+  /** The declaration each view that is followed belongs to, by the follow's id. */
+  readonly follows: PMap<number>
+  /** The declarations that may not be as their data asks, by place. Nothing else is looked at to reconcile. */
+  readonly dirty: PMap<Todo>
 }
 
 const open = (config: Config): Cfg => config as unknown as Cfg
@@ -249,6 +327,12 @@ interface Working {
   halted: boolean
   /** Whether the handler now running changed its path. */
   moved: boolean
+  /** The reads handlers asked to launch again, until the step has handled everything. */
+  readonly reloads: { readonly place: number; readonly key: string | undefined }[]
+  /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
+  readonly since: number
+  /** The stops and drains owed nothing more, until the step next says what has finished. */
+  readonly finished: number[]
 }
 
 /** A change a handler returned that cannot be made. */
@@ -375,25 +459,64 @@ const gone = (w: Working, asker: Asker | undefined, told?: (name: string) => Out
 }
 
 /**
- * Crosses one piece of work or one hold off what a run is owed. Where that was the last thing a stopped run was
- * owed, and the run was the last its stop waited for, the stop has finished and says so.
+ * One more piece of work or one more hold is owed under a run and under the runs it was started under. A run that
+ * was owed something already is counted above it, so this ends at the first such run: it costs one entry, and the
+ * depth of the line only for the first thing owed under it.
  */
-const crossOff = (w: Working, ref: string, run: number): void => {
-  const r = get(w.s.running, ref)
-  if (r !== undefined && r.run === run) return setRunning(w, { ...r, owed: r.owed - 1 })
-  const gone = must(get(w.s.gone, run))
-  if (gone.owed > 1) {
-    w.s.gone = put(w.s.gone, run, { owed: gone.owed - 1, stop: gone.stop })
+const owe = (w: Working, line: readonly number[], owner: string | undefined): void => {
+  for (let at = line.length - 1; at >= 0; at--) {
+    const run = must(line[at])
+    const count = get(w.s.under, run)
+    w.s.under = put(w.s.under, run, (count ?? 0) + 1)
+    if (count !== undefined) break
+  }
+  if (owner === undefined) return
+  const theirs = must(get(w.s.owners, owner))
+  w.s.owners = put(w.s.owners, owner, { ...theirs, owed: theirs.owed + 1 })
+}
+
+/**
+ * Crosses one piece of work or one hold off what is owed. A run owed nothing more is crossed off the run that
+ * started it in turn, and where a stop waited for it, and it was the last that stop waited for, the stop has
+ * finished. So has every drain of an owner that is owed nothing more. What has finished is said by `join`.
+ */
+const crossOff = (w: Working, line: readonly number[], owner: string | undefined): void => {
+  for (let at = line.length - 1; at >= 0; at--) {
+    const run = must(line[at])
+    const count = must(get(w.s.under, run))
+    if (count > 1) {
+      w.s.under = put(w.s.under, run, count - 1)
+      break
+    }
+    w.s.under = drop(w.s.under, run)
+    const stop = get(w.s.waits, run)
+    if (stop === undefined) continue
+    w.s.waits = drop(w.s.waits, run)
+    const stopping = must(get(w.s.stopping, stop))
+    w.s.stopping = put(w.s.stopping, stop, { ...stopping, runs: stopping.runs - 1 })
+    if (stopping.runs === 1) w.finished.push(stop)
+  }
+  if (owner === undefined) return
+  const theirs = must(get(w.s.owners, owner))
+  if (theirs.owed > 1) {
+    w.s.owners = put(w.s.owners, owner, { ...theirs, owed: theirs.owed - 1 })
     return
   }
-  w.s.gone = drop(w.s.gone, run)
-  const stopping = must(get(w.s.stopping, gone.stop))
-  if (stopping.runs > 1) {
-    w.s.stopping = put(w.s.stopping, gone.stop, { ...stopping, runs: stopping.runs - 1 })
-    return
+  w.finished.push(...theirs.drains)
+  w.s.owners =
+    theirs.tops.size === 0 ? drop(w.s.owners, owner) : put(w.s.owners, owner, { ...theirs, owed: 0, drains: [] })
+}
+
+/** Says each stop and each drain that has finished, in the order they were begun. */
+const join = (w: Working): void => {
+  if (w.finished.length === 0) return
+  w.finished.sort((a, b) => a - b)
+  for (const id of w.finished) {
+    const { ref, owner, gaveUp } = must(get(w.s.stopping, id))
+    w.s.stopping = drop(w.s.stopping, id)
+    w.out.push(owner === undefined ? { kind: 'stopped', ref, gaveUp } : { kind: 'drained', owner, gaveUp })
   }
-  w.s.stopping = drop(w.s.stopping, gone.stop)
-  w.out.push({ kind: 'stopped', ref: stopping.ref, gaveUp: stopping.gaveUp })
+  w.finished.length = 0
 }
 
 // ---- Leaving and entering ----
@@ -411,11 +534,33 @@ const endKept = (w: Working, ref: string, kept: PMap<Item>, why: string): void =
 
 /**
  * Takes down what the entry at `depth` of a running state owns: timers are taken back, work is dropped, what is
- * held is released, and what was kept for the state under it ends. It costs by what the entry owns. The state is
- * still on its path while this runs, so that work which is dropped finds the asks it made where they are kept.
+ * held is released, what it declared ends, the states it started are stopped, and what was kept for the state
+ * under it ends. It costs by what the entry owns. The state is still on its path while this runs, so that work
+ * which is dropped finds the asks it made where they are kept.
  */
-const leave = (w: Working, ref: string, depth: number, stopping: boolean, gaveUp: string[]): void => {
+function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp: string[]): void {
   const level = must(current(w, ref).levels[depth])
+  // What it declared ends with it, and the states it started first: they are inside it
+  for (const place of level.decls) {
+    const declared = must(get(w.s.decls, place))
+    const kind = must(level.node.declared[declared.index]).kind
+    // A read is work of this entry, and is dropped with the rest of it below
+    if (kind !== 'loads') {
+      for (const id of ascending(declared.live)) {
+        if (kind === 'follows') {
+          w.out.push({ kind: 'unfollow', follow: id })
+          w.s.follows = drop(w.s.follows, id)
+          continue
+        }
+        const child = current(w, must(must(get(declared.live, id)).ref))
+        if (stopping) stopState(w, child, gaveUp)
+        else stopAlone(w, child)
+      }
+    }
+    w.s.decls = drop(w.s.decls, place)
+    w.s.dirty = drop(w.s.dirty, place)
+  }
+
   for (const timer of level.timers) {
     w.out.push({ kind: 'untimer', timer: timer.id })
     w.s.timers = drop(w.s.timers, timer.id)
@@ -486,6 +631,9 @@ const argsOf = (
 }
 
 const OWN_WORK = Object.freeze(['write', 'run'] as const)
+const NO_READS: readonly { readonly depth: number; readonly index: number }[] = Object.freeze([])
+const NO_KEYS: readonly (string | undefined)[] = Object.freeze([])
+const NO_PLACES: readonly number[] = Object.freeze([])
 
 /** Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. */
 const enter = (w: Working, ref: string, depth: number): void => {
@@ -496,15 +644,27 @@ const enter = (w: Working, ref: string, depth: number): void => {
   const holds: number[] = []
   let work = level.work
   let write = 0
-  let owed = 0
 
   for (const [name, hold] of node.holds) {
     const made = argsOf(w, r, level, `hold ${name}`, hold.args)
     if (made === undefined) continue
     const id = nextId(w)
-    w.s.holds = put(w.s.holds, id, { id, run: r.run, ref, depth, where, name, status: 'acquiring', hold, since: 0 })
+    w.s.holds = put(w.s.holds, id, {
+      id,
+      run: r.run,
+      ref,
+      depth,
+      where,
+      name,
+      status: 'acquiring',
+      hold,
+      since: 0,
+      line: r.line,
+      owner: r.owner,
+    })
     holds.push(id)
-    owed++
+    owe(w, r.line, r.owner)
+    w.s.busy++
     w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input, release: hold.release })
   }
 
@@ -522,6 +682,9 @@ const enter = (w: Working, ref: string, depth: number): void => {
       where,
       kind,
       name: kind,
+      line: r.line,
+      owner: r.owner,
+      decl: 0,
       flying: true,
       from: undefined,
       args: undefined,
@@ -533,21 +696,49 @@ const enter = (w: Working, ref: string, depth: number): void => {
     })
     work = put(work, id, true)
     if (kind === 'write') write = id
-    owed++
+    owe(w, r.line, r.owner)
+    w.s.busy++
     w.out.push({ kind: 'launch', work: id, ref, fn: declared.work, input: made.input })
   }
 
-  if (owed > 0) {
-    w.s.busy += owed
-    setRunning(w, {
-      ...r,
-      owed: r.owed + owed,
-      levels: withLevel(r.levels, depth, { ...level, holds, work, write }),
+  // What it declares to follow from its data is asked once the step has handled everything
+  const decls = node.declared.map((_declared, index) => {
+    const place = ++w.s.order
+    w.s.decls = put(w.s.decls, place, {
+      place,
+      ref,
+      depth,
+      index,
+      values: undefined,
+      asked: NO_KEYS,
+      wanted: empty(),
+      live: empty(),
+      keys: empty(),
+      circle: false,
     })
+    w.s.dirty = put(w.s.dirty, place, true)
+    return place
+  })
+
+  if (holds.length > 0 || work !== level.work || decls.length > 0) {
+    setRunning(w, { ...r, levels: withLevel(r.levels, depth, { ...level, holds, work, write, decls }) })
   }
 
   const setup = node.setup
   if (setup !== undefined) within(w, ref, depth, (scope) => setup(scope))
+}
+
+/**
+ * What is asked from a field that was just given is asked again: every declaration, at depths up to `keep` of the
+ * path as it was, that reads one of `fields`. It costs by what reads the fields given.
+ */
+const wrote = (w: Working, r: Running, fields: readonly string[], keep: number): void => {
+  const reads = leafOf(r).reads
+  for (const field of fields) {
+    for (const { depth, index } of reads[field] ?? NO_READS) {
+      if (depth <= keep) w.s.dirty = put(w.s.dirty, must(must(r.levels[depth]).decls[index]), true)
+    }
+  }
 }
 
 /**
@@ -614,11 +805,14 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
       work: empty(),
       write: 0,
       kept: empty(),
+      decls: NO_PLACES,
     })
   }
   Object.freeze(data)
   w.changes.push({ ref: r.ref, fields: [...touched], moved: true })
   w.moved = true
+  // What a state that stays is asked from, where the change gives it
+  if (keep >= 0) wrote(w, r, Object.keys(give), keep)
 
   // The states left are taken down while they are still on the path, innermost first. Dropping work may end asks
   // kept under a state that stays, so the path is put together from what is there once that is done
@@ -659,6 +853,7 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
     Object.freeze(data)
     setRunning(w, { ...r, data, value: Object.freeze({ at: leaf.at, data }) })
     w.changes.push({ ref, fields, moved: false })
+    wrote(w, r, fields, r.levels.length - 1)
     return
   }
 
@@ -706,6 +901,13 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     const found = must(now.levels[Math.min(depth, now.levels.length - 1)]).node.arms[name]
     if (found === undefined) throw new Error(`${where}: no timer ${name} is declared on it or above it`)
     return { arm: found.arm, depth: found.depth, now }
+  }
+  /** The place of what the scope's state, or one above it, declares under this name, as the state now is. */
+  const declaredAs = (kind: 'starts' | 'loads', name: string): number => {
+    const now = current(w, ref)
+    const found = must(now.levels[Math.min(depth, now.levels.length - 1)]).node[kind][name]
+    if (found === undefined) throw new Error(`${where}: it ${kind} no ${name}, and nor does a state above it`)
+    return must(must(now.levels[found.depth]).decls[found.index])
   }
   /** The level's timers without the one of this name, taken back if it was set. */
   const takeBack = (level: Level, name: string): readonly TimerSet[] => {
@@ -765,6 +967,28 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       if (timers !== level.timers)
         setRunning(w, { ...now, levels: withLevel(now.levels, declared, { ...level, timers }) })
     },
+    report: (event) => {
+      alive()
+      said(event)
+      const starter = current(w, ref).starter
+      if (starter !== undefined) w.back.push({ ref: starter, item: { kind: 'event', event, inside: true } })
+      else {
+        w.out.push({
+          kind: 'trace',
+          about: 'ignored',
+          line: `${where}: no state started it, so ${event.type} was reported to nobody`,
+        })
+      }
+    },
+    child: (name, key) => {
+      alive()
+      declaredAs('starts', name)
+      return childRef(ref, name, key)
+    },
+    reload: (name, key) => {
+      alive()
+      w.reloads.push({ place: declaredAs('loads', name), key })
+    },
   }
   const refuse: Refuse = (kind, message, data) => {
     alive()
@@ -812,7 +1036,15 @@ const handle = (
   failed?: (error: unknown) => void,
 ): void => {
   w.count++
-  const saved = { s: { ...w.s }, out: w.out.length, back: w.back.length, changes: w.changes.length }
+  const saved = {
+    s: { ...w.s },
+    out: w.out.length,
+    back: w.back.length,
+    changes: w.changes.length,
+    handled: w.handled.length,
+    reloads: w.reloads.length,
+    finished: w.finished.length,
+  }
   w.moved = false
   // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
   const thrown: { error?: unknown } = {}
@@ -837,6 +1069,10 @@ const handle = (
     w.out.length = saved.out
     w.back.length = saved.back
     w.changes.length = saved.changes
+    // A handler that moved may have stopped states its own had started, which are running again
+    w.handled.length = saved.handled
+    w.reloads.length = saved.reloads
+    w.finished.length = saved.finished
     const refused = error instanceof Refused || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)
@@ -1006,6 +1242,9 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         where: whereOf(now.ref, level.node),
         kind: 'answer',
         name: item.name,
+        line: now.line,
+        owner: now.owner,
+        decl: 0,
         flying: true,
         from: item.from,
         args: item.args,
@@ -1016,11 +1255,8 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         progress: undefined,
       })
       w.s.busy++
-      setRunning(w, {
-        ...now,
-        owed: now.owed + 1,
-        levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }),
-      })
+      owe(w, now.line, now.owner)
+      setRunning(w, { ...now, levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }) })
       askWork(w, item.from, item.by, id, true)
       w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input })
     },
@@ -1068,7 +1304,9 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   if (work === undefined) return
   w.s.work = drop(w.s.work, id)
   w.s.busy--
-  if (!work.flying) return crossOff(w, work.ref, work.run)
+  crossOff(w, work.line, work.owner)
+  // Work that was dropped is only what a stop or a drain waited for
+  if (!work.flying) return join(w)
 
   // What this work asked is given up with it
   gone(w, get(w.s.askedBy, id), workEnded)
@@ -1077,7 +1315,6 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   const level = must(r.levels[work.depth])
   setRunning(w, {
     ...r,
-    owed: r.owed - 1,
     levels: withLevel(r.levels, work.depth, {
       ...level,
       work: drop(level.work, id),
@@ -1085,6 +1322,11 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
     }),
   })
   if (work.from !== undefined) askWork(w, work.from, work.by, id, false)
+  if (work.kind === 'load') {
+    if (w.refusing) return
+    const { done } = declarationOf(w, must(get(w.s.decls, work.decl))).declaration.declared as Loads
+    return deliver(w, work.decl, id, 'done', (scope) => done(outcome, scope))
+  }
   const unhandled = (): void => {
     if (!outcome.ok)
       defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
@@ -1163,6 +1405,12 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
       })
       return
     }
+    if (work.kind === 'load') {
+      const { progress } = declarationOf(w, must(get(w.s.decls, work.decl))).declaration.declared as Loads
+      if (progress === undefined) return
+      deliver(w, work.decl, id, 'progress', (scope) => progress(update, scope))
+      continue
+    }
     const handler = work.progress
     if (handler === undefined) return
     handle(w, { ref: work.ref, kind: 'progress', name: work.kind }, () =>
@@ -1207,7 +1455,8 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
     } else {
       w.s.holds = drop(w.s.holds, id)
       w.s.busy--
-      crossOff(w, hold.ref, hold.run)
+      crossOff(w, hold.line, hold.owner)
+      join(w)
     }
     return
   }
@@ -1219,9 +1468,9 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
   else {
     const level = must(r.levels[hold.depth])
     w.s.holds = drop(w.s.holds, id)
+    crossOff(w, hold.line, hold.owner)
     setRunning(w, {
       ...r,
-      owed: r.owed - 1,
       levels: withLevel(r.levels, hold.depth, { ...level, holds: level.holds.filter((other) => other !== id) }),
     })
   }
@@ -1270,60 +1519,502 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
   w.s.busy--
   if (failed !== undefined)
     defect(w, `${hold.where}: releasing ${hold.name} failed: ${failed.message}`, { ref: hold.ref })
-  crossOff(w, hold.ref, hold.run)
+  crossOff(w, hold.line, hold.owner)
+  join(w)
 }
 
 // ---- Starting and stopping ----
 
 const NO_DATA: Data = Object.freeze({})
 
-const start = (w: Working, ref: string, state: Def, give: Data): void => {
+/** Why nothing is started at an address for an owner just now, where nothing is. */
+const taken = (w: Working, ref: string, owner: string | undefined): string | undefined => {
+  if (get(w.s.running, ref) !== undefined) return `${ref}: a state runs there already`
+  if (owner !== undefined && (get(w.s.owners, owner)?.drains.length ?? 0) > 0)
+    return `${ref} belongs to ${owner}, which is draining`
+  return undefined
+}
+
+/**
+ * Starts a state at an address, from the definition as it was read, or says why it is not started. An input
+ * starts it for an owner; a state starts it under its own runs, where what it launches is owed. Gives its run
+ * where it now runs.
+ */
+const start = (
+  w: Working,
+  ref: string,
+  root: Node | string,
+  give: Data,
+  starter: Running | undefined,
+  owner: string | undefined,
+): number | undefined => {
   // Every start is a step: one that cannot be taken is logged as refused
-  const problem =
-    get(w.s.running, ref) !== undefined
-      ? `${ref}: a state runs there already`
-      : !defined(state)
-        ? `${ref} was not built by define`
-        : !table(give)
-          ? `${ref} is given what is not its fields`
-          : undefined
-  const root = problem ?? compile(state, ref)
   if (typeof root === 'string') {
     w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
-    return defect(w, `${root}, so nothing was started`, { ref, inStep: true })
+    defect(w, `${root}, so nothing was started`, { ref, inStep: true })
+    return undefined
   }
   handle(w, { ref, kind: 'start', name: 'start' }, () => {
     const run = nextId(w)
     const value: Value = Object.freeze({ at: '', data: NO_DATA })
-    place(w, { ref, run, levels: [], data: NO_DATA, value, kept: empty(), owed: 0 }, root, -1, [], give)
+    if (starter === undefined && owner !== undefined) {
+      const theirs = get(w.s.owners, owner) ?? NO_OWNER
+      w.s.owners = put(w.s.owners, owner, { ...theirs, tops: put(theirs.tops, run, ref) })
+    }
+    const line = starter === undefined ? [run] : [...starter.line, run]
+    place(
+      w,
+      { ref, run, levels: [], data: NO_DATA, value, kept: empty(), starter: starter?.ref, line, owner },
+      root,
+      -1,
+      [],
+      give,
+    )
   })
+  return get(w.s.running, ref)?.run
 }
 
-const stop = (w: Working, ref: string | undefined): void => {
-  const stopped: Running[] = []
-  if (ref === undefined) {
-    each(w.s.running, (r) => stopped.push(r))
-    stopped.sort((a, b) => b.run - a.run)
-  } else {
-    const r = get(w.s.running, ref)
-    if (r !== undefined) stopped.push(r)
+const NO_OWNER: Owner = Object.freeze({ tops: empty<string>(), owed: 0, drains: Object.freeze([]) })
+
+/** What an input starts: a definition that `define` built, read here, given a table of fields. */
+const startTop = (w: Working, ref: string, state: Def, give: Data, owner: string | undefined): void => {
+  const problem =
+    taken(w, ref, owner) ??
+    (!defined(state)
+      ? `${ref} was not built by define`
+      : !table(give)
+        ? `${ref} is given what is not its fields`
+        : undefined)
+  start(w, ref, problem ?? compile(state, ref), give, undefined, owner)
+}
+
+/**
+ * Stops one running state: leaves every state on its path, innermost first, and what it started with them. What
+ * is given up is added to `gaveUp`.
+ */
+function stopState(w: Working, r: Running, gaveUp: string[]): void {
+  for (let depth = r.levels.length - 1; depth >= 0; depth--) leave(w, r.ref, depth, true, gaveUp)
+  endKept(w, r.ref, current(w, r.ref).kept, 'the state it was kept under was left')
+  w.s.running = drop(w.s.running, r.ref)
+  if (r.starter === undefined && r.owner !== undefined) {
+    const theirs = must(get(w.s.owners, r.owner))
+    const tops = drop(theirs.tops, r.run)
+    w.s.owners =
+      tops.size === 0 && theirs.owed === 0 && theirs.drains.length === 0
+        ? drop(w.s.owners, r.owner)
+        : put(w.s.owners, r.owner, { ...theirs, tops })
   }
-  const gaveUp: string[] = []
+  w.handled.push({ ref: r.ref, kind: 'stop', name: 'stop', outcome: 'ok' })
+  w.changes.push({ ref: r.ref, fields: [], moved: true })
+}
+
+/**
+ * A stop of the runs just stopped has begun: it waits for each that is owed something, and has finished where
+ * none is. It is said when the step next says what has finished.
+ */
+const stopping = (w: Working, ref: string | undefined, stopped: readonly Running[], gaveUp: string[]): void => {
   const id = ++w.s.order
   let runs = 0
   for (const r of stopped) {
-    for (let depth = r.levels.length - 1; depth >= 0; depth--) leave(w, r.ref, depth, true, gaveUp)
-    endKept(w, r.ref, current(w, r.ref).kept, 'the state it was kept under was left')
-    w.s.running = drop(w.s.running, r.ref)
-    if (r.owed > 0) {
-      w.s.gone = put(w.s.gone, r.run, { owed: r.owed, stop: id })
-      runs++
-    }
-    w.handled.push({ ref: r.ref, kind: 'stop', name: 'stop', outcome: 'ok' })
-    w.changes.push({ ref: r.ref, fields: [], moved: true })
+    if (get(w.s.under, r.run) === undefined) continue
+    w.s.waits = put(w.s.waits, r.run, id)
+    runs++
   }
-  if (runs === 0) w.out.push({ kind: 'stopped', ref, gaveUp })
-  else w.s.stopping = put(w.s.stopping, id, { ref, gaveUp, runs })
+  w.s.stopping = put(w.s.stopping, id, { ref, owner: undefined, gaveUp, runs })
+  if (runs === 0) w.finished.push(id)
+}
+
+/** Stops a state its starter no longer asks for, while the starter goes on: a stop of its own, said when it ends. */
+function stopAlone(w: Working, r: Running): void {
+  const gaveUp: string[] = []
+  stopState(w, r, gaveUp)
+  stopping(w, r.ref, [r], gaveUp)
+}
+
+const stop = (w: Working, ref: string | undefined): void => {
+  const named = ref === undefined ? undefined : get(w.s.running, ref)
+  if (named !== undefined && named.starter !== undefined) {
+    // What a state started is that state's to stop: it follows from its data
+    defect(w, `${named.ref} was started by ${named.starter}, which alone stops it, so nothing was stopped`, {
+      ref: named.ref,
+    })
+    return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
+  }
+  const stopped: Running[] = []
+  if (ref === undefined) {
+    // The states an input started, the last started first: what they started goes with them
+    each(w.s.running, (r) => {
+      if (r.starter === undefined) stopped.push(r)
+    })
+    stopped.sort((a, b) => b.run - a.run)
+  } else if (named !== undefined) stopped.push(named)
+  // A stop of nothing has finished, and leaves the configuration the one it was given
+  if (stopped.length === 0) return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
+  const gaveUp: string[] = []
+  for (const r of stopped) stopState(w, r, gaveUp)
+  stopping(w, ref, stopped, gaveUp)
+  join(w)
+}
+
+/**
+ * Stops every state an owner's starts began, the last started first. Until all they launched has settled, a start
+ * for that owner is refused. It costs by what that owner has, whatever else runs.
+ */
+const drainOwner = (w: Working, owner: string): void => {
+  const gaveUp: string[] = []
+  const tops = get(w.s.owners, owner)?.tops
+  if (tops !== undefined) {
+    for (const run of ascending(tops).reverse()) stopState(w, current(w, must(get(tops, run))), gaveUp)
+  }
+  const theirs = get(w.s.owners, owner)
+  if (theirs === undefined) return void w.out.push({ kind: 'drained', owner, gaveUp })
+  const id = ++w.s.order
+  w.s.stopping = put(w.s.stopping, id, { ref: undefined, owner, gaveUp, runs: 0 })
+  w.s.owners = put(w.s.owners, owner, { ...theirs, drains: [...theirs.drains, id] })
+}
+
+// ---- What a state declares follows from its data ----
+
+const childRef = (ref: string, name: string, key: string | undefined): string =>
+  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key}`
+
+/** What a key is held under: the one a declaration with no `each` asks under is none. */
+const keyOf = (key: string | undefined): string => (key === undefined ? '' : `/${key}`)
+
+const setDecl = (w: Working, place: number, patch: Partial<Decl>): Decl => {
+  const next = { ...must(get(w.s.decls, place)), ...patch }
+  w.s.decls = put(w.s.decls, place, next)
+  return next
+}
+
+/** All of a declaration is to be brought to what it asks for, or what it has under one key. */
+const todo = (w: Working, place: number, key?: string): void => {
+  const so = get(w.s.dirty, place)
+  if (so === true) return
+  w.s.dirty = put(w.s.dirty, place, key === undefined ? true : put(so ?? empty<true>(), keyOf(key), true))
+}
+
+/** Whether two values a declaration was given are the same: plain values by what they hold, any other by which it is. */
+const same = (a: unknown, b: unknown, seen = new Map<object, object>()): boolean => {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (!plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return false
+  if (seen.get(a) === b) return true
+  seen.set(a, b)
+  const keys = Reflect.ownKeys(a)
+  if (keys.length !== Reflect.ownKeys(b).length) return false
+  return keys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(b, key) &&
+      same((a as Record<PropertyKey, unknown>)[key], (b as Record<PropertyKey, unknown>)[key], seen),
+  )
+}
+
+/** What a declaration's state declared it as, and where that state is. */
+const declarationOf = (w: Working, d: Decl): { r: Running; level: Level; declaration: Declaration; where: string } => {
+  const r = current(w, d.ref)
+  const level = must(r.levels[d.depth])
+  return { r, level, declaration: must(level.node.declared[d.index]), where: whereOf(d.ref, level.node) }
+}
+
+/** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
+const askFor = (
+  { kind, declared }: Declaration,
+  data: Data,
+  key: string | undefined,
+): Omit<Wanted, 'at'> | undefined => {
+  const args = declared.args === undefined ? (kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
+  if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
+  if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
+  freeze(args)
+  return { key, args }
+}
+
+/** A declaration that could not be asked is a defect, and what it has live goes on. */
+const unasked = (w: Working, d: Decl, { kind, name }: Declaration, where: string, error: unknown): void =>
+  defect(
+    w,
+    `${where} ${kind} ${name}: it could not be asked what it wants, so it goes on as it was: ${textOf(error)}`,
+    {
+      ref: d.ref,
+      inStep: true,
+      ...(error instanceof Refused ? {} : { error }),
+    },
+  )
+
+/**
+ * Asks a declaration what it wants, where it has not been asked for the values its fields now hold. One that
+ * throws, or gives what cannot be asked for, is a defect: what it has live goes on, and it is not asked again
+ * for the same values. It costs by the keys it is asked under, and nothing where its fields hold what they did.
+ */
+const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl => {
+  if (d.circle) return d
+  const { r, declaration, where } = declarationOf(w, d)
+  const values = declaration.from.map((field) => r.data[field])
+  if (!again && d.values !== undefined && values.every((value, at) => Object.is(value, d.values?.[at]))) return d
+  // All it has is looked at against what it now asks for
+  todo(w, d.place)
+  const { each } = declaration.declared
+  try {
+    const data = visible(r, d.depth)
+    const keys: readonly (string | undefined)[] = each === undefined ? [undefined] : each(data)
+    if (!Array.isArray(keys) || (each !== undefined && keys.some((key) => typeof key !== 'string')))
+      throw new Error('its each gives what is not a list of keys')
+    if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
+    const asked: (string | undefined)[] = []
+    let wanted = empty<Wanted>()
+    keys.forEach((key: string | undefined) => {
+      const item = askFor(declaration, data, key)
+      if (item === undefined) return
+      wanted = put(wanted, keyOf(key), { ...item, at: asked.length })
+      asked.push(key)
+    })
+    return setDecl(w, d.place, { values, asked, wanted })
+  } catch (error) {
+    unasked(w, d, declaration, where, error)
+    threw?.()
+    return setDecl(w, d.place, { values })
+  }
+}
+
+/** Asks a declaration again what it gives one key it asks for, and nothing of its other keys. */
+const askAgain = (w: Working, d: Decl, key: string, threw: () => void): Decl => {
+  const so = d.circle ? undefined : get(d.wanted, keyOf(key))
+  if (so === undefined) return d
+  const { r, declaration, where } = declarationOf(w, d)
+  try {
+    const item = askFor(declaration, visible(r, d.depth), key)
+    const wanted = item === undefined ? drop(d.wanted, keyOf(key)) : put(d.wanted, keyOf(key), { ...item, at: so.at })
+    return setDecl(w, d.place, { wanted })
+  } catch (error) {
+    unasked(w, d, declaration, where, error)
+    threw()
+    return d
+  }
+}
+
+/** Begins one thing a declaration asks for: starts the state, follows the view, or launches the read. */
+const begin = (w: Working, d: Decl, item: Wanted): void => {
+  const { r, level, declaration, where } = declarationOf(w, d)
+  const { key, args } = item
+  const live = (id: number, ref: string | undefined): void => {
+    const now = must(get(w.s.decls, d.place))
+    setDecl(w, d.place, { live: put(now.live, id, { key, args, id, ref }), keys: put(now.keys, keyOf(key), id) })
+  }
+  if (declaration.kind === 'starts') {
+    const ref = childRef(d.ref, declaration.name, key)
+    // What a state starts was read with it, so a state that is started is not read again
+    const root = taken(w, ref, r.owner) ?? must(declaration.child?.node)
+    const run = start(w, ref, root, args as Data, r, r.owner)
+    // One that could not be started is not asked for again until what it is asked from changes
+    if (run === undefined)
+      return void setDecl(w, d.place, { wanted: drop(must(get(w.s.decls, d.place)).wanted, keyOf(key)) })
+    return live(run, ref)
+  }
+  const id = nextId(w)
+  if (declaration.kind === 'follows') {
+    const { feature, view } = declaration.declared as Follows
+    w.out.push({ kind: 'follow', follow: id, ref: d.ref, feature, view, args })
+    w.s.follows = put(w.s.follows, id, d.place)
+    return live(id, undefined)
+  }
+  w.s.work = put(w.s.work, id, {
+    id,
+    run: r.run,
+    ref: d.ref,
+    depth: d.depth,
+    where,
+    kind: 'load',
+    name: declaration.name,
+    line: r.line,
+    owner: r.owner,
+    decl: d.place,
+    flying: true,
+    from: undefined,
+    args: undefined,
+    by: undefined,
+    chain: undefined,
+    answer: undefined,
+    done: undefined,
+    progress: undefined,
+  })
+  w.s.busy++
+  owe(w, r.line, r.owner)
+  setRunning(w, { ...r, levels: withLevel(r.levels, d.depth, { ...level, work: put(level.work, id, true) }) })
+  w.out.push({ kind: 'launch', work: id, ref: d.ref, fn: (declaration.declared as Loads).work, input: args })
+  live(id, undefined)
+}
+
+/** Ends one thing a declaration has live: stops the state, stops following the view, or drops the read. */
+const end = (w: Working, d: Decl, live: Live): void => {
+  const { declaration } = declarationOf(w, d)
+  if (declaration.kind === 'starts') stopAlone(w, current(w, must(live.ref)))
+  else if (declaration.kind === 'follows') {
+    w.out.push({ kind: 'unfollow', follow: live.id })
+    w.s.follows = drop(w.s.follows, live.id)
+  } else if (get(w.s.work, live.id)?.flying === true) {
+    // A read that settled already is only forgotten
+    w.out.push({ kind: 'abort', id: live.id })
+    gone(w, get(w.s.askedBy, live.id), workEnded)
+    w.s.work = put(w.s.work, live.id, { ...must(get(w.s.work, live.id)), flying: false })
+    const r = current(w, d.ref)
+    const level = must(r.levels[d.depth])
+    setRunning(w, { ...r, levels: withLevel(r.levels, d.depth, { ...level, work: drop(level.work, live.id) }) })
+  }
+  const now = must(get(w.s.decls, d.place))
+  setDecl(w, d.place, { live: drop(now.live, live.id), keys: drop(now.keys, keyOf(live.key)) })
+}
+
+/** The keys named, as a list. */
+const listed = (keys: PMap<true>): string[] => {
+  const list: string[] = []
+  each(keys, (_so, key) => list.push(key as string))
+  return list
+}
+
+/**
+ * Brings what is live to what the data asks for, one kind of change at a time, and says whether it made any.
+ * `begin` starts what is asked for and not there. `again` ends what is asked for with other args, or was told to
+ * reload, for `begin` to start anew. `end` ends what is no longer asked for. Each is done only when the one
+ * before it has nothing left and the step has nothing queued, so a key a later handler restores was never ended.
+ *
+ * Only the declarations that may not be as their data asks are looked at, in the order they came to be, and of
+ * each only what is under the keys that may differ, where it is known which.
+ */
+const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
+  let did = false
+  if (phase === 'again') {
+    // Each read is asked again once for what was asked of it, however many handlers asked
+    const asked = new Map<number, Set<string>>()
+    for (const { place, key } of w.reloads.splice(0)) {
+      const found = get(w.s.decls, place)
+      const once = key === undefined ? '' : `/${String(key)}`
+      let so = asked.get(place)
+      if (found === undefined || so?.has(once) || so?.has('')) continue
+      if (so === undefined) asked.set(place, (so = new Set()))
+      so.add(once)
+      let went = true
+      const threw = (): void => void (went = false)
+      // A key that is no text is one nothing is asked under
+      const d =
+        key === undefined
+          ? evaluate(w, found, true, threw)
+          : typeof key === 'string'
+            ? askAgain(w, found, key, threw)
+            : found
+      // One that could not be asked goes on as it was, which is not launched again
+      if (!went) continue
+      const ids = key === undefined ? ascending(d.live) : typeof key === 'string' ? [get(d.keys, keyOf(key))] : []
+      for (const id of ids) {
+        // What this step launched has not begun to run, so it reads what a reload would
+        if (id === undefined || id > w.since) continue
+        end(w, d, must(get(d.live, id)))
+        did = true
+      }
+      if (typeof key === 'string') todo(w, place, key)
+    }
+  }
+  // By place, since beginning a state adds what it declares after all there is, and it is asked in this same pass
+  let last = 0
+  for (;;) {
+    const due = ascending(w.s.dirty).filter((place) => place > last)
+    if (due.length === 0) return did
+    for (const place of due) {
+      last = place
+      const at = get(w.s.decls, place)
+      if (at === undefined) continue
+      const d = evaluate(w, at)
+      const which = must(get(w.s.dirty, place))
+      if (phase === 'begin') {
+        const starts = must(must(current(w, d.ref).levels[d.depth]).node.declared[d.index]).kind === 'starts'
+        const items =
+          which === true
+            ? d.asked.map((key) => get(d.wanted, keyOf(key)))
+            : listed(which)
+                .map((key) => get(d.wanted, key))
+                .sort((a, b) => (a?.at ?? 0) - (b?.at ?? 0))
+        for (const item of items) {
+          if (item === undefined || get(must(get(w.s.decls, place)).keys, keyOf(item.key)) !== undefined) continue
+          if (starts && w.count >= w.s.limits.budget) {
+            halt(w)
+            return true
+          }
+          begin(w, d, item)
+          did = true
+        }
+        continue
+      }
+      const ids =
+        which === true
+          ? ascending(d.live)
+          : listed(which)
+              .map((key) => get(d.keys, key))
+              .filter((id) => id !== undefined)
+              .sort((a, b) => a - b)
+      for (const id of ids) {
+        const live = must(get(d.live, id))
+        const want = get(d.wanted, keyOf(live.key))
+        if (phase === 'again' ? want === undefined || same(want.args, live.args) : want !== undefined) continue
+        end(w, d, live)
+        did = true
+      }
+    }
+  }
+}
+
+/** Runs the handler of something a declaration has live. One that sets a field it is asked from is a circle. */
+const deliver = (
+  w: Working,
+  place: number,
+  id: number,
+  kind: 'updated' | 'done' | 'progress',
+  call: (scope: KeyedScope) => Next | void,
+): void => {
+  const d = must(get(w.s.decls, place))
+  const { key } = must(get(d.live, id))
+  const { r, level, declaration, where } = declarationOf(w, d)
+  const { from, name } = declaration
+  const record = { ref: d.ref, kind, name } as const
+  let circle = false
+  handle(
+    w,
+    record,
+    () => {
+      apply(
+        w,
+        d.ref,
+        within(w, d.ref, d.depth, (scope) => call({ ...scope, key })),
+      )
+      const after = get(w.s.running, d.ref)
+      if (after === undefined || after.levels[d.depth]?.entry !== level.entry) return
+      if (from.every((field) => Object.is(after.data[field], r.data[field]))) return
+      circle = true
+      throw new Refused(
+        `it set a field its ${declaration.kind} ${name} is asked from, which would ask it again without end`,
+      )
+    },
+    (error) => {
+      if (!circle) return reportFailure(w, record, error)
+      // A circle asks for nothing more: what it has live is ended with what else the step no longer asks for, and
+      // it is not asked again while its state is active
+      setDecl(w, place, { asked: NO_KEYS, wanted: empty(), circle: true })
+      todo(w, place)
+      defect(w, `${where} ${declaration.kind} ${name} is a circle and asks for nothing more: ${textOf(error)}`, {
+        ref: d.ref,
+        inStep: true,
+      })
+    },
+  )
+}
+
+/** The rows of a view a state follows. Rows for a follow that has ended are too late. */
+const view = (w: Working, follow: number, rows: unknown): void => {
+  if (w.refusing) return
+  const place = get(w.s.follows, follow)
+  if (place === undefined) return
+  const { updated } = declarationOf(w, must(get(w.s.decls, place))).declaration.declared as Follows
+  deliver(w, place, follow, 'updated', (scope) => updated(rows, scope))
 }
 
 /** An ask arrives. One made by work nests under the asks that work answers, and is refused past the limit on depth. */
@@ -1398,15 +2089,24 @@ const KEYS = Object.freeze([
   'timers',
   'askers',
   'askedBy',
-  'gone',
+  'under',
+  'waits',
   'stopping',
+  'owners',
+  'decls',
+  'follows',
+  'dirty',
 ] as const satisfies readonly (keyof Cfg)[])
+
+/** What a configuration holds that names nothing a step gives or takes: a step that moved only these moved nothing. */
+const UNSEEN: ReadonlySet<string> = new Set(['order', 'dirty'])
 
 const finish = (w: Working, before: Config): Stepped => {
   if (w.handled.length === 0) {
     const was = open(before)
-    // `order` only names places, so an input that moved nothing else gives back the configuration it was given
-    const same = KEYS.every((key) => key === 'order' || w.s[key] === was[key])
+    // `order` only names places, and what is `dirty` only says where to look, so an input that moved nothing else
+    // gives back the configuration it was given. A drain gives a new one whatever it found, as the reference does
+    const same = w.input.kind !== 'drain' && KEYS.every((key) => UNSEEN.has(key) || w.s[key] === was[key])
     return { config: same ? before : close(Object.freeze(w.s)), outputs: w.out }
   }
   const changed: Record<string, Changed> = Object.create(null)
@@ -1473,8 +2173,13 @@ const create = (setup: Setup = {}): Config =>
       timers: empty<TimerEntry>(),
       askers: empty<Asker>(),
       askedBy: empty<Asker>(),
-      gone: empty<Gone>(),
+      under: empty<number>(),
+      waits: empty<number>(),
       stopping: empty<Stopping>(),
+      owners: empty<Owner>(),
+      decls: empty<Decl>(),
+      follows: empty<number>(),
+      dirty: empty<Todo>(),
     }),
   )
 
@@ -1483,8 +2188,10 @@ const count = (value: unknown): boolean => typeof value === 'number'
 
 /** What each kind of input must say for a step to be taken on it. What it carries is looked at where it is used. */
 const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = Object.freeze({
-  start: { ref: text },
+  start: { ref: text, owner: (value: unknown) => value === undefined || text(value) },
   stop: { ref: (value: unknown) => value === undefined || text(value) },
+  drain: { owner: text },
+  view: { follow: count },
   event: { to: text },
   ask: { to: text, name: text, from: text },
   progress: { work: count, updates: Array.isArray },
@@ -1582,6 +2289,9 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     moved: false,
+    reloads: [],
+    since: cfg.ids,
+    finished: [],
   }
   if (typeof read === 'string') {
     defect(w, `an input was not taken: ${read}`)
@@ -1605,6 +2315,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     if (input.kind === 'ask') freeze(input.args)
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
+    if (input.kind === 'view') freeze(input.rows)
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)
@@ -1615,10 +2326,16 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
 
   switch (input.kind) {
     case 'start':
-      start(w, input.ref, input.state, input.given === undefined ? {} : input.given)
+      startTop(w, input.ref, input.state, input.given === undefined ? {} : input.given, input.owner)
       break
     case 'stop':
       stop(w, input.ref)
+      break
+    case 'drain':
+      drainOwner(w, input.owner)
+      break
+    case 'view':
+      view(w, input.follow, input.rows)
       break
     case 'event':
       w.back.push({ ref: input.to, item: { kind: 'event', event: input.event, inside: false } })
@@ -1648,7 +2365,17 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
       break
   }
-  drain(w)
+  // What was said is handled, then what the data now asks for is begun, until both are quiet. Only then is what
+  // it no longer asks for ended, so that nothing a later handler of this step restores is ended and begun again.
+  for (;;) {
+    drain(w)
+    if (w.halted || w.refusing) break
+    if (reconcile(w, 'begin') || reconcile(w, 'again') || reconcile(w, 'end')) continue
+    // Every declaration that was looked at is as its data asks
+    w.s.dirty = empty()
+    break
+  }
+  join(w)
   return finish(w, config)
 }
 

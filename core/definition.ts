@@ -5,7 +5,7 @@
 // The tables of a state are chained to those of the state above it: a table holds what its own state declares and
 // has the table above as its prototype. A name is then found on the innermost state that declares it, which is the
 // order the contract gives, and a state costs only its own declarations to read.
-import type { Arm, Data, Def, Hold, Run, Value, Write } from '../contract/index.ts'
+import type { Arm, Data, Declared, Def, Hold, Run, Value, Write } from '../contract/index.ts'
 import { table } from './value.ts'
 
 /** What takes an event or an ask on a path: a state that postpones it, or the innermost handler of it. */
@@ -20,6 +20,28 @@ export interface Route {
 export interface Armed {
   readonly depth: number
   readonly arm: Arm
+}
+
+/** Where on a path something is declared: the depth of the state, and its place among what that state declares. */
+export interface Found {
+  readonly depth: number
+  readonly index: number
+}
+
+/** The state a `starts` begins, read with the definition that declares it: `node` is set before any of it runs. */
+export interface Slot {
+  node: Node | undefined
+}
+
+/** Something a state declares under `starts`, `follows` or `loads`: what it asks for follows from its data. */
+export interface Declaration {
+  readonly kind: 'starts' | 'follows' | 'loads'
+  readonly name: string
+  readonly declared: Declared
+  /** The fields it is asked from. */
+  readonly from: readonly string[]
+  /** The state it starts, where it starts one. */
+  readonly child: Slot | undefined
 }
 
 type Table<T> = Readonly<Record<string, T>>
@@ -51,6 +73,13 @@ export interface Node {
   readonly run: Run | undefined
   readonly setup: Def['setup']
   readonly invariants: readonly (readonly [string, (value: Value) => boolean | string])[]
+  /** What it starts, follows and loads, in that order and in the order declared. */
+  readonly declared: readonly Declaration[]
+  /** The states that may be named from it as started, and the reads that may be reloaded. Chained. */
+  readonly starts: Table<Found>
+  readonly loads: Table<Found>
+  /** What on the way down to it is asked from each field. Chained, each entry holding those above it. */
+  readonly reads: Table<readonly Found[]>
 }
 
 /** A declaration: an own enumerable key of a definition, and nothing it inherits. */
@@ -71,14 +100,27 @@ const set = <T>(table: Record<string, T>, name: string, value: T): void => {
 
 const fn = (value: unknown): boolean => typeof value === 'function'
 const maybe = (value: unknown): boolean => value === undefined || fn(value)
-const TABLES = Object.freeze(['on', 'internal', 'answers', 'arms', 'holds', 'invariants', 'data', 'states'] as const)
+const TABLES = Object.freeze([
+  'on',
+  'internal',
+  'answers',
+  'arms',
+  'holds',
+  'starts',
+  'follows',
+  'loads',
+  'invariants',
+  'data',
+  'states',
+] as const)
+const DECLARED = Object.freeze(['starts', 'follows', 'loads'] as const)
 const OWN_WORK = Object.freeze(['write', 'run'] as const)
 const HANDLERS = Object.freeze(['on', 'internal'] as const)
 
 /** The entries of a table a state declares, or none where it declares no such table. */
 const entriesOf = (
   def: Def,
-  key: 'holds' | 'answers' | 'on' | 'internal' | 'arms' | 'invariants',
+  key: 'holds' | 'answers' | 'on' | 'internal' | 'arms' | 'invariants' | 'starts' | 'follows' | 'loads',
 ): [string, unknown][] => Object.entries<unknown>(decl(def, key) ?? {})
 
 /**
@@ -128,6 +170,26 @@ const uncallable = (def: Def, where: string): string | undefined => {
   for (const [name, holds] of entriesOf(def, 'invariants')) {
     if (!fn(holds)) return `${where} declares an invariant ${name} that is not a function`
   }
+  for (const kind of DECLARED) {
+    for (const [name, declared] of entriesOf(def, kind)) {
+      const what = `${where} ${kind} ${name}`
+      if (!table(declared)) return `${what} with what is not a declaration`
+      if (!maybe(declared['each']) || !maybe(declared['args']))
+        return `${what} with an each or an args that is not a function`
+      const from = declared['from']
+      if (from !== undefined && !(Array.isArray(from) && from.every((field) => typeof field === 'string')))
+        return `${what} from what is not a list of fields`
+      if (kind === 'follows') {
+        if (typeof declared['feature'] !== 'string' || typeof declared['view'] !== 'string')
+          return `${what} with no feature or no view`
+        if (!fn(declared['updated'])) return `${what} with no updated`
+      }
+      if (kind === 'loads') {
+        if (!fn(declared['work']) || !fn(declared['done'])) return `${what} with no work or no done`
+        if (!maybe(declared['progress'])) return `${what} with a progress that is not a function`
+      }
+    }
+  }
   if (!maybe(decl(def, 'setup'))) return `${where} declares a setup that is not a function`
   const postpones: unknown = decl(def, 'postpones')
   if (postpones !== undefined && !(Array.isArray(postpones) && postpones.every((name) => typeof name === 'string')))
@@ -143,6 +205,8 @@ const build = (
   above: Node | undefined,
   /** The state above that declares a write, as it is named in what is wrong: a path has at most one. */
   writes: string | undefined,
+  /** The definitions reached as states another starts, each read once however often it is reached. */
+  seen: Map<Def, Slot>,
 ): Node | string => {
   if (!table(def)) return `${where} is not a definition`
   if (decl(def, 'write') !== undefined) {
@@ -159,6 +223,32 @@ const build = (
     if (field === '__proto__') return `${where} declares a field named __proto__`
     if (field in declares) return `${where} declares the field ${field}, which a state above it declares`
     set(declares, field, depth)
+  }
+
+  const declared: Declaration[] = []
+  for (const kind of DECLARED) {
+    for (const [name, one] of entriesOf(def, kind)) {
+      const from = (one as Declared).from ?? []
+      for (const field of from) {
+        if (!(field in declares))
+          return `${where} ${kind} ${name} from the field ${field}, which neither it nor a state above it declares`
+      }
+      declared.push({ kind, name, declared: one as Declared, from, child: undefined })
+    }
+  }
+  for (const [at, one] of declared.entries()) {
+    if (one.kind !== 'starts') continue
+    // A state may start one of its own kind, so a definition is read once however often it is reached
+    const state = (one.declared as { state: Def }).state
+    let slot = seen.get(state)
+    if (slot === undefined) {
+      slot = { node: undefined }
+      seen.set(state, slot)
+      const made = build(state, 0, '', `${where}'s ${one.name}`, undefined, undefined, seen)
+      if (typeof made === 'string') return made
+      slot.node = made
+    }
+    declared[at] = { ...one, child: slot }
   }
 
   const inner = decl(def, 'states')
@@ -207,6 +297,15 @@ const build = (
     for (const name of Object.keys(timers)) set(arms, name, { depth, arm: timers[name] as Arm })
   }
 
+  const starts = chained(above?.starts)
+  const loads = chained(above?.loads)
+  const reads = chained(above?.reads)
+  for (const [index, one] of declared.entries()) {
+    if (one.kind === 'starts') set(starts, one.name, { depth, index })
+    if (one.kind === 'loads') set(loads, one.name, { depth, index })
+    for (const field of new Set(one.from)) set(reads, field, [...(reads[field] ?? []), { depth, index }])
+  }
+
   const states: Record<string, Node> | undefined = inner === undefined ? undefined : chained<Node>(undefined)
   const node: Node = {
     def,
@@ -226,6 +325,10 @@ const build = (
     run: decl(def, 'run'),
     setup: decl(def, 'setup'),
     invariants: Object.entries(decl(def, 'invariants') ?? {}),
+    declared,
+    starts: Object.freeze(starts),
+    loads: Object.freeze(loads),
+    reads: Object.freeze(reads),
   }
   if (inner !== undefined && states !== undefined) {
     for (const name of names) {
@@ -237,6 +340,7 @@ const build = (
         `${where}.${name}`,
         node,
         writes,
+        seen,
       )
       if (typeof made === 'string') return made
       set(states, name, made)
@@ -248,7 +352,13 @@ const build = (
 
 /**
  * The definition as its root state, or what is wrong with it, found whole before anything is started from it, so
- * that nothing a step later reads of it can be other than what it is called as. It costs by the size of the
- * definition, once for each state started.
+ * that nothing a step later reads of it can be other than what it is called as. The states it starts are read with
+ * it, each definition once, so starting one of them later reads nothing. It costs by the size of the definition and
+ * of those it starts, once for each state an input starts.
  */
-export const compile = (def: Def, ref: string): Node | string => build(def, 0, '', ref, undefined, undefined)
+export const compile = (def: Def, ref: string): Node | string => {
+  const seen = new Map<Def, Slot>()
+  const root = build(def, 0, '', ref, undefined, undefined, seen)
+  for (const slot of seen.values()) Object.freeze(slot)
+  return root
+}
