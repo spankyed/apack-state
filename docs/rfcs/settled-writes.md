@@ -573,7 +573,7 @@ number its reader slot holds. `durable` is answered for `seq ?? readSeq`, where 
 whenever the unit wrote nothing. The gate's barrier is then `seq ?? readSeq` for every step, with no rule of its own
 for a step that wrote nothing.
 
-Two things were settled after that:
+Four things were settled after that:
 
 - **Numbers are ordered across hardwood's epochs, and durability is not.** elmdb gives JavaScript
   `(epoch << 32) | place` (`seq_to_u64`, `crates/elmdb-hardwood/src/layout.rs` at `de4fdc36`), so a number of a later
@@ -583,13 +583,11 @@ Two things were settled after that:
   head's answer arrives. The fourth defect below is #186 doing otherwise.
 - **`close()` syncs once more**, answers the waits that sync covers, and rejects the rest as closed, which the gate
   reads as unknown.
+- **The middle answer is spelled `not_yet`**, as #186 types it.
+- **`transact`'s `waitDurable` option leaves the node binding.** The blocking wait stays in Rust.
 
-Four things are open between the two repositories:
+Two things are open between the two repositories:
 
-- whether the middle answer is spelled `not_yet`, as #186 types it, or `notYet`, as elmdb's owed spec has it.
-  elmdb's session and this RFC lean to `not_yet`;
-- whether `transact`'s `waitDurable` option stays in the node binding. Both lean to dropping it there and keeping
-  the blocking wait in Rust;
 - what elmdb does at epoch 2^21, past which the number is not exact in JavaScript. What is asked is a refusal, and
   never a rounded number;
 - whether hardwood's answer for a number of an earlier epoch, by the end its epochs tree records, is built at the
