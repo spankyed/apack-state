@@ -43,7 +43,13 @@ import { ascending, drop, each, empty, get, type PMap, put } from './map.ts'
 // ---- The configuration ----
 
 type Item =
-  | { readonly kind: 'event'; readonly event: AnyEvent; readonly inside: boolean }
+  | {
+      readonly kind: 'event'
+      readonly event: AnyEvent
+      readonly inside: boolean
+      /** What reported it, where something held did. */
+      readonly hold?: number
+    }
   | { readonly kind: 'ask'; readonly name: string; readonly args: unknown; readonly from: string }
 
 interface Queued {
@@ -614,10 +620,12 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     now: w.now,
     raise: (event) => {
       alive()
+      freeze(event)
       w.back.push({ ref, item: { kind: 'event', event, inside: true } })
     },
     tell: (to: string | Peer, event) => {
       alive()
+      freeze(event)
       if (typeof to === 'string') w.back.push({ ref: to, item: { kind: 'event', event, inside: false } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
     },
@@ -776,6 +784,12 @@ const keep = (w: Working, r: Running, depth: number, queued: Queued): void => {
   w.out.push({ kind: 'trace', about: 'kept', line: `${where} postpones ${name}` })
 }
 
+/** What is held under `id` while it may report: from when its acquire begins until its state is left. */
+const reporting = (w: Working, id: number): HoldEntry | undefined => {
+  const hold = get(w.s.holds, id)
+  return hold !== undefined && (hold.status === 'acquiring' || hold.status === 'held') ? hold : undefined
+}
+
 const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): void => {
   const r = get(w.s.running, queued.ref)
   const type: unknown = (item.event as AnyEvent | undefined)?.type
@@ -784,6 +798,14 @@ const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): 
     return
   }
   const leaf = leafOf(r)
+  if (item.hold !== undefined && reporting(w, item.hold) === undefined) {
+    w.out.push({
+      kind: 'trace',
+      about: 'dropped',
+      line: `${whereOf(r.ref, leaf)}: ${type} was reported by what it no longer holds`,
+    })
+    return
+  }
   const route = (item.inside ? leaf.inside : leaf.outside)[type]
   if (route === undefined) {
     w.out.push({ kind: 'trace', about: 'ignored', line: `${whereOf(r.ref, leaf)} does not handle ${type}` })
@@ -1030,9 +1052,9 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
 
 /** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
 const reported = (w: Working, id: number, event: AnyEvent): void => {
-  const hold = get(w.s.holds, id)
-  if (hold === undefined || (hold.status !== 'acquiring' && hold.status !== 'held') || w.refusing) return
-  w.back.push({ ref: hold.ref, item: { kind: 'event', event, inside: true } })
+  const hold = reporting(w, id)
+  if (hold === undefined || w.refusing) return
+  w.back.push({ ref: hold.ref, item: { kind: 'event', event, inside: true, hold: id } })
 }
 
 const released = (w: Working, id: number, failed: WorkFailure | undefined): void => {
@@ -1050,10 +1072,12 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
 const NO_DATA: Data = Object.freeze({})
 
 const start = (w: Working, ref: string, state: Def, give: Data): void => {
-  if (get(w.s.running, ref) !== undefined)
-    return defect(w, `${ref}: a state runs there already, so nothing was started`, { ref })
-  const root = compile(state, ref)
-  if (typeof root === 'string') return defect(w, `${root}, so nothing was started`, { ref })
+  // Every start is a step: one that cannot be taken is logged as refused
+  const root = get(w.s.running, ref) === undefined ? compile(state, ref) : `${ref}: a state runs there already`
+  if (typeof root === 'string') {
+    w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
+    return defect(w, `${root}, so nothing was started`, { ref, inStep: true })
+  }
   handle(w, { ref, kind: 'start', name: 'start' }, () => {
     const run = nextId(w)
     const value: Value = Object.freeze({ at: '', data: NO_DATA })
@@ -1243,6 +1267,12 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
       answer(w, input.from, failure('unavailable', `the system takes no more steps, so ${input.name} was not taken`))
     return finish(w, config)
   }
+
+  // What an input hands a handler is frozen through, so that a handler cannot make the input another input
+  if (input.kind === 'event') freeze(input.event)
+  if (input.kind === 'ask') freeze(input.args)
+  if (input.kind === 'settled') freeze(input.outcome)
+  if (input.kind === 'reported') freeze(input.event)
 
   switch (input.kind) {
     case 'start':

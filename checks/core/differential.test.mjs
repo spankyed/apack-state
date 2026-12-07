@@ -207,6 +207,21 @@ const broken = [
   define({ states: { a: {} } }),
   define({ initial: 'a', states: { a: {}, 'b.c': {} } }),
   define({ data: { must: given }, initial: 'a', states: { a: {} } }),
+  define({
+    write: { work, done },
+    initial: 'a',
+    states: { a: { initial: 'b', states: { b: { write: { work, done } } } } },
+  }),
+  define({ run: { done } }),
+  define({ write: { work } }),
+  define({ initial: 'a', states: { a: { holds: { h: { acquire } } } } }),
+  define({ holds: { h: { acquire, release, failed: 1 } } }),
+  define({ answers: { GET: { work } } }),
+  define({ answers: { GET: { work, done, prepare: 1 } } }),
+  define({ initial: 'a', states: { a: { on: { GO: 1 } } } }),
+  define({ internal: { GO: null } }),
+  define({ arms: { t1: { after: 1 } } }),
+  define({ setup: 1 }),
 ]
 
 // What a change may name on each definition: the paths it has, and the fields declared on the way to each
@@ -454,6 +469,7 @@ const tally = (seen, outputs) => {
   const count = (key) => seen.set(key, (seen.get(key) ?? 0) + 1)
   for (const output of outputs) {
     count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
+    if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
     if (output.kind === 'defect')
       count(
