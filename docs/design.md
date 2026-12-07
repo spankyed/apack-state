@@ -548,8 +548,7 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
 - **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host
   refuses a second ask under a name that has one open, by throwing. An ask given no name is given one of its own.
-- **Rows a view hands as it is followed are rows of it**, and a view those rows end is stopped as soon as it has
-  said how.
+- **Rows a view hands as it is followed are rows of it.**
 - **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
