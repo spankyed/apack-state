@@ -275,7 +275,7 @@ export const define = <D extends Def>(def: D): D => {
 // ---- What a kernel is given ----
 
 export interface Limits {
-  /** How many handlers one step may run before it is halted. */
+  /** How many handlers one step may run before it is halted. Each update of a batch of progress is one. */
   readonly budget: number
   /** How many events and asks may be kept under one parent. */
   readonly keep: number
@@ -315,7 +315,7 @@ export type Input = { readonly at: Time } & (
       readonly name: string
       readonly args: unknown
       readonly from: string
-      /** The work that asks, where work does. */
+      /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
       readonly by?: number
     }
   | { readonly kind: 'asker-gone'; readonly from: string }

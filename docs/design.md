@@ -259,9 +259,12 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **Progress.** A batch of what work reported is one input. An answer's goes to its asker as an output and is no
   step; a state's own work's runs the `progress` its `write` or `run` declares, once for each update, in one step.
   A handler of progress that drops the work ends the batch. Past the limit on steps, or once the work has settled
-  or was dropped, it is ignored.
+  or was dropped, it is ignored. Each update is a handler run and counts against the step's budget: a batch that
+  would pass it halts the step, and the rest of the batch is dropped with what the step had queued.
 - **An ask made by work** says which work made it (`by`). It is given up when that work settles or is dropped: its
-  work is aborted and answers nobody, and one that was kept ends. An ask by work that has ended is `abandoned`.
+  work is aborted and answers nobody, one that was kept ends, and each is answered `abandoned`. Work that was
+  dropped may be running yet, awaiting what it asked, and is owed an end to it; the kernel gives it, so no runtime
+  has to. An ask by work that has ended is `abandoned` as well. An asker that left is still sent nothing.
 - **Depth.** An ask made by the work of an answer is one deeper than the ask that work answers. At `limits.asks`
   deep the next is failed, as a defect that names the cycle from the ask it comes back to, or the whole chain.
 - **What only a host does is held on a host.** A kernel is a function: it queues no input, calls nothing back and

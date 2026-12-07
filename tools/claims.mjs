@@ -119,7 +119,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'A step whose own queue passes its budget is reported as a defect and ends as halted: what it had accepted is committed, and later inputs are still taken.',
+    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -280,7 +280,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.ask-ends-with-it',
-    says: 'An ask made by work is given up when the work ends or is dropped.',
+    says: 'An ask made by work is given up when the work ends or is dropped: its work is aborted, it is taken from what is kept, and it is answered as abandoned, since work that was dropped may be running yet and awaiting it. An ask by work that has already ended is answered the same way.',
     from: `${RFC} §2.4`,
     needs: BEHAVIOUR,
   },
@@ -314,7 +314,7 @@ export const CLAIMS = [
   // ---- Asks and answers ----
   {
     id: 'answer.ends-once',
-    says: 'Every ask ends exactly once: answered, refused, failed, given up because its asker left, or unavailable because nothing takes it.',
+    says: 'Every ask ends exactly once: answered, refused, failed, abandoned because the work that made it ended, given up with nothing sent because its asker left, or unavailable because nothing takes it.',
     from: `${RFC} §2.7; ${GUARANTEES}, Handle semantics`,
     needs: PROTOCOL,
   },

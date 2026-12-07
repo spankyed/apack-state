@@ -117,6 +117,58 @@ export const progress: readonly Case[] = [
     },
   },
 
+  // holds: step.runaway-halts
+  {
+    name: 'each update of a batch of progress is a handler run, so a batch past the budget halts its step',
+    run: (kernel) => {
+      const state = define({
+        data: { seen: [] as unknown[], raised: 0 },
+        run: {
+          work: () => {},
+          progress: (update, { data, raise }) => {
+            if (update === 'raise') raise({ type: 'SEEN' })
+            return { data: { seen: [...(data['seen'] as unknown[]), update] } }
+          },
+        },
+        internal: { SEEN: (_event, { data }) => ({ data: { raised: (data['raised'] as number) + 1 } }) },
+      })
+      const b = bench(kernel, { limits: { budget: 3 } })
+      const work = only(b.start('s', state), 'launch').work
+      const within = progressed(b, work, 1, 2, 3)
+      equal(
+        [logOf(within)?.status, of(within, 'defect'), b.read('s')?.data['seen']],
+        ['committed', [], [1, 2, 3]],
+        'a batch of as many updates as the budget is handed over whole',
+      )
+
+      const out = progressed(b, work, 4, 5, 6, 7, 8)
+      equal(logOf(out)?.handled.length, 3, 'a longer one runs its budget of handlers')
+      equal(logOf(out)?.status, 'halted', 'and its step is halted')
+      equal(of(out, 'defect').length, 1, 'which is a defect, once')
+      equal(b.read('s')?.data['seen'], [1, 2, 3, 4, 5, 6], 'what it had accepted is committed')
+      equal(
+        of(out, 'trace')
+          .filter((trace) => trace.about === 'dropped')
+          .map((trace) => trace.line),
+        ['s: 2 of what its run said was dropped with a halted step'],
+        'and the rest of what the work said is dropped, which is traced',
+      )
+
+      const raising = progressed(b, work, 'raise', 'raise', 9, 10)
+      equal(
+        [logOf(raising)?.handled.length, logOf(raising)?.status, of(raising, 'defect').length],
+        [3, 'halted', 1],
+        'a batch that is halted with events raised is halted once',
+      )
+      equal(b.read('s')?.data['raised'], 0, 'and what its handlers raised is dropped with it')
+      equal(
+        [logOf(progressed(b, work, 'raise', 11))?.status, b.read('s')?.data['raised']],
+        ['committed', 1],
+        'and the next batch is taken',
+      )
+    },
+  },
+
   // holds: work.ask-ends-with-it
   {
     name: 'an ask made by work is given up when the work ends or is dropped, and work that has ended asks nothing',
@@ -132,7 +184,10 @@ export const progress: readonly Case[] = [
       const keeping = define({
         initial: 'busy',
         answers: { PING: () => void pinged++ },
-        states: { busy: { postpones: ['PING'], on: { FREE: () => ({ at: 'free' }) } }, free: {} },
+        states: {
+          busy: { postpones: ['PING'], on: { FREE: () => ({ at: 'free' }) } },
+          free: { on: { BUSY: () => ({ at: 'busy' }) } },
+        },
       })
       const b = bench(kernel)
       b.start('asks', asking)
@@ -155,6 +210,11 @@ export const progress: readonly Case[] = [
         'and an ask of its that was kept ends, which is traced',
       )
       equal(kindOf(answersTo(ended, 'x')[0]), 'ok', 'in the step that answers its own asker')
+      equal(
+        [answersTo(ended, 'first').map(kindOf), answersTo(ended, 'first-kept').map(kindOf)],
+        [['abandoned'], ['abandoned']],
+        'and each is answered as abandoned, the one in flight and the one kept',
+      )
       equal(of(b.settle(nested), 'answer'), [], 'what the aborted work gives then answers nobody')
 
       // The work is dropped
@@ -168,11 +228,22 @@ export const progress: readonly Case[] = [
         'when work is dropped, it is aborted and so is the work of what it asked',
       )
       equal(of(left, 'trace').filter((trace) => trace.about === 'gone').length, 1, 'and its kept ask ends')
-      equal(of(b.settle(under), 'answer'), [], 'answering nobody')
+      equal(
+        [answersTo(left, 'y'), answersTo(left, 'second'), answersTo(left, 'second-kept')].map((answers) =>
+          answers.map(kindOf),
+        ),
+        [['abandoned'], ['abandoned'], ['abandoned']],
+        'the dropped work may be running yet, so each ask it made is answered as abandoned, as its own is',
+      )
+      equal(of(b.settle(under), 'answer'), [], 'and what the aborted work gives then answers nobody')
 
       b.event('keeps', 'FREE')
       equal(pinged, 0, 'an ask that ended while kept is never handled')
-      equal([...answersTo(b.all, 'first-kept'), ...answersTo(b.all, 'second-kept')], [], 'and never answered')
+      equal(
+        [answersTo(b.all, 'first-kept').length, answersTo(b.all, 'second-kept').length],
+        [1, 1],
+        'and is answered that once',
+      )
 
       // Work that has ended
       for (const [what, work] of [
@@ -193,6 +264,22 @@ export const progress: readonly Case[] = [
       const other = only(b.ask('slow', 'PING', 'outside'), 'launch').work
       equal(of(b.settle(third), 'abort'), [{ kind: 'abort', id: kept }], 'only what that work asked is given up')
       equal(kindOf(answersTo(b.settle(other), 'outside')[0]), 'ok', 'and an ask of anyone else is answered')
+
+      // An asker that left is told nothing, and what it asked through work is not told either
+      const fourth = only(b.ask('asks', 'GO', 'leaver'), 'launch').work
+      b.event('keeps', 'BUSY')
+      askBy(b, fourth, 'keeps', 'PING', 'fourth-kept')
+      const leaving = b.step({ kind: 'asker-gone', from: 'leaver' })
+      equal(
+        [of(leaving, 'abort').map((abort) => abort.id), of(leaving, 'answer')],
+        [[fourth], []],
+        'an asker that left has its work aborted and is sent nothing',
+      )
+      equal(
+        answersTo(b.settle(fourth), 'fourth-kept').map(kindOf),
+        ['abandoned'],
+        'and what that work asked ends when the work does',
+      )
     },
   },
 
