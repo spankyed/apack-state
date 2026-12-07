@@ -533,12 +533,14 @@ the booting app's own is never repaired, even when it was written before this bo
 before the test of when it was written (`parseStagingDir`, `packs/staging.ts`).
 
 The first edge shows what "can be listed" has to mean: the listing says everything the reconciliation needs. A
-directory says a build is there. It does not say which install put it there or what record that install was about to
-write, and boot needs both to finish the work or undo it. So the installer needs what it is about to do written down
-and synced before its first rename: the pack, the step it has reached, the build moved aside if there is one, the
-record it will write, and who is writing. Recovery reads that and stops inferring from directory names, which closes
-both edges, and a leftover that has none is reported and left where it is. It is a file beside the directories and
-not a row: the record it protects is a file, and a row and a file cannot be made to commit together.
+directory says a build is there. It does not say that an install was under way or what the pack's record was before
+it. Two fixes close the edge. The small one writes the record before the rename on a first install, since boot
+already drops a record whose directory is gone (`forgetPacksExcept`). The general one writes down, before the first
+rename, the directories being moved, the pack's row as it was and who is writing, and removes that file last, so a
+file found at boot means the install was never answered for and recovery puts back what was there. apack chose the
+general one, in place of its record-recovery file and the reading of directory names (its pull request 734, open).
+It is a file beside the directories and not a row: the record it protects is a file, and a row and a file cannot be
+made to commit together.
 
 A pack whose start fails inside `COMMIT_INSTALL` has nothing undone by the step. The failure is caught where the
 pack is started and reported as "installed but", so the step is kept, with the rows of an `onInit` that had
