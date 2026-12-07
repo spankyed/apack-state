@@ -430,6 +430,8 @@ What reading apack for them found:
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
   one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
   gives is what `done` takes.
+- **A field marked as given is given.** A shape that writes one with a `?` is read as if it had not: a move and a
+  start give it, and a handler reads it as there.
 - **A started state is given the fields its shape marks as given**, its own and those of the states it starts in, by
   `args`, which is needed where it marks any. `args` gives those fields and no other, written there or not: a table
   with a field more, a promise, text and a list each do not compile. `from` names fields the state has.
