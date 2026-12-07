@@ -1,10 +1,13 @@
 // The ledger read against the tree. A claim is held, for one kind of evidence, when a file in that kind's directory
 // carries `// holds: <id>`; nothing else makes it held, and deleting the mark takes it back to open. Where the kind
-// has a suite, the mark counts only over a case the suite exports, so a case nothing runs holds nothing. This cannot
-// tell whether what is under a mark really tests the claim: mutation testing answers that.
+// has a suite, the mark counts only over an entry of the list the suite exports, so a case nothing runs holds nothing.
+// Where the kind has a project, the mark counts only in a file that project names, so a program nothing compiles holds
+// nothing. This cannot tell whether what is under a mark really tests the claim: mutation testing answers that.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { projectIncludes } from './project.mjs'
+import { suiteEntries } from './suite.mjs'
 
 const ID = /^[a-z]+(\.[a-z0-9]+(-[a-z0-9]+)*)+$/
 const MARK = /^\s*\/\/\s*holds:(.*)$/
@@ -17,8 +20,10 @@ const SKIPPED = new Set(['node_modules', 'dist', 'docs', 'tools'])
 const BETWEEN = String.raw`(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*`
 const DECLARED = String.raw`(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+(?:\s*:[^=\n]+)?\s*=)?`
 const QUOTED = String.raw`(?:'((?:[^'\\\n]|\\[\s\S])*)'|"((?:[^"\\\n]|\\[\s\S])*)")`
-// A case: an object, bare or declared as a variable, whose first property is `name` and a quoted string, whole
-const CASE = new RegExp(`${BETWEEN}${DECLARED}${BETWEEN}\\{${BETWEEN}name\\s*:${BETWEEN}${QUOTED}${BETWEEN}[,}]`, 'y')
+// A case: an object, bare or declared as a variable, whose first property is `name` and a quoted string, whole. It is
+// read in two parts, what stands before its opening brace and what stands from it, so that where the brace is is known
+const BEFORE_CASE = new RegExp(`${BETWEEN}${DECLARED}${BETWEEN}`, 'y')
+const CASE = new RegExp(`\\{${BETWEEN}name\\s*:${BETWEEN}${QUOTED}${BETWEEN}[,}]`, 'y')
 const ESCAPE = /\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r?\n|[\s\S])/g
 const ESCAPED = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }
 
@@ -31,17 +36,17 @@ const said = (written) =>
     return ESCAPED[escape] ?? escape
   })
 
-/** The case that starts at `from` in `text`, as its name and where the match ends, or undefined where no case does. */
-function caseAt(text, from) {
-  CASE.lastIndex = from
+/**
+ * What a mark that ends at `from` in `text` is over: the name of the case that follows it, and the offset of that
+ * case's opening brace, which marks over one case share. Both undefined where no case follows.
+ */
+function overAt(text, from) {
+  BEFORE_CASE.lastIndex = from
+  BEFORE_CASE.exec(text)
+  const where = BEFORE_CASE.lastIndex
+  CASE.lastIndex = where
   const found = CASE.exec(text)
-  return found ? { name: said(found[1] ?? found[2]), ends: CASE.lastIndex } : undefined
-}
-
-/** What a mark is over: the case's name, and where in its file that case is, which marks over one case share. */
-const overAt = (text, from) => {
-  const found = caseAt(text, from)
-  return found === undefined ? { over: undefined, where: undefined } : { over: found.name, where: found.ends }
+  return found ? { over: said(found[1] ?? found[2]), where } : { over: undefined, where: undefined }
 }
 
 export const familyOf = (id) => id.slice(0, id.indexOf('.'))
@@ -97,8 +102,9 @@ export function kindOf(file, kinds) {
 }
 
 /**
- * Every `// holds:` line under `root`, as `{ file, line, id, over }` with `file` relative and slash-separated.
- * `over` is the name of the case the mark is written over, or undefined where what follows it is not a case.
+ * Every `// holds:` line under `root`, as `{ file, line, id, over, where }` with `file` relative and slash-separated.
+ * `over` is the name of the case the mark is written over and `where` the offset of that case's opening brace, both
+ * undefined where what follows the mark is not a case.
  */
 export function findMarks(root) {
   const marks = []
@@ -151,8 +157,11 @@ export function judge({ claims, kinds }, marks) {
   return { problems, held }
 }
 
-/** The names of the cases a suite runs, each the `name` of an entry of the list its index exports, or why not. */
-async function suiteNames(root, { index, list }) {
+/**
+ * What a suite runs, or why that cannot be said: `names`, the `name` of each entry of the list its index exports when
+ * it is loaded, and `entries`, where each entry of that list is written (tools/suite.mjs).
+ */
+async function suiteOf(root, { index, list }) {
   const file = path.join(root, index)
   if (!fs.existsSync(file)) return { not: `whose suite ${index} is not there` }
   let exported
@@ -162,16 +171,27 @@ async function suiteNames(root, { index, list }) {
     return { not: `whose suite ${index} could not be loaded: ${error?.message ?? error}` }
   }
   if (!Array.isArray(exported[list])) return { not: `whose suite ${index} does not export the list \`${list}\`` }
+  const entries = suiteEntries(file, list)
+  if (entries === undefined) {
+    return { not: `whose suite ${index} does not write the list \`${list}\` as an array of its entries` }
+  }
   return {
     names: new Set(exported[list].map((entry) => entry?.name).filter((name) => typeof name === 'string')),
+    entries,
   }
 }
 
-/**
- * The marks that are over something that runs. A kind of evidence may declare a suite, `{ index, list }`: a module
- * that exports, as `list`, the cases that are run. A mark of such a kind counts only when a case follows it and a case
- * of that name is in the list; any other is a problem and is left out. A mark of a kind with no suite always counts.
- */
+/** Whether a kind's project names a file, as a function of the file, or why that cannot be said. */
+function projectOf(root, project) {
+  const file = path.join(root, project)
+  if (!fs.existsSync(file)) return { not: `whose project ${project} is not there` }
+  try {
+    return { includes: projectIncludes(file) }
+  } catch (error) {
+    return { not: `whose project ${project} cannot be read: ${error?.message ?? error}` }
+  }
+}
+
 /** Whether another mark of the same kind is over a case of the same name that is not this mark's case. */
 function second(marks, mark, kinds) {
   const kind = kindOf(mark.file, kinds)
@@ -183,30 +203,59 @@ function second(marks, mark, kinds) {
   )
 }
 
+/** Why a mark of a kind with a suite does not count, said after `at`, or undefined where it does. */
+function unrun(root, kinds, marks, mark, { names, entries, not }) {
+  const kind = kindOf(mark.file, kinds)
+  const { index } = kinds[kind].suite
+  const over = `over the case named '${mark.over}'`
+  if (mark.over === undefined) {
+    return `and no case follows it: a ${kind} mark is over an object whose \`name\` is a quoted string`
+  }
+  if (names === undefined) return `as ${kind}, ${not}`
+  if (!names.has(mark.over)) return `${over}, which is not one the suite runs (${index})`
+  if (second(marks, mark, kinds)) {
+    return `${over}, and another ${kind} mark is over a second case of that name, so neither is known to be the one the suite runs`
+  }
+  if (!entries.has(`${path.join(root, mark.file)}:${mark.where}`)) {
+    return `${over}, which is not the entry of that name the suite runs: a mark counts over an entry written in the list ${index} exports, or in an array that list spreads`
+  }
+  return undefined
+}
+
+/** Why a mark of a kind with a project does not count, said after `at`, or undefined where it does. */
+function uncompiled(root, kinds, mark, { includes, not }) {
+  const kind = kindOf(mark.file, kinds)
+  if (includes === undefined) return `as ${kind}, ${not}`
+  if (includes(path.join(root, mark.file))) return undefined
+  return `in ${mark.file}, which its project ${kinds[kind].project} does not name, so nothing compiles it`
+}
+
+/**
+ * The marks that are over something that is run or compiled. A kind of evidence may declare a suite,
+ * `{ index, list }`: a module that exports, as `list`, the cases that are run. A mark of such a kind counts only over
+ * an entry of that list: the object the mark is over has to be written in the list, or in an array the list spreads,
+ * and be the one case of its name that is marked. A kind may instead declare a project, a tsconfig.json: a mark of
+ * such a kind counts only in a file that project names. Any other mark of either is a problem and is left out. A
+ * mark of a kind with neither always counts.
+ */
 export async function reached(root, kinds, marks) {
   const problems = []
   const counted = []
-  const suites = new Map()
+  const asked = new Map()
   for (const mark of marks) {
     const kind = kindOf(mark.file, kinds)
-    const suite = kind === undefined ? undefined : kinds[kind].suite
-    if (suite === undefined) {
+    const { suite, project } = kinds[kind] ?? {}
+    if (suite === undefined && project === undefined) {
       counted.push(mark)
       continue
     }
-    if (!suites.has(kind)) suites.set(kind, await suiteNames(root, suite))
-    const { names, not } = suites.get(kind)
-    const at = `${mark.file}:${mark.line}: holds ${mark.id}`
-    if (mark.over === undefined) {
-      problems.push(`${at} and no case follows it: a ${kind} mark is over an object whose \`name\` is a quoted string`)
-    } else if (names === undefined) problems.push(`${at} as ${kind}, ${not}`)
-    else if (!names.has(mark.over)) {
-      problems.push(`${at} over the case named '${mark.over}', which is not one the suite runs (${suite.index})`)
-    } else if (second(marks, mark, kinds)) {
-      problems.push(
-        `${at} over the case named '${mark.over}', and another ${kind} mark is over a second case of that name, so neither is known to be the one the suite runs`,
-      )
-    } else counted.push(mark)
+    if (!asked.has(kind)) asked.set(kind, suite === undefined ? projectOf(root, project) : await suiteOf(root, suite))
+    const why =
+      suite === undefined
+        ? uncompiled(root, kinds, mark, asked.get(kind))
+        : unrun(root, kinds, marks, mark, asked.get(kind))
+    if (why === undefined) counted.push(mark)
+    else problems.push(`${mark.file}:${mark.line}: holds ${mark.id} ${why}`)
   }
   return { problems, marks: counted }
 }
@@ -244,8 +293,9 @@ export function render({ claims, kinds, stages, families }, held) {
     '`npm run claims:update` from `tools/claims.mjs` and the `// holds:` lines in the tree, and held to them by',
     '`npm run check`. Do not edit it.',
     '',
-    'A claim is held, for one kind of evidence, by a file of that kind that names it, over a case the kind’s suite',
-    'runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.',
+    'A claim is held, for one kind of evidence, by a file of that kind that names it: over an entry of the list the',
+    'kind’s suite exports where it has a suite, and in a file the kind’s project names where it has a project.',
+    '`npm run gate -- <stage>` lists what a stage still needs.',
     '',
     '## Stages',
     '',
