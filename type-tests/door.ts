@@ -1,6 +1,6 @@
 // Programs the door must refuse, each under the `@ts-expect-error` that fails the build if it compiles, beside ones
 // it must take. Nothing here runs.
-import { given } from '../contract/index.ts'
+import { type Def, given } from '../contract/index.ts'
 import { answered, prepared, state } from '../door/index.ts'
 
 type S = {
@@ -266,7 +266,56 @@ type Missing = { states: { idle: {}; p: { initial: 'aa'; states: Two['states']['
 type PartlyMissing = { states: { idle: {}; p: { initial: 'a' | 'aa'; states: Two['states']['p']['states'] } } }
 type Either = { states: { idle: {}; p: { initial: 'a' | 'b'; states: Two['states']['p']['states'] } } }
 const p = { initial: 'a', states: { a: { data: { id: given } }, b: { data: { id: given } } } } as const
+// Children given different fields, the same fields, and one of them none
+type Apart = { states: { idle: {}; p: { states: { a: { given: { x: string } }; b: { given: { y: number } } } } } }
+type Alike = { states: { idle: {}; p: { states: { a: { given: { id: string } }; b: { given: { id: string } } } } } }
+type Bare = { states: { idle: {}; p: { states: { a: { given: { x: string } }; b: {} } } } }
+const apart = { initial: () => 'a' as const, states: { a: { data: { x: given } }, b: { data: { y: given } } } } as const
+const bare = { initial: () => 'a' as const, states: { a: { data: { x: given } }, b: {} } } as const
 export const startsIn = [
+  state<Apart, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error a state is given the fields of the states entered and no other, so not those of both
+      idle: { on: { INC: () => ({ at: 'p', data: { x: 'a', y: 1 } }) } },
+      p: apart,
+    },
+  }),
+  state<Apart, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error nor those of one, which may not be the one it starts in
+      idle: { on: { INC: () => ({ at: 'p', data: { x: 'a' } }) } },
+      p: apart,
+    },
+  }),
+  state<Apart, E>()({
+    initial: 'idle',
+    states: {
+      idle: { on: { INC: () => ({ at: 'p.a', data: { x: 'a' } }), GO: () => ({ at: 'p.b', data: { y: 1 } }) } },
+      p: apart,
+    },
+  }),
+  state<Bare, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error where one of them is given nothing, giving nothing is as wrong
+      idle: { on: { INC: () => ({ at: 'p' }) } },
+      p: bare,
+    },
+  }),
+  state<Bare, E>()({
+    initial: 'idle',
+    states: { idle: { on: { INC: () => ({ at: 'p.b' }), GO: () => ({ at: 'p.a', data: { x: 'a' } }) } }, p: bare },
+  }),
+  state<Alike, E>()({
+    initial: 'idle',
+    states: {
+      // States given the same fields are entered with them, whichever it starts in
+      idle: { on: { INC: () => ({ at: 'p', data: { id: 'x' } }) } },
+      p: { ...p, initial: () => 'b' as const },
+    },
+  }),
   state<Two, E>()({
     initial: 'idle',
     states: {
@@ -316,7 +365,7 @@ export const startsIn = [
   state<Either, E>()({
     initial: 'idle',
     states: {
-      // @ts-expect-error a shape that says one of two says neither, so a move must give what both are given
+      // @ts-expect-error a shape that says one of two says neither, so a move names the one it enters
       idle: { on: { INC: () => ({ at: 'p', data: { id: 'x' } }) } },
       p: { ...p, initial: 'b' },
     },
@@ -530,6 +579,18 @@ const kid = state<KidShape>()({
   setup: ({ report, data }) => void report({ type: 'READY', id: data.id }),
 })
 const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
+class Fields {
+  readonly id = 'a'
+  other(): string {
+    return this.id
+  }
+}
+const more = { id: 'a', nope: 1 }
+type NestedShape = { initial: 'a'; states: { a: { given: { x: string } } } }
+const nested = state<NestedShape>()({ initial: 'a', states: { a: { data: { x: given } } } })
+const untyped: Def = { data: { id: given } }
+const apartKid = state<Apart['states']['p']>()(apart)
+const later: string[] & { then: () => void } = Object.assign(['a'], { ['then' as const]: () => {} })
 type ParentShape = { data: { keys: string[]; page: number; rows: string[] } }
 const parent = state<ParentShape, never, {}, Ready>()
 const fields = { data: { keys: [] as string[], page: 0, rows: [] as string[] } }
@@ -539,7 +600,7 @@ export const declared = [
     ...fields,
     internal: { READY: (event, { child }) => void child('kid', event.id) },
     starts: (start) => ({
-      kid: start({ from: ['keys'], each: (data) => data.keys, args: (_data, key) => ({ id: key ?? '' }), state: kid }),
+      kid: start({ from: ['keys'], each: (data) => data.keys, args: (_data, key) => ({ id: key }), state: kid }),
       quiet: start({ state: quiet }),
       sometimes: start({ args: (data) => (data.page > 0 ? { id: 'one' } : false), state: kid }),
     }),
@@ -625,6 +686,119 @@ export const declared = [
       // @ts-expect-error updated changes its state as any handler does
       rows: follow({ feature: 'f', view: 'v', updated: () => ({ data: { rows: 5 } }) }),
     }),
+  }),
+  parent({
+    ...fields,
+    starts: (start) => ({
+      nested: start({ args: () => ({ x: 'a' }), state: nested }),
+      empty: start({ args: () => ({}), state: quiet }),
+      none: start({ args: (data) => data.page > 0 && {}, state: quiet }),
+    }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a state that is given nothing is started with no fields, and a promise of none is not that
+    starts: (start) => ({ quiet: start({ args: async () => ({}), state: quiet }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error nor is text
+    starts: (start) => ({ quiet: start({ args: () => 'x', state: quiet }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error nor a field it does not have
+    starts: (start) => ({ quiet: start({ args: () => ({ nope: 1 }), state: quiet }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a state is given its fields and no other
+    starts: (start) => ({ kid: start({ args: () => ({ id: 'a', nope: 1 }), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error whether they are written there or come from elsewhere
+    starts: (start) => ({ kid: start({ args: () => more, state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and what a class made has more than its fields
+    starts: (start) => ({ kid: start({ args: () => new Fields(), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a state is given the fields of the states it starts in as well as its own
+    starts: (start) => ({ nested: start({ state: nested }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error one that may start in states given different fields cannot be given the right ones
+    starts: (start) => ({ apart: start({ args: () => ({ x: 'a', y: 1 }), state: apartKid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and with their types
+    starts: (start) => ({ nested: start({ args: () => ({ x: 1 }), state: nested }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a state started is one `state` made, whose shape says what it is given
+    starts: (start) => ({ kid: start({ state: untyped }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error what is declared once has no key
+    starts: (start) => ({ kid: start({ args: (_data, key) => ({ id: key }), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      // @ts-expect-error in its args
+      read: load({ args: (_data, key) => key.length, work: (size: number) => size, done: () => {} }),
+    }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      // @ts-expect-error or in its handlers
+      read: load({ work: () => 1, done: (_outcome, { key }) => ({ data: { rows: [key] } }) }),
+    }),
+  }),
+  parent({
+    ...fields,
+    follows: (follow) => ({
+      // @ts-expect-error and so for a view
+      rows: follow({ feature: 'f', view: 'v', updated: (_rows, { key }) => ({ data: { rows: [key] } }) }),
+    }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      keyed: load({
+        each: (data) => data.keys,
+        args: (_data, key) => key.length,
+        work: (size: number) => size,
+        done: (_outcome, { key }) => ({ data: { rows: [key] } }),
+      }),
+    }),
+    follows: (follow) => ({
+      keyed: follow({
+        each: (data) => data.keys,
+        feature: 'f',
+        view: 'v',
+        updated: (_rows, { key }) => ({ data: { rows: [key] } }),
+      }),
+    }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error each gives its keys when it returns
+    starts: (start) => ({ quiet: start({ each: async (data) => data.keys, state: quiet }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and a list that could be awaited is not keys
+    starts: (start) => ({ quiet: start({ each: () => later, state: quiet }) }),
   }),
   state<KidShape>()({
     data: { n: 0, id: given },
