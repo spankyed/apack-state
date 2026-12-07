@@ -586,7 +586,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A name whose asker has gone is that ask's until its answer can no longer leave.** The answer to an ask that
   was given up may be held for the store still, and it leaves by the name. So the host keeps the name until the
   store is durable to the commit by which the kernel was told the asker had gone, and refuses an ask under it
-  until then; on a store that holds nothing back, and where nothing is held, the name is free as the asker goes.
+  until then; on a store that holds nothing back, and where nothing is held, the name is free once the kernel has
+  been told. It is kept from when the asker goes, not from when the kernel is told: an asker that goes while
+  outputs leave is told to the kernel after them, and what tells it would give up an ask made under the name
+  in between.
 - **Rows a view hands as it is followed are rows of it.**
 - **Until `core/` is on `master` the package's kernel is the reference**, in one line of `package/index.ts`.
 - **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares

@@ -202,6 +202,8 @@ interface Open {
    * kernel had been told, which an answer it gave before is not after.
    */
   readonly goneBy?: number
+  /** Its asker has gone, and the kernel is still to be told: the name is kept, whatever leaves for it meanwhile. */
+  readonly going?: true
 }
 
 /** What is held outside for one `acquire`. */
@@ -291,6 +293,8 @@ export const host = (ports: Ports): Host => {
   const end = (to: string, outcome: Outcome): void => {
     watch.ended?.(to, outcome)
     const asker = open.get(to)
+    // A name whose asker went is kept until the kernel has been told, or what tells it would give up the next ask
+    if (asker?.going) return
     open.delete(to)
     asker?.resolve?.(outcome)
   }
@@ -339,13 +343,18 @@ export const host = (ports: Ports): Host => {
     caused.clear()
     for (const [hold, holding] of holdings) giveBack(hold, holding)
     for (const to of open.keys()) end(to, { ok: false, failure: { kind, message: why } })
+    open.clear()
     for (const table of [stops, drains]) {
       for (const settles of table.values()) for (const settle of settles) settle([])
       table.clear()
     }
   }
 
-  const send = (input: Body): void => turn(() => take(input))
+  const send = (input: Body): void => {
+    // From here the name is of an ask that was given up, though the kernel is told only once it is this input's turn
+    if (input.kind === 'asker-gone' && open.has(input.from)) open.set(input.from, { going: true })
+    turn(() => take(input))
+  }
 
   const act = (output: Output, step: number): void => {
     switch (output.kind) {
@@ -624,7 +633,7 @@ export const host = (ports: Ports): Host => {
       if (asker?.from === undefined) while (open.has(from)) from = `ask ${++asks}`
       else if (open.has(from)) {
         throw new Error(
-          open.get(from)?.goneBy === undefined
+          open.get(from)?.goneBy === undefined && !open.get(from)?.going
             ? `${from} has an ask open, and a name is one open ask's`
             : `${from} gave up an ask whose answer may yet leave, and a name is that ask's until it cannot`,
         )
