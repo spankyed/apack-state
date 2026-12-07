@@ -341,8 +341,9 @@ Reconciling, in the contract and the reference:
   the step puts back was never ended. This is what `reconcile.kept-identity` needs, and a single pass does not give
   it.
 - **A state another started** runs at `<ref>/<name>`, or `<ref>/<name>/<key>`. A name and a key are each one part of
-  that address, so neither holds a `/`: a definition with such a name is refused, and such a key is a defect of its
-  `each`. Its `report` reaches its starter as an event the starter raised. It is stopped with the state that declares
+  that address. A name holds no `/`, and a definition with such a name is refused. A key is any text, a file's path
+  for one, so its `%` is written `%25` and its `/` is written `%2F`: no two keys share a part, and `child` gives the
+  address. Its `report` reaches its starter as an event the starter raised. It is stopped with the state that declares
   it, as part of that move or stop, and a `stop` input naming it is a defect that stops nothing and has finished,
   as a stop of nothing has: it follows from its starter's data.
 - **A state its starter stopped says `ended`, not `stopped`**, once nothing it left is owed, naming what it gave up.
