@@ -707,6 +707,9 @@ export interface Kernel {
   read(config: Config, ref: string): Value | undefined
   /** Every running state by its address, in a map with no prototype. */
   snapshot(config: Config): Readonly<Record<string, Value>>
-  /** Whether nothing is in flight: no work, no acquire or release, no stop still waiting. */
+  /**
+   * Whether nothing is in flight: no work, no acquire or release, no stop still waiting. What a halted step did
+   * not get to begin is not in flight: it was reported with the halt, and the next step begins it.
+   */
   idle(config: Config): boolean
 }

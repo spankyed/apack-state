@@ -1528,7 +1528,8 @@ const stop = (w: Working, ref: string | undefined): void => {
     defect(w, `${named.ref} was started by ${named.starter}, which alone stops it, so nothing was stopped`, {
       ref: named.ref,
     })
-    return
+    // The stop stopped nothing, and has finished: what a state started says `ended` when it ends, so this is not that
+    return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
   }
   const stopped = ref === undefined ? tops(w) : named === undefined ? [] : [named]
   // A stop of nothing has finished, and leaves the configuration the one it was given
@@ -2147,7 +2148,9 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   // it no longer asks for ended, so that nothing a later handler of this step restores is ended and begun again.
   for (;;) {
     drain(w)
-    if (w.halted || w.refusing) break
+    // What follows from data is begun and ended by a step. An input that took none begins nothing, what a halted
+    // step left owed included: that waits for the next step.
+    if (w.halted || w.refusing || w.handled.length === 0) break
     if (!reconcile(w, 'begin') && !reconcile(w, 'again') && !reconcile(w, 'end')) break
   }
   // What a halted step did not get to reload is kept for the step after it

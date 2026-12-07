@@ -343,8 +343,8 @@ Reconciling, in the contract and the reference:
 - **A state another started** runs at `<ref>/<name>`, or `<ref>/<name>/<key>`. A name and a key are each one part of
   that address, so neither holds a `/`: a definition with such a name is refused, and such a key is a defect of its
   `each`. Its `report` reaches its starter as an event the starter raised. It is stopped with the state that declares
-  it, as part of that move or stop, and a `stop` input naming it is a defect that stops nothing and says nothing has
-  stopped: it follows from its starter's data.
+  it, as part of that move or stop, and a `stop` input naming it is a defect that stops nothing and has finished,
+  as a stop of nothing has: it follows from its starter's data.
 - **A state its starter stopped says `ended`, not `stopped`**, once nothing it left is owed, naming what it gave up.
   `stopped` answers a stop an input asked for, and a runtime may wait for it. Nothing asked for this one, and another
   run may be at the same address by then, so it is said as what it is and nothing waits for it.
@@ -360,8 +360,10 @@ Reconciling, in the contract and the reference:
   not handed over.
 - **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
   key alone. Several of one read in one step are one. A read the step itself launched has not begun to run, so a
-  reload leaves it be. A handler that fails takes its reload with it. A reload a halted step did not get to is kept,
-  and the step after it does it.
+  reload leaves it be. A handler that fails takes its reload with it.
+- **What a halted step did not get to begin**, a state to start or a read to launch again, is kept and begun by the
+  next step. An input that takes no step begins nothing, so nothing is launched outside a step. It is not in flight,
+  so `idle` does not count it: it was reported with the halt.
 - **A drain** stops every state its owner's start inputs began, with what they started, and ends when no work and
   nothing held under that owner is left, whichever stop left it. Until then a start for that owner is refused. An
   owner is a name the host gives a start; the kernel reads nothing into it.

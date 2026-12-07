@@ -143,8 +143,8 @@ export const drain: readonly Case[] = [
       const child = b.stop('one/branch/x')
       equal(
         [of(child, 'defect').length, of(child, 'stopped'), of(child, 'ended'), running(b).length, logOf(child)],
-        [1, [], [], 10, undefined],
-        'a state another started is that state’s to stop: a stop of it is a defect that stops nothing',
+        [1, [{ kind: 'stopped', ref: 'one/branch/x', gaveUp: [] }], [], 10, undefined],
+        'a state another started is that state’s to stop: a stop of it is a defect that stops nothing, and has finished',
       )
 
       const stopped = b.stop('two')

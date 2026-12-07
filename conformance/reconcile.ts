@@ -958,6 +958,12 @@ export const reconcile: readonly Case[] = [
         ['halted', 'event s R ok', []],
         'the handler that asked is kept, and the halted step launches nothing',
       )
+      const none = b.step({ kind: 'expired', timer: 999 })
+      equal(
+        [none, b.kernel.idle(b.config)],
+        [[], true],
+        'an input that takes no step begins nothing, and what is owed is not in flight',
+      )
       equal(of(b.event('s', 'NOTHING'), 'launch').length, 1, 'so the step after it does')
       equal(of(b.event('s', 'NOTHING'), 'launch').length, 0, 'once')
 
@@ -1043,6 +1049,16 @@ export const reconcile: readonly Case[] = [
         c.settle(only(started, 'launch').work, DONE),
       ]
       equal([ran, outs], [0, [[], [], []]], 'rows, what a read says and how it ends run no handler')
+
+      const owing = define({
+        data: { keys: ['a', 'b'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+      })
+      const late = bench(kernel, { limits: { budget: 2, steps: 2 } })
+      late.start('z', define({}))
+      equal(logOf(late.start('s', owing))?.status, 'halted', 'a step halted at the limit leaves a state still to start')
+      late.stop('z')
+      equal(running(late), ['s', 's/kid/a'], 'which a stop taken past the limit does not begin')
     },
   },
 
