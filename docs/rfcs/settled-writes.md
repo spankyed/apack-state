@@ -1217,9 +1217,28 @@ paused: {
   a timer is armed and expires, and what a step says leaves with its commit. A flow's handler for a step's report
   adds the next step to `steps`, as it does today, and that step is a state whose work has not been launched.
 - What was in flight when the hold began goes on, and its `done` runs as a step.
-- When the state is left for a sibling, the work that the configuration asks for and that has not been launched is
-  launched, in the order it was asked for. When the parent is left, there is nothing to launch.
+- When the state is left for a sibling, the work that the configuration asks for and that has not been started is
+  launched, in the configuration's order. When the parent is left, there is nothing to launch.
 - A drain of something held waits only for what was in flight.
+
+**A hold keeps no list.** After every step the kernel launches what the configuration asks for and it has not
+started (rule 2). A hold adds one condition to that: and no state that holds is active over it. The condition is
+read once, when the step's outputs are worked out, and what a step says then leaves in the gate's order as it always
+does. What is held is therefore not kept anywhere. It is what is asked for and not started, which the snapshot can
+read from the configuration. Four things follow that would each need a rule if held work were a list:
+
+- there is nothing to bound and nothing to overflow, where what is postponed needs both (section 2.7);
+- two holds over the same work need no rule: it is launched by the step after which neither covers it;
+- a start from rows needs no rule: nothing is started, the rows say `paused`, and nothing is launched until a resume,
+  which then launches what was in flight when the process ended, as any start does;
+- work asked for and withdrawn during a hold is never launched, with nothing to remove.
+
+**It is the condition a drain needs.** Section 5.1 has "a `call` made while draining is dropped", which #182 writes
+as a test of a flag where the call is taken. That is the same question asked at the same place: may this be
+launched now. The change that builds drain would write it as one function of the configuration, and a hold is then a
+second term in it and not a second mechanism. They differ in what else they do. A drain turns the outside away,
+stops reads and timers, and stops its owner, so what it kept from launching is never asked for again. A hold does
+none of that and can be lifted.
 
 **Work is held, and states are not.** What runs is matched to the data in the step that changes the data, and the
 kernel has one place where what is asked for and what is happening may differ: the launch of work, which already
@@ -1237,6 +1256,26 @@ caller in apack, the terminal. It has three for as long as this is not built.
 and the report of a step is two events, the bookkeeping and an internal "start the next step" that `paused` postpones
 as well. The brain's `paused` postpones its two events. The three lists go. The flag's copies and the fan-out stay,
 and an event that arrives during a pause is recorded when the brain resumes, as it is today.
+
+**Which of the two a state declares.** A state postpones an input that it cannot give a meaning to yet: the
+terminal before its restore has not read its stored rows, and a handler that ran then would act on a list that is
+not there yet, whatever became of its work. A state holds when the handler is right now and only the work must wait. The test is one
+question: would the handler be correct if it ran now and its work were kept? If so the state holds, and if not it
+postpones. A pause is the first kind, which is why this replaces the brain's use of section 2.7 and not the
+terminal's.
+
+**Precedent, read 2026-12-07.** Pausing has two families, and a library that offers one of them for the other's
+job is where the hand-written lists come from.
+
+- **Input waits.** Erlang's `sys:suspend` leaves a process answering system messages and no others, and Akka's
+  `Stash` keeps messages for a later behaviour. This is section 2.7.
+- **Output waits.** A paused Kubernetes `Deployment` goes on taking updates to its specification, what was running
+  before the pause "will continue its function", and resuming brings up one new set of replicas with all of the
+  updates and not one for each. A suspended `CronJob` is the same shape for time (question 1 below). This is a hold:
+  input is taken, what is in flight goes on, and resuming acts on the state as it is then.
+- **Against it.** Suspending a Kubernetes `Job` terminates its running Pods and stops and resets its deadline. That
+  is stopping work and starting it again, which here is leaving the parent state. It is not followed on the
+  deadline: work in flight under a hold goes on, so its deadline must too.
 
 A hold raises four questions. What is decided for each:
 
@@ -1256,12 +1295,14 @@ A hold raises four questions. What is decided for each:
    something postponed (section 2.7). A caller that waits for idle and then reads, as a spec does, must not hang on
    a paused brain. What is owed is said in another place: the snapshot and the inspector list each launch that is
    held, beside what is postponed. Whoever asked for an answer whose work is held is not idle, as with any ask.
-3. **The gate is not changed.** A launch that is held is not among what leaves with the commit of the step that
-   asked for it. It leaves with the commit of the step that lifts the hold, and waits for `D` to pass that commit as
-   everything that step says does. That commit is later than every commit that asked, so one wait covers both.
-   Whether a launch is held is read when it is about to be made, and not when it was asked for. That covers a launch
-   still waiting for `D` when a pause commits: it is kept and not made. A resume that is lost launches nothing, and
-   what a start then finds is paused.
+3. **The gate is not changed, and nothing is read again at it.** A launch that is held is not among what leaves
+   with the commit of the step that asked for it. It leaves with the commit of the step that lifts the hold, and
+   waits for `D` to pass that commit as everything that step says does. That commit is later than every commit that
+   asked, so one wait covers both. A launch that a step said before a pause committed is not taken back: it leaves
+   in order, ahead of anything the pausing step says, and is work that was in flight when the pause began. A resume
+   that is lost launches nothing, and what a start then finds is paused. Reading the hold again as a launch leaves
+   the gate was modelled too. It holds, and only if a launch dropped there is also forgotten as started, which is
+   one more thing to get right for no outcome that differs.
 4. **An event is recorded when it arrives.** A flow takes it while paused as it does while active, so its run node
    is written then, and the work of its steps follows at resume. Nothing that was accepted is invisible. A stop or a
    quit during a pause leaves a run node that the run history marks stopped, where today the event is in a list in
@@ -1273,9 +1314,23 @@ As properties, for the change that would build it:
 
 - no work is launched under the parent of a state that holds while that state is active, and every timer armed
   there expires when it would have without the hold;
-- work that a hold kept is launched by the step that leaves the holding state for a sibling, after `D` has passed
-  that step's commit, and by no other step;
+- a step launches a piece of work only if, after it, the configuration asks for the work, no hold covers it and it
+  has not been started; so held work is launched by the step that lifts the last hold over it, after `D` has passed
+  that step's commit;
+- nothing is launched between what the step that entered a holding state said and what the step that left it said,
+  in the order the outside sees them, and a start that finds a holding state active launches nothing under it;
 - a system whose only unfinished business is held is idle, and its snapshot lists what is held.
 
-None of it is prototyped, and the spelling is a sketch. Not decided: whether `setup` is held, which follows whether
-the gate holds it.
+**A model of the rule, not the kernel.** [settled-writes-hold-model.mjs](settled-writes-hold-model.mjs) is one
+parent with a mode and two pieces of keyed work, a gate that lets outputs out in commit order as `D` passes them in
+steps of any size, and a crash at any moment that loses what is past `D`. It visits every state it can reach with
+up to four commits ahead of `D`, and checks four things over what the outside sees: nothing is launched between a
+pause's notice and the next resume's, nothing is launched while it is in flight, everything asked for is in flight
+once all is durable and nothing holds, and nothing is in flight that is not asked for. The rule above holds over
+1,623 states. So does reading the hold again at the gate, over 2,150. Three wrong rules each fail a different check:
+no hold consulted, a resume that launches what is already started, and a launch dropped at the gate that stays
+marked as started. The model has one hold and no nesting, no drain, no timer and no two-phase answer, and it carries
+no generation for a key, so a key is asked again only once nothing said about it is still waiting.
+
+Nothing is prototyped in the kernel, and the spelling is a sketch. Not decided: whether `setup` is held, which
+follows whether the gate holds it.
