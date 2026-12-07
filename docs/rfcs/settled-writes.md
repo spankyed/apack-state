@@ -1052,14 +1052,30 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
      fetch (`fetchIfDue` at `commit.ts:454`, `postWriteFetch` at `pull-request.ts:255`), whose work takes no signal
      and so runs on, and whose `done` only reports.
    - The windows' states cancel 63. For 45 the work only reads. For 18 it asks a backend system that writes, and
-     most are a cancel followed by the same call again, which is right for a read and wrong for a write: the first
-     write still happens and its `done` is skipped. Two leave the surface wrong. In the database surface a second
-     `transaction` or `import` cancels the first and is itself refused as busy, so a row is deleted, the list is not
-     read again, and the error shown is "busy" (`database/fe/state.ts:296`, `:302`, `:381`). In the commit panel a
-     tag push cancels a tag delete whose `done` is what reloads the list, so a deleted tag stays listed
-     (`commit/state.ts:913`).
+     they sort by what follows the cancel:
+     - **The same call again, 10.** In the database surface `reset` (`database/fe/state.ts:283`), `transaction`
+       (`:296`, `:302`), `aiQuery` (`:321`), `export` (`:377`) and `import` (`:381`). In the library `importLibrary`
+       and `exportLibrary` (`library/fe/state.ts:543`, `:549`). In notes `importNotes` and `exportNotes`
+       (`notes/fe/state.ts:678`, `:684`).
+     - **Another write in its place, 4.** In the commit panel a checkout cancels `createBranch`, a new branch
+       cancels `checkout`, a tag push cancels `tagDelete` and a tag delete cancels `tagPush` (`commit/state.ts:889`,
+       `:896`, `:913`, `:918`).
+     - **Nothing, because the rows were replaced, 3.** After an import, after a reset and when another window
+       replaces the data, the database surface cancels `query`, `transaction`, `flowRuns` and `flowEvents` together
+       and empties what it shows (`:236`, `:259`, `:274`).
+     - **Nothing, because the user stopped it, 1.** `STOP_PUSH` cancels `push` (`commit/state.ts:878`).
+   - The first two kinds are right for a read and wrong for a write: the first write still happens and its `done`
+     is skipped. Two leave the surface wrong. In the database surface a second `transaction` or `import` cancels the
+     first and is itself refused as busy, so a row is deleted, the list is not read again, and the error shown is
+     "busy" (`:296`, `:302`, `:381`). In the commit panel a tag push cancels a tag delete whose `done` is what
+     reloads the list, so a deleted tag stays listed (`:913`).
+   - The last two kinds are what `cancel` is for. The database's three drop results that name rows which are
+     gone, and the backend runs no transaction beside an import or a reset (`database/be/system.ts:60`). The push's
+     work takes the signal, and refreshes the repository's status whether or not the remote has the push
+     (`code/be/features/commit.ts:987`).
    - So a call that writes is not cancelled to make room for another. It is left to finish, and the second is
-     refused or waits. That is 15 sites of apack's to change, and nothing of the kernel's.
+     refused or waits. That is 14 sites of apack's to change, and nothing of the kernel's. `aiQuery` is the least
+     of them: its ask only starts a flow and is answered at once.
 3. **What does `run` become under section 2.6?** apack has 16: ten synchronous and six `async`.
    - Of the six, two start and stop a file watcher (`git-watcher-actor.ts:107` and `:206`) and keep `run`. Four write
      and move under `calls`: restoring terminals (`terminal.ts:1591`), refreshing a snapshot, which may write git's
@@ -1148,10 +1164,12 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 
 ### Counted by a scan, with what each scan misses
 
-- The windows' 63 uses of `cancel` were found by searching for `cancel(` and classified by the backend handler each
-  call asks. Not read: the bodies of the note and library imports and exports, and of `deleteTag` and `pushTag`;
-  whether a button is disabled while its call is pending, which decides whether a cancel followed by the same call
-  can be reached; and the busy refusal's order, which is read and was not run.
+- The windows' 63 uses of `cancel` were found by searching for `cancel(` in the surfaces' `fe/**/state.ts`, which gives
+  64 lines of which one is a type, and classified by the backend handler each call asks. The 18 that write were read
+  again one by one, with what follows each cancel (section 7, question 2). Not read: the bodies of the note and library
+  imports and exports, and of `deleteTag` and `pushTag`; whether a button is disabled while its call is pending, which
+  decides whether a cancel followed by the same call can be reached; and the busy refusal's order, which is read and was
+  not run.
 - A scan of apack for an `async` function that reads `data` from a parameter after its first `await`, over the 655
   source files of the built-in pack, the host, the server and the renderer at `1b6afd4107`, found 11. Six are the
   terminal's answers of section 2.5. The terminal's `run` reads it between its two works. The git watcher's `run`,
@@ -1180,8 +1198,6 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
 - #186 past `d7a598f`. Its head on 2026-12-07 is `9963156`, which was not read.
-- Which three of the 18 cancels of a call that writes are not among the 15 sites to change (section 7, question 2).
-  Both counts were recorded, and the list behind them was not kept or rebuilt.
 - What the app does across a real sleep. Section 11.5 takes what a bare timer does on each platform from the
   clock's own note, and none of it was measured.
 
@@ -1233,7 +1249,7 @@ and not when its cases pass.
    - a drain ends every postponed ask as `unavailable`, and waits for none of them.
 5. **apack moves, in one change.** Its pin goes from where it is to the commit of step 4, with every site moved:
    the 37 of section 1 but restart's two, the `run` bodies of section 7's question 3, the `async` handlers of
-   section 2.6, and the 15 cancels of question 2. What section 2 lists is deleted in it, and the terminal's sites
+   section 2.6, and the 14 cancels of question 2. What section 2 lists is deleted in it, and the terminal's sites
    move as section 2.5 sorts them. That is apack's change and not this repository's.
 
    apack's move of the pack lifecycle off the bus (section 2.4) is in this change or after it, and not before. Its
@@ -1304,7 +1320,7 @@ schedule is armed. None of the three is scheduled.
    two watcher `run`s and the two that open a git repository (section 7, question 3) are its first users. `setup`,
    a synchronous `run` and `onExit` are then for nothing outside.
 2. **A write in flight is a state.** The work is declared on it, and the only way out of it is `done`. Cancelling a
-   write to make room for another, which apack does at 15 sites (section 7, question 2), cannot then be written.
+   write to make room for another, which apack does at 14 sites (section 7, question 2), cannot then be written.
 3. **The step is a function.** With the first two in, nothing in a step acts outside. What is left is whatever a step
    still takes from outside besides its input, which is to be listed then and given to it as its time is.
 
