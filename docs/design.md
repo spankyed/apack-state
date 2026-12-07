@@ -414,11 +414,16 @@ contract's definition back, having checked it. The shape says the fields of each
 - **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
   of its system with the events and asks each takes, the peers of its system, and the views it may follow. What a
   handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an
-  event that state does not take and rows of another type do not compile. A state told by the address `child`
-  gave takes any event, since an address does not carry its definition.
+  event that state does not take and rows of another type do not compile. Neither does a name that may be one of
+  several, nor work written for no net, which could ask any name.
+- **An address `child` gave is not a name.** In a net it has a type of its own, `Started`, which a field may hold
+  and a later handler may tell; it takes any event, since an address does not carry its definition. A state with
+  no net is given it as text, as before.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
-  features bare. It is given each name a handler tells, each name its work asks and each feature it follows, and
-  never an address `child` gave. The kernel knows nothing of it: the door hands each handler a scope that
+  features bare. It is given each name a handler tells, each name its work asks and each feature it follows. Text
+  that begins with the handler's own address and a `/` is the address of a state it started, and is not resolved.
+  A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
+  scope refuses does. The kernel knows nothing of it: the door hands each handler a copy of its scope that
   resolves, which costs one object for each handler run.
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
