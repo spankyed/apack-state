@@ -55,6 +55,9 @@ export {
   type ViewHost,
 } from '../runtime/index.ts'
 
+// What a frame is in a window
+export { windowFrame, type WindowFrames } from './window-frame.ts'
+
 /** Every state a path passes through: `a` and `a.b` for `a.b`. */
 type Through<A> = A extends `${infer H}.${infer T}` ? H | `${H}.${Through<T>}` : A
 
