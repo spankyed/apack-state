@@ -602,16 +602,39 @@ export const reconcile: readonly Case[] = [
       b.event('s', { type: 'SET', id: 'x' } as AnyEvent)
       equal([running(b), asked], [['s', 's/kid'], 2], 'until the field it is asked from is set')
 
-      const taken = bench(kernel)
-      taken.start('s/kid', define({}))
-      const clash = taken.start('s', define({ starts: { kid: { args: () => ({ id: 'x' }), state: kid } } }))
+      // The addresses under a state an input started are that state's, for what it starts
+      const keyed = define({
+        data: { keys: [] as string[] },
+        starts: { kid: { from: ['keys'], each: (data) => data['keys'] as string[], state: define({}) } },
+        on: { KEYS: set('keys') },
+      })
+      const under = bench(kernel)
+      under.start('p', keyed)
+      const inside = under.start('p/kid/y', define({}))
       equal(
-        [handledOf(clash)[1], taken.read('s/kid')?.data],
-        ['start s/kid start refused', {}],
-        'nor is one started at an address where a state runs already',
+        [handledOf(inside), of(inside, 'defect').length, running(under)],
+        [['start p/kid/y start refused'], 1, ['p']],
+        'an input starts nothing at an address under a state an input started',
       )
-      taken.stop('s')
-      equal(running(taken), ['s/kid'], 'and the state that runs there is not its to stop')
+      under.event('p', { type: 'KEYS', keys: ['y'] } as AnyEvent)
+      equal(running(under), ['p', 'p/kid/y'], 'so the state its starter asks for there is started')
+      const above = bench(kernel)
+      above.start('p/kid/y', define({}))
+      above.start('q', define({}))
+      const over = above.start('p', keyed)
+      equal(
+        [handledOf(over), of(over, 'defect').length, running(above)],
+        [['start p start refused'], 1, ['p/kid/y', 'q']],
+        'nor a state above one an input started, whose address it could come to ask for',
+      )
+      above.stop('p/kid/y')
+      above.start('p', keyed)
+      above.start('pq', define({}))
+      equal(
+        running(above),
+        ['p', 'pq', 'q'],
+        'until that one has stopped, and a name that only begins the same is apart',
+      )
     },
   },
 
