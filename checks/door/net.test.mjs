@@ -2,7 +2,7 @@
 // and every feature it follows is the name `resolve` gives, wherever in the definition the handler is.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, throws } from 'node:assert'
+import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
 import { state, stateIn } from '../../door/index.ts'
@@ -347,7 +347,21 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: what is neither a name, a peer nor an address is refused as it is by a state with no net`, () => {
     const resolved = []
-    const none = [undefined, null, 5, true, {}, [], { peer: 5 }, { started: 5 }, { peer: undefined }]
+    const throwing = () => Object.defineProperty({}, 'peer', { get: () => ok(false, 'its peer cannot be read') })
+    const none = [
+      undefined,
+      null,
+      5,
+      true,
+      {},
+      [],
+      { peer: 5 },
+      { started: 5 },
+      { peer: undefined },
+      { started: { peer: 'far' } },
+      { started: 'pack/kid', peer: 5 },
+      throwing(),
+    ]
     const telling = (make) =>
       make({
         data: { n: 0 },
