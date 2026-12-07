@@ -21,6 +21,9 @@
     },
     {
       "path": "exemplars"
+    },
+    {
+      "path": "models"
     }
   ]
 }
