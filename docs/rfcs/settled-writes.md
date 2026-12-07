@@ -16,7 +16,8 @@ section 4's four defects on #186 ([settled-writes-186-probe.mts](settled-writes-
 of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
 builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2`, apack's `monorepo` at `1b6afd4107`
-(`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
+(`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
+([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
 `docs/v3/api-decisions.md`. Every block marked
 "after" is an uncompiled sketch. Section 9 lists what was not verified. Section 1 counts apack's sites twice: first
 by one helper's name, and then by the pattern, read from the syntax tree of every source file under `packages/*/src`.
@@ -882,8 +883,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    cases in `checks/owned-execution-check.mts`.
 4. **The gate rule of section 4**, in #186 or after it, with its four defects and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
-6. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and the change
-   that makes the old forms not compile follows it.
+6. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and
+   the change that makes the old forms not compile follows it.
 7. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
    section 2.1 to be in.
 
