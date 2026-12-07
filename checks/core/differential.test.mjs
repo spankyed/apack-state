@@ -1,18 +1,15 @@
 // The kernel against the reference, on inputs no case was written for: sequences drawn from a seed over a few small
 // definitions, with every output, every readable state and whether anything is in flight compared after each input.
-// Functions are compared by identity.
-//
-// Two things are not drawn, since the reference throws out of a step for them and nothing could be compared: two
-// declarations of one running state that give the same address, and a reload under a key that cannot be written
-// as JSON, a big integer say. Nor is a reload under an object that writes itself as a text key, which the
-// reference takes for that key.
+// Functions are compared by identity. Each kernel is handed a copy of its own of every input, so what one freezes
+// of what it was given the other does not see frozen. How frozen each value is, what each kernel was handed among
+// them, is compared as well. A step touches no clock or timer and calls no work, which is held of each kernel.
 //
 //   node --test 'checks/core/differential.test.mjs'
 //
 // A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/core/differential.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
-import { answered, define, given, prepared } from '../../contract/index.ts'
+import { answered, define, defined, given, prepared } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -63,6 +60,18 @@ const store = () => {
 let rows = store()
 /** A scope a handler kept past its return, and what is tried with it later: that kernel's, like its rows. */
 let stashed
+/** What handlers made of their own in this step, not taken from an input: whether each is frozen is compared. */
+let made = []
+
+/** Whether a value takes a write: the write is tried, and what it did is the answer. */
+const takes = (value) => {
+  try {
+    value.tampered = true
+    return 'took a write'
+  } catch {
+    return 'refused a write'
+  }
+}
 
 /** Uses a scope that was kept, from where a move calls: its handler has returned, so the scope is dead. */
 const late = () => {
@@ -106,8 +115,14 @@ const run = (program, scope) => {
     } else if (op === 'poke') program.bag.n++
     else if (op === 'pokeData' && typeof scope.data.n === 'object') (scope.data.n[SYM] ?? scope.data.n).deep.push(1)
     else if (op === 'stash') stashed = { scope, how: a }
-    else if (op === 'throw') throw new Error(a)
-    else if (op === 'refuse') throw scope.refuse('declined', a, { why: b })
+    // What a handler is given takes no write, and a value it made is frozen only where its change is taken
+    else if (op === 'tamper') rows.put(`tamper ${scope.ref}`, takes(scope.data))
+    else if (op === 'fresh') {
+      const value = { made: [b] }
+      made.push(value)
+      return { ...program.next, data: { ...program.next?.data, [a]: value } }
+    } else if (op === 'throw') throw new Error(a)
+    else if (op === 'refuse') throw scope.refuse('declined', a, b === 2 ? { why: b, ...OVERRIDING } : { why: b })
     else if (op === 'reads' && a === 'raise') scope.raise({ type: 'GO', held: unsoundOf(b) })
     else if (op === 'reads' && a === 'tell') scope.tell('s', { type: 'GO', held: unsoundOf(b) })
     // A change whose data reads a field through a getter, made here: one that came in an input was not taken
@@ -117,19 +132,24 @@ const run = (program, scope) => {
 }
 
 const on = (event, scope) => run(event.program, scope)
+/** A handler of what a state raised, which says it is the one that ran. */
+const inside = (event, scope) => (rows.put('handled inside', `${scope.ref} ${event?.type}`), on(event, scope))
 
 /** Ends an ask the way `how` says, with `next` the change the program carried. */
 const end = (how, value, next, scope, extra) => {
   if (how === 'answered') return answered(value, next)
   if (how === 'declined') return answered(scope.refuse('declined', 'kept', { value }), next)
   if (how === 'refusal') return scope.refuse('declined', 'returned')
+  if (how === 'overriding') return scope.refuse('declined', 'returned', { ...OVERRIDING, value })
   if (how === 'thenable') return extra
   return value
 }
 
 const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope, args?.thenable)
 
-const work = (input) => input
+/** How often work, an acquire or a release was called. A kernel only says to call them, so this stays 0. */
+let called = 0
+const work = (input) => (called++, input)
 const twoPhase = {
   prepare: (args, scope) => {
     const next = run(args?.program, scope)
@@ -145,6 +165,11 @@ const twoPhase = {
   },
 }
 const noPrepare = { work, done: twoPhase.done }
+/** An answer whose done says it is the one that ran, beside one of the same name above it that does not. */
+const ownDone = {
+  work,
+  done: (outcome, scope) => (rows.put('done of its own', scope.ref), twoPhase.done(outcome, scope)),
+}
 
 const done = (outcome, scope) => run(outcome.ok ? outcome.value?.program : outcome.failure.error?.program, scope)
 const progress = (update, scope) => run(update?.program, scope)
@@ -154,8 +179,8 @@ const args = (data) => {
   // What the state may read is part of what it launches with
   return { n: data.n, sees: Object.keys(data).join(',') }
 }
-const acquire = () => {}
-const release = () => {}
+const acquire = () => void called++
+const release = () => void called++
 const hold = {
   args,
   acquire,
@@ -177,11 +202,12 @@ const tree = define({
     late()
     // What was given is frozen before anything reads it, a state's own start included
     if (data.bad === true && typeof data.n === 'object') data.n.deep.push(1)
+    if (data.bad === true) rows.put('initial', takes(data))
     return data.first
   },
   setup,
   on: { GO: on, PING: on },
-  internal: { TICK: on, GO: on },
+  internal: { TICK: on, GO: inside },
   answers: { GET: answerer, SLOW: twoPhase },
   postpones: ['ROOTKEEP'],
   arms: { t1: { after: 5, expired }, t2: { whenArmed: 'ignore', expired } },
@@ -192,6 +218,7 @@ const tree = define({
       initial: 'x',
       postpones: ['KEEPME', 'SLOW'],
       on: { PING: on },
+      setup,
       holds: { h1: hold, h2: bare },
       // Work on a state whose child postpones an ask: what the work asks is kept under the state the work is on
       run: { args, work, done, progress },
@@ -219,7 +246,7 @@ const tree = define({
       setup,
       states: {
         w: { run: { work }, holds: { h: bare }, postpones: ['PING'] },
-        v: { setup, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: noPrepare } },
+        v: { setup, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: ownDone } },
       },
     },
   },
@@ -233,6 +260,7 @@ const flat = define({
   arms: { t1: { after: 2, expired }, t2: { after: 9, whenArmed: 'ignore', expired } },
   holds: { h1: hold },
   run: { args, work, progress },
+  setup,
   invariants: { inv: invariant },
 })
 
@@ -283,14 +311,18 @@ const argsOne = (field, name) => (data) => given1(data[field]?.[name], undefined
 
 const timers = { t1: { after: 4, expired }, t2: { after: 2, whenArmed: 'ignore', expired } }
 
-const leaf = define({
+const LEAF = {
   data: { n: 0, plan: null },
   setup,
   on: { GO: on, PING: on },
   arms: timers,
   holds: { h: bare },
   run: { work },
-})
+}
+const leaf = define({ ...LEAF })
+// A state a state starts need not be built by define itself: its starter's define settles it. Its write is what a
+// stop of its starter gives up while the write is on its way
+const writes = { ...LEAF, initial: 'w', states: { w: { write: { args, work, done } }, x: {} } }
 
 const kid = define({
   data: { n: 0, plan: null, want: null, bad: false },
@@ -317,7 +349,7 @@ const host = define({
   starts: {
     kid: { from: ['want'], each: keysFor('kid'), args: argsFor('kid'), state: kid },
     solo: { from: ['want', 'n'], args: argsOne('want', 'solo'), state: kid },
-    always: { state: leaf },
+    always: { state: writes },
   },
   follows: {
     feed: { from: ['want'], each: keysFor('feed'), args: argsFor('feed'), feature: 'f', view: 'feed', updated },
@@ -333,6 +365,9 @@ const host = define({
       data: { iw: null },
       postpones: ['KEEPME'],
       on: { PING: on },
+      // An answer whose prepare may move out of the state that starts something: the stop of what it started is
+      // taken back with the move
+      answers: { SLOW: twoPhase },
       starts: { deep: { from: ['iw'], args: argsOne('iw', 'deep'), state: leaf } },
       follows: { near: { from: ['iw', 'n'], args: argsOne('iw', 'near'), feature: 'f', view: 'near', updated } },
       loads: { inner: { from: ['iw'], args: argsOne('iw', 'inner'), work, done } },
@@ -351,6 +386,23 @@ const again = {
 }
 again.starts.me.state = again
 define(again)
+
+// A declaration that is no enumerable key of its definition is none: nothing answers by it
+const hidden = define(
+  Object.defineProperty({ data: { n: 0, plan: null, inv: true, bad: false }, on: { GO: on } }, 'answers', {
+    value: { GET: answerer },
+    enumerable: false,
+  }),
+)
+
+// Two declarations that give one address: what the first started is its own, and the second's is a defect
+const twice = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  initial: 'in',
+  starts: { kid: { state: leaf } },
+  on: { GO: on, PING: on },
+  states: { in: { starts: { kid: { state: leaf } }, on: { GO: on } }, out: {} },
+})
 
 /** What `define` makes of a definition, or nothing where it refuses to build it. */
 const built = (def) => {
@@ -409,10 +461,15 @@ const broken = [
     { loads: { a: { work, done, progress: 1 } } },
     { loads: { a: 'rows' } },
     { initial: 'a', states: { a: { loads: { a: { work, done, from: [1] } } } } },
+    // A field named __proto__, on what is started and on what that starts
+    { data: { ['__proto__']: 0 } },
+    { starts: { a: { state: { data: { ['__proto__']: 0 } } } } },
   ]
     .map(built)
     .filter((def) => def !== undefined),
   define({ data: { n: 0 }, initial: 'a', states: { a: { data: { n: 1 } } } }),
+  // A field a state two above declares
+  define({ data: { n: 0 }, initial: 'a', states: { a: { initial: 'b', states: { b: { data: { n: 1 } } } } } }),
   define({ initial: 'nope', states: { a: {} } }),
   define({ states: { a: {} } }),
   define({ initial: 'a', states: { a: {}, 'b.c': {} } }),
@@ -458,6 +515,7 @@ const SHAPES = new Map([
     },
   ],
   [flat, { fields: ROOT, paths: [], starts: [undefined, {}, { n: 3 }] }],
+  [hidden, { fields: ROOT, paths: [], starts: [undefined, {}] }],
   [
     writer,
     {
@@ -488,16 +546,28 @@ for (const [state, shape] of [
     },
   ],
   [kid, { fields: WANTS, paths: [], declares: ['grand', 'sub'] }],
+  [
+    twice,
+    {
+      fields: WANTS,
+      paths: [
+        ['in', WANTS],
+        ['out', WANTS],
+      ],
+      declares: ['kid'],
+    },
+  ],
   [leaf, { fields: ['n', 'plan'], paths: [] }],
   [again, { fields: ['n', 'plan', 'want'], paths: [], declares: ['me', 'sub'] }],
 ]) {
   SHAPES.set(state, { ...shape, starts: [undefined, {}, { n: 1 }], wants: state !== leaf })
 }
 
-const DEFS = [tree, flat, writer, host, host, host, kid, again]
+const DEFS = [tree, flat, writer, host, host, host, kid, again, hidden, twice]
 const REFS = ['s', '1', '__proto__']
 // Where the states that states start run, and what each is, were its starter a `host` or an `again`
 const UNDER = [
+  ['s/kid', leaf],
   ['s/kid/k1', kid],
   ['s/kid/k2', kid],
   ['s/solo', kid],
@@ -512,11 +582,13 @@ const UNDER = [
   ['1/me', again],
 ]
 /** What a state at an address a state started is, by the name it was started under. */
-const under = (ref) => (/\/(grand|always|deep)$/.test(ref) ? leaf : ref.endsWith('/me') ? again : kid)
+const under = (ref) => (/\/(grand|always|deep|kid)$/.test(ref) ? leaf : ref.endsWith('/me') ? again : kid)
 const KEYS = ['k1', 'k2', 'k3']
 // What is declared, and what is not; a key, none, and what is no key
 const DECLARED = ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'sub', 'deep', 'me', 'nope']
-const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', 5, '5', null, 'k/2', '%', Symbol('no key')]
+// What cannot be written as JSON, and what writes itself as a key, are no key either
+const NO_KEY = [5, null, Symbol('no key'), 10n, { toJSON: () => 'k1' }]
+const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', '5', 'k/2', '%', ...NO_KEY]
 const OWNERS = [undefined, undefined, 'o1', 'o1', 'o2']
 const ASKERS = ['q1', 'q2', 'q3']
 const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', 'WHAT', 'toString']
@@ -525,7 +597,9 @@ const PATHS = ['a', 'a.x', 'a.y', 'b', 'c', 'c.w', 'c.v', 'idle', 'busy', 'after
 const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
 const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN]
-const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'prepared', 'prepared', 'thenable']
+const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
+// What a refusal's data may say of itself, which is not what the refusal says
+const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
 const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload']
 // What a handler that was not synchronous would return
 const thenable = Promise.resolve()
@@ -681,6 +755,9 @@ const drawMisuse = (rng) => {
     ['tell', rng.pick(REFS), event],
     ['arm', rng.pick(TIMERS), rng.pick(WAITS)],
     ['disarm', rng.pick(TIMERS)],
+    ['report', rng.pick([null, {}, 5])],
+    ['child', 'nope', 'k1'],
+    ['reload', 'nope'],
     ['throw', 'caught by the handler'],
   ])
 }
@@ -727,9 +804,10 @@ function drawProgram(rng, depth, shape) {
       }
     } else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
     else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
-    else if (roll < 0.985) ops.push([rng.chance(0.5) ? 'poke' : 'pokeData'])
-    else if (roll < 0.993) ops.push(['stash', rng.pick(LATE)])
-    else if (roll < 0.996) {
+    else if (roll < 0.985) ops.push([rng.pick(['poke', 'pokeData', 'tamper'])])
+    else if (roll < 0.99) ops.push(['fresh', rng.pick(shape?.fields ?? FIELDS), rng.below(3)])
+    else if (roll < 0.995) ops.push(['stash', rng.pick(LATE)])
+    else if (roll < 0.998) {
       // One misuse or two, since the first that was refused is what the handler failed with
       for (let misuses = 1 + rng.below(2); misuses > 0; misuses--) ops.push(['caught', drawMisuse(rng)])
     } else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.pick([true, false, 'lies'])])
@@ -849,8 +927,11 @@ const drawInput = (rng, flight, index) => {
     const outcome = rng.chance(0.75) ? { ok: true, value: drawTold(rng, either()) } : failed(rng, either())
     return { kind: 'settled', work: some(flight.work, flight.used), outcome }
   }
-  if (roll < 0.68)
+  if (roll < 0.68) {
+    // Now and then a timer that was taken back, which expires into nothing
+    if (flight.untimed.length > 0 && rng.chance(0.2)) return { kind: 'expired', timer: rng.pick(flight.untimed) }
     return nothing(flight.timers) ? event() : { kind: 'expired', timer: some(flight.timers, flight.used) }
+  }
   if (roll < 0.76) {
     if (nothing(flight.acquiring)) return event()
     const hold = some(flight.acquiring, flight.used)
@@ -933,6 +1014,10 @@ const ENDED = [
   // What is no table says nothing, whatever fields it has
   Object.assign([], { ok: true, value: 1 }),
   Object.assign(new Box(), { ok: false, failure: { kind: 'failed', message: 'it broke' } }),
+  // A failure that is no table, though it has the fields one would; and one of a kind work does not fail with
+  { ok: false, failure: Object.assign(new Box(), { kind: 'failed', message: 'it broke' }) },
+  { ok: false, failure: Object.assign(['x'], { kind: 'failed', message: 'it broke' }) },
+  { ok: false, failure: { kind: 'timeout', message: 'late' } },
 ]
 // What a field that must be text or a number may hold instead
 const WRONG = [undefined, null, 7, 'x', {}, [], true]
@@ -956,11 +1041,94 @@ const drawLimits = (rng) => {
   if (roll < 0.6) return { limits: { asks: 1 + rng.below(3) } }
   if (roll < 0.76) return { limits: { budget: 1 + rng.below(6), asks: 1 + rng.below(4) } }
   if (roll < 0.9) return { limits: { keep: rng.below(3) } }
-  if (roll < 0.96) return { limits: { steps: 8 + rng.below(30) } }
+  if (roll < 0.93) return { limits: { steps: 8 + rng.below(30) } }
+  // Few steps, so that much of a sequence comes past the limit
+  if (roll < 0.96) return { limits: { steps: 3 + rng.below(8) } }
   return { limits: { budget: 2 + rng.below(4), keep: 1, steps: 12 + rng.below(30) } }
 }
 
 // ---- Stepping two kernels side by side ----
+
+/** Whether a value is a plain object or a list, without asking anything that could throw or tell a lie. */
+const plainish = (value) => {
+  try {
+    if (typeof value !== 'object' || value === null) return false
+    const proto = Object.getPrototypeOf(value)
+    return Array.isArray(value) || proto === Object.prototype || proto === null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A copy of what an input carries, for one kernel: its plain objects and lists made anew, and anything else as it is.
+ * A definition is not copied, since a kernel knows one `define` built by which it is. Nor is what is frozen already,
+ * nor what reads a key through a getter: those are what a kernel must leave as they are, and the copy would read the
+ * getter.
+ */
+const copy = (value, made = new Map()) => {
+  if (!plainish(value) || Object.isFrozen(value) || defined(value)) return value
+  if (made.has(value)) return made.get(value)
+  const keys = Reflect.ownKeys(value)
+  const held = keys.map((key) => [key, Object.getOwnPropertyDescriptor(value, key)])
+  if (held.some(([, descriptor]) => !('value' in descriptor))) return value
+  const into = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value))
+  made.set(value, into)
+  for (const [key, descriptor] of held) {
+    if (Array.isArray(value) && key === 'length') continue
+    Object.defineProperty(into, key, { ...descriptor, value: copy(descriptor.value, made) })
+  }
+  if (Array.isArray(value)) into.length = value.length
+  return into
+}
+
+/** Whether each plain object and list a value holds is frozen, in the order a walk into each field meets them. */
+const frozenness = (value) => {
+  const said = []
+  const seen = new Set()
+  const walk = (at) => {
+    if (!plainish(at) || seen.has(at)) return
+    seen.add(at)
+    said.push(Object.isFrozen(at))
+    for (const key of Reflect.ownKeys(at)) {
+      const descriptor = Object.getOwnPropertyDescriptor(at, key)
+      if (descriptor !== undefined && 'value' in descriptor) walk(descriptor.value)
+    }
+  }
+  walk(value)
+  return said
+}
+
+// What a step may not touch: the clock, a timer, chance. Each is taken over while a kernel steps, and what touched
+// one is named
+const TOUCHED = [
+  [globalThis, 'setTimeout'],
+  [globalThis, 'setInterval'],
+  [globalThis, 'setImmediate'],
+  [globalThis, 'queueMicrotask'],
+  [Date, 'now'],
+  [Math, 'random'],
+  [performance, 'now'],
+]
+const untouched = (body) => {
+  const touched = []
+  const kept = TOUCHED.map(([owner, name]) => owner[name])
+  TOUCHED.forEach(([owner, name], at) => {
+    owner[name] = function (...given) {
+      touched.push(name)
+      return Reflect.apply(kept[at], this, given)
+    }
+  })
+  const before = called
+  try {
+    return body()
+  } finally {
+    TOUCHED.forEach(([owner, name], at) => (owner[name] = kept[at]))
+    if (called !== before) touched.push('work')
+    called = before
+    ok(touched.length === 0, `a step touched ${touched.join(', ')}`)
+  }
+}
 
 const note = (flight, outputs) => {
   for (const output of outputs) {
@@ -968,8 +1136,10 @@ const note = (flight, outputs) => {
     else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
     else if (output.kind === 'release') flight.releasing.push(output.hold)
     else if (output.kind === 'timer') flight.timers.push(output.timer)
-    else if (output.kind === 'untimer') flight.timers = flight.timers.filter((timer) => timer !== output.timer)
-    else if (output.kind === 'follow') flight.follows.push(output.follow)
+    else if (output.kind === 'untimer') {
+      flight.timers = flight.timers.filter((timer) => timer !== output.timer)
+      flight.untimed.push(output.timer)
+    } else if (output.kind === 'follow') flight.follows.push(output.follow)
     else if (output.kind === 'unfollow') flight.follows = flight.follows.filter((follow) => follow !== output.follow)
     else if (output.kind === 'log') {
       // The states that states started, which run for as long as the log says they are somewhere
@@ -991,7 +1161,9 @@ const show = (input) =>
         ? '[function]'
         : typeof value === 'symbol'
           ? String(value)
-          : value,
+          : typeof value === 'bigint'
+            ? `${value}n`
+            : value,
   )
 
 /** Counts what the sequences reached, for `STATS=1`: each kind of output, each handler by how it ended. */
@@ -1083,6 +1255,7 @@ const sequence = (seed, seen) => {
     held: [],
     releasing: [],
     timers: [],
+    untimed: [],
     follows: [],
     under: new Set(),
     tops: new Set(),
@@ -1113,15 +1286,21 @@ const sequence = (seed, seen) => {
               ? malformed(rng, drawn)
               : drawn
     const where = `seed ${seed}, input ${index}: ${show(input)}`
-    const [ours, theirs] = [sides[1], sides[0]].map((side) => {
+    // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
+    const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? copy(input))
+    const [ours, theirs] = [
+      [sides[1], forOurs],
+      [sides[0], forTheirs],
+    ].map(([side, given]) => {
       rows = side.rows
       stashed = side.stashed
+      made = []
       const before = side.config
       const [calls, kept] = [side.calls, side.stashed]
       try {
-        const stepped = side.kernel.step(before, lies?.() ?? input, unitOf(side, mode, every))
+        const stepped = untouched(() => side.kernel.step(before, given, unitOf(side, mode, every)))
         side.config = stepped.config
-        return { ...stepped, before, calls, kept }
+        return { ...stepped, before, calls, kept, made }
       } catch (error) {
         return { threw: String(error) }
       } finally {
@@ -1135,9 +1314,18 @@ const sequence = (seed, seen) => {
     ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
 
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
-    deepStrictEqual(core.snapshot(ours.config), reference.snapshot(theirs.config), `the states differ: ${where}`)
+    const states = [core.snapshot(ours.config), reference.snapshot(theirs.config)]
+    deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
+    // What each handed out, and what each was handed, is as frozen as the other's
+    const same = (one, other, what) => deepStrictEqual(frozenness(one), frozenness(other), `${what}: ${where}`)
+    same(ours.outputs, theirs.outputs, 'what the outputs hold is not as frozen')
+    same(states[0], states[1], 'the states are not as frozen')
+    if (lies === undefined) same(forOurs, forTheirs, 'what each was handed is not left as frozen')
+    same(ours.made, theirs.made, 'what handlers made is not as frozen')
     for (const ref of [...REFS, ...UNDER.map(([at]) => at)]) {
-      deepStrictEqual(core.read(ours.config, ref), reference.read(theirs.config, ref), `${ref} differs: ${where}`)
+      const [one, other] = [core.read(ours.config, ref), reference.read(theirs.config, ref)]
+      deepStrictEqual(one, other, `${ref} differs: ${where}`)
+      same(one, other, `${ref} is not as frozen`)
     }
     ok(core.idle(ours.config) === reference.idle(theirs.config), `whether anything is in flight differs: ${where}`)
     deepStrictEqual(sides[1].rows.all(), sides[0].rows.all(), `the rows differ: ${where}`)
@@ -1152,7 +1340,7 @@ const sequence = (seed, seen) => {
       const replay = { rows: store(), calls: ours.calls }
       rows = replay.rows
       stashed = ours.kept
-      const again = core.step(ours.before, lies?.() ?? input, unitOf(replay, mode, every))
+      const again = core.step(ours.before, forAgain, unitOf(replay, mode, every))
       deepStrictEqual(again.outputs, ours.outputs, `a configuration was written to: ${where}`)
       deepStrictEqual(
         core.snapshot(again.config),
@@ -1186,22 +1374,32 @@ test(`the kernel and the reference agree over ${SEQUENCES} sequences drawn from 
 
 // ---- Sequences written by hand, for what a seed rarely draws ----
 
-/** Steps both kernels through the same inputs and holds every output to be the same. Gives the reference's. */
-const both = (name, inputs) => {
-  const sides = [reference, core].map((kernel) => ({ kernel, config: kernel.create() }))
+/**
+ * Steps both kernels through the same inputs, each with a copy of its own, and holds every output and every state to
+ * be the same and as frozen. An input may be a function of the reference's outputs so far. Gives the reference's.
+ */
+const both = (name, inputs, setup) => {
+  const sides = [reference, core].map((kernel) => ({ kernel, config: kernel.create(setup) }))
   const all = []
   for (const [index, given] of inputs.entries()) {
-    const input = { at: index, ...given }
+    const input = { at: index, ...(typeof given === 'function' ? given(all) : given) }
+    const where = `${name}, input ${index}: ${show(input)}`
     const [theirs, ours] = sides.map((side) => {
-      const stepped = side.kernel.step(side.config, input)
+      const stepped = untouched(() => side.kernel.step(side.config, copy(input)))
       side.config = stepped.config
       return stepped.outputs
     })
-    deepStrictEqual(ours, theirs, `${name}: the outputs differ at input ${index}, ${show(input)}`)
+    deepStrictEqual(ours, theirs, `the outputs differ: ${where}`)
+    deepStrictEqual(frozenness(ours), frozenness(theirs), `what the outputs hold is not as frozen: ${where}`)
+    const states = [core.snapshot(sides[1].config), reference.snapshot(sides[0].config)]
+    deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
+    deepStrictEqual(frozenness(states[0]), frozenness(states[1]), `the states are not as frozen: ${where}`)
     all.push(theirs)
   }
   return all
 }
+/** The work the last launch of these outputs launched. */
+const launched = (outputs) => outputs.findLast((output) => output.kind === 'launch')?.work
 const kinds = (outputs, kind) => outputs.filter((output) => output.kind === kind)
 
 test('the kernel and the reference agree on sequences written for what a seed rarely draws', () => {
@@ -1314,6 +1512,119 @@ test('the kernel and the reference agree on sequences written for what a seed ra
   ])
   ok(kinds(all, 'defect').length === 1 && kinds(all, 'abort').length === 0)
   ok(kinds(one, 'defect').length === 2 && kinds(one, 'abort').length === 0)
+
+  // A move a prepare makes out of the state that answers is refused, and the stop of what that state started is
+  // taken back with it, its line in the log too
+  const child = { data: { id: given } }
+  const moving = define({
+    initial: 'open',
+    states: {
+      open: {
+        starts: { kid: { args: () => ({ id: 'k' }), state: child } },
+        answers: { SAVE: { prepare: () => prepared(1, { at: 'shut' }), work: read, done: () => 1 } },
+      },
+      shut: {},
+    },
+  })
+  const [, taken] = both('a move taken back with what it stopped', [
+    { kind: 'start', ref: 's', state: moving },
+    { kind: 'ask', to: 's', name: 'SAVE', from: 'me' },
+  ])
+  ok(kinds(taken, 'answer').length === 1 && kinds(taken, 'stopped').length === 0)
+
+  // An answer's done is the one its own state declares, though a state above answers by that name
+  const nested = define({
+    answers: { SLOW: { work: read, done: () => 'outer' } },
+    initial: 'in',
+    states: { in: { answers: { SLOW: { work: read, done: () => 'inner' } } } },
+  })
+  const [, , answered] = both("an answer's own done", [
+    { kind: 'start', ref: 's', state: nested },
+    { kind: 'ask', to: 's', name: 'SLOW', from: 'me' },
+    (all) => ({ kind: 'settled', work: launched(all[1]), outcome: { ok: true, value: 1 } }),
+  ])
+  deepStrictEqual(kinds(answered, 'answer')[0]?.outcome, { ok: true, value: 'inner' })
+
+  // A reload a halted step did not get to is done by the next step, and only by a step
+  const loading = define({
+    loads: { r: { work: read, done: nothing } },
+    on: {
+      R: (_event, { reload, raise }) => {
+        reload('r')
+        for (let times = 0; times < 3; times++) raise({ type: 'X' })
+      },
+      X: nothing,
+      NOTHING: nothing,
+    },
+  })
+  const [, , halted, none, next, after] = both(
+    'a reload kept across a halted step',
+    [
+      { kind: 'start', ref: 's', state: loading },
+      (all) => ({ kind: 'settled', work: launched(all[0]), outcome: { ok: true, value: 1 } }),
+      { kind: 'event', to: 's', event: { type: 'R' } },
+      { kind: 'expired', timer: 999 },
+      { kind: 'event', to: 's', event: { type: 'NOTHING' } },
+      { kind: 'event', to: 's', event: { type: 'NOTHING' } },
+    ],
+    { limits: { budget: 3 } },
+  )
+  deepStrictEqual(
+    [halted, none, next, after].map((outputs) => kinds(outputs, 'launch').length),
+    [0, 0, 1, 0],
+  )
+
+  // Past the limit on steps, a stop is taken and begins nothing that a halted step left to start
+  const owing = define({
+    data: { keys: ['a', 'b'] },
+    starts: { kid: { from: ['keys'], each: (data) => data.keys, args: (_data, id) => ({ id }), state: child } },
+  })
+  const [, , stopped] = both(
+    'a stop past the limit',
+    [
+      { kind: 'start', ref: 'z', state: define({}) },
+      { kind: 'start', ref: 's', state: owing },
+      { kind: 'stop', ref: 'z' },
+    ],
+    { limits: { budget: 2, steps: 2 } },
+  )
+  ok(kinds(stopped, 'stopped').length === 1 && kinds(stopped, 'log')[0]?.step.handled.length === 1)
+
+  // Past the limit on steps, work that answers an ask still settles, and its asker is told the answer is unavailable
+  const saving = define({ answers: { SAVE: { work: read, done: () => 'saved' } } })
+  const [, , late] = both(
+    'an answer settled past the limit',
+    [
+      { kind: 'start', ref: 's', state: saving },
+      { kind: 'ask', to: 's', name: 'SAVE', from: 'asker' },
+      (all) => ({ kind: 'settled', work: launched(all[1]), outcome: { ok: true, value: 1 } }),
+    ],
+    { limits: { steps: 2 } },
+  )
+  deepStrictEqual(kinds(late, 'answer')[0]?.outcome.failure?.kind, 'unavailable')
+
+  // A delivery that sets the field its declaration is asked from, and leaves the state that declares it, is no
+  // circle: nothing is asked again
+  const paging = define({
+    data: { page: 1 },
+    initial: 'a',
+    states: {
+      a: {
+        follows: {
+          rows: { from: ['page'], feature: 'f', view: 'v', updated: () => ({ at: 'b', data: { page: 2 } }) },
+        },
+      },
+      b: {},
+    },
+  })
+  const [, left] = both('a delivery that leaves its state', [
+    { kind: 'start', ref: 'm', state: paging },
+    (all) => ({ kind: 'view', follow: kinds(all[0], 'follow')[0]?.follow, rows: [] }),
+  ])
+  deepStrictEqual(
+    kinds(left, 'log')[0]?.step.handled.map((handled) => handled.outcome),
+    ['ok'],
+  )
 })
 
 test('a limit that is no count is refused by both, in the same words', () => {
