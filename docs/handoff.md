@@ -20,9 +20,9 @@ Where the rewrite stands. One file, rewritten as it moves; the history is in git
 | 194 | The durability gate: contract, reference, cases | No open finding |
 | 196 | Progress from work, asks made by work, the depth of asks | No open finding |
 | 197 | The edges the reference shared with core | Ten passes; the tenth found nothing |
-| 199 | `starts`, `follows`, `loads`, a drain, states a state starts | Three passes; the third found no defect |
-| 200 | The typed door for `starts`, `follows`, `loads` and `report` | Open on 199, not yet reviewed |
-| models | Sixteen models, run under every order | Open on 200, not yet reviewed |
+| 199 | `starts`, `follows`, `loads`, a drain, states a state starts | Four passes; the fourth's one finding fixed, with a change to keys from 200's review. Awaiting a fifth |
+| 200 | The typed door for `starts`, `follows`, `loads` and `report` | One pass: six findings, five fixed and one disproved in part. Awaiting a second |
+| 201 | Sixteen models, run under every order | Open on 200, awaiting a first pass |
 | 195 | `core/` for the contract as of 193, by core-kernel | Reviewed twice: 2 defects fixed, then 1 of its own and 16 shared |
 
 Each merges into `master` in that order once the one below it has: retarget it to `master`, merge `master` into its
@@ -61,6 +61,12 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A drain waits for everything under its owner, whichever stop left it, and refuses that owner's starts meanwhile.
 - A delivery that sets a field its declaration is asked from is refused as a circle, only while its state stays
   active.
+- A key of a started state is any text, a file's path for one. Its `%` and `/` are written `%25` and `%2F` in the
+  address. Before, a key with a `/` was a defect, which froze a table keyed by paths.
+- Only a state that `state` made is started through the door, and it is given its fields and no other.
+- Where a shape does not say where a state starts and the states under it are given different fields, a move into
+  it does not compile: it names the child. Before, the door asked for all their fields, which the kernel refuses.
+- A stop is modelled with a store durable as far as it said, and with one flushed as it closes.
 
 ## Not verified
 
@@ -72,5 +78,6 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
   it does not read, and was run against the suites on these branches and its own fixtures only.
 - core-kernel has been sent each contract change through 199 and has not yet pushed a `core/` that follows them.
 - The door's types were not changed for 197: a function that could be awaited is refused by the reference only.
+- The door cannot tell an instance of a class with fields alone from a table; the kernel refuses it when given.
 - clean-room wrote `/tmp/tsconfig.json` during a pass and removed it; whether a file of that name was there before
   is not known.
