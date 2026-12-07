@@ -601,8 +601,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **The host settles what a reader is given, so every kernel gives the same reads.** A kernel may hand out a new
   value each time it is read, or one data object across a move; the reference and `core/` differ in both. The host
   gives the value it gave before while the state has neither moved nor changed its data, and another once it has,
-  and a snapshot lists its states by name. A kernel is then free in how it keeps a value, and what a component
-  compares by identity changes only when the state does.
+  whether or not another state holds the same data object. A snapshot lists its states by name, in the one order
+  an object can keep them in: array indices first, as numbers, then the rest in code-unit order. A kernel is then
+  free in how it keeps a value, and what a component compares by identity changes only when the state does.
 - **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares
   that field, which is the same value where a step did not change it.
 - **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it

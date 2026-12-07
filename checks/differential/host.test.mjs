@@ -588,12 +588,12 @@ for (const [name, kernel] of kernels) {
       states: { low: { on: { UP: () => ({ at: 'high' }) } }, high: {} },
       on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }), SAME: () => {} },
     })
-    const names = ['zeta', 'alpha', 'pack/m10', 'pack/m9', 'b', '10', '2', 'ä', 'Z']
+    const names = ['zeta', 'alpha', 'pack/m10', 'pack/m9', 'b', '10', '2', 'ä', 'Z', '4294967295', '4294967294', '01']
     for (const ref of names) h.start(ref, counts)
     equal(
       Object.keys(h.snapshot()),
-      ['2', '10', 'Z', 'alpha', 'b', 'pack/m10', 'pack/m9', 'zeta', 'ä'],
-      'whole numbers first, then the rest in code-unit order',
+      ['2', '10', '4294967294', '01', '4294967295', 'Z', 'alpha', 'b', 'pack/m10', 'pack/m9', 'zeta', 'ä'],
+      'array indices first and in their order, then the rest in code-unit order',
     )
     const before = h.read('alpha')
     ok(before === h.read('alpha') && before === h.snapshot().alpha, 'read twice, and listed, it is one value')
@@ -649,6 +649,13 @@ for (const [name, kernel] of kernels) {
     h.send('s', { type: 'DOWN' })
     const back = h.read('s')
     ok(back !== high && back.at === 'low' && back === h.read('s'), 'and back where it was, another again')
+    // Two states the kernel hands one data object are still two values, each kept for its own state
+    h.start('t', moves)
+    h.send('t', { type: 'UP' })
+    const there = h.read('t')
+    ok(there.data === back.data && there.at === 'high', 'the kernel hands both states one data object')
+    ok(h.read('s') === back && h.read('t') === there && h.read('s') === back, 'and each reads as its own value')
+    equal([h.snapshot().s === back, h.snapshot().t === there], [true, true], 'as it does when listed')
   })
 
   test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {

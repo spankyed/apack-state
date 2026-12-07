@@ -329,18 +329,21 @@ export const host = (ports: Ports): Host => {
   }
 
   /**
-   * What a reader is given for what a kernel reads: the value it was given before for the same data at the same
-   * place, so a state no step changed reads as the same value whichever kernel runs it. It is kept by its data,
-   * and so for no longer than that is.
+   * What a reader is given for what a kernel reads: the value it was given before for the same state, while that
+   * state holds the same data at the same place, so a state no step changed reads as the same value whichever kernel
+   * runs it. A kernel may hand two states one data object, so each is kept by its data and then its name, and so for
+   * no longer than that data is.
    */
-  const shownAs = new WeakMap<Data, Value>()
-  function same(value: Value): Value
-  function same(value: Value | undefined): Value | undefined
-  function same(value: Value | undefined): Value | undefined {
+  const shownAs = new WeakMap<Data, Map<string, Value>>()
+  function same(ref: string, value: Value): Value
+  function same(ref: string, value: Value | undefined): Value | undefined
+  function same(ref: string, value: Value | undefined): Value | undefined {
     if (value === undefined) return undefined
-    const last = shownAs.get(value.data)
+    let states = shownAs.get(value.data)
+    if (states === undefined) shownAs.set(value.data, (states = new Map()))
+    const last = states.get(ref)
     if (last !== undefined && last.at === value.at) return last
-    shownAs.set(value.data, value)
+    states.set(ref, value)
     return value
   }
 
@@ -685,11 +688,11 @@ export const host = (ports: Ports): Host => {
       if (input.kind === 'ask' && closed === undefined) open.set(input.from, {})
       send(input)
     },
-    read: (ref) => same(kernel.read(shown, ref)),
+    read: (ref) => same(ref, kernel.read(shown, ref)),
     snapshot: () => {
       const running = kernel.snapshot(shown)
       const listed: Record<string, Value> = Object.create(null)
-      for (const ref of Object.keys(running).sort()) listed[ref] = same(running[ref] as Value)
+      for (const ref of Object.keys(running).sort()) listed[ref] = same(ref, running[ref] as Value)
       return Object.freeze(listed)
     },
     ahead: (ref) => kernel.read(config, ref),

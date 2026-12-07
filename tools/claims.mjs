@@ -252,7 +252,7 @@ export const CLAIMS = [
   },
   {
     id: 'publish.reads-are-stable',
-    says: 'A state whose place and data no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, the names that are whole numbers first and in their order and the rest in code-unit order, whatever order they were started in. Both are so whichever kernel runs them.',
+    says: 'A state whose place and data no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, whatever order they were started in: the names that are array indices, whole numbers below 4294967295 written with no leading zero, first and in their order, and the rest in code-unit order. That is the order an object keeps its keys in once they are entered in code-unit order. Both are so whichever kernel runs them.',
     from: 'review of pull request 211',
     needs: HOSTED,
   },
