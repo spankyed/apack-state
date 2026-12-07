@@ -1,0 +1,195 @@
+// What a program imports, used as a program uses it: a Vue component's reading of a state, and what a test uses.
+//
+//   node --test 'checks/**/*.test.mjs'
+import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
+import { test } from 'node:test'
+import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
+import { state, system } from '../../package/index.ts'
+import { connect, defectGuard, manualClock, waitFor } from '../../package/testing.ts'
+import { vueBinding } from '../../package/vue.ts'
+
+const counter = state()({
+  data: { n: 0 },
+  on: { INC: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+const list = state()({
+  data: { keys: ['a'] },
+  starts: (start) => ({ item: start({ from: ['keys'], each: (data) => data.keys, state: counter }) }),
+  on: { KEYS: (event) => ({ data: { keys: event.keys } }) },
+})
+
+/** A system, an app it is provided to, and a way to run a component's setup in a scope that can be stopped. */
+const mounted = (t, resolve) => {
+  const sys = system({ clock: manualClock() })
+  t.after(() => sys.close())
+  const { provide, useState } = vueBinding(resolve)
+  const app = createApp({ render: () => null })
+  provide(app, sys)
+  const setup = (run) => {
+    const scope = effectScope()
+    return { scope, got: scope.run(() => app.runWithContext(run)) }
+  }
+  return { sys, app, useState, setup }
+}
+
+test('a component reads a state by name, is told when a step that changed it leaves, and sends it events', async (t) => {
+  const { sys, useState, setup } = mounted(t, (name) => `pack/${name}`)
+  const handle = sys.start('pack/counter', counter)
+  sys.start('pack/other', counter)
+  const seen = []
+  const { scope, got } = setup(() => {
+    const bound = useState('counter')
+    watchEffect(() => void seen.push(bound.state.value.data.n), { flush: 'sync' })
+    return bound
+  })
+  equal(seen, [0], 'it reads what the state shows, by the name it resolved')
+  got.send({ type: 'INC' })
+  await sys.settled()
+  equal(seen, [0, 1], 'and again when a step that changed it has left')
+  sys.send(sys.at('pack/other'), { type: 'INC' })
+  await sys.settled()
+  equal(seen, [0, 1], 'a step of another state tells it nothing')
+
+  await sys.stop(handle)
+  equal(got.state.value.data.n, 1, 'through a stop it keeps the last it read')
+  sys.start('pack/counter', counter)
+  await sys.settled()
+  equal(got.state.value.data.n, 0, 'until the state runs there again')
+
+  scope.stop()
+  sys.send(sys.at('pack/counter'), { type: 'INC' })
+  await sys.settled()
+  equal(seen.at(-1), 0, 'a component that is gone is told no more')
+})
+
+test('a component follows a state another started, by a handle that may change', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  sys.start('list', list)
+  const key = ref('a')
+  const { got } = setup(() => {
+    const top = useState('list')
+    return { top, item: useState(() => top.child('item', key.value, counter)) }
+  })
+  equal(got.item.state.value?.data.n, 0, 'it reads the state at the address its starter gives')
+  got.item.send({ type: 'INC' })
+  await sys.settled()
+  equal(got.item.state.value?.data.n, 1, 'and sends it events')
+
+  key.value = 'b/c'
+  await nextTick()
+  equal(got.item.state.value, undefined, 'one that does not run reads as nothing')
+  got.top.send({ type: 'KEYS', keys: ['a', 'b/c'] })
+  await sys.settled()
+  equal(got.item.state.value?.data.n, 0, 'and as what it is once it runs, under a key written as an address is')
+  equal(sys.read(sys.at('list/item/b%2Fc'))?.data.n, 0, 'which is where the kernel started it')
+  key.value = 'a'
+  await nextTick()
+  equal(got.item.state.value?.data.n, 1, 'and the handle it is given next is the one it reads')
+})
+
+test('a component in an app given no system, or reading where no state has run, is told so', (t) => {
+  const { useState, setup } = mounted(t)
+  throws(
+    () => setup(() => useState('nowhere')).got.state.value,
+    /nowhere is read by a component, and no state has run there/,
+  )
+  const bare = createApp({ render: () => null })
+  throws(() => bare.runWithContext(() => useState('x')), /No system was provided/)
+})
+
+test('two components reading one state share one box, and the system is listened to only while one reads', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const listening = []
+  const subscribe = sys.subscribe
+  const watched = {
+    ...sys,
+    subscribe: (told) => (listening.push('on'), ((off) => () => (listening.push('off'), off()))(subscribe(told))),
+  }
+  const app = createApp({ render: () => null })
+  const binding = vueBinding()
+  binding.provide(app, watched)
+  watched.start('s', counter)
+  const mount = () => {
+    const scope = effectScope()
+    return { scope, bound: scope.run(() => app.runWithContext(() => binding.useState('s'))) }
+  }
+  const [one, two] = [mount(), mount()]
+  equal(listening, ['on'], 'one subscription serves both')
+  one.bound.send({ type: 'INC' })
+  await sys.settled()
+  equal([one.bound.state.value.data.n, two.bound.state.value.data.n], [1, 1], 'and both read the change')
+  one.scope.stop()
+  equal(listening, ['on'], 'which goes on while one still reads')
+  two.scope.stop()
+  equal(listening, ['on', 'off'], 'and ends with the last')
+  void useState
+  void setup
+})
+
+test('a clock moved by hand runs each timer as it falls due, in order', () => {
+  const clock = manualClock(100)
+  const ran = []
+  clock.after(30, () => ran.push(['c', clock.now()]))
+  clock.after(10, () => (ran.push(['a', clock.now()]), clock.after(5, () => ran.push(['nested', clock.now()]))))
+  clock.after(10, () => ran.push(['b', clock.now()]))
+  const back = clock.after(20, () => ran.push(['taken back']))
+  back()
+  equal(clock.pending(), 3, 'three are set')
+  clock.advance(9)
+  equal([ran, clock.now()], [[], 109], 'none is due before its time')
+  clock.advance(11)
+  equal(
+    ran,
+    [
+      ['a', 110],
+      ['b', 110],
+      ['nested', 115],
+    ],
+    'those due run in the order due, then the order set, at their time',
+  )
+  clock.advance(100)
+  equal([ran.at(-1), clock.now(), clock.pending()], [['c', 130], 220, 0], 'and the clock is where it was moved to')
+})
+
+test('a wait settles when the state is so, and is refused when its system closes first', async () => {
+  const sys = system({ clock: manualClock() })
+  const s = sys.start('s', counter)
+  const at2 = waitFor(sys, s, (shown) => shown.data.n === 2)
+  equal((await waitFor(sys, s, (shown) => shown.data.n === 0)).data.n, 0, 'one that is so already settles at once')
+  sys.send(s, { type: 'INC' })
+  sys.send(s, { type: 'INC' })
+  equal((await at2).data.n, 2, 'one that comes to be so settles then')
+  const never = waitFor(sys, s, (shown) => shown.data.n === 9)
+  sys.close()
+  await rejects(never, /s never came to be so before its system closed/)
+})
+
+test('a guard keeps the defects a system reports, and two systems are joined and parted', async () => {
+  const guard = defectGuard()
+  const teller = state()({
+    data: { got: 0 },
+    on: {
+      TELL: (_e, { tell }) => tell({ peer: 'far' }, { type: 'GOT' }),
+      GOT: (_e, { data }) => ({ data: { got: data.got + 1 } }),
+    },
+  })
+  const [window, backend] = [
+    system({ clock: manualClock(), onDefect: guard.onDefect }),
+    system({ clock: manualClock() }),
+  ]
+  const near = window.start('near', teller)
+  const far = backend.start('far', teller)
+  guard.check()
+  const part = connect(window, backend)
+  window.send(near, { type: 'TELL' })
+  await Promise.all([window.settled(), backend.settled()])
+  equal(backend.read(far)?.data.got, 1, 'what the window tells a name it has no peer for reaches the backend')
+  part()
+  window.send(near, { type: 'TELL' })
+  await window.settled()
+  equal([backend.read(far)?.data.got, guard.defects.length], [1, 1], 'and parted, it is a defect that reaches nobody')
+  throws(() => guard.check(), /1 defect\(s\): far was told GOT, and nothing has that name/)
+  ok(guard.defects[0].message.includes('far'))
+  window.close()
+  backend.close()
+})
