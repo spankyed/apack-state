@@ -344,6 +344,8 @@ interface Active {
   readonly controller: AbortController
   readonly releases: Set<() => unknown>
   readonly questions: Set<Question>
+  /** Two-phase writes whose arriving step committed and whose `done` has not yet run, mapped to ask name. */
+  readonly owedWrites: Map<Question, string>
   /** The states it has started, by where each runs. */
   readonly started: Set<string>
   /**
@@ -510,11 +512,6 @@ type Item = Led &
         done: LooseTwoPhaseAnswer['done']
         outcome: AnyOutcome
         gone?: AbortSignal
-      }
-    | {
-        kind: 'answer-cancel'
-        of: Active
-        question: Question
       }
     | { kind: 'out'; leave: () => void; said?: Said }
   )
@@ -1417,10 +1414,10 @@ export function system<N extends Net = Net>(host: {
    * ends with then is taken and goes nowhere.
    */
   const doing = (
-    work: OwnWork<unknown, unknown, unknown>,
+    at: Active,
+    work: OwnWork<unknown, unknown, unknown, Net>,
     args: unknown,
     signal: AbortSignal,
-    ref: string,
     name: string,
     opId: number,
     live: Live,
@@ -1428,18 +1425,25 @@ export function system<N extends Net = Net>(host: {
   ): Promise<AnyOutcome> =>
     asked(
       new Promise<AnyOutcome>((resolve, reject) => {
+        const ref = at.top.ref
+        const began = activeStep
         let started = false
         let settled = false
+        const workOwn = new AbortController()
+        const askSignal = AbortSignal.any([signal, workOwn.signal])
         const push = onProgress && gather(onProgress, signal)
-        const scope: WorkScope<unknown> = push
+        const workAsk = makeWorkAsk(at, askSignal, undefined, began)
+        const scope = (push
           ? {
               signal,
+              ask: workAsk,
               progress: (update: unknown): void => {
                 if (!settled && !signal.aborted) push(update)
               },
             }
-          : ({ signal } as WorkScope<unknown>)
+          : { signal, ask: workAsk }) as unknown as WorkScope<unknown, Net>
         const aborted = (): void => {
+          workOwn.abort()
           if (started) say({ kind: 'cancelled', to: ref, name, id: opId })
           reject(new Cancelled(name))
         }
@@ -1452,6 +1456,7 @@ export function system<N extends Net = Net>(host: {
         }
         const finish = (outcome: AnyOutcome): void => {
           settled = true
+          workOwn.abort()
           if (signal.aborted) return
           handOver()
           resolve(outcome)
@@ -1531,6 +1536,26 @@ export function system<N extends Net = Net>(host: {
     top.resolved.set(name, target)
     return target
   }
+  const makeWorkAsk =
+    (mine: Active, workSignal: AbortSignal, chain?: readonly string[], began?: number) =>
+    (to: string | { ref: string }, name: string, args: object, hears?: (updates: unknown[]) => void) => {
+      const target = typeof to === 'string' && !workSignal.aborted ? resolveFor(mine.top, to) : to
+      if (target === undefined) return Promise.resolve(refusal('failed', `Could not resolve ${to as string}`))
+      if (!workSignal.aborted && chain && !isAcross(target) && chain.length >= MAX_ASK_DEPTH) {
+        const edge = `${refOf(target)} ${name}`
+        const repeat = chain.lastIndexOf(edge)
+        const message =
+          repeat !== -1
+            ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
+            : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
+        defect(message, mine.top.ref)
+        return Promise.resolve(refusal('failed', message))
+      }
+      const asked = ask(target, name, args, workSignal, hears, undefined, chain, began, mine.top.ref)
+      // An ask that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
+      asked.catch(() => {})
+      return asked
+    }
 
   const eventScopeOf = (mine: Active, key?: string, own?: AbortSignal) => {
     const alive = (): boolean => !mine.controller.signal.aborted && !own?.aborted
@@ -1669,24 +1694,7 @@ export function system<N extends Net = Net>(host: {
     return Object.assign(base, {
       signal,
       defer,
-      ask: (to: string | { ref: string }, name: string, args: object, hears?: (updates: unknown[]) => void) => {
-        const target = typeof to === 'string' && !workSignal.aborted ? resolveFor(mine.top, to) : to
-        if (target === undefined) return Promise.resolve(refusal('failed', `Could not resolve ${to as string}`))
-        if (!workSignal.aborted && chain && !isAcross(target) && chain.length >= MAX_ASK_DEPTH) {
-          const edge = `${refOf(target)} ${name}`
-          const repeat = chain.lastIndexOf(edge)
-          const message =
-            repeat !== -1
-              ? `Ask cycle (depth ${MAX_ASK_DEPTH}): ${[...chain.slice(repeat), edge].join(' -> ')}`
-              : `Ask depth exceeded (${MAX_ASK_DEPTH}): ${[...chain.slice(-4), edge].join(' -> ')}`
-          defect(message, mine.top.ref)
-          return Promise.resolve(refusal('failed', message))
-        }
-        const asked = ask(target, name, args, workSignal, hears, undefined, chain, began, mine.top.ref)
-        // An ask that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
-        asked.catch(() => {})
-        return asked
-      },
+      ask: makeWorkAsk(mine, workSignal, chain, began),
       sleep: (ms: number) => {
         const waiting = sleep(ms, workSignal)
         // A sleep that was started and never awaited ends with `Cancelled` like any other, and that is not a failure of the process.
@@ -1798,6 +1806,7 @@ export function system<N extends Net = Net>(host: {
       controller: new AbortController(),
       releases: new Set(),
       questions: new Set(),
+      owedWrites: new Map(),
       started: new Set(),
       following: new Map(),
       awaiting: new Map(),
@@ -1907,6 +1916,10 @@ export function system<N extends Net = Net>(host: {
     }
     for (const ref of [...active.started].reverse()) end(ref)
     active.started.clear()
+    for (const [question, askName] of active.owedWrites) {
+      active.owedWrites.delete(question)
+      defect(`${active.top.ref} left while ${askName} write was unsettled`, active.top.ref)
+    }
     for (const question of active.questions) {
       // Ended as abandoned: an answer its handler gives later has nobody to go to, and is not one.
       abandoned.add(question)
@@ -2200,7 +2213,7 @@ export function system<N extends Net = Net>(host: {
             })
         })
       const made = declared.work
-        ? doing(declared.work, what, signal, at.top.ref, name, opId, live, hears)
+        ? doing(at, declared.work, what, signal, name, opId, live, hears)
         : (ask(
             of!,
             declared.ask!,
@@ -3010,17 +3023,35 @@ export function system<N extends Net = Net>(host: {
    * made against the data as it is then: an edit that throws one of the ask's refusals answers with that refusal, and
    * nothing is changed. An answer whose change could not be made at all is not given either: the ask failed.
    */
-  const withChange = (of: Active, next: unknown, outcome: AnyOutcome): AnyOutcome => {
+  const withChange = (
+    of: Active,
+    next: unknown,
+    outcome: AnyOutcome,
+  ): { readonly outcome: AnyOutcome; readonly kept: boolean } => {
     let made: boolean
     try {
       made = apply(of, next, true)
     } catch (error) {
-      if (error instanceof Refusal) return refusal(error.kind, error.message, error.data)
+      if (error instanceof Refusal) return { outcome: refusal(error.kind, error.message, error.data), kept: false }
       throw error
     }
     return made
-      ? outcome
-      : refusal('failed', 'The change that came with the answer was refused, so nothing was changed')
+      ? { outcome, kept: true }
+      : {
+          outcome: refusal('failed', 'The change that came with the answer was refused, so nothing was changed'),
+          kept: false,
+        }
+  }
+  const resolveAnswer = (of: Active, made: unknown): { readonly outcome: AnyOutcome; readonly kept: boolean } => {
+    if (made instanceof Refusal) return { outcome: refusal(made.kind, made.message, made.data), kept: false }
+    if (isAnswered(made)) {
+      const base: AnyOutcome =
+        made.answer instanceof Refusal
+          ? refusal(made.answer.kind, made.answer.message, made.answer.data)
+          : { ok: true, value: made.answer }
+      return withChange(of, made.next, base)
+    }
+    return { outcome: { ok: true, value: made }, kept: true }
   }
   const isAnswered = (made: unknown): made is Answered<unknown, unknown> =>
     typeof made === 'object' && made !== null && ANSWERED in made
@@ -3049,9 +3080,9 @@ export function system<N extends Net = Net>(host: {
   /** What a log says of a thing handled: its kind, the state, and the name it was declared or sent by. */
   /** What is on the other side of this system's port. */
   const acrossFrom = host.side === 'backend' ? 'window' : 'backend'
-  const handledOf = (item: Exclude<Item, { kind: 'out' | 'answer-cancel' }>): Handled =>
+  const handledOf = (item: Exclude<Item, { kind: 'out' }>): Handled =>
     item.since === undefined ? notedOf(item) : { ...notedOf(item), since: item.since }
-  const notedOf = (item: Exclude<Item, { kind: 'out' | 'answer-cancel' }>): Handled => {
+  const notedOf = (item: Exclude<Item, { kind: 'out' }>): Handled => {
     switch (item.kind) {
       case 'event':
         return {
@@ -3129,11 +3160,13 @@ export function system<N extends Net = Net>(host: {
       }
       case 'answer-done': {
         const asked = askedOf.get(item.question)!
+        const origin = cancelOriginOf.get(item.question)
         return {
           kind: 'answer',
           ref: asked.ref,
           name: asked.name,
           id: asked.id,
+          ...(item.gone?.aborted ? { cancelled: true as const, ...(origin ? { origin } : {}) } : {}),
         }
       }
     }
@@ -3218,7 +3251,7 @@ export function system<N extends Net = Net>(host: {
   const takeAsk = (
     item: Extract<Item, { kind: 'ask' }>,
     top: Running | undefined,
-    note: (handled: Exclude<Item, { kind: 'out' | 'answer-cancel' }>) => void,
+    note: (handled: Exclude<Item, { kind: 'out' }>) => void,
   ): boolean => {
     const { name, args, question, progress, gone } = item
     // Whoever asked already left (or finished its work) before this ask was taken: do not run the handler.
@@ -3255,17 +3288,7 @@ export function system<N extends Net = Net>(host: {
         const frozenArgs = frozenCopy(args) as object
         let prepared: unknown = frozenArgs
         if (prepare) {
-          const capturedNow = stepNow
-          prepared = prepare(frozenArgs, {
-            data: found.of.top.data,
-            get snapshot() {
-              return valueOf(found.of.top)
-            },
-            get now() {
-              return capturedNow ?? readNow()
-            },
-            refuse: makeRefuse,
-          })
+          prepared = prepare(frozenArgs, Object.assign(eventScopeOf(found.of), { refuse: makeRefuse }))
           if (isPromiseLike(prepared)) {
             Promise.resolve(prepared).catch(() => {})
             const message = `${item.ref} ${name} prepare returned a Promise: prepare must be synchronous`
@@ -3273,41 +3296,87 @@ export function system<N extends Net = Net>(host: {
             answer(question, refusal('failed', message))
             return NOT_MADE
           }
+          if (prepared instanceof Refusal) {
+            answer(question, refusal(prepared.kind, prepared.message, prepared.data))
+            return NOT_MADE
+          }
+          if (isAnswered(prepared) && prepared.answer instanceof Refusal && prepared.next !== undefined) {
+            const message = `${item.ref} ${name} prepare cannot return a state change with a refusal`
+            defect(message, item.ref)
+            answer(question, refusal('failed', message))
+            return NOT_MADE
+          }
+          if (isAnswered(prepared) && prepared.answer instanceof Refusal) {
+            answer(question, refusal(prepared.answer.kind, prepared.answer.message, prepared.answer.data))
+            return MADE
+          }
         }
         const arrivedHow = wireHow(askId, item.ref)
+        const began = activeStep
         found.of.questions.add(question)
+        found.of.owedWrites.set(question, name)
         answeringOf.set(question, found.of)
+        const abandonCaller = (): void => {
+          found.of.questions.delete(question)
+          const end = (): void => question.end(refusal('abandoned', 'Whoever asked has gone'), arrivedHow)
+          if (stepping) leaving.push(Object.assign(end, { anyway: true as const, lost: end }))
+          else end()
+        }
         leaving.push(
           Object.assign(
             () => {
-              const cancelAsk = (): void => {
-                if (found.of.controller.signal.aborted) return
-                const cancelItem: Item = { kind: 'answer-cancel', of: found.of, question }
-                if (stepping) outside.push(cancelItem)
-                else arrive(cancelItem)
-              }
-              if (signal.aborted) {
-                cancelAsk()
+              if (found.of.controller.signal.aborted) return
+              if (gone?.aborted) {
+                abandonCaller()
+                const err = new Cancelled(name)
+                const failure = { kind: 'failed', message: err.message, error: err }
+                arrive({
+                  kind: 'answer-done',
+                  of: found.of,
+                  question,
+                  name,
+                  args: frozenArgs,
+                  done,
+                  outcome: { ok: false, failure },
+                  gone,
+                })
                 return
               }
               let settled = false
               pending++
-              const abortWork = (): void => {
-                settled = true
-                pending--
-                cancelAsk()
-              }
-              signal.addEventListener('abort', abortWork)
-              const workScope: WorkScope<unknown> = {
-                signal,
-                progress: (update: unknown) => {
-                  if (!settled && progress) safely('what hears progress', () => progress(update, arrivedHow), item.ref)
+              const workOwn = new AbortController()
+              const workAskSignal = AbortSignal.any([found.of.controller.signal, workOwn.signal])
+              const callerLeft = [
+                'abort',
+                (): void => {
+                  abandonCaller()
                 },
-              }
+              ] as const
+              const stateLeft = [
+                'abort',
+                (): void => {
+                  settled = true
+                  workOwn.abort()
+                  gone?.removeEventListener(...callerLeft)
+                  pending--
+                },
+              ] as const
+              found.of.controller.signal.addEventListener(...stateLeft)
+              gone?.addEventListener(...callerLeft)
+              const workScope = {
+                signal,
+                ask: makeWorkAsk(found.of, workAskSignal, nextChain, began),
+                progress: (update: unknown) => {
+                  if (!settled && !signal.aborted && progress)
+                    safely('what hears progress', () => progress(update, arrivedHow), item.ref)
+                },
+              } as unknown as WorkScope<unknown, Net>
               const finish = (outcome: AnyOutcome): void => {
                 if (settled) return
                 settled = true
-                signal.removeEventListener('abort', abortWork)
+                workOwn.abort()
+                found.of.controller.signal.removeEventListener(...stateLeft)
+                gone?.removeEventListener(...callerLeft)
                 pending--
                 arrive({
                   kind: 'answer-done',
@@ -3336,6 +3405,7 @@ export function system<N extends Net = Net>(host: {
             },
             {
               lost: () => {
+                found.of.owedWrites.delete(question)
                 if (abandoned.has(question)) return
                 found.of.questions.delete(question)
                 logging?.sent.push({ kind: 'answer', to: item.ref, name, id: askId, outcome: 'failed' })
@@ -3377,14 +3447,19 @@ export function system<N extends Net = Net>(host: {
             own.abort()
             if (!abandoned.has(question))
               arrive(
-                isAnswered(value)
-                  ? {
-                      kind: 'answer',
-                      question,
-                      outcome: { ok: true, value: value.answer },
-                      change: { of: found.of, next: value.next },
-                    }
-                  : { kind: 'answer', question, outcome: { ok: true, value } },
+                value instanceof Refusal
+                  ? { kind: 'answer', question, outcome: refusal(value.kind, value.message, value.data) }
+                  : isAnswered(value)
+                    ? {
+                        kind: 'answer',
+                        question,
+                        outcome:
+                          value.answer instanceof Refusal
+                            ? refusal(value.answer.kind, value.answer.message, value.answer.data)
+                            : { ok: true, value: value.answer },
+                        change: { of: found.of, next: value.next },
+                      }
+                    : { kind: 'answer', question, outcome: { ok: true, value } },
               )
           },
           (error) => {
@@ -3398,13 +3473,11 @@ export function system<N extends Net = Net>(host: {
         // What it wrote before it waited is kept: it answers in a later step, and this one is made.
         return MADE
       }
-      const outcome: AnyOutcome = isAnswered(made)
-        ? withChange(found.of, made.next, { ok: true, value: made.answer })
-        : { ok: true, value: made }
-      answer(question, outcome)
-      if (outcome.ok) own.abort()
+      const resolved = resolveAnswer(found.of, made)
+      answer(question, resolved.outcome)
+      if (resolved.kept) own.abort()
       else abortAfterUnsay(own)
-      return outcome.ok
+      return resolved.kept
     } catch (error) {
       const outcome = failed(error)
       abortAfterUnsay(own)
@@ -3414,21 +3487,8 @@ export function system<N extends Net = Net>(host: {
   }
   const take = (item: Item): boolean => {
     // What is handled is logged as it is taken: an event or ask held for a state not running yet is taken later.
-    const note = (handled: Exclude<Item, { kind: 'out' | 'answer-cancel' }>): void => {
+    const note = (handled: Exclude<Item, { kind: 'out' }>): void => {
       if (logging) logging.handled.push(handledOf(handled))
-    }
-    const cancelQuestion = (of: Active, question: Question): boolean => {
-      of.questions.delete(question)
-      const origin = cancelOriginOf.get(question)
-      const cancelled = refusal('abandoned', 'Whoever asked has gone')
-      note({
-        kind: 'answer',
-        question,
-        outcome: cancelled,
-        ...(origin ? { cancelled: true as const, origin } : {}),
-      })
-      answer(question, cancelled)
-      return MADE
     }
     switch (item.kind) {
       case 'out':
@@ -3525,7 +3585,7 @@ export function system<N extends Net = Net>(host: {
                 })
             })
           const made = declared.work
-            ? doing(declared.work, asked, signal, top.ref, name, opId, live, hears)
+            ? doing(at, declared.work, asked, signal, name, opId, live, hears)
             : (ask(
                 target!,
                 declared.ask!,
@@ -3683,17 +3743,18 @@ export function system<N extends Net = Net>(host: {
         note(item)
         answeringOf.get(item.question)?.questions.delete(item.question)
         // An answer that came with a change: the change is made here, in the step the answer leaves in.
-        const outcome = item.change ? withChange(item.change.of, item.change.next, item.outcome) : item.outcome
-        answer(item.question, outcome)
-        // An ask that is refused has changed nothing, whichever of its handler and its change refused.
-        return outcome.ok
+        const resolved = item.change
+          ? withChange(item.change.of, item.change.next, item.outcome)
+          : { outcome: item.outcome, kept: item.outcome.ok }
+        answer(item.question, resolved.outcome)
+        return resolved.kept
       }
-      case 'answer-cancel':
-        return cancelQuestion(item.of, item.question)
       case 'answer-done': {
-        if (item.gone?.aborted) return cancelQuestion(item.of, item.question)
+        item.of.owedWrites.delete(item.question)
         item.of.questions.delete(item.question)
         note(item)
+        const callerGone = Boolean(item.gone?.aborted)
+        const abandonedReply = (): AnyOutcome => refusal('abandoned', 'Whoever asked has gone')
         const refuse = (kind: string, message: string, data?: object) => new Refusal(kind, message, data)
         try {
           const { done } = item
@@ -3702,20 +3763,18 @@ export function system<N extends Net = Net>(host: {
             Promise.resolve(made).catch(() => {})
             const message = `${item.of.top.ref} ${item.name} done returned a Promise: done must be synchronous`
             defect(message, item.of.top.ref)
-            answer(item.question, refusal('failed', message))
+            answer(item.question, callerGone ? abandonedReply() : refusal('failed', message))
             return NOT_MADE
           }
-          const outcome: AnyOutcome = isAnswered(made)
-            ? withChange(item.of, made.next, { ok: true, value: made.answer })
-            : { ok: true, value: made }
-          answer(item.question, outcome)
-          return outcome.ok
+          const resolved = resolveAnswer(item.of, made)
+          answer(item.question, callerGone ? abandonedReply() : resolved.outcome)
+          return resolved.kept
         } catch (error) {
           const outcome =
             error instanceof Refusal ? refusal(error.kind, error.message, error.data) : refusal('failed', said(error))
           if (!(error instanceof Refusal))
             trace(`${item.of.top.ref} failed answering ${item.name} in done: ${said(error)}`)
-          answer(item.question, outcome)
+          answer(item.question, callerGone ? abandonedReply() : outcome)
           return NOT_MADE
         }
       }
@@ -3775,8 +3834,10 @@ export function system<N extends Net = Net>(host: {
    */
   const turnAway = (items: readonly Work[], why: string): void => {
     for (const item of items) {
-      if (item.kind === 'ask' || item.kind === 'answer-done' || item.kind === 'answer-cancel') {
-        answeringOf.get(item.question)?.questions.delete(item.question)
+      if (item.kind === 'ask' || item.kind === 'answer-done') {
+        const owner = answeringOf.get(item.question)
+        owner?.questions.delete(item.question)
+        owner?.owedWrites.delete(item.question)
         safely('answering an ask that will not be taken', () => item.question.end(refusal('unavailable', why)))
       }
     }
@@ -4081,10 +4142,7 @@ export function system<N extends Net = Net>(host: {
       const next = outside.peek()
       // A delivery only ever arrives from outside a step, so this is where each has its turn: one that is stale by
       // then takes no step, is not logged, and counts for nothing against the limit.
-      if (
-        ('live' in next && isStale(next)) ||
-        ((next.kind === 'answer-done' || next.kind === 'answer-cancel') && next.of.controller.signal.aborted)
-      ) {
+      if (('live' in next && isStale(next)) || (next.kind === 'answer-done' && next.of.controller.signal.aborted)) {
         outside.shift()
         continue
       }

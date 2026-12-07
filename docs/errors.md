@@ -25,6 +25,8 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `ADD_LATER: answer('ADD_LATER', {` | TS2769: No overload matches this call. | two-phase `prepare` must be synchronous and cannot return a Promise |
 | `answers: () => ({ READ: entry }),` | TS2322: Type '() => { READ: TwoPhaseAnswer&lt;from.Counter, "open", from.CounterEvent, from.CounterAsks, Nothing, "READ">; }' is not assignable to type 'Answering&lt;OtherShape, "", never, { … | two-phase answer from another machine cannot be reused across incompatible state shapes |
 | `READ: entry,` | TS2322: Type 'TwoPhaseAnswer&lt;Counter, "open", CounterEvent, CounterAsks, Nothing, "READ">' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Counter, "open", CounterEven… | plain object `answers` rejects two-phase entries; use `(answer) => ({ ... })` |
+| `DISABLE: (_args, { refuse }) => refuse('busy', 'bare'),` | TS2322: Type '(this: void, _args: { id: string; }, { refuse }: AskScope&lt;{ data: { n: number; }; }, "", never, Nothing, { args: { id: string; }; answer: { id: string; }; refuses: { busy:… | bare return refuse(...) is rejected; throw refuse(...) to roll back or return answered(refuse(...)) to keep |
+| `DISABLE: () => answered(new Error('plain')),` | TS2322: Type '() => Answered&lt;Error, undefined>' is not assignable to type '(this: void, args: { id: string; }, scope: AskScope&lt;{ data: { n: number; }; }, "", never, Nothing, { args: { i… | plain Error is not an AskRefusal and cannot be passed to answered(...) |
 
 ## The timers a state arms: where one may be armed or disarmed, its duration, and its armed record.
 
@@ -404,10 +406,10 @@ change in wording shows here. A template's mistakes, which `vue-tsc` reports in 
 | `failed(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type 'Failed&lt;Shape, "", Event, Net>'. | `failed` is called unbound (`this: void`), so it cannot declare a `this` receiver |
 | `GO(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: Event, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `on` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `TICK(this: { a: number }) { void this.a },` | TS2322: Type '(this: { a: number; }) => void' is not assignable to type '(this: void, event: { type: "TICK"; }, scope: EventScope&lt;Shape, "", Event, Net>) => void \| Next&lt;Shape, "">'. | `internal` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
-| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => Promise&lt;numbe… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
+| `READ(this: { a: number }) { void this.a; return 0 },` | TS2322: Type '(this: { a: number; }) => number' is not assignable to type '(this: void, args: {}, scope: AskScope&lt;Shape, "", Event, Net, { args: {}; answer: number; }>) => AnswerReturn&lt;… | `answers` handlers are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `loads(this: { a: number }) { void this.a; return {} },` | TS2322: Type '(this: { a: number; }) => {}' is not assignable to type '(this: void, load: Load&lt;Shape, "", Event, Net>) => Record&lt;string, Loaded&lt;Shape, "", Event, Net, "single" \| "each">>'. | table builders are called unbound (`this: void`), so they cannot declare a `this` receiver |
 | `scope.rootSignal = scope.signal` | TS2540: Cannot assign to 'rootSignal' because it is a read-only property. | rootSignal is readonly on EventScope |
-| `void workScope.rootSignal` | TS2339: Property 'rootSignal' does not exist on type '{ readonly signal: AbortSignal; readonly progress?: undefined; }'. | WorkScope carries only signal (and optional progress), not rootSignal |
+| `void workScope.rootSignal` | TS2339: Property 'rootSignal' does not exist on type 'WorkScope&lt;never, Net>'. | WorkScope carries only signal (and optional progress), not rootSignal |
 
 ## The states a state starts: what each is given, and from what.
 

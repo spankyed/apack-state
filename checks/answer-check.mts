@@ -824,7 +824,7 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'two-phase port cancel aborts hanging work, clears pending/inspector inFlight, records cancel origin, and ignores late progress',
+    'two-phase port cancel aborts work signal and drops answer immediately, while still settling done once work ends',
     async () => {
       type Asks = { SLOW: { args: {}; answer: string; progress: string } }
       const inspector = createInspector()
@@ -832,6 +832,7 @@ const checks: Array<[string, () => Promise<void>]> = [
       let release!: () => void
       let workSignal: AbortSignal | undefined
       let doneCalls = 0
+      let portDoneCount = 0
       const progressSeen: unknown[] = []
       const sys = system({ side: 'backend', ...inspector.hooks('backend') })
       const svc = state<{}, never, Asks>()({
@@ -859,6 +860,7 @@ const checks: Array<[string, () => Promise<void>]> = [
         {},
         (u) => progressSeen.push(u),
         (o) => {
+          portDoneCount++
           portOutcome = o as typeof portOutcome
         },
         { origin: { from: 'window', step: 1 } },
@@ -868,12 +870,22 @@ const checks: Array<[string, () => Promise<void>]> = [
       strictEqual(sys.idle(), false)
       cancelPort({ origin: { from: 'window', step: 2 } })
       strictEqual(workSignal.aborted, true)
-      // Even while `work` is STILL hanging (never resolved), pending drops to 0 and inspector inFlight clears!
-      strictEqual(sys.idle(), true)
-      deepStrictEqual(inspector.inFlight(), [])
+      // Caller receives abandoned immediately, while `sys.idle()` stays `false` because `done` is still owed!
+      strictEqual(portDoneCount, 1)
       strictEqual(portOutcome?.ok, false)
       strictEqual(portOutcome?.failure?.kind, 'abandoned')
       strictEqual(portOutcome?.failure?.message, 'Whoever asked has gone')
+      strictEqual(sys.idle(), false)
+      // Late progress after caller cancel is ignored.
+      sendProgress('too-late')
+      deepStrictEqual(progressSeen, [])
+      // Once `work` finishes, `done` still runs (answering state is alive), clears inspector inFlight, and records cancel origin.
+      release()
+      await rest()
+      strictEqual(doneCalls, 1)
+      strictEqual(portDoneCount, 1)
+      strictEqual(sys.idle(), true)
+      deepStrictEqual(inspector.inFlight(), [])
       ok(
         inspector.steps.some((s) =>
           s.log.handled.some(
@@ -881,13 +893,6 @@ const checks: Array<[string, () => Promise<void>]> = [
           ),
         ),
       )
-      // Progress after cancel is ignored, and late settlement does not run done or drop pending negative.
-      sendProgress('too-late')
-      release()
-      await rest()
-      strictEqual(doneCalls, 0)
-      deepStrictEqual(progressSeen, [])
-      strictEqual(sys.idle(), true)
       sys.stop()
     },
   ],
@@ -1128,7 +1133,8 @@ const checks: Array<[string, () => Promise<void>]> = [
       await fastAsk
       for (const fn of frameQueue.splice(0)) fn()
       await rest()
-      strictEqual(doneCalls, 1)
+      // Both FAST and HOLD settle `done` because the answering state stayed alive; HOLD's answer is dropped as abandoned.
+      strictEqual(doneCalls, 2)
       strictEqual(portOutcome?.ok, false)
       strictEqual(portOutcome?.failure?.kind, 'abandoned')
       strictEqual(portOutcome?.failure?.message, 'Whoever asked has gone')
@@ -1511,16 +1517,29 @@ const checks: Array<[string, () => Promise<void>]> = [
     },
   ],
   [
-    'two-phase port cancel after host.limit turns away answer-cancel as unavailable',
+    'two-phase port cancel after host.limit settles abandoned and turns away answer-done without defect',
     async () => {
       type Asks = { SLOW: { args: {}; answer: string } }
       const logs: StepLog[] = []
-      const sys = system({ side: 'backend', limit: 2, log: (l) => logs.push(l), onDefect: () => {} })
+      const defects: string[] = []
+      let release!: () => void
+      const sys = system({
+        side: 'backend',
+        limit: 2,
+        log: (l) => logs.push(l),
+        onDefect: (d) => defects.push(d.message),
+      })
       sys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
-            SLOW: answer('SLOW', { work: async () => await new Promise<string>(() => {}), done: () => 'never' }),
+            SLOW: answer('SLOW', {
+              work: () =>
+                new Promise<string>((resolve) => {
+                  release = () => resolve('late')
+                }),
+              done: () => 'never',
+            }),
           }),
         }),
       )
@@ -1535,33 +1554,46 @@ const checks: Array<[string, () => Promise<void>]> = [
         },
       )
       await new Promise<void>((r) => nextTurn(r))
+      // Step 1 = start, Step 2 = ask arrive (limit: 2 reached!).
       cancelPort()
-      await new Promise<void>((r) => nextTurn(r))
       strictEqual((outcome as { ok: boolean }).ok, false)
-      strictEqual((outcome as { failure: { kind: string } }).failure.kind, 'unavailable')
+      strictEqual((outcome as { failure: { kind: string } }).failure.kind, 'abandoned')
+      release()
+      await new Promise<void>((r) => nextTurn(r))
       sys.stop()
       strictEqual(
         logs.some((l) => l.sent.some((s) => s.kind === 'abandoned')),
         false,
       )
+      strictEqual(
+        defects.some((m) => m.includes('unsettled')),
+        false,
+      )
     },
   ],
   [
-    'two-phase same-step caller exit skips work and settles idle cleanly',
+    'two-phase same-step caller exit skips work and runs done with Cancelled',
     async () => {
       type Asks = { SLOW: { args: {}; answer: string } }
       let workCalls = 0
+      let doneCalls = 0
+      let failure: { kind: string; message: string; error: unknown } | undefined
       const sys = system({ side: 'backend' })
       const liveSvc = sys.start(
         'svc',
         state<{}, never, Asks>()({
           answers: (answer) => ({
             SLOW: answer('SLOW', {
+              prepare: () => 'prepped',
               work: async () => {
                 workCalls++
                 return 'never'
               },
-              done: () => 'never',
+              done: (out) => {
+                doneCalls++
+                if (!out.ok) failure = out.failure
+                return 'settled'
+              },
             }),
           }),
         }),
@@ -1586,6 +1618,10 @@ const checks: Array<[string, () => Promise<void>]> = [
       )
       await new Promise<void>((r) => nextTurn(r))
       strictEqual(workCalls, 0)
+      strictEqual(doneCalls, 1)
+      strictEqual(failure?.kind, 'failed')
+      strictEqual(failure?.message, 'SLOW was cancelled before it finished')
+      ok(failure?.error instanceof Cancelled)
       strictEqual(sys.idle(), true)
       sys.stop()
     },
@@ -1661,6 +1697,450 @@ const checks: Array<[string, () => Promise<void>]> = [
       strictEqual(askSent[0]!.kind, 'abandoned')
     },
   ],
+  [
+    'kept refusals via answered(refuse(...), next?) commit rows/broadcasts/data while thrown and bare returned refusals roll back, and refused next rolls back everything',
+    async () => {
+      type Net = {
+        systems: {}
+        surfaces: { ui: { events: { type: 'NOTE'; tag: string } } }
+        views: {}
+      }
+      type Refusals = { refused: {}; busy: { readonly by: string } }
+      type Asks = {
+        SYNC: {
+          args: { mode: 'throw' | 'bare' | 'keep' | 'keep-data' | 'keep-bad-next' }
+          answer: unknown
+          refuses: Refusals
+        }
+        ASYNC: { args: { mode: 'throw' | 'bare' | 'keep' | 'keep-data' }; answer: unknown; refuses: Refusals }
+        TWO: {
+          args: {
+            mode:
+              | 'prep-throw'
+              | 'prep-bare'
+              | 'prep-keep'
+              | 'prep-keep-next'
+              | 'done-throw'
+              | 'done-bare'
+              | 'done-keep'
+              | 'done-keep-data'
+              | 'done-keep-bad-next'
+          }
+          answer: unknown
+          refuses: Refusals
+        }
+      }
+      let committedRows: string[] = []
+      let workingRows = [...committedRows]
+      const broadcasts: string[] = []
+      const defects: string[] = []
+      const sys = system<Net>({
+        side: 'backend',
+        onDefect: (d) => defects.push(d.message),
+        transact: (fn) => {
+          const snap = [...workingRows]
+          try {
+            const r = fn()
+            committedRows = [...workingRows]
+            return r
+          } catch (e) {
+            workingRows = snap
+            throw e
+          }
+        },
+      })
+      sys.attach({
+        tell: (_to, ev) => broadcasts.push((ev as { tag: string }).tag),
+        ask: () => () => {},
+        follow: () => ({ stop: () => {}, [Symbol.dispose]: () => {} }),
+      })
+      let workCalls = 0
+      const svc = sys.start(
+        'svc',
+        forNet<Net>()<{ data: { n: number }; states: { open: {}; locked: { data: { req: string } } } }, never, Asks>()({
+          data: { n: 0 },
+          initial: 'open',
+          states: {
+            open: {
+              answers: (answer) => ({
+                SYNC: ({ mode }, { data, broadcast, refuse }) => {
+                  workingRows.push(`sync:${mode}`)
+                  broadcast('ui', { type: 'NOTE', tag: `sync:${mode}` })
+                  if (mode === 'throw') throw refuse('refused', 'thrown')
+                  if (mode === 'bare') return refuse('refused', 'bare')
+                  if (mode === 'keep') return answered(refuse('busy', 'kept', { by: 'sync' }))
+                  if (mode === 'keep-data') return answered(refuse('refused', 'kept-data'), { data: { n: data.n + 1 } })
+                  return answered(refuse('refused', 'bad-next'), { at: 'locked' } as never)
+                },
+                ASYNC: async ({ mode }, { broadcast, refuse }) => {
+                  await Promise.resolve()
+                  if (mode === 'throw') throw refuse('refused', 'async-thrown')
+                  if (mode === 'bare') return refuse('refused', 'async-bare')
+                  if (mode === 'keep') {
+                    broadcast('ui', { type: 'NOTE', tag: 'async:keep' })
+                    return answered(refuse('busy', 'async-kept', { by: 'async' }))
+                  }
+                  return answered(refuse('refused', 'async-kept-data'), {
+                    data: (d: { n: number }) => {
+                      d.n += 10
+                    },
+                  })
+                },
+                TWO: answer('TWO', {
+                  prepare: ({ mode }, { broadcast, refuse }) => {
+                    workingRows.push(`prep:${mode}`)
+                    broadcast('ui', { type: 'NOTE', tag: `prep:${mode}` })
+                    if (mode === 'prep-throw') throw refuse('refused', 'prep-thrown')
+                    if (mode === 'prep-bare') return refuse('refused', 'prep-bare')
+                    if (mode === 'prep-keep') return answered(refuse('busy', 'prep-kept', { by: 'prep' }))
+                    if (mode === 'prep-keep-next')
+                      return answered(refuse('refused', 'prep-bad'), { data: { n: 99 } }) as never
+                    return mode
+                  },
+                  work: async (mode) => {
+                    workCalls++
+                    return mode
+                  },
+                  done: (out, { data, broadcast, refuse }) => {
+                    const mode = out.ok ? out.value : 'err'
+                    workingRows.push(`done:${mode}`)
+                    broadcast('ui', { type: 'NOTE', tag: `done:${mode}` })
+                    if (mode === 'done-throw') throw refuse('refused', 'done-thrown')
+                    if (mode === 'done-bare') return refuse('refused', 'done-bare')
+                    if (mode === 'done-keep') return answered(refuse('busy', 'done-kept', { by: 'done' }))
+                    if (mode === 'done-keep-data')
+                      return answered(refuse('refused', 'done-kept-data'), { data: { n: data.n + 5 } })
+                    return answered(refuse('refused', 'done-bad-next'), { at: 'locked' } as never)
+                  },
+                }),
+              }),
+            },
+            locked: { data: { req: given } },
+          },
+        }),
+      )
+
+      // Sync: throw & bare roll back rows and broadcasts; keep & keep-data commit them; bad next rolls back all.
+      const rows = (): readonly string[] => committedRows
+      const bcs = (): readonly string[] => broadcasts
+      const sThrow = await sys.ask(svc, 'SYNC', { mode: 'throw' })
+      strictEqual(!sThrow.ok && sThrow.failure.kind, 'refused')
+      deepStrictEqual(rows(), [])
+      deepStrictEqual(bcs(), [])
+
+      const sBare = await sys.ask(svc, 'SYNC', { mode: 'bare' })
+      strictEqual(!sBare.ok && sBare.failure.kind, 'refused')
+      deepStrictEqual(rows(), [])
+      deepStrictEqual(bcs(), [])
+
+      const sKeep = await sys.ask(svc, 'SYNC', { mode: 'keep' })
+      strictEqual(!sKeep.ok && sKeep.failure.kind, 'busy')
+      strictEqual(!sKeep.ok && sKeep.failure.kind === 'busy' && sKeep.failure.by, 'sync')
+      deepStrictEqual(rows(), ['sync:keep'])
+      deepStrictEqual(bcs(), ['sync:keep'])
+
+      const sKeepData = await sys.ask(svc, 'SYNC', { mode: 'keep-data' })
+      strictEqual(!sKeepData.ok && sKeepData.failure.kind, 'refused')
+      strictEqual(sys.read(svc).data.n, 1)
+      deepStrictEqual(rows(), ['sync:keep', 'sync:keep-data'])
+      deepStrictEqual(bcs(), ['sync:keep', 'sync:keep-data'])
+
+      const sBadNext = await sys.ask(svc, 'SYNC', { mode: 'keep-bad-next' })
+      strictEqual(!sBadNext.ok && sBadNext.failure.kind, 'failed')
+      strictEqual(sys.read(svc).data.n, 1)
+      deepStrictEqual(rows(), ['sync:keep', 'sync:keep-data'])
+      deepStrictEqual(bcs(), ['sync:keep', 'sync:keep-data'])
+
+      // Async answers: bare rolls back, keep & keep-data commit.
+      const aThrow = await sys.ask(svc, 'ASYNC', { mode: 'throw' })
+      strictEqual(!aThrow.ok && aThrow.failure.kind, 'refused')
+      const aBare = await sys.ask(svc, 'ASYNC', { mode: 'bare' })
+      strictEqual(!aBare.ok && aBare.failure.kind, 'refused')
+      const aKeep = await sys.ask(svc, 'ASYNC', { mode: 'keep' })
+      strictEqual(!aKeep.ok && aKeep.failure.kind, 'busy')
+      const aKeepData = await sys.ask(svc, 'ASYNC', { mode: 'keep-data' })
+      strictEqual(!aKeepData.ok && aKeepData.failure.kind, 'refused')
+      strictEqual(sys.read(svc).data.n, 11)
+
+      // Two-phase prepare: throw & bare roll back and skip work; keep commits Step 1 and skips work; keep-next defects & rolls back.
+      const rowsBeforePrep = [...rows()]
+      const bcBeforePrep = [...bcs()]
+      const pThrow = await sys.ask(svc, 'TWO', { mode: 'prep-throw' })
+      strictEqual(!pThrow.ok && pThrow.failure.kind, 'refused')
+      const pBare = await sys.ask(svc, 'TWO', { mode: 'prep-bare' })
+      strictEqual(!pBare.ok && pBare.failure.kind, 'refused')
+      strictEqual(workCalls, 0)
+      deepStrictEqual(rows(), rowsBeforePrep)
+      deepStrictEqual(bcs(), bcBeforePrep)
+
+      const pKeepNext = await sys.ask(svc, 'TWO', { mode: 'prep-keep-next' })
+      strictEqual(!pKeepNext.ok && pKeepNext.failure.kind, 'failed')
+      strictEqual(workCalls, 0)
+      deepStrictEqual(rows(), rowsBeforePrep)
+      ok(defects.some((m) => m.includes('prepare cannot return a state change with a refusal')))
+
+      const pKeep = await sys.ask(svc, 'TWO', { mode: 'prep-keep' })
+      strictEqual(!pKeep.ok && pKeep.failure.kind, 'busy')
+      strictEqual(workCalls, 0)
+      deepStrictEqual(rows(), [...rowsBeforePrep, 'prep:prep-keep'])
+      deepStrictEqual(bcs(), [...bcBeforePrep, 'prep:prep-keep'])
+
+      // Two-phase done: throw & bare roll back done's step; keep & keep-data commit; bad-next rolls back done's step.
+      const dThrow = await sys.ask(svc, 'TWO', { mode: 'done-throw' })
+      strictEqual(!dThrow.ok && dThrow.failure.kind, 'refused')
+      strictEqual(rows().includes('done:done-throw'), false)
+      strictEqual(bcs().includes('done:done-throw'), false)
+
+      const dBare = await sys.ask(svc, 'TWO', { mode: 'done-bare' })
+      strictEqual(!dBare.ok && dBare.failure.kind, 'refused')
+      strictEqual(rows().includes('done:done-bare'), false)
+
+      const dKeep = await sys.ask(svc, 'TWO', { mode: 'done-keep' })
+      strictEqual(!dKeep.ok && dKeep.failure.kind, 'busy')
+      ok(rows().includes('done:done-keep'))
+      ok(bcs().includes('done:done-keep'))
+
+      const dKeepData = await sys.ask(svc, 'TWO', { mode: 'done-keep-data' })
+      strictEqual(!dKeepData.ok && dKeepData.failure.kind, 'refused')
+      strictEqual(sys.read(svc).data.n, 16)
+      ok(rows().includes('done:done-keep-data'))
+
+      const dBadNext = await sys.ask(svc, 'TWO', { mode: 'done-keep-bad-next' })
+      strictEqual(!dBadNext.ok && dBadNext.failure.kind, 'failed')
+      strictEqual(rows().includes('done:done-keep-bad-next'), false)
+      strictEqual(bcs().includes('done:done-keep-bad-next'), false)
+      strictEqual(sys.read(svc).data.n, 16)
+
+      sys.stop()
+      strictEqual(
+        defects.some((m) => m.includes('unsettled')),
+        false,
+      )
+    },
+  ],
+  [
+    'two-phase prepare full EventScope, WorkScope.ask surviving caller disconnect (and on calls own-work), and unsettled-write Defect on state exit',
+    async () => {
+      type BusAsks = { STOP_PACK: { args: { packId: string }; answer: { stopped: string } } }
+      type PackAsks = { DISABLE: { args: { packId: string }; answer: { disabled: string } } }
+      type Net = {
+        systems: { bus: { events: never; asks: BusAsks }; packs: { events: never; asks: PackAsks } }
+        surfaces: { packs: { events: { type: 'ENABLED'; enabled: boolean } | { type: 'DEACTIVATED'; packId: string } } }
+        views: {}
+      }
+      const events: unknown[] = []
+      const defects: Array<{ message: string; ref?: string }> = []
+      const busSignals: AbortSignal[] = []
+      let releaseBus!: () => void
+      const sys = system<Net>({
+        side: 'backend',
+        onDefect: (d) => defects.push({ message: d.message, ref: d.ref }),
+      })
+      sys.attach({
+        tell: (_to, ev) => events.push(ev),
+        ask: () => () => {},
+        follow: () => ({ stop: () => {}, [Symbol.dispose]: () => {} }),
+      })
+      sys.start(
+        'bus',
+        forNet<Net>()<{}, never, BusAsks>()({
+          answers: {
+            STOP_PACK: async ({ packId }, { signal, outside }) => {
+              busSignals.push(signal)
+              await outside(
+                () =>
+                  new Promise<void>((resolve) => {
+                    releaseBus = resolve
+                  }),
+              )
+              return { stopped: packId }
+            },
+          },
+        }),
+      )
+      const packs = sys.start(
+        'packs',
+        forNet<Net>()<
+          { states: { open: {}; closed: {} }; calls: { bgPing: { single: string } } },
+          { type: 'CLOSE' | 'PING' | 'CANCEL_PING' },
+          PackAsks
+        >()({
+          initial: 'open',
+          calls: ({ single }) => ({
+            bgPing: single({
+              work: async (packId, { ask }) => {
+                const res = await ask('bus', 'STOP_PACK', { packId })
+                return res.ok ? res.value.stopped : 'failed'
+              },
+              done: (out, { broadcast }) => {
+                if (out.ok) broadcast('packs', { type: 'DEACTIVATED', packId: `call:${out.value}` })
+              },
+            }),
+          }),
+          states: {
+            open: {
+              on: {
+                CLOSE: () => ({ at: 'closed' }),
+                PING: (_, { call }) => {
+                  call('bgPing', 'p-call')
+                },
+                CANCEL_PING: (_, { cancel }) => {
+                  cancel('bgPing')
+                },
+              },
+              answers: (answer) => ({
+                DISABLE: answer('DISABLE', {
+                  prepare: ({ packId }, { broadcast }) => {
+                    broadcast('packs', { type: 'ENABLED', enabled: false })
+                    return { packId }
+                  },
+                  work: async ({ packId }, { ask }) => {
+                    const res = await ask('bus', 'STOP_PACK', { packId })
+                    if (!res.ok) throw new Error(res.failure.message)
+                    return res.value.stopped
+                  },
+                  done: (out, { broadcast }) => {
+                    const id = out.ok ? out.value : 'failed'
+                    broadcast('packs', { type: 'DEACTIVATED', packId: id })
+                    return { disabled: id }
+                  },
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      // 1. Caller disconnects while work is awaiting `ask('bus', 'STOP_PACK')`:
+      // `prepare` broadcast already sent; `work`'s `ask` survives caller disconnect and `done` still settles!
+      let portOut: unknown
+      const cancelPort = sys.port.ask(
+        'packs',
+        'DISABLE',
+        { packId: 'p1' },
+        () => {},
+        (o) => {
+          portOut = o
+        },
+      )
+      deepStrictEqual(events, [{ type: 'ENABLED', enabled: false }])
+      cancelPort()
+      strictEqual((portOut as { failure: { kind: string } }).failure.kind, 'abandoned')
+      strictEqual(sys.idle(), false)
+      releaseBus()
+      await rest()
+      deepStrictEqual(events, [
+        { type: 'ENABLED', enabled: false },
+        { type: 'DEACTIVATED', packId: 'p1' },
+      ])
+      strictEqual(sys.idle(), true)
+      strictEqual(defects.length, 0)
+
+      // 2. Own-work `calls` also has `WorkScope.ask` and cancels its ask when the call is cancelled:
+      sys.send(packs, { type: 'PING' })
+      releaseBus()
+      await rest()
+      ok(events.some((e) => (e as { packId?: string }).packId === 'call:p-call'))
+      sys.send(packs, { type: 'PING' })
+      const cancelledCallSignal = busSignals.at(-1)!
+      strictEqual(cancelledCallSignal.aborted, false)
+      sys.send(packs, { type: 'CANCEL_PING' })
+      strictEqual(cancelledCallSignal.aborted, true)
+
+      // 3. State exits while a two-phase write is unsettled -> emits Defect naming the ref and write, and aborts work's ask!
+      const p2 = sys.ask(packs, 'DISABLE', { packId: 'p2' })
+      const p2BusSignal = busSignals.at(-1)!
+      strictEqual(p2BusSignal.aborted, false)
+      sys.send(packs, { type: 'CLOSE' })
+      strictEqual(p2BusSignal.aborted, true)
+      const p2Out = await p2
+      strictEqual(!p2Out.ok && p2Out.failure.kind, 'abandoned')
+      ok(defects.some((d) => d.ref === 'packs' && d.message.includes('DISABLE') && d.message.includes('unsettled')))
+
+      // 5. `port.ask` cancelled inside a `lost` step while two-phase `work` is in flight:
+      // `abandonCaller`'s `{ anyway: true, lost: end }` ensures the port callback still settles instead of hanging.
+      let failCallerExitCommit = false
+      let lostCallerDepth = 0
+      let portCancelledInLostStep = false
+      const lostCallerSys = system({
+        side: 'backend',
+        onDefect: () => {},
+        transact: (fn) => {
+          lostCallerDepth++
+          try {
+            const out = fn()
+            if (lostCallerDepth === 1 && failCallerExitCommit) throw new Error('disk lost on caller cancel')
+            return out
+          } finally {
+            lostCallerDepth--
+          }
+        },
+      })
+      lostCallerSys.start(
+        'target',
+        state<{}, never, { SLOW: { args: {}; answer: string } }>()({
+          answers: (answer) => ({
+            SLOW: answer('SLOW', {
+              work: () => new Promise<string>(() => {}),
+              done: () => 'never',
+            }),
+          }),
+        }),
+      )
+      const cancelLostPort = lostCallerSys.port.ask(
+        'target',
+        'SLOW',
+        {},
+        () => {},
+        () => {
+          portCancelledInLostStep = true
+        },
+      )
+      const triggerCancel = lostCallerSys.start(
+        'trigger',
+        state<{}, { type: 'CANCEL' }>()({
+          on: {
+            CANCEL: () => {
+              cancelLostPort()
+            },
+          },
+        }),
+      )
+      await new Promise<void>((r) => nextTurn(r))
+      failCallerExitCommit = true
+      lostCallerSys.send(triggerCancel, { type: 'CANCEL' })
+      await new Promise<void>((r) => nextTurn(r))
+      strictEqual(portCancelledInLostStep, true)
+
+      // 4. `done` itself moving to `closed` does NOT emit an unsettled-write Defect!
+      const moveDefects: string[] = []
+      const moveSys = system({ side: 'backend', onDefect: (d) => moveDefects.push(d.message) })
+      const moveSvc = moveSys.start(
+        'svc',
+        state<{ states: { open: {}; closed: {} } }, never, { FINISH: { args: {}; answer: string } }>()({
+          initial: 'open',
+          states: {
+            open: {
+              answers: (answer) => ({
+                FINISH: answer('FINISH', {
+                  prepare: () => 'ok',
+                  work: async (v) => v,
+                  done: (out) => answered(out.ok ? out.value : 'err', { at: 'closed' }),
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      const moveOut = await moveSys.ask(moveSvc, 'FINISH', {})
+      strictEqual(moveOut.ok && moveOut.value, 'ok')
+      strictEqual(moveSys.read(moveSvc).at, 'closed')
+      deepStrictEqual(moveDefects, [])
+      moveSys.stop()
+      sys.stop()
+    },
+  ],
 ]
 
 /** Three asks that each add one after work of their own, and one that closes, under every ordering. */
@@ -1688,7 +2168,7 @@ const racing = (schedule: Schedule): (() => void) => {
   }
 }
 
-/** Concurrent two-phase asks, caller cancel (`gone`), state exit (`CLOSE`), and `work` settling under every ordering. */
+/** Model property 1: every committed two-phase write settles in `done` at most once and exactly once while active, whatever the asker does. */
 const racingTwoPhase = (schedule: Schedule): (() => void) => {
   type Asks = {
     ADD: { args: { after: string }; answer: number }
@@ -1696,8 +2176,14 @@ const racingTwoPhase = (schedule: Schedule): (() => void) => {
   }
   let closedAt = false
   let doneAfterClose = 0
-  let doneForCancelled = 0
-  const sys = system({ side: 'backend', later: schedule.later })
+  let totalSettled = 0
+  const settledIds = new Map<string, number>()
+  const defects: string[] = []
+  const sys = system({
+    side: 'backend',
+    later: schedule.later,
+    onDefect: (d) => defects.push(d.message),
+  })
   const it = sys.start(
     'counter',
     state<{ data: { count: number }; states: { open: {}; closed: {} } }, { type: 'CLOSE' }, Asks>()({
@@ -1718,20 +2204,24 @@ const racingTwoPhase = (schedule: Schedule): (() => void) => {
                 await schedule.work(after, null)
                 return 1
               },
-              done: (out, { data }) => {
+              done: (_out, { args, data }) => {
                 if (closedAt) doneAfterClose++
-                const next = data.count + (out.ok ? out.value : 0)
+                settledIds.set(args.after, (settledIds.get(args.after) ?? 0) + 1)
+                totalSettled++
+                const next = data.count + 1
                 return answered(next, { data: { count: next } })
               },
             }),
             HOLD: answer('HOLD', {
-              work: async ({ after }) => {
+              prepare: ({ after }) => after,
+              work: async (after) => {
                 await schedule.work(after, null)
                 return 1
               },
-              done: (_out, { data }) => {
+              done: (_out, { args, data }) => {
                 if (closedAt) doneAfterClose++
-                doneForCancelled++
+                settledIds.set(args.after, (settledIds.get(args.after) ?? 0) + 1)
+                totalSettled++
                 const next = data.count + 1
                 return answered(next, { data: { count: next } })
               },
@@ -1775,10 +2265,89 @@ const racingTwoPhase = (schedule: Schedule): (() => void) => {
     strictEqual(outcomes.length, 2)
     strictEqual(cancelOutcomes.length, 1)
     strictEqual(doneAfterClose, 0)
-    // If HOLD was answered ok, done ran before cancel/close; if not ok, done never ran.
-    strictEqual(doneForCancelled, cancelOutcomes[0]!.ok ? 1 : 0)
+    // Every committed write settled at most once, and every unsettled write when closing reported a Defect.
+    for (const count of settledIds.values()) strictEqual(count, 1)
+    const unsettledCount = 3 - totalSettled
+    strictEqual(defects.filter((m) => m.includes('unsettled')).length, unsettledCount)
     strictEqual(cancelled, true)
-    strictEqual(sys.read(it).data.count, outcomes.filter((o) => o.ok).length + (cancelOutcomes[0]!.ok ? 1 : 0))
+    strictEqual(sys.read(it).data.count, totalSettled)
+    strictEqual(sys.idle(), true)
+  }
+}
+
+/** Model property 2: thrown refusal leaves no row and no broadcast; returned `answered(refuse(...))` leaves both. */
+const racingRefusals = (schedule: Schedule): (() => void) => {
+  type Net = {
+    systems: {}
+    surfaces: { ui: { events: { type: 'SENT'; id: string } } }
+    views: {}
+  }
+  type Asks = {
+    OP: { args: { id: string; mode: 'throw' | 'keep' }; answer: string; refuses: { refused: {} } }
+  }
+  let committedRows: string[] = []
+  let workingRows: string[] = []
+  const sent: string[] = []
+  const sys = system<Net>({
+    side: 'backend',
+    later: schedule.later,
+    transact: (fn) => {
+      const snap = [...workingRows]
+      try {
+        const r = fn()
+        committedRows = [...workingRows]
+        return r
+      } catch (e) {
+        workingRows = snap
+        throw e
+      }
+    },
+  })
+  sys.attach({
+    tell: (_to, ev) => sent.push((ev as { id: string }).id),
+    ask: () => () => {},
+    follow: () => ({ stop: () => {}, [Symbol.dispose]: () => {} }),
+  })
+  const svc = sys.start(
+    'svc',
+    forNet<Net>()<{}, never, Asks>()({
+      answers: (answer) => ({
+        OP: answer('OP', {
+          work: async ({ id, mode }) => {
+            await schedule.work(id, null)
+            return { id, mode }
+          },
+          done: (out, { broadcast, refuse }) => {
+            const { id, mode } = out.ok ? out.value : { id: 'err', mode: 'throw' as const }
+            workingRows.push(id)
+            broadcast('ui', { type: 'SENT', id })
+            if (mode === 'throw') throw refuse('refused', 'undone')
+            return answered(refuse('refused', 'kept'))
+          },
+        }),
+      }),
+    }),
+  )
+  const outcomes: Array<{ id: string; mode: 'throw' | 'keep'; ok: boolean; kind?: string }> = []
+  for (const [id, mode] of [
+    ['t1', 'throw'],
+    ['k1', 'keep'],
+    ['k2', 'keep'],
+  ] as const) {
+    void sys.ask(svc, 'OP', { id, mode }).then((o) => {
+      outcomes.push({ id, mode, ok: o.ok, ...(!o.ok ? { kind: o.failure.kind } : {}) })
+    })
+  }
+  return () => {
+    strictEqual(outcomes.length, 3)
+    for (const o of outcomes) {
+      strictEqual(o.ok, false)
+      strictEqual(o.kind, 'refused')
+    }
+    strictEqual(committedRows.includes('t1'), false)
+    strictEqual(sent.includes('t1'), false)
+    deepStrictEqual([...committedRows].sort(), ['k1', 'k2'])
+    deepStrictEqual([...sent].sort(), ['k1', 'k2'])
     strictEqual(sys.idle(), true)
   }
 }
@@ -1789,8 +2358,12 @@ await run(checks, async (tally) => {
     () => explore(racing),
   )
   await tally.every(
-    'under every ordering of concurrent two-phase asks, caller cancel, and close, every ask settles once, done never runs after exit/cancel, and sys.idle() is true',
+    'under every ordering of concurrent two-phase asks, caller cancel, and close, every write settles at most once while active, unsettled exits emit defects, and sys.idle() is true',
     () => explore(racingTwoPhase),
+  )
+  await tally.every(
+    'under every ordering of thrown vs returned kept refusals, thrown leaves no row or broadcast and returned leaves both',
+    () => explore(racingRefusals),
   )
   const seen = new Set<string>()
   await tally.every(

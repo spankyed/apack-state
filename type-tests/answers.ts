@@ -247,3 +247,59 @@ const captureTwoPhase = () => {
   return stolen
 }
 void captureTwoPhase
+
+// Track A RFC (§§2.1-2.4): kept refusal via `answered(refuse(...), next?)`, `prepare` EventScope + kept refusal narrowing,
+// and `WorkScope.ask` typed against the Net.
+type BusNet = {
+  systems: { bus: { events: never; asks: { STOP: { args: { id: string }; answer: boolean } } } }
+  surfaces: { packs: { events: { type: 'ENABLED'; enabled: boolean } } }
+  views: {}
+}
+type PackAsks = {
+  DISABLE: { args: { id: string }; answer: { id: string }; refuses: { busy: {}; refused: {} } }
+}
+forNet<BusNet>()<{ data: { n: number }; states: { open: {}; closed: {} } }, never, PackAsks>()({
+  data: { n: 0 },
+  initial: 'open',
+  states: {
+    open: {
+      answers: (answer) => ({
+        DISABLE: answer('DISABLE', {
+          prepare: ({ id }, { broadcast, refuse }) => {
+            if (!id) {
+              broadcast('packs', { type: 'ENABLED', enabled: false })
+              return answered(refuse('busy', 'empty'))
+            }
+            return { id }
+          },
+          work: async ({ id }, { ask }) => {
+            const stopped = await ask('bus', 'STOP', { id })
+            return stopped.ok ? stopped.value : false
+          },
+          done: (out, { args, data, broadcast, refuse }) => {
+            broadcast('packs', { type: 'ENABLED', enabled: false })
+            if (!out.ok || !out.value) return answered(refuse('refused', 'could not stop'), { data: { n: data.n + 1 } })
+            return { id: args.id }
+          },
+        }),
+      }),
+    },
+    closed: {},
+  },
+})
+
+// Bare returned `refuse(...)` and plain `answered(new Error(...))` are rejected at compile time.
+state<{ data: { n: number } }, never, PackAsks>()({
+  data: { n: 0 },
+  answers: {
+    // @ts-expect-error bare return refuse(...) is rejected; throw refuse(...) to roll back or return answered(refuse(...)) to keep
+    DISABLE: (_args, { refuse }) => refuse('busy', 'bare'),
+  },
+})
+state<{ data: { n: number } }, never, PackAsks>()({
+  data: { n: 0 },
+  answers: {
+    // @ts-expect-error plain Error is not an AskRefusal and cannot be passed to answered(...)
+    DISABLE: () => answered(new Error('plain')),
+  },
+})

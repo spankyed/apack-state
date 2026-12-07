@@ -151,6 +151,11 @@ export const isScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
   return Boolean(t?.getProperty('tell') && t?.getProperty('broadcast') && t?.getProperty('onExit'))
 }
 
+const isWorkScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
+  const t = env.checker.getTypeAtLocation(expr)
+  return Boolean(t.getProperty('signal') && t.getProperty('ask'))
+}
+
 export const isScopeBinding = (env: GraphEnv, decl: TS.Declaration | undefined): decl is TS.BindingElement =>
   Boolean(
     decl &&
@@ -165,18 +170,22 @@ export const memberOf = (env: GraphEnv, expr: TS.Node, among: ReadonlySet<string
   if (ts.isIdentifier(expr)) {
     const sym = symbolOfExpr(env, expr)
     const decl = sym?.valueDeclaration
-    if (isScopeBinding(env, decl)) {
+    if (decl && ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
       const key = decl.propertyName
         ? ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)
           ? decl.propertyName.text
           : decl.propertyName.getText()
         : expr.text
-      if (among.has(key)) return key
+      if (among.has(key) && (isScopeReceiver(env, decl.parent) || isWorkScopeReceiver(env, decl.parent))) return key
     } else if (!sym?.declarations?.length && among.has(expr.text)) {
       return expr.text
     }
   }
-  if (ts.isPropertyAccessExpression(expr) && among.has(expr.name.text) && isScopeReceiver(env, expr.expression))
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    among.has(expr.name.text) &&
+    (isScopeReceiver(env, expr.expression) || isWorkScopeReceiver(env, expr.expression))
+  )
     return expr.name.text
   return undefined
 }

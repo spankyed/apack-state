@@ -1435,10 +1435,10 @@ const analyseState = (
           } else if (opt.kind === 'accessor') {
             scan(opt.node, here)
             markUnknown(`could not statically read ${where(path, `${label}.${opt.name}`)}`, opt.node)
-          } else if (opt === doneFound?.entry) {
+          } else if (opt === doneFound?.entry || opt.name === 'prepare') {
             scanHandler(opt.node, here, 1, item.name)
           } else {
-            scan(opt.node, here)
+            scan(opt.node, here, undefined, item.name)
           }
         }
         if (doneFound?.entry.kind === 'prop') {

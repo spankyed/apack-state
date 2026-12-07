@@ -2254,8 +2254,64 @@ export const overloadedAns = netState<Shape, never, Asks>()({
     done: {},
     dead: {},
   },
+})
+type BusNet = {
+  systems: { bus: { events: never; asks: { STOP: { args: {}; answer: string } } } }
+  surfaces: { ui: { events: { type: 'CHANGED' } } }
+  peers: {}
+}
+type RefusalAsks = { GO: { args: {}; answer: number; refuses: { busy: {} } } }
+declare function runTeardown(scope: unknown): Promise<void>
+declare const fakeAsker: { ask(to: string, name: string, args: {}): void }
+declare const fakeWithSignal: { signal: AbortSignal; tell(to: string, ev: {}): void }
+export const settledWriteGraph = forNet<BusNet>()<PrepWorkShape, never, RefusalAsks>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 10 }), u: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', {
+          prepare: (_args, { arm, broadcast }) => {
+            arm('t')
+            broadcast('ui', { type: 'CHANGED' })
+            fakeAsker.ask('fakeAskTarget', 'X', {})
+            fakeWithSignal.tell('fakeSigTarget', {})
+            return 1
+          },
+          work: async (_i, scope) => {
+            await scope.ask('bus', 'STOP', {})
+            await runTeardown(scope)
+            return 1
+          },
+          done: (_o, { refuse }) => answered(refuse('busy', 'kept'), { at: 'done' }),
+        }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
+})
+export const workDestructuredAsk = forNet<BusNet>()<PrepWorkShape, never, RefusalAsks>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 10 }), u: single({ after: 10 }) }),
+  states: {
+    idle: {
+      answers: (answer) => ({
+        GO: answer('GO', {
+          prepare: (..._rest) => 1,
+          work: async (_i, { ask }) => {
+            await ask('bus', 'STOP', {})
+            return 1
+          },
+          done: () => answered(1, { at: 'done' }),
+        }),
+      }),
+    },
+    done: {},
+    dead: {},
+  },
 })`)
-      strictEqual(all.length, 21, all.map((g, i) => `${i}: ${g.findings.map((f) => f.message).join(' | ')}`).join('\n'))
+      strictEqual(all.length, 23, all.map((g, i) => `${i}: ${g.findings.map((f) => f.message).join(' | ')}`).join('\n'))
       const [
         paren,
         spreadArg0,
@@ -2278,6 +2334,8 @@ export const overloadedAns = netState<Shape, never, Asks>()({
         deadDoneBeforeSpread,
         undefDone,
         overloadedAns,
+        settledWriteGraph,
+        workDestructuredAsk,
       ] = all
       strictEqual(paren!.complete, true)
       deepStrictEqual(paren!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
@@ -2366,6 +2424,30 @@ export const overloadedAns = netState<Shape, never, Asks>()({
       strictEqual(undefDone!.complete, false)
       ok(undefDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
       deepStrictEqual(overloadedAns!.answers, ['GO in idle'])
+      // Track A RFC: `prepare` is scanned as an EventScope handler (destructured `arm`/`broadcast` + scope escapes),
+      // `work` records `ask` reaches/edges without falsely triggering `armsAround` when `workScope` is passed out,
+      // and `done` returning `answered(refuse(...), { at })` preserves moves and `complete: true`.
+      strictEqual(settledWriteGraph!.complete, true)
+      deepStrictEqual(settledWriteGraph!.moves, [{ from: 'idle', on: 'GO (answering)', to: ['done'] }])
+      strictEqual(
+        settledWriteGraph!.findings.some((f) => f.message.includes('nothing arms t')),
+        false,
+      )
+      ok(settledWriteGraph!.findings.some((f) => f.message.includes('nothing arms u')))
+      ok(settledWriteGraph!.reaches.some((r) => r.includes('broadcast') && r.includes('ui')))
+      ok(settledWriteGraph!.reaches.some((r) => r.includes('ask') && r.includes('bus')))
+      strictEqual(
+        settledWriteGraph!.reaches.some((r) => r.includes('fakeAskTarget') || r.includes('fakeSigTarget')),
+        false,
+      )
+      ok(settledWriteGraph!.edges?.some((e) => e.kind === 'ask' && e.target === 'bus' && e.fromAsk === 'GO'))
+      strictEqual(workDestructuredAsk!.complete, false)
+      strictEqual(
+        workDestructuredAsk!.findings.some((f) => f.message.includes('nothing arms u')),
+        false,
+      )
+      ok(workDestructuredAsk!.reaches.some((r) => r.includes('ask') && r.includes('bus')))
+      ok(workDestructuredAsk!.edges?.some((e) => e.kind === 'ask' && e.target === 'bus' && e.fromAsk === 'GO'))
     },
   ],
   [
