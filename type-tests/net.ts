@@ -10,7 +10,11 @@ type Pack = {
     }
     logs: { events: { type: 'LINE'; line: string } }
   }
-  peers: { window: { events: { type: 'CHANGED'; n: number } }; other: { events: { type: 'BYE' } } }
+  peers: {
+    window: { events: { type: 'CHANGED'; n: number } }
+    other: { events: { type: 'BYE' } }
+    backend: { events: never; asks: { READ: { args: { path: string }; answer: string } } }
+  }
   views: {
     notes: { all: { args: { page: number }; rows: readonly string[] }; count: { args: undefined; rows: number } }
   }
@@ -78,6 +82,24 @@ export const asking = [
           void ask(either, 'COUNT', { of: 'x' })
           // @ts-expect-error an answer is read only once it is known to be one
           void counted.value
+          // A peer that says what it answers is asked as a peer
+          const read = await ask({ peer: 'backend' }, 'READ', { path: 'a' })
+          if (read.ok) read.value satisfies string
+          // @ts-expect-error an ask that peer does not answer
+          void ask({ peer: 'backend' }, 'COUNT', { of: 'all' })
+          // @ts-expect-error the arguments of a peer's ask are what it declares
+          void ask({ peer: 'backend' }, 'READ', { path: 1 })
+          // @ts-expect-error a peer that answers nothing
+          void ask({ peer: 'window' }, 'READ', { path: 'a' })
+          // @ts-expect-error a peer is not asked as a state of this system
+          void ask('backend', 'READ', { path: 'a' })
+          // @ts-expect-error a state of this system is not asked as a peer
+          void ask({ peer: 'notes' }, 'COUNT', { of: 'all' })
+          const peer = Math.random() > 0.5 ? ('backend' as const) : ('window' as const)
+          // @ts-expect-error a peer that may be either of two
+          void ask({ peer }, 'READ', { path: 'a' })
+          // @ts-expect-error an address is what `child` gave, and nothing work can write
+          void ask({ started: 'pack/kid' }, 'READ', { path: 'a' })
           return counted.ok ? (counted.value satisfies number) : 0
         },
         done: (outcome) => ({ data: { n: outcome.ok ? outcome.value : 0 } }),
@@ -194,6 +216,22 @@ export const kept = [
   }),
 ]
 
+// What a started state refuses as is read by its kind, which its address does not say
+export const refusedByAStarted = stateIn<Pack>()<Keeps, { type: 'KEEP' }>()({
+  data: { kid: null },
+  loads: (load) => ({
+    read: load({
+      from: ['kid'],
+      args: (data) => data.kid,
+      work: async (kid: Started, { ask }) => {
+        const read = await ask(kid, 'READ', { path: 'a' })
+        return !read.ok && read.failure.kind === 'busy' ? 1 : 0
+      },
+      done: () => {},
+    }),
+  }),
+})
+
 // A state that says nothing of what it can reach is as it was: an address is text, and text is told
 export const open = [
   state<{ data: { n: number } }, { type: 'GO' }>()({
@@ -206,5 +244,83 @@ export const open = [
         tell({ peer: 'anyone' }, { type: 'Y' })
       },
     },
+  }),
+]
+
+// An ask says the kinds it may refuse as, and what a refusal of each carries; whoever asked reads it by its kind
+type Filed = {
+  here: {
+    files: {
+      events: never
+      asks: {
+        READ: { args: { path: string }; answer: string; refuses: { missing: { path: string }; busy: {} } }
+        LIST: { args: undefined; answer: readonly string[]; refuses: 'denied' | 'busy' }
+        PING: { args: undefined; answer: true }
+      }
+    }
+  }
+  peers: {}
+  views: {}
+}
+type FileAsks = Filed['here']['files']['asks']
+export const refusing = [
+  stateIn<Filed>()<{ data: { n: number } }, never, FileAsks>()({
+    data: { n: 0 },
+    answers: {
+      READ: (args, { refuse }) => {
+        if (args.path === '') return refuse('missing', 'no such file', { path: args.path })
+        if (args.path === 'x') return refuse('busy', 'it is being written')
+        // @ts-expect-error a kind the ask does not declare
+        void refuse('denied', 'no')
+        // @ts-expect-error a refusal without what its kind carries
+        void refuse('missing', 'no such file')
+        // @ts-expect-error what a refusal of that kind carries is what it declares
+        void refuse('missing', 'no such file', { path: 1 })
+        // @ts-expect-error a kind that carries nothing is given nothing
+        void refuse('busy', 'it is being written', { path: '' })
+        return 'text'
+      },
+      LIST: (_args, { refuse }) => {
+        // @ts-expect-error a kind the ask does not name
+        void refuse('missing', 'no')
+        return refuse('denied', 'no')
+      },
+      // @ts-expect-error an ask that declares no refusal refuses as nothing
+      PING: (_args, { refuse }) => (refuse('busy', 'no'), true as const),
+    },
+    loads: (load) => ({
+      text: load({
+        work: async (_input: undefined, { ask }) => {
+          const read = await ask('files', 'READ', { path: 'a' })
+          if (read.ok) return read.value
+          const { failure } = read
+          if (failure.kind === 'missing') return failure.path satisfies string
+          // @ts-expect-error what one kind carries is not there to read of another
+          void failure.path
+          // @ts-expect-error a kind the ask does not declare and no ask ends as
+          if (failure.kind === 'denied') return ''
+          const listed = await ask('files', 'LIST', undefined)
+          if (!listed.ok)
+            listed.failure.kind satisfies
+              | 'denied'
+              | 'busy'
+              | 'failed'
+              | 'abandoned'
+              | 'unavailable'
+              | 'gone'
+              | 'unconfirmed'
+              | 'lost'
+          return failure.kind satisfies
+            | 'busy'
+            | 'failed'
+            | 'abandoned'
+            | 'unavailable'
+            | 'gone'
+            | 'unconfirmed'
+            | 'lost'
+        },
+        done: () => undefined,
+      }),
+    }),
   }),
 ]

@@ -295,6 +295,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'work.asks-a-peer',
+    says: 'What work asks of a peer is asked of what is outside, with the step that launched the work, and of the first system this one is joined to. It ends once: with the first answer it is told, or, where none came, given up once when the work ends, is dropped or its system closes. A peer nothing asks is unavailable.',
+    from: 'apack: a window state asks a backend system',
+    needs: HOSTED,
+  },
+  {
     id: 'work.unhandled-failure-is-a-defect',
     says: 'A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails. It is one past the limit on steps too, where no handler runs.',
     from: 'docs/design.md, A step',

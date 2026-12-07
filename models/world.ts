@@ -110,12 +110,18 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
   const checks: (() => void)[] = []
   const watchers: ((left: Left) => void)[] = []
   const still = { aborted: false }
+  const signals = new Map<number, { readonly aborted: boolean }>()
 
   const h = host({
     kernel,
     store: s.store,
     clock: s.clock,
-    calls: s.calls,
+    // A signal is the host's to keep only while what it was given to runs, so it is taken as that is called
+    calls: (kind, id, run, done) => {
+      const signal = h.signal(id)
+      if (signal !== undefined) signals.set(id, signal)
+      return s.calls(kind, id, run, done)
+    },
     ...(options.limits === undefined ? {} : { limits: options.limits }),
     outside: { defect: ({ message }) => void defects.push(message) },
     watch: {
@@ -133,7 +139,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
             ref: output.ref,
             input: output.input,
             get signal() {
-              return h.signal(id) ?? still
+              return signals.get(id) ?? still
             },
             get ran() {
               return s.works.get(id)?.ran === true
@@ -148,7 +154,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
           holds.set(id, {
             ref: output.ref,
             get signal() {
-              return h.signal(id) ?? still
+              return signals.get(id) ?? still
             },
             get acquired() {
               return s.holds.get(id)?.acquired === true

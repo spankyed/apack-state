@@ -64,6 +64,11 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
               ask: (to, name, args) =>
                 new Promise((resolve) => {
+                  // This host joins no other system, so a peer is one nothing asks
+                  if (typeof to !== 'string') {
+                    const message = `${to.peer} is a peer nothing asks`
+                    return resolve({ ok: false, failure: { kind: 'unavailable', message } })
+                  }
                   const from = `asker ${++asked}`
                   askers.set(from, resolve)
                   step({ kind: 'ask', to, name, args, from, by: output.work })
