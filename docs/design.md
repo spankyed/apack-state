@@ -160,6 +160,12 @@ check runs it under every order, under orders drawn from a seed, or under one or
 ones. So what the models and the host's own checks hold is held of the program a runtime runs, and what is left to
 stage 5 is the ports.
 
+A system (`runtime/`) is the host with names on it: a state is reached by a handle that carries its shape, a peer
+is told by its name, and two systems are joined by their ports, which a transport carries between a backend and its
+windows. A system is given its store, or a function that runs a handler as one unit where the store says nothing of
+how far it is durable. `checks/real/` runs it on SQLite in write-ahead mode, where a commit returns before a
+checkpoint has made it durable, on the clock, and on promises.
+
 A loop, and the only code that awaits:
 
 1. Take an input and stamp it with the time.
@@ -531,6 +537,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   held by it, and no second generator of programs is written.
 - **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
+- **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
+- **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
+- **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
+  over when it is asked for its commit.
 
 ## Not in the first build
 

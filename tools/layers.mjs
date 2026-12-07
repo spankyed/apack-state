@@ -28,6 +28,10 @@ export const LAYERS = {
     is: 'The ports of a simulated host: a store, a clock and calls outside, done when a schedule says',
     sees: ['contract', 'host'],
   },
+  runtime: {
+    is: 'A system: the host on the store, clock and transport it is given, its states reached by handles',
+    sees: ['contract', 'door', 'host'],
+  },
   models: {
     is: 'Small systems on the simulated host, run under every order their parts can land in',
     sees: ['contract', 'conformance', 'host', 'sim'],
