@@ -293,6 +293,11 @@ interface Cfg {
   readonly stopping: PMap<Stopping>
   /** What belongs to each owner, by its name. */
   readonly owners: PMap<Owner>
+  /**
+   * The states an input started that run under each address, by run with the address of each. Only an address
+   * some such state is under is here, so one with no `/` in it adds nothing.
+   */
+  readonly above: PMap<PMap<string>>
   /** What states declare to follow from their data, by place. */
   readonly decls: PMap<Decl>
   /** The declaration each view that is followed belongs to, by the follow's id. */
@@ -1554,9 +1559,36 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
 
 const NO_DATA: Data = Object.freeze({})
 
+/** The addresses an address is under: what comes before each `/` in it, the shortest first. */
+const over = (ref: string): string[] => {
+  const all: string[] = []
+  for (let at = ref.indexOf('/'); at >= 0; at = ref.indexOf('/', at + 1)) all.push(ref.slice(0, at))
+  return all
+}
+
+/**
+ * The state an input started that an address would share addresses with: the one it is under, or the first
+ * started of those under it. No two such states are under one another, so it is under at most one, and then none
+ * is under it. Being under one costs a lookup for each `/` in the address. Being above some costs one lookup, and
+ * then by how many are under it, which is read only to name the first in a start that is refused.
+ */
+const shares = (w: Working, ref: string): string | undefined => {
+  for (const above of over(ref)) if (get(w.s.running, above) !== undefined) return above
+  const under = get(w.s.above, ref)
+  if (under === undefined) return undefined
+  let first = Number.POSITIVE_INFINITY
+  each(under, (_ref, run) => {
+    if ((run as number) < first) first = run as number
+  })
+  return get(under, first)
+}
+
 /** Why nothing is started at an address for an owner just now, where nothing is. */
-const taken = (w: Working, ref: string, owner: string | undefined): string | undefined => {
+const taken = (w: Working, ref: string, owner: string | undefined, top = false): string | undefined => {
   if (get(w.s.running, ref) !== undefined) return `${ref}: a state runs there already`
+  const shared = top ? shares(w, ref) : undefined
+  if (shared !== undefined)
+    return `${ref} and ${shared} would share the addresses under one of them, which are for what that one starts`
   if (owner !== undefined && (get(w.s.owners, owner)?.drains.length ?? 0) > 0)
     return `${ref} belongs to ${owner}, which is draining`
   return undefined
@@ -1588,6 +1620,10 @@ const start = (
       const theirs = get(w.s.owners, owner) ?? NO_OWNER
       w.s.owners = put(w.s.owners, owner, { ...theirs, tops: put(theirs.tops, run, ref) })
     }
+    if (starter === undefined) {
+      for (const above of over(ref))
+        w.s.above = put(w.s.above, above, put(get(w.s.above, above) ?? empty<string>(), run, ref))
+    }
     const line = starter === undefined ? [run] : [...starter.line, run]
     place(
       w,
@@ -1606,7 +1642,7 @@ const NO_OWNER: Owner = Object.freeze({ tops: empty<string>(), owed: 0, drains: 
 /** What an input starts: a definition that `define` built, read here, given a table of fields. */
 const startTop = (w: Working, ref: string, state: Def, give: Data, owner: string | undefined): void => {
   const problem =
-    taken(w, ref, owner) ??
+    taken(w, ref, owner, true) ??
     (!defined(state)
       ? `${ref} was not built by define`
       : !table(give)
@@ -1623,6 +1659,12 @@ function stopState(w: Working, r: Running, gaveUp: string[]): void {
   for (let depth = r.levels.length - 1; depth >= 0; depth--) leave(w, r.ref, depth, true, gaveUp)
   endKept(w, r.ref, current(w, r.ref).kept, 'the state it was kept under was left')
   w.s.running = drop(w.s.running, r.ref)
+  if (r.starter === undefined) {
+    for (const above of over(r.ref)) {
+      const rest = drop(must(get(w.s.above, above)), r.run)
+      w.s.above = rest.size === 0 ? drop(w.s.above, above) : put(w.s.above, above, rest)
+    }
+  }
   if (r.starter === undefined && r.owner !== undefined) {
     const theirs = must(get(w.s.owners, r.owner))
     const tops = drop(theirs.tops, r.run)
@@ -2125,6 +2167,7 @@ const KEYS = Object.freeze([
   'waits',
   'stopping',
   'owners',
+  'above',
   'decls',
   'follows',
   'dirty',
@@ -2210,6 +2253,7 @@ const create = (setup: Setup = {}): Config =>
       waits: empty<number>(),
       stopping: empty<Stopping>(),
       owners: empty<Owner>(),
+      above: empty<PMap<string>>(),
       decls: empty<Decl>(),
       follows: empty<number>(),
       dirty: empty<Todo>(),

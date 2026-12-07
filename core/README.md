@@ -23,7 +23,7 @@ the log of how many do, never their count.
 
 | Structure | Is | Costs |
 |---|---|---|
-| The configuration | Twenty-one bindings, frozen | A step copies the bindings, not what they hold |
+| The configuration | Twenty-two bindings, frozen | A step copies the bindings, not what they hold |
 | `running` | A map from address to running state | `log n` to read or change one state |
 | A running state | Its path as levels, its data as one flat record, what a reader is given | `d` to change a level |
 | A level | One entry of a state: its timers, holds, work in flight, write, and what was kept under it | By what it owns |
@@ -35,6 +35,7 @@ the log of how many do, never their count.
 | `under` | For each run, how much is owed under it: its own work and holds, and one for each owing state it started | `log n` |
 | `waits`, `stopping` | The stop each stopped run is waited for by, and each stop with how many runs it waits for | `log n` |
 | `owners` | For each owner, the states its starts began, how much they are owed, and the drains that wait | `log n` |
+| `above` | For each address, the states an input started that run under it. One with no `/` adds nothing | `log n` for each `/` |
 | `decls` | What states declare under `starts`, `follows` and `loads`, by the place each came to be at | `log n` |
 | A declaration | What it was last asked from, what it asked for by key, and what it has live by id and by key | `log` of its keys |
 | `dirty` | The declarations that may not be as their data asks, each whole or by the keys that may differ | `log n` |
@@ -64,6 +65,7 @@ the log of how many do, never their count.
 | Work ending or being dropped | What that work asked and is owed, sorted: no other work is looked at |
 | `stop` of one state | What it and the states it started own. A stop finishing is found by a count, not by looking |
 | Work or a hold coming to be owed, or settling | One count, and `s` more only for the first or the last owed under a run |
+| A `start` input's address | A lookup for each `/` in it, and one for what runs under it. No state is looked at |
 | `drain` | What that owner's states own. No other owner's state is looked at, and its end is found by a count |
 | A write to a field | A lookup for each field written, then one mark for each declaration that is asked from it |
 | Reconciling | The declarations marked, sorted by place. One whose fields hold what they held is not asked |
