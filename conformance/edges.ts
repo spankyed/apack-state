@@ -467,6 +467,47 @@ export const edges: readonly Case[] = [
         equal(followed(first, second), ['unfollow', 'follow'], `${what}: two that differ there are asked for anew`)
       }
       for (const [what, make] of alike) equal(followed(make, make), [], `${what}: two alike go on as one`)
+
+      /** Whether args are asked again, and with what, when a field named in `from` goes from one value to another. */
+      const asked = (one: number, other: number): unknown[] => {
+        const seen: unknown[] = []
+        const state = define({
+          data: { x: one },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['x'],
+              args: (data) => (seen.push(Object.is(data['x'], -0) ? 'below' : data['x']), {}),
+              updated: () => {},
+            },
+          },
+          on: { SET: () => ({ data: { x: other } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        b.event('s', 'SET')
+        return seen.slice(1)
+      }
+      equal(asked(0, -0), ['below'], 'a field named in `from` that goes from zero to zero below it has changed')
+      equal(asked(-0, 0), [0], 'and from zero below it to zero')
+      equal(asked(Number.NaN, Number.NaN), [], 'and one that is no number, and then no number, has not')
+      equal(asked(1, 1), [], 'as one that holds what it held has not')
+
+      /** What a delivery that sets the field it is asked from to `to` is handled as. */
+      const delivered = (one: number, to: number): string[] => {
+        const state = define({
+          data: { x: one },
+          follows: {
+            rows: { feature: 'f', view: 'v', from: ['x'], updated: () => ({ data: { x: to } }) },
+          },
+        })
+        const b = bench(kernel)
+        const follow = only(b.start('s', state), 'follow').follow
+        return (logOf(b.step({ kind: 'view', follow, rows: 1 }))?.handled ?? []).map((h) => `${h.name} ${h.outcome}`)
+      }
+      equal(delivered(0, -0), ['rows refused'], 'a delivery that sets it to zero below it has set it: a circle')
+      equal(delivered(Number.NaN, Number.NaN), ['rows ok'], 'and one that sets no number where none was has not')
     },
   },
 
