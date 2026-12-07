@@ -5,7 +5,7 @@
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { everyOrder } from '@apackdev/orderings'
-import { define } from '../../contract/index.ts'
+import { answered, define } from '../../contract/index.ts'
 import { host } from '../../host/index.ts'
 import { reference } from '../../reference/index.ts'
 import { sim } from '../../sim/index.ts'
@@ -610,6 +610,122 @@ for (const [name, kernel] of kernels) {
     })
     ok(orders > 1, `it ran ${orders} order`)
     t.diagnostic(`${orders} orders`)
+  })
+
+  test(`${name}: a name whose asker has gone is that ask’s until its answer can no longer leave`, async () => {
+    /** A store that is durable when the check says, or as it commits. */
+    const manual = (watermark) => {
+      let commit = 0
+      let dirty = false
+      let durable = 0
+      const watchers = new Set()
+      return {
+        store: {
+          watermark,
+          unit: (run) => ((dirty = true), run()),
+          committed: () => (dirty ? ((dirty = false), ++commit) : commit),
+          durable: () => (watermark ? durable : commit),
+          watch: (told) => (watchers.add(told), () => watchers.delete(told)),
+        },
+        flush: (upTo = commit) => {
+          durable = upTo
+          for (const told of watchers) told.durable(durable)
+        },
+      }
+    }
+    const echo = define({
+      data: { n: 0 },
+      answers: {
+        NOW: (args, { data }) => answered(args, { data: { n: data.n + 1 } }),
+        WAIT: { work: () => new Promise(() => {}), done: () => 'never' },
+      },
+    })
+    const clock = { now: () => 0, after: () => () => {} }
+    const value = async (asking) => {
+      const outcome = await asking.outcome
+      return outcome.ok ? outcome.value : outcome.failure.kind
+    }
+    const refusal = (run) => {
+      try {
+        run()
+        return 'taken'
+      } catch (error) {
+        return error.message
+      }
+    }
+    const held = 'x gave up an ask whose answer may yet leave, and a name is that ask’s until it cannot'.replace(
+      '’',
+      "'",
+    )
+
+    const { store, flush } = manual(true)
+    const ended = []
+    const h = host({ kernel, store, clock, watch: { ended: (to) => void ended.push(to) } })
+    h.start('s', echo)
+    flush()
+    // Its step has committed, and its answer waits for the store, behind an earlier one
+    const before = h.ask('s', 'NOW', 'before', { from: 'before' })
+    const upTo = store.committed()
+    const old = h.ask('s', 'NOW', 'old', { from: 'x' })
+    old.gone()
+    equal(await value(old), 'gone', 'an ask whose asker has gone ends as gone')
+    equal(
+      refusal(() => h.ask('s', 'NOW', 'new', { from: 'x' })),
+      held,
+      'its name is not given again while its answer is held',
+    )
+    // A name nothing asked under is kept by nobody, whoever says its asker went
+    h.input({ kind: 'asker-gone', from: 'q' })
+    const never = h.ask('s', 'NOW', 'never asked', { from: 'q' })
+    // and one whose ask has no answer to leave is kept as long, since the kernel may not have been told yet
+    const idle = h.ask('s', 'WAIT', undefined, { from: 'w' })
+    idle.gone()
+    flush(upTo)
+    equal(await value(before), 'before', 'the store is durable to the step before')
+    equal(
+      [refusal(() => h.ask('s', 'NOW', 'new', { from: 'x' })), refusal(() => h.ask('s', 'NOW', 'new', { from: 'w' }))],
+      [held, held.replace('x', 'w')],
+      'and each name is kept, as what was given up after it is not durable',
+    )
+    // The store is durable to the step that told the kernel the last asker had gone, and no further
+    flush()
+    const free = h.ask('s', 'NOW', 'free', { from: 'w' })
+    // An asker that names nothing is given a name no ask has, open or given up
+    const first = h.ask('s', 'NOW', 'first', { from: 'ask 1' })
+    const unnamed = h.ask('s', 'NOW', 'unnamed', { progress: () => {} })
+    flush()
+    equal(
+      [await value(first), await value(unnamed), await value(never)],
+      ['first', 'unnamed', 'never asked'],
+      'each ends with its own answer',
+    )
+    equal(await value(free), 'free', 'and the name with no answer to leave was given again as the store caught up')
+    const again = h.ask('s', 'NOW', 'new', { from: 'x' })
+    flush()
+    equal(await value(again), 'new', 'once it has left the name is given again, and ends with its own answer')
+    equal(ended.filter((to) => to === 'x').length, 2, 'the answer that was given up left, to nobody')
+
+    // Where nothing is held, the name is free as its asker goes: on a store that is durable to its last commit
+    const waits = h.ask('s', 'WAIT', undefined, { from: 'x' })
+    flush()
+    waits.gone()
+    equal(await value(waits), 'gone')
+    const after = h.ask('s', 'NOW', 'after', { from: 'x' })
+    flush()
+    equal(await value(after), 'after', 'a name whose ask had no answer to leave is given again at once')
+    // and on one that holds nothing back
+    const plain = manual(false)
+    const g = host({ kernel, store: plain.store, clock })
+    g.start('s', echo)
+    g.ask('s', 'WAIT', undefined, { from: 'x' }).gone()
+    equal(await value(g.ask('s', 'NOW', 'next', { from: 'x' })), 'next', 'as on a store that holds nothing back')
+
+    // A system closed while a name is kept ends the ask that is open
+    h.ask('s', 'WAIT', undefined, { from: 'y' }).gone()
+    const open = h.ask('s', 'NOW', 'open', { from: 'z' })
+    h.close('the check closed it')
+    equal(await value(open), 'unconfirmed', 'as its close ends any')
+    g.close()
   })
 
   test(`${name}: an asker that has gone, of a system that goes on, aborts the work of its ask`, async (t) => {
