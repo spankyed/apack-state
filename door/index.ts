@@ -622,6 +622,19 @@ type Fn = (...given: unknown[]) => unknown
 type Table = Readonly<Record<string, unknown>>
 
 /**
+ * Whom a handler in a net tells, as its kernel is to be told: a name resolved, a peer's name resolved, and the
+ * address a `Started` holds. What is none of these is handed on as it is, for the kernel to refuse as it would.
+ */
+const whom = (to: unknown, named: (name: string) => string): string | Peer => {
+  if (typeof to === 'string') return named(to)
+  if (to === null || to === undefined) return to as never
+  const { peer, started } = to as { readonly peer?: unknown; readonly started?: unknown }
+  if (typeof peer === 'string') return { peer: named(peer) }
+  // Whatever it holds as an address is the kernel's to take or refuse
+  return (peer === undefined ? started : to) as never
+}
+
+/**
  * The same definition, with every name a handler tells, every name its work asks and every feature it follows
  * handed through `resolve` first. What `child` gives is an address and no text, and is told as it is.
  */
@@ -643,8 +656,7 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
       }
       given[at] = {
         ...scope,
-        tell: (to: string | Peer | Pick<Started, 'started'>, event: AnyEvent) =>
-          scope.tell(typeof to === 'string' ? named(to) : 'peer' in to ? { peer: named(to.peer) } : to.started, event),
+        tell: (to: string | Peer | Pick<Started, 'started'>, event: AnyEvent) => scope.tell(whom(to, named), event),
         child: (name: string, key?: string) => Object.freeze({ started: scope.child(name, key) }),
       }
       const gave = (fn as Fn)(...given)
