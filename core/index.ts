@@ -1772,20 +1772,33 @@ const todo = (w: Working, place: number, key?: string): void => {
   w.s.dirty = put(w.s.dirty, place, key === undefined ? true : put(so ?? empty<true>(), keyOf(key), true))
 }
 
-/** Whether two values a declaration was given are the same: plain values by what they hold, any other by which it is. */
-const same = (a: unknown, b: unknown, seen = new Map<object, object>()): boolean => {
-  if (Object.is(a, b)) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (!plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return false
-  if (seen.get(a) === b) return true
-  seen.set(a, b)
-  const keys = Reflect.ownKeys(a)
-  if (keys.length !== Reflect.ownKeys(b).length) return false
-  return keys.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(b, key) &&
-      same((a as Record<PropertyKey, unknown>)[key], (b as Record<PropertyKey, unknown>)[key], seen),
-  )
+/**
+ * Whether two values a declaration was given are the same: plain values by what they hold, any other by which it
+ * is. Each pair of objects is compared once: a pair met again is taken to be the same, which is what it is unless
+ * something else about the two says otherwise, so two values that hold themselves are compared to an end. What is
+ * still to compare is kept on a list and not on the stack, so how deep a value goes is no limit on it. It costs by
+ * the pairs it meets, which is the size of the values where neither holds itself.
+ */
+const same = (a: unknown, b: unknown): boolean => {
+  const met = new Map<object, Set<object>>()
+  const todo: [unknown, unknown][] = [[a, b]]
+  for (let pair = todo.pop(); pair !== undefined; pair = todo.pop()) {
+    const [one, other] = pair
+    if (Object.is(one, other)) continue
+    if (typeof one !== 'object' || typeof other !== 'object' || one === null || other === null) return false
+    if (!plain(one) || !plain(other) || Array.isArray(one) !== Array.isArray(other)) return false
+    let partners = met.get(one)
+    if (partners?.has(other)) continue
+    if (partners === undefined) met.set(one, (partners = new Set()))
+    partners.add(other)
+    const keys = Reflect.ownKeys(one)
+    if (keys.length !== Reflect.ownKeys(other).length) return false
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(other, key)) return false
+      todo.push([(one as Record<PropertyKey, unknown>)[key], (other as Record<PropertyKey, unknown>)[key]])
+    }
+  }
+  return true
 }
 
 /** What a declaration's state declared it as, and where that state is. */

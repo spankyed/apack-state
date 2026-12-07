@@ -100,6 +100,8 @@ that changes no field a declaration is asked from, and enters no state, reconcil
   next item is taken from, and nothing queued is moved to make room.
 - **A value is walked without the stack.** Reading a value through and freezing it keep what is still to walk on a
   list, in the order a walk into each field as it met it would take, so how deep a value goes is no limit on it.
+  Comparing what a declaration was given does the same, and meets each pair of objects once, so two values that
+  hold themselves are compared to an end.
 - **What comes in is frozen once, where it comes in.** What a step is handed, and the data a handler hands back, is
   walked and frozen through there, whether or not its top is frozen and whether or not the change is made. A
   definition was frozen when it was defined. So a move, which only puts such values in their places, walks nothing.

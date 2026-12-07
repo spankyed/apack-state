@@ -103,3 +103,79 @@ test(`a value nested ${DEEP} deep that reads a key through a getter at its end i
   deepStrictEqual(end(deep).slice(0, 2), [DEEP, tail], 'it is the value that was given')
   ok(!Object.isFrozen(deep), 'and nothing of it was frozen')
 })
+
+test('of two getters, the one a walk into each field as it meets it comes to first is the one refused', () => {
+  // The getter under the first field is deeper than the one in the second: a walk a level at a time would name
+  // the second, as the reference does not
+  const getter = (name) => Object.defineProperty({}, name, { get: () => 1, enumerable: true })
+  const value = { first: { under: getter('deeper') }, second: getter('shallower') }
+  let config = core.step(core.create(), { at: 1, kind: 'start', ref: 's', state }).config
+  const outputs = core.step(config, { at: 2, kind: 'event', to: 's', event: { type: 'KEEP', in: value } }).outputs
+  const defect = outputs.find((output) => output.kind === 'defect')
+  ok(defect?.message.includes('reads deeper through a getter'), `it names the deeper one: ${defect?.message}`)
+})
+
+test(`what a declaration is given and handed, nested ${DEEP} deep, is compared and kept whole`, () => {
+  let config = core.create()
+  let at = 0
+  const step = (input) => {
+    const stepped = core.step(config, { at: ++at, ...input })
+    config = stepped.config
+    const defects = stepped.outputs.filter((output) => output.kind === 'defect').map((output) => output.message)
+    deepStrictEqual(defects, [], `${input.kind}: no defect`)
+    return stepped.outputs
+  }
+  const kinds = (outputs) => outputs.map((output) => output.kind).filter((kind) => kind.endsWith('follow'))
+  const declares = define({
+    data: { kept: null, page: 0 },
+    follows: {
+      rows: {
+        feature: 'f',
+        view: 'v',
+        from: ['page'],
+        args: (data) => nest(data.page > 1),
+        updated: (rows) => keep(rows),
+      },
+    },
+    loads: { read: { work, done: (outcome) => (outcome.ok ? keep(outcome.value) : undefined) } },
+    on: { PAGE: (event) => ({ data: { page: event.page } }) },
+  })
+  const started = step({ kind: 'start', ref: 's', state: declares })
+  const follow = started.find((output) => output.kind === 'follow')
+  const read = started.find((output) => output.kind === 'launch')?.work
+  deepStrictEqual(end(follow?.args), [DEEP, false, true], 'the args it follows with are frozen through')
+  deepStrictEqual(kinds(step({ kind: 'event', to: 's', event: { type: 'PAGE', page: 1 } })), [], 'made anew')
+  const moved = step({ kind: 'event', to: 's', event: { type: 'PAGE', page: 2 } })
+  deepStrictEqual(kinds(moved), ['unfollow', 'follow'], 'and args that differ only at the very end ask for another')
+  const following = moved.find((output) => output.kind === 'follow')?.follow
+  // The rows of the view it follows now
+  step({ kind: 'view', follow: following, rows: nest('rows') })
+  deepStrictEqual(end(core.read(config, 's')?.data.kept), [DEEP, 'rows', true], 'the rows of a view')
+
+  // And what its read settles with
+  step({ kind: 'settled', work: read, outcome: { ok: true, value: nest('read') } })
+  deepStrictEqual(end(core.read(config, 's')?.data.kept), [DEEP, 'read', true], 'what its read settled with')
+})
+
+test('args that hold themselves are compared to an end, and are the same where they hold the same', () => {
+  // `one` holds itself; `two` and `three` hold each other. Each is the same as the others at every depth
+  const one = {}
+  one.in = one
+  const two = {}
+  const three = { in: two }
+  two.in = three
+  const other = { in: { in: 'end' } }
+  const declares = define({
+    data: { v: null },
+    follows: { rows: { feature: 'f', view: 'v', from: ['v'], args: (data) => data.v, updated: () => {} } },
+    on: { SET: (event) => ({ data: { v: event.v } }) },
+  })
+  let config = core.step(core.create(), { at: 1, kind: 'start', ref: 's', state: declares, given: { v: two } }).config
+  const set = (v, at) => {
+    const stepped = core.step(config, { at, kind: 'event', to: 's', event: { type: 'SET', v } })
+    config = stepped.config
+    return stepped.outputs.map((output) => output.kind).filter((kind) => kind.endsWith('follow'))
+  }
+  deepStrictEqual(set(one, 2), [], 'one value that holds itself is the same as two that hold each other')
+  deepStrictEqual(set(other, 3), ['unfollow', 'follow'], 'and not as one that ends')
+})
