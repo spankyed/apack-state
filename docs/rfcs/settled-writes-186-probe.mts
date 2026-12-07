@@ -1,13 +1,14 @@
-// Probes for the four defects that docs/rfcs/settled-writes.md (section 4) lists in the durability gate of #186.
-// Each case asserts the behaviour the RFC calls a defect, so a case that passes has reproduced it, and one that
-// fails after a fix is the fix showing. Written against #186 at `3f858a2`. To run it, copy this file to
-// `checks/rfc-probe-check.mts` in a checkout of that change:
+// Probes for the durability gate of #186, beside docs/rfcs/settled-writes.md (section 4). Written against #186 at
+// `cf44e5b`. The first four cases assert what that head does about the four defects the RFC found at `3f858a2`, so
+// each passes where the defect is fixed. The fifth asserts the defect that head still has, so it passes where the
+// defect is reproduced, and fails once it is fixed. To run it, copy this file to `checks/rfc-probe-check.mts` in a
+// checkout of that change:
 //
 //   npx vitest run --project node checks/rfc-probe-check.mts --reporter=verbose --disable-console-intercept
 //
 // The store is a hand-made `Transact`, and not `memory()`: the cases need a commit that fails after its unit ran, a
-// wait that rejects, and numbers from two epochs, each answered as the probe says.
-import { deepStrictEqual, strictEqual } from 'node:assert'
+// wait that rejects, another writer's commit, and numbers from two epochs, each answered as the probe says.
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { answered, state, type Defect } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
 import { run, system } from './checks.mts'
@@ -23,10 +24,18 @@ const fake = (seqs: number[]) => {
   let failNext = false
   let next = 0
   let depth = 0
+  // The newest commit in the store, which is the snapshot the next unit reads. Nothing is in it at the start.
+  let last = 0
+  truth.set(0, 'durable')
   return {
     truth,
     waiters,
     failNextCommit: () => (failNext = true),
+    /** Another writer's commit, which no step of this system made. */
+    external: (seq: number) => {
+      last = seq
+      truth.set(seq, 'not_yet')
+    },
     host: {
       transactWithReceipt: <T,>(fn: () => T) => {
         depth++
@@ -36,7 +45,7 @@ const fake = (seqs: number[]) => {
         } finally {
           depth--
         }
-        if (depth > 0) return { value, seq: null }
+        if (depth > 0) return { value, seq: null, readSeq: last }
         if (failNext) {
           failNext = false
           writes.pending = false
@@ -44,10 +53,12 @@ const fake = (seqs: number[]) => {
         }
         const wrote = writes.pending
         writes.pending = false
-        if (!wrote) return { value, seq: null }
+        if (!wrote) return { value, seq: null, readSeq: last }
         const seq = seqs[next++]!
         truth.set(seq, 'not_yet')
-        return { value, seq }
+        const readSeq = last
+        last = seq
+        return { value, seq, readSeq }
       },
       durable: (seq: number): Answer => truth.get(seq) ?? 'not_yet',
       waitDurable: (seq: number) =>
@@ -72,98 +83,108 @@ const svcDef = state<
   },
 })
 
+type Outcome = { ok: boolean; value?: number; failure?: { message: string } }
+const LOST = 'was lost before reaching disk'
+
+/** A commit lost in epoch 1 (`a2`) with one before it durable (`a1`) and one after it durable in epoch 2 (`b`). */
+const acrossEpochs = async () => {
+  const E1 = 2 ** 32
+  const a1 = E1 + 9
+  const a2 = E1 + 10
+  const b = 2 * E1 + 2
+  const store = fake([a1, a2, b])
+  const sys = system({ side: 'backend', transact: store.host, onDefect: () => {} })
+  const svc = sys.start('svc', svcDef)
+  const outcomes: Outcome[] = []
+  for (let i = 0; i < 3; i++) void sys.ask(svc, 'WRITE', {}).then((r) => (outcomes[i] = r as Outcome))
+  await settle()
+  // The sync covers a1. A recovery then loses a2 and opens epoch 2, where b is durable.
+  store.truth.set(a1, 'durable')
+  store.truth.set(a2, 'lost')
+  store.truth.set(b, 'durable')
+  for (let wait = store.waiters.shift(); wait; wait = store.waiters.shift()) {
+    wait.resolve(store.truth.get(wait.seq) as 'durable' | 'lost')
+    await settle()
+  }
+  return { store, outcomes, a2, b }
+}
+
 run([
   [
-    'defect 1: a step failing before its commit has an earlier not_yet commit reported lost',
+    'fixed 1: a step failing at its commit leaves an earlier not_yet commit held for its own answer',
     async () => {
       const store = fake([1, 2])
-      const defects: Defect[] = []
-      const sys = system({ side: 'backend', transact: store.host, onDefect: (d: Defect) => defects.push(d) })
+      const sys = system({ side: 'backend', transact: store.host, onDefect: () => {} })
       const svc = sys.start('svc', svcDef)
       let first: unknown
       void sys.ask(svc, 'WRITE', {}).then((r) => (first = r))
       await settle()
-      strictEqual(first, undefined)
-      strictEqual(store.host.durable(1), 'not_yet')
       store.failNextCommit()
       void sys.ask(svc, 'WRITE', {}).catch(() => {})
       await settle()
-      // The store never said seq 1 was lost, and the next sync would make it durable.
       strictEqual(store.host.durable(1), 'not_yet')
-      console.log('D1 first ask outcome:', JSON.stringify(first))
-      console.log('D1 defects:', JSON.stringify(defects.map((d) => d.message)))
-      strictEqual((first as { ok: boolean }).ok, false)
+      strictEqual(first, undefined)
+      store.truth.set(1, 'durable')
+      store.waiters.shift()!.resolve('durable')
+      await settle()
+      deepStrictEqual(first, { ok: true, value: 1 })
     },
   ],
   [
-    'defect 2: a step that wrote nothing is let out at once, whatever the snapshot it read',
+    'fixed 2: a step that wrote nothing waits for the snapshot it read',
     async () => {
       const store = fake([])
       const sys = system({ side: 'backend', transact: store.host })
       const svc = sys.start('svc', svcDef)
-      // Another writer's commit is in the store and not durable; the kernel has no way to learn of it.
-      deepStrictEqual(await sys.ask(svc, 'READ', {}), { ok: true, value: 0 })
-      strictEqual(store.waiters.length, 0)
+      store.external(7)
+      let got: unknown
+      void sys.ask(svc, 'READ', {}).then((r) => (got = r))
+      await settle()
+      strictEqual(got, undefined)
+      deepStrictEqual(
+        store.waiters.map((w) => w.seq),
+        [7],
+      )
+      store.truth.set(7, 'durable')
+      store.waiters.shift()!.resolve('durable')
+      await settle()
+      deepStrictEqual(got, { ok: true, value: 0 })
     },
   ],
   [
-    'defect 3: a waitDurable the store refuses is reported as a loss',
+    'fixed 3: a waitDurable the store refuses is reported as unknown, and not as a loss',
     async () => {
       const store = fake([1])
-      const defects: Defect[] = []
-      const sys = system({ side: 'backend', transact: store.host, onDefect: (d: Defect) => defects.push(d) })
+      const sys = system({ side: 'backend', transact: store.host, onDefect: () => {} })
       const svc = sys.start('svc', svcDef)
-      let first: unknown
-      void sys.ask(svc, 'WRITE', {}).then((r) => (first = r))
+      let first: Outcome | undefined
+      void sys.ask(svc, 'WRITE', {}).then((r) => (first = r as Outcome))
       await settle()
       store.waiters[0]!.reject(new Error('handle closed'))
       await settle()
-      strictEqual(store.host.durable(1), 'not_yet')
-      console.log('D3 first ask outcome:', JSON.stringify(first))
-      console.log('D3 defects:', JSON.stringify(defects.map((d) => d.message)))
-      strictEqual((first as { ok: boolean }).ok, false)
+      strictEqual(first!.ok, false)
+      ok(first!.failure!.message.includes('unknown'), first!.failure!.message)
+      ok(!first!.failure!.message.includes(LOST), first!.failure!.message)
     },
   ],
   [
-    'defect 4: a commit lost in an earlier epoch is let out once a later epoch commit is durable',
+    'fixed 4: a commit lost in an earlier epoch is not let out by a later epoch commit that is durable',
     async () => {
-      const E1 = 2 ** 32
-      const E2 = 2 * 2 ** 32
-      const a1 = E1 + 9
-      const a2 = E1 + 10
-      const b = E2 + 2
-      const store = fake([a1, a2, b])
-      const sys = system({ side: 'backend', transact: store.host })
-      const svc = sys.start('svc', svcDef)
-      const outcomes: unknown[] = []
-      for (let i = 0; i < 3; i++) void sys.ask(svc, 'WRITE', {}).then((r) => (outcomes[i] = r))
-      await settle()
-      // One wait is out, for the first commit alone or for the tail.
-      console.log(
-        'D4 waits asked for:',
-        store.waiters.map((w) => w.seq - E1),
-      )
-      // The sync covers a1. A recovery then loses a2 and opens epoch 2, where b is durable.
-      store.truth.set(a1, 'durable')
-      const firstWait = store.waiters.shift()!
-      if (firstWait.seq === a1) {
-        firstWait.resolve('durable')
-        await settle()
-        store.truth.set(b, 'durable')
-        const next = store.waiters.shift()!
-        console.log('D4 second wait is for b:', next.seq === b)
-        // The store would answer a2 as lost if asked.
-        store.truth.set(a2, 'lost')
-        next.resolve('durable')
-      } else {
-        store.truth.set(b, 'durable')
-        store.truth.set(a2, 'lost')
-        firstWait.resolve('durable')
-      }
-      await settle()
-      console.log('D4 outcomes:', JSON.stringify(outcomes))
+      const { store, outcomes, a2 } = await acrossEpochs()
       strictEqual(store.host.durable(a2), 'lost')
-      deepStrictEqual(outcomes[1], { ok: true, value: 2 })
+      deepStrictEqual(outcomes[0], { ok: true, value: 1 })
+      strictEqual(outcomes[1]!.ok, false)
+      ok(outcomes[1]!.failure!.message.includes(LOST), outcomes[1]!.failure!.message)
+    },
+  ],
+  [
+    'defect: a commit that is durable is reported lost when one before it was',
+    async () => {
+      const { store, outcomes, b } = await acrossEpochs()
+      strictEqual(store.host.durable(b), 'durable')
+      console.log('outcome of the durable commit:', JSON.stringify(outcomes[2]))
+      strictEqual(outcomes[2]!.ok, false)
+      ok(outcomes[2]!.failure!.message.includes(LOST), outcomes[2]!.failure!.message)
     },
   ],
 ])

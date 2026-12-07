@@ -6,16 +6,16 @@ Request for comments, December 6, 2026
 before it merges, a fifth to own-work of every kind that can follow it, a sixth that leaves one way to write work
 that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
-with four defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
+with one defect left in #186 of the five found there. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
 described so they can be scheduled, and section 7 answers the nine questions it asked. Nothing here adds a
 top-level export or a second kind of thing: it is a contract for work a state already declares.
 
-**Evidence status.** A source review, with three things run: #182's and #186's own checks, a probe that reproduces
-section 4's four defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
+**Evidence status.** A source review, with three things run: #182's and #186's own checks, a probe of section 4's
+defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
 of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
-builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2`, apack's `monorepo` at `1b6afd4107`
+builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2` and again at `cf44e5b`, apack's `monorepo` at `1b6afd4107`
 (`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
 ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
 `docs/v3/api-decisions.md`. Every block marked
@@ -607,7 +607,7 @@ Five things were settled after that:
   epoch is above every number of an earlier one. hardwood answers a number by its own epoch, and its design says of a
   number of an earlier epoch: "It is never compared with a number of another epoch." So the gate keeps no watermark
   of its own. Each entry held awaits `waitDurable` for its own number, and the queue lets out its head when the
-  head's answer arrives. The fourth defect below is #186 doing otherwise.
+  head's answer arrives. The fourth defect below was #186 doing otherwise.
 - **`close()` syncs once more**, answers the waits that sync covers, and rejects the rest as closed, which the gate
   reads as unknown.
 - **The middle answer is spelled `not_yet`**, as #186 types it.
@@ -631,30 +631,33 @@ root read only while that counter has no gaps. Over hardwood it has to be `Tx::r
 `docs/v3/api-decisions.md` already says it is: one less than a commit's number is no commit's number at the first
 commit of an epoch.
 
-### Four defects in #186 as it stands
+### The defects in #186
 
-All four were found by reading the change at `3f858a2` beside hardwood's code, and each is reproduced by
-[settled-writes-186-probe.mts](settled-writes-186-probe.mts): a case there asserts the defect and passes. For the
-second, what passes is only that a step that wrote nothing is let out with no wait asked for; the probe has no second
-writer in it. For the first, the commit has to fail after its unit ran: a `transact` that throws before running it
-is taken as the kernel's own throw.
+Four were found by reading the change at `3f858a2` beside hardwood's code, and each was reproduced by a probe that
+asserted it. #186 at `cf44e5b` fixes all four and has one defect of its own, the fifth below.
+[settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against that head: four cases assert what
+each fix does and pass, and a fifth asserts the defect that is left and passes. Its store is made by hand, since a
+commit has to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own
+throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
    commit "was lost before reaching disk". Nothing lost them: a step that fails appends nothing, and a commit already
    in the journal is made durable by the next sync. The refusal is false, and an asker may do again a write that was
    kept. Only a sync or an append that fails can lose a commit. What is proposed: an entry held when a later step
-   fails is settled by `waitDurable`, and let out or dropped by what that answers.
+   fails is settled by `waitDurable`, and let out or dropped by what that answers. Fixed at `cf44e5b`: the entry
+   stays held, and is let out when its wait answers `durable`.
 2. **A step that wrote nothing can let out what is not durable.** It is let out at once when nothing is held. That is
    sound only if every commit it could have read went through this system's own queue, and apack's store has another
    writer: `apack db exec` commits from its own process beside the running app. The barrier that holds is the number
    of the snapshot the step read. hardwood has it (`Db::read_tracked` returns it with what was read), and elmdb's
-   receipt is to carry it as `readSeq` (above).
+   receipt is to carry it as `readSeq` (above). Fixed at `cf44e5b`: `Transact`'s receipt has `readSeq`, and a step
+   that wrote nothing waits for it.
 3. **A wait the store refuses is reported as a loss.** `waitDurable`'s promise rejecting is settled as `'lost'`, and
    the first entry not yet durable is then taken as the first lost, so its asker and every later one are told the
    commit "was lost before reaching disk". A refused wait says the outcome is unknown, and the commit may be kept.
    What is proposed: a rejection is answered as a failed plain `transact` is today, with "whether its rows were kept
-   is unknown".
+   is unknown". Fixed at `cf44e5b`, in those words.
 4. **A commit lost in an earlier epoch is let out by a later one.** The kernel keeps a watermark of its own:
    `releaseUpTo` lets out every entry whose number is at or below it without asking the store, the path for a step
    that wrote nothing compares the same way, and `lostFrom` lets out what is below the lost number by
@@ -663,7 +666,18 @@ is taken as the kernel's own throw.
    and answered `not_yet`. #186 then waits on the newest entry, is told it is durable, raises its watermark to that
    number, and lets out the lost step's answer under it. What is proposed is above: no watermark and no arithmetic on
    a number in the kernel, each entry answered for itself and let out in the queue's order, and a head answered
-   `lost` stops the system and drops what is behind it, as now.
+   `lost` stops the system and drops what is behind it, as now. Fixed at `cf44e5b`: the watermark is gone, and the
+   queue lets out its head only while `durable` answers for the head's own number. `gateCommit` still takes the
+   larger of a step's number and the queue's last, which only picks the number to wait behind.
+5. **A commit that is durable is reported lost when one before it was.** This is in `cf44e5b` and not in
+   `3f858a2`. When the head is answered `lost`, `resolveLost` stops the system and drops every entry behind it with
+   the head's reason, so each asker is told its commit "was lost before reaching disk". Within an epoch that is
+   true of all of them. Across a recovery it is not: an entry that committed in the next epoch can be durable, its
+   rows are kept, and an asker told otherwise may do the write again. What is proposed: on that stop, each entry
+   dropped is asked `durable` for its own number and worded by the answer. `lost` keeps the words it has, `durable`
+   says the rows were kept and the system stopped before the step's output left, and `not_yet` is the unknown
+   outcome of the third defect. Posted on
+   [#186](https://github.com/spankyed/apack-state/pull/186#issuecomment-7474185527).
 
 All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
 forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
@@ -863,8 +877,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   list that is held in a registry object, outside any state, where no view can follow it.
 - #186's gate check (7 cases) and #182's owned-execution check (24) pass, each at its own head. The whole suite was
   not run on either.
-- Section 4's defects are reproduced against a store made by hand, which answers as hardwood's `Hold::durable`
-  reads. No recovery was run on hardwood or on elmdb.
+- Section 4's defects are probed against a store made by hand, which answers as hardwood's `Hold::durable`
+  reads. The probe was run on #186 at `cf44e5b`, and #186's own checks were not run again at that head. No recovery was run on hardwood or on elmdb.
 - Section 4's worker, refusal and non-syncing `durable` are built in elmdb's hardwood crate (elmdb#324), read in its
   diff and not run here. `admin.durable` and `admin.waitDurable` are not in JavaScript, and the receipt's `readSeq`
   is taken from the LMDB engine's counter.
@@ -918,7 +932,7 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    the first, and what a drain waits for is decided by section 2.1. A merge resolved by hand type-checks and hangs
    one of #182's cases (section 9), so it is a rebuild and not a resolution. Points 1, 2 and 5 of section 5.1 are
    cases in `checks/owned-execution-check.mts`.
-4. **The gate rule of section 4**, in #186 or after it, with its four defects and point 4 of section 5.1.
+4. **The gate rule of section 4**, in #186 or after it, with the fifth defect of section 4 and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
 6. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and
    the change that makes the old forms not compile follows it.
