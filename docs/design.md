@@ -507,6 +507,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state its starter stopped says `ended`**, a stop naming it is a defect that has finished, and `idle` does not
   count what a halted step left to begin. Each is above, under what the contract has so far.
 - **An event is a plain object, and what a scope refuses fails its handler** though the handler catches it.
+- **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
+- **Two values are the same as `Object.is` says, through their plain objects and arrays**: `NaN` is the same as
+  `NaN`, and `0` is not `-0`. A field named in `from` has changed by the same rule.
 - **Work is told to stop once.** An asker that left aborts the work of its ask, and leaving its state later says
   nothing more to it, though it is still waited for.
 - **A reload names a key by its text**, and one given a key that is no text is refused, which fails its handler.
