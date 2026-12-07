@@ -369,8 +369,7 @@ Reconciling, in the contract and the reference:
   owner is a name the host gives a start; the kernel reads nothing into it.
 - **A stop waits for everything under the states it stopped**, the work and holds of what they started included.
 
-Not there yet: the door's types for `starts`, `follows` and `loads`; peers beyond an event sent to one; a change
-written as a function of the data.
+Not there yet: peers beyond an event sent to one; a change written as a function of the data.
 
 ## The door and the exemplars
 
@@ -421,6 +420,16 @@ What reading apack for them found:
 - **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
   `holds` entry. Most push events back, which `report` is for.
 - **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
+
+- **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
+  one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
+  gives is what `done` takes.
+- **A started state is given the fields its shape marks as given**, by `args`, which is needed where it marks any.
+  `from` names fields the state has.
+- **A shape says what its state reports to the state that started it**, as `reports`, and `report` takes that and
+  nothing else. A state may start only a state whose reports are events it raises for itself, since that is how they
+  are handled.
+- **The names `child` and `reload` take are plain strings**, as timer names are.
 
 ## Open
 
