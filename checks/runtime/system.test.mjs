@@ -96,7 +96,8 @@ for (const [name, kernel] of kernels) {
     const three = make(t, kernel, { log: (_step, from) => void logs.push(from) })
     three.sys.start('far', teller)
     sys.attach(three.sys.port)
-    sys.peer('near', () => {})
+    const near = []
+    sys.peer('near', (event) => void near.push(event.n))
     const s = sys.start('s', teller)
 
     sys.send(s, { type: 'TELL', to: 'far' })
@@ -111,7 +112,11 @@ for (const [name, kernel] of kernels) {
 
     sys.send(s, { type: 'TELL', to: 'near' })
     await Promise.all([sys, one.sys, two.sys].map((each) => each.settled()))
-    equal(one.sys.read(kids[0])?.data.told, 10, 'what is told to a peer’s name goes to the peer alone')
+    equal(
+      [near, one.sys.read(kids[0])?.data.told],
+      [[1], 10],
+      'what is told to a peer’s name goes to the peer, with systems attached, and to it alone',
+    )
 
     offOne()
     sys.send(s, { type: 'TELL', to: 'far' })
