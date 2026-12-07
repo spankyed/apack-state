@@ -145,7 +145,12 @@ export interface Host {
     to: string,
     name: string,
     args?: unknown,
-    asker?: { readonly from?: string; readonly progress?: (updates: readonly unknown[]) => void },
+    asker?: {
+      readonly from?: string
+      readonly progress?: (updates: readonly unknown[]) => void
+      /** The step of another system that caused it. */
+      readonly caused?: Tie
+    },
   ) => Asking
   /** Hands the kernel an input as it is: now, or once the outputs that are leaving have left. */
   readonly input: (input: Body) => void
@@ -600,7 +605,9 @@ export const host = (ports: Ports): Host => {
           send({ kind: 'asker-gone', from })
           resolve({ ok: false, failure: { kind: 'gone', message: 'whoever asked has gone' } })
         }
-        send({ kind: 'ask', to, name: ask, args, from })
+        const input: Body = { kind: 'ask', to, name: ask, args, from }
+        if (asker?.caused !== undefined) ties.set(input, asker.caused)
+        send(input)
       })
       return { outcome, gone: () => gone() }
     },
