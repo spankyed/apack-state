@@ -48,8 +48,9 @@ export interface Shape {
 }
 
 type None = Record<never, never>
-type Own<S> = (S extends { readonly data: infer D } ? D : None) & (S extends { readonly given: infer G } ? G : None)
-type Given<S> = S extends { readonly given: infer G } ? G : None
+type Own<S> = (S extends { readonly data: infer D } ? D : None) & Given<S>
+/** The fields a state must be given. Each is given, so one its shape writes with a `?` is read as written without. */
+type Given<S> = S extends { readonly given: infer G } ? Required<G> : None
 type Sub<S, K> = S extends { readonly states: infer T } ? (K extends keyof T ? T[K] : never) : never
 type Names<S> = S extends { readonly states: infer T } ? keyof T & string : never
 type Join<H extends string, K extends string> = H extends '' ? K : `${H}.${K}`

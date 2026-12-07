@@ -322,7 +322,7 @@ export const host = (ports: Ports): Host => {
     for (const stop of views.values()) safe('view', stop)
     views.clear()
     for (const [hold, holding] of holdings) giveBack(hold, holding)
-    for (const to of [...open.keys()]) end(to, { ok: false, failure: { kind, message: why } })
+    for (const to of open.keys()) end(to, { ok: false, failure: { kind, message: why } })
     for (const table of [stops, drains]) {
       for (const settles of table.values()) for (const settle of settles) settle([])
       table.clear()

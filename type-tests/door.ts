@@ -590,6 +590,20 @@ type NestedShape = { initial: 'a'; states: { a: { given: { x: string } } } }
 const nested = state<NestedShape>()({ initial: 'a', states: { a: { data: { x: given } } } })
 const untyped: Def = { data: { id: given } }
 const apartKid = state<Apart['states']['p']>()(apart)
+// A field marked as given is given, whether or not its shape writes it with a `?`
+type MaybeShape = { given: { id?: string }; initial: 'on'; states: { on: {}; off: { given: { why?: string } } } }
+const maybe = state<MaybeShape, E>()({
+  data: { id: given },
+  initial: 'on',
+  states: {
+    // @ts-expect-error a move gives a field marked as given, though its shape writes it as one that may be left out
+    on: { on: { INC: () => ({ at: 'off', data: {} }) } },
+    off: {
+      data: { why: given },
+      on: { INC: (_event, { data }) => ({ at: 'off', data: { why: data.why + data.id } }) },
+    },
+  },
+})
 const later: string[] & { then: () => void } = Object.assign(['a'], { ['then' as const]: () => {} })
 type ParentShape = { data: { keys: string[]; page: number; rows: string[] } }
 const parent = state<ParentShape, never, {}, Ready>()
@@ -729,6 +743,15 @@ export const declared = [
     ...fields,
     // @ts-expect-error a state is given the fields of the states it starts in as well as its own
     starts: (start) => ({ nested: start({ state: nested }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and so does a start
+    starts: (start) => ({ maybe: start({ args: () => ({}), state: maybe }) }),
+  }),
+  parent({
+    ...fields,
+    starts: (start) => ({ maybe: start({ args: () => ({ id: 'a' }), state: maybe }) }),
   }),
   parent({
     ...fields,

@@ -82,15 +82,22 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
       commit += 1
       if (watermark) {
         const mine = commit
+        // A store confirms a group of commits at once: all it was given by the time it gets to it
         schedule.later(lane('store'), () => {
-          if (lost) return
-          if (options.loses === mine) {
+          if (lost || mine <= durable) return
+          const loses = options.loses
+          if (loses !== undefined && loses <= commit) {
+            durable = Math.max(durable, loses - 1)
+            if (mine < loses) {
+              told?.durable(durable)
+              return
+            }
             lost = true
-            told?.lost(durable, `the store lost commit ${mine}`)
+            told?.lost(durable, `the store lost commit ${loses}`)
             return
           }
-          durable = mine
-          told?.durable(mine)
+          durable = commit
+          told?.durable(durable)
         })
       }
       return commit
