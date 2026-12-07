@@ -22,8 +22,17 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 212 | The differential marks: `checks/differential/`, each mark placed with a mutant only its check kills | Merged |
 | 211 | The package's system is made from `core/`, and the host settles read identity and snapshot order | Merged |
 
-Each was merged with no open finding from clean-room and CI green. `master` publishes `pkg-<commit>` for each of its
-commits. No pull request onto `master` is open; 175 and 188 are onto `legacy`, the old kernel's branch.
+Each was merged with CI green and no finding from clean-room left open, with three exceptions in how they landed:
+
+- 195 and 198 were not merged on their own. 203 carried their commits, and when it merged at f92cce6, with CI green,
+  GitHub marked both merged. 195's last review, at 1d528bf, listed 17 defects: 16 shared with the reference, settled
+  in 197, and one of core's alone, which 197's rule closed once core followed it in 203. 198's last review, at
+  11b3078, listed one shared defect, how deep an input may be nested, settled in 204 and in 203 (d2d8c76).
+- 203 has no review or comment on GitHub.
+
+`master` publishes `pkg-<commit>` for each commit from 51a2439 (209), which brought the packages workflow; the merges
+from 191 to 208 have no release. No pull request onto `master` is open; 175 and 188 are onto `legacy`, the old
+kernel's branch.
 
 ## Gates
 
@@ -44,8 +53,9 @@ can hold it; it is the pull request left for the owner, below, and its evidence 
 - Stage 6: apack on the new package, as one pull request left for the owner. Under way in the monorepo worktree
   `monorepo-worktrees.noindex/state-new-kernel`, branch `session/state-new-kernel`, cut from
   `feat/state-cutover-hardening` (apack's `master` does not use this package yet: pull requests 677 and 719 of the
-  monorepo bring it in, and the move sits on 719). The worktree is pinned to `pkg-51a2439` with a build of 210 laid
-  over `node_modules/@apackdev/state/dist` by hand; it is pinned to the release that holds 210 once that merges.
+  monorepo bring it in, and the move sits on 719). The worktree's `package.json` pins `pkg-51a2439`, with a build of
+  210 laid over `node_modules/@apackdev/state/dist` by hand. 210 is merged and in `pkg-5693a22` and `pkg-0de86d3`;
+  the pin moves to the latter, which also holds 211, and nothing has moved it yet.
   Order: the SDK and the pack generator; then the host, server, renderer and test kit beside the built-in pack's
   features, templates and fixture packs; then the cross-feature specs and one chain run.
 - The graph analyser (`@apackdev/state/graph`) is not in the rewrite. apack's two pack validators built on it are
