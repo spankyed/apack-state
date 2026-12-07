@@ -927,7 +927,14 @@ export function system<N extends Net = Net>(host: {
 }): System<N>;
 
 // @public
-export type Transact = <T>(run: () => T) => T;
+export type Transact = (<T>(run: () => T) => T) | {
+    readonly transactWithReceipt: <T>(run: () => T) => {
+        readonly value: T;
+        readonly seq: number | null;
+    };
+    readonly durable: (seq: number) => 'durable' | 'not_yet' | 'lost';
+    readonly waitDurable: (seq: number) => Promise<'durable' | 'lost'>;
+};
 
 // @public
 export type TypedPeer<E = unknown> = ((this: void, event: [AnyEvent] extends [E] ? unknown : Read<E>) => void) | {

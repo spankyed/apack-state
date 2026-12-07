@@ -4,6 +4,14 @@
 // `database.begin()`, which elmdb v3 drops; writer-lock laziness itself is verified in elmdb's `apack-contract.spec.ts`),
 // and `inUnit` enforces what a pack's engine must do: refuse a write made outside a unit.
 //
+// TODO(elmdb-v3): Once `spankyed/elmdb#299` (v3 on `hardwood`) lands and is pinned here:
+// 1. Add `transactWithReceipt`, `admin.durable(seq)`, and `admin.waitDurable(seq)` to `Engine` and expose `durability`
+//    on `ElmdbRows` so `checks/durability-gate-check.mts` and `checks/rows-check.mts` run against real `elmdb` v3.
+// 2. Implement `scan` and `otherProcess` on `ElmdbRows` (lazy read-to-write upgrade) so `checks/write-conflict-check.mts`
+//    runs on both `memory()` and `elmdb()`.
+// 3. Remove the v2 `injectTransactFault(..., 'commit')` (`NOT_DURABLE`) workaround once post-commit durability throws
+//    are replaced by the `hardwood` durability frontier.
+//
 // Run from a checkout with its dependencies installed.
 import { createEarsEngine } from '@elmdb/ears'
 import { createTemporaryDatabases } from '@elmdb/ears/database'
