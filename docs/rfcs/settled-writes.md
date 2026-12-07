@@ -1194,7 +1194,7 @@ acquisition are not", and cancellation that is "weaker than that join guarantee"
 3. **The step is a function.** With the first two in, nothing in a step acts outside. What is left is whatever a step
    still takes from outside besides its input, which is to be listed then and given to it as its time is.
 
-**One more, which waits for none of those three: a state that holds the work below it.** It comes from reading the
+**One more, built with the first of those three: a state that holds the work below it.** It comes from reading the
 brain (section 2.7), where a pause is built by hand and kept in three kinds of place:
 
 - the brain's own path, `running.paused`;
@@ -1286,9 +1286,8 @@ A hold raises four questions. What is decided for each:
    a hold is what the configuration asks for then, which need not be one launch for every expiry. Kubernetes'
    `CronJob` has these three parts: while one is suspended its executions "remain scheduled", jobs it has already
    started are not affected, and when it is resumed a job is started for the most recent missed schedule and for
-   none of the earlier ones. How many a flow's schedule owes falls to the key that the flow writes a scheduled step
-   under, as it does without a pause when the last run has not ended. That key is the flow's and is not designed
-   here. As the code stands the schedule's timer is not held either: each expiry tells the brain, the brain queues
+   none of the earlier ones. How many runs a paused schedule owes is decided below, and it is not the kernel's to
+   decide. As the code stands the schedule's timer is not held either: each expiry tells the brain, the brain queues
    it, and every one of them runs at resume.
 2. **`idle()` is `true` for a system that is only holding.** Idle means that nothing more happens without input. It
    does not mean that nothing is owed. That is what it says already: an armed timer does not block it, and nor does
@@ -1319,7 +1318,8 @@ As properties, for the change that would build it:
   that step's commit;
 - nothing is launched between what the step that entered a holding state said and what the step that left it said,
   in the order the outside sees them, and a start that finds a holding state active launches nothing under it;
-- a system whose only unfinished business is held is idle, and its snapshot lists what is held.
+- a system whose only unfinished business is held is idle, and its snapshot lists what is held;
+- a definition in which a state that holds has `setup` or a synchronous `run` at or below its parent is refused.
 
 **A model of the rule, not the kernel.** [settled-writes-hold-model.mjs](settled-writes-hold-model.mjs) is one
 parent with a mode and two pieces of keyed work, a gate that lets outputs out in commit order as `D` passes them in
@@ -1332,5 +1332,60 @@ no hold consulted, a resume that launches what is already started, and a launch 
 marked as started. The model has one hold and no nesting, no drain, no timer and no two-phase answer, and it carries
 no generation for a key, so a key is asked again only once nothing said about it is still waiting.
 
-Nothing is prototyped in the kernel, and the spelling is a sketch. Not decided: whether `setup` is held, which
-follows whether the gate holds it.
+Two more, decided on 2026-12-07:
+
+**`setup` is not held, and a hold is refused over one.** `setup` runs inside the step that starts its state, before
+that step commits. Nothing that waits can reach it: the gate cannot (section 4), and nor can a hold. Under a hold a
+state the data asks for is started, so its `setup` would run and could open a process while the brain is paused.
+That is not a short window, as it is for the gate. It is the whole of what a pause promises, for as long as the
+user leaves it paused. So it is closed by a refusal and not by a sentence in a guide:
+
+- The graph check refuses `holds` on a state whose parent, or any state below that parent, declares `setup` or a
+  synchronous `run`. It is the check that refuses a postponement no reachable state handles (section 2.7), asked of
+  another declaration.
+- Once what is held is declared (the first of the three above), an acquire is started by the same reconciling as
+  work is, and a hold covers it by the same condition. That is the whole rule in one line: **a hold covers what the
+  kernel starts toward the outside by reconciling, which is work and what is held. It covers nothing a step says,
+  which is a send, an answer and the arming of a timer, and nothing inside, which is a state starting.**
+- So the hold is built with that change or after it. The brain's flow system registers its triggers in `setup`
+  today, by calling a pack's `register`, and could not be under a hold until that is declared.
+
+A state started under a hold then has its data, takes what is sent to it, and has reached for nothing outside.
+What was acquired before the hold stays acquired, as work in flight goes on.
+
+Precedent, read at the sources. Elm has no `setup`: `init` and `update` return a model and commands, and what is
+listened to is `subscriptions : Model -> Sub Msg`, a function of the model that the runtime reconciles. Its guide's
+exercise for pausing a clock is to turn the subscription off in that function. React runs an Effect's setup and
+cleanup itself, after the commit, and its `<Activity>` is this hold for a tree of components: while one is hidden
+its children keep their state and still take new props, and have no Effects until it is visible again. It is not
+followed in one respect. React destroys the Effects a hidden tree already had, and a hold leaves in place what was
+acquired or in flight, because a pause here lets a running step finish.
+
+**A paused schedule owes at most one run for each trigger.** A scheduled run is keyed by its trigger and not by
+the expiry, so one trigger has at most one run at a time, paused or not. An expiry that finds its trigger's last
+run unfinished starts nothing and writes no run node. Under a hold the first expiry is taken, recorded when it
+arrives (question 4) and its work held; every later one finds that run unfinished; and a resume launches the one.
+The pause needs no rule of its own, and the flow does not need to know it is paused: "unfinished" is read from the
+flow's own data, where a trigger's run still counts children.
+
+- **A schedule is a level and not a stream.** What it says is that the trigger is due. Twenty-four expiries in a
+  paused night say that once, and twenty-four runs at resume would each do the work of the first.
+- **It is the flow's rule, and the kernel gets none.** A hold changes no timer and counts no expiries. The kernel
+  already gives the level for anything keyed: asking for a key that is already asked for changes nothing. As the
+  code stands a step is keyed by a new run node for every event, which is what makes every expiry a run.
+- **Only schedules.** An event from outside carries a payload and is a run of its own, each of them, as now.
+- **It changes what happens without a pause too.** A schedule whose run outlasts its period skips the expiries
+  that fall inside the run, where today the runs overlap. That is apack's to change with its move, and no part of
+  this library's API.
+
+Precedent, read at the sources. systemd: a timer whose unit is already active when it elapses leaves it running,
+with "no concept of spawning new service instances", and `Persistent=` triggers the unit once on activation if it
+"would have been triggered at least once" while the timer was inactive. Temporal: a Schedule's overlap policy is
+`Skip` by default, and its `BufferOne` keeps a buffer "limited to one". Kubernetes' `CronJob` starts one job for
+the most recent missed schedule (question 1). Go's `Ticker` will "drop ticks to make up for slow receivers". Two
+are not followed. Kubernetes lets a `CronJob`'s runs overlap by default (`concurrencyPolicy: Allow`), and Tokio's
+`Interval` by default fires every missed tick as fast as it can until it has caught up (`Burst`), which is what
+the brain does today at resume. `Skip` is taken over `BufferOne` because it needs no second slot: with nothing
+running at the pause the two launch the same single run.
+
+Nothing is prototyped in the kernel, and the spelling is a sketch. Nothing about the hold is left undecided here.
