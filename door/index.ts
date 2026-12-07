@@ -74,15 +74,50 @@ type Entered<S, P extends string, H extends string> = P extends `${infer K}.${in
       : GivenAlong<S, P>
   : GivenAlong<S, P>
 
+type Meet<U> = (U extends unknown ? (each: U) => void : never) extends (all: infer I) => void ? I : never
+
+/**
+ * What must be given for every state below `S`. Entering a state enters its initial child, and that one's, and a
+ * shape does not say which child is initial. So the rule is that a move gives the fields marked as given of every
+ * state below the one it names: where the children of a state mark different fields this asks for more than the
+ * states entered need, and never for less.
+ */
+type GivenBelow<S> = S extends { readonly states: infer T }
+  ? keyof T extends never
+    ? None
+    : Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
+  : None
+
+/** The state at the path `P` under `S`. */
+type At<S, P extends string> = P extends '' ? S : P extends `${infer K}.${infer Rest}` ? At<Sub<S, K>, Rest> : Sub<S, P>
+
+/** What a move to `P` by a handler of the state at `H` must give: for the states on the way and for those below. */
+type Needed<S, P extends string, H extends string> = Entered<S, P, H> & GivenBelow<At<S, P>>
+
 type Flat<T> = { readonly [K in keyof T]: T[K] }
+
+type Plain = null | undefined | void | string | number | boolean | bigint | symbol
+/** Any value that is not a promise: a step gives what it gives when it returns. */
+type NotThenable = Plain | (object & { readonly then?: never })
+/**
+ * `T` without what could be awaited. Where `T` takes any value, what is left is every value but a thenable, so a
+ * step declared to give `unknown` is still refused a promise.
+ */
+export type Settled<T> = 0 extends 1 & T
+  ? NotThenable
+  : unknown extends T
+    ? NotThenable
+    : T extends Plain
+      ? T
+      : T & { readonly then?: never }
 
 /** The change a handler of the state at `H` may return. */
 export type Next<R, H extends string> =
   | { readonly at?: undefined; readonly data: Partial<Flat<DataAt<R, H>>> }
   | {
-      [P in Paths<R>]: keyof Entered<R, P, H> extends never
+      [P in Paths<R>]: keyof Needed<R, P, H> extends never
         ? { readonly at: P; readonly data?: Partial<Flat<DataAt<R, P>>> }
-        : { readonly at: P; readonly data: Flat<Entered<R, P, H>> & Partial<Flat<DataAt<R, P>>> }
+        : { readonly at: P; readonly data: Flat<Needed<R, P, H>> & Partial<Flat<DataAt<R, P>>> }
     }[Paths<R>]
 
 // ---- What a handler is given ----
@@ -134,17 +169,20 @@ export type Outcome<Out> =
   | { readonly ok: false; readonly failure: WorkFailure }
 
 type Ends<R, H extends string, Q extends AskShape> =
-  | Q['answer']
+  | Settled<Q['answer']>
   | Refusal
-  | AnsweredWith<Q['answer'] | Refusal, Next<R, H> | undefined>
+  | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
 
 /** Work: a value in and a value out. It is given a signal, and nothing of its state. */
 export type Work<In, Out> = (input: In, scope: WorkScope) => Out | PromiseLike<Out>
 
 declare const BUILT: unique symbol
-/** An entry made by the builder its table is given, so that its work's types are those of one call. */
+/**
+ * An entry made by the builder its table is given, so that its work's types are those of one call. Only a builder
+ * makes one: the mark is a key nothing outside this file can write.
+ */
 export interface Built<Kind extends string> {
-  readonly [BUILT]?: Kind
+  readonly [BUILT]: Kind
 }
 
 interface Phases<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, In, Out> {
@@ -152,7 +190,10 @@ interface Phases<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q 
   readonly prepare?: (
     args: Q['args'],
     scope: AnswerScope<R, H, E, I, Q>,
-  ) => In | PreparedWith<In, Next<R, H> | undefined> | AnsweredWith<Q['answer'] | Refusal, Next<R, H> | undefined>
+  ) =>
+    | Settled<In>
+    | PreparedWith<In, Next<R, H> | undefined>
+    | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
   readonly work: Work<In, Out>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
@@ -179,7 +220,8 @@ type AnswerTable<R, H extends string, E extends AnyEvent, A extends Asks, I exte
 type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (scope: Scope<R, H, E, I>) => Next<R, H> | void
 
 type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = <In = undefined, Held = unknown>(hold: {
-  readonly args?: (data: Flat<DataAt<R, H>>) => In
+  /** A part of a step: what it makes of the data is what acquiring is given. */
+  readonly args?: (data: Flat<DataAt<R, H>>) => Settled<In>
   /** Work, given also a way for what it holds to report an event to its state. */
   readonly acquire: (
     input: In,
@@ -195,7 +237,8 @@ type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kin
   Out = unknown,
 >(
   own: {
-    readonly args?: (data: Flat<DataAt<R, H>>) => In
+    /** A part of a step: what it makes of the data is what the work is given. */
+    readonly args?: (data: Flat<DataAt<R, H>>) => Settled<In>
     readonly work: Work<In, Out>
   } & (Kind extends 'write'
     ? { readonly done: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }

@@ -48,7 +48,6 @@ export const openFiles = (watch: Watch) =>
     },
   })
 
-// holds: held.declared
 export const run = async (kernel: Kernel): Promise<void> => {
   const watching = new Map<string, (path: string) => void>()
   const closed: string[] = []

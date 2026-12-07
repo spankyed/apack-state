@@ -16,6 +16,9 @@ type A = {
   SAVE: { args: { text: string }; answer: boolean }
 }
 const define = state<S, E, A>()
+// Asks whose answers are declared as any value at all
+type Loose = { GET: { args: void; answer: unknown }; SAVE: { args: void; answer: any } }
+const loose = state<S, E, Loose>()
 const a = { data: { c: 0 } } as const
 const b = { data: { id: given }, initial: 'x', states: { x: { data: { tag: given } } } } as const
 const base = { data: { n: 0 }, initial: 'a', states: { a, b } } as const
@@ -46,6 +49,111 @@ export const synchronous = [
         done: async () => true,
       }),
     }),
+  }),
+  loose({
+    ...base,
+    // @ts-expect-error an answer declared as any value is still not a promise of one
+    answers: { GET: async () => 1 },
+  }),
+  loose({
+    ...base,
+    // @ts-expect-error nor is one declared as `any`
+    answers: { SAVE: async () => 1 },
+  }),
+  loose({
+    ...base,
+    answers: (answer) => ({
+      GET: answer('GET', {
+        work: async () => 1,
+        // @ts-expect-error nor is what done gives
+        done: async () => 1,
+      }),
+    }),
+  }),
+  loose({
+    ...base,
+    answers: (answer) => ({
+      GET: () => ({ rows: [1] }),
+      SAVE: answer('SAVE', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : null) }),
+    }),
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({
+      SAVE: answer('SAVE', {
+        // @ts-expect-error prepare is a step, so what it hands the work is not a promise
+        prepare: async ({ text }) => text.length,
+        work: (length) => length,
+        done: () => true,
+      }),
+    }),
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({
+      SAVE: answer('SAVE', {
+        prepare: ({ text }) => text.length,
+        work: (length) => length + 1,
+        done: (outcome) => outcome.ok && outcome.value > 1,
+      }),
+    }),
+  }),
+  state<S, E, A, { type: 'TICK' }>()({
+    ...base,
+    // @ts-expect-error a handler of what the state raised is a step as any other
+    internal: { TICK: async () => {} },
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and so is what runs when a timer expires
+    arms: { idle: { after: 1, expired: async () => {} } },
+  }),
+  define({
+    ...base,
+    holds: (hold) => ({
+      // @ts-expect-error and what runs when something is held
+      w: hold({ acquire: () => 1, release: () => {}, acquired: async () => {} }),
+    }),
+  }),
+  define({
+    ...base,
+    holds: (hold) => ({
+      // @ts-expect-error or could not be
+      w: hold({ acquire: () => 1, release: () => {}, failed: async () => {} }),
+    }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and the done of a write
+    write: (write) => write({ work: () => 1, done: async () => {} }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error what a run is given is made in a step
+    run: (run) => run({ args: async (data) => data.n, work: (input) => input }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and so is what a write is given
+    write: (write) => write({ args: async (data) => data.n, work: (input) => input, done: () => {} }),
+  }),
+  define({
+    ...base,
+    holds: (hold) => ({
+      // @ts-expect-error and what acquiring is given
+      w: hold({ args: async (data) => data.n, acquire: (input) => input, release: () => {} }),
+    }),
+  }),
+  define({
+    ...base,
+    run: (run) => run({ args: (data) => data.n, work: (n) => n + 1 }),
+    holds: (hold) => ({
+      w: hold({ args: (data) => ({ n: data.n }), acquire: (input) => input.n, release: () => {} }),
+    }),
+    states: {
+      b,
+      a: { ...a, write: (write) => write({ args: (data) => data.c, work: (c) => c + 1, done: () => {} }) },
+    },
   }),
   define({
     ...base,
@@ -84,6 +192,15 @@ export const followsThePath = [
     ...base,
     // @ts-expect-error and the fields of every state it enters on the way
     on: { GO: (event) => ({ at: 'b.x', data: { id: event.id } }) },
+  }),
+  define({
+    ...base,
+    // @ts-expect-error nor without the fields of the states below it, one of which is entered with it
+    on: { GO: (event) => ({ at: 'b', data: { id: event.id } }) },
+  }),
+  define({
+    ...base,
+    on: { INC: () => ({ at: 'a' }), GO: (event) => ({ at: 'b', data: { id: event.id, tag: 't' } }) },
   }),
   define({
     ...base,
@@ -189,5 +306,41 @@ export const workIsAFunction = [
         }),
       },
     },
+  }),
+]
+
+// What a builder makes is made by calling it: nothing written by hand stands in for it
+export const builtByItsBuilder = [
+  define({
+    ...base,
+    // @ts-expect-error a write is what its builder made
+    write: () => ({}),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and so is a run
+    run: () => ({}),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and each thing held
+    holds: () => ({ w: {} }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error an answer is a handler or what the builder made, and an object is neither
+    answers: { SAVE: {} },
+  }),
+  define({
+    ...base,
+    // @ts-expect-error in a table the builder is given as in one it is not
+    answers: () => ({ SAVE: {} }),
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({ SAVE: answer('SAVE', { work: ({ text }) => text.length, done: () => true }) }),
+    run: (run) => run({ work: () => 1 }),
+    holds: (hold) => ({ w: hold({ acquire: () => 1, release: () => {} }) }),
+    states: { b, a: { ...a, write: (write) => write({ work: () => 1, done: () => {} }) } },
   }),
 ]

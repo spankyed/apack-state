@@ -209,16 +209,52 @@ export const path: readonly Case[] = [
         'states with no state among them': define({ initial: () => 'a', states: {} }),
         'a state whose name holds a dot': define({ initial: 'a.b', states: { 'a.b': {} } }),
         'a state with no name': define({ initial: '', states: { '': {} } }),
+        'a write under a write': define({
+          write: { work: () => {}, done: () => {} },
+          initial: 'a',
+          states: { a: { initial: 'b', states: { b: { write: { work: () => {}, done: () => {} } } } } },
+        }),
+        'a write with no work': define({ write: {} as never }),
+        'a write with no done': define({ write: { work: () => {} } as never }),
+        'standing work with no work': define({ run: {} as never }),
+        'standing work whose done is no function': define({ run: { work: () => {}, done: 1 } as never }),
+        'work whose args is no function': define({ run: { work: () => {}, args: 1 } as never }),
+        'a hold with no acquire': define({ holds: { h: { release: () => {} } as never } }),
+        'a hold with no release': define({ holds: { h: { acquire: () => {} } as never } }),
+        'a hold whose failed is no function': define({
+          holds: { h: { acquire: () => {}, release: () => {}, failed: 1 } as never },
+        }),
+        'an answer that is no function and has no work': define({ answers: { A: {} as never } }),
+        'an answer with no done': define({ answers: { A: { work: () => {} } as never } }),
+        'an answer with no work': define({ answers: { A: { done: () => {} } as never } }),
+        'an answer whose prepare is no function': define({
+          answers: { A: { prepare: 1, work: () => {}, done: () => {} } as never },
+        }),
+        'a handler that is no function': define({ on: { X: 1 as never } }),
+        'an internal handler that is no function': define({ internal: { X: 1 as never } }),
+        'a timer with no expired': define({ arms: { t: { after: 1 } as never } }),
+        'a setup that is no function': define({ setup: 1 as never }),
+        'a state inside with one of these': define({ initial: 'a', states: { a: { run: {} as never } } }),
       }
       const b = bench(kernel)
       for (const [what, state] of Object.entries(wrong)) {
         const out = b.start('s', state)
         equal(b.read('s'), undefined, `${what}: nothing is started`)
         equal(of(out, 'defect').length, 1, `${what}: it is a defect`)
-        equal(logOf(out), undefined, `${what}: in no step`)
+        equal(
+          logOf(out)?.handled,
+          [{ ref: 's', kind: 'start', name: 'start', outcome: 'refused' }],
+          `${what}: in a step that says the start was refused`,
+        )
       }
       b.start('s', define({ data: { n: 0 }, initial: 'a', states: { a: { data: { m: 1 } } } }))
       equal(b.read('s'), { at: 'a', data: { n: 0, m: 1 } }, 'and one with nothing wrong is')
+      const again = b.start('s', define({ data: { other: 1 } }))
+      equal(
+        [of(again, 'defect').length, logOf(again)?.handled, b.read('s')?.at],
+        [1, [{ ref: 's', kind: 'start', name: 'start', outcome: 'refused' }], 'a'],
+        'a start where a state runs already is refused the same way, and what runs there is as it was',
+      )
     },
   },
 

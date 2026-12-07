@@ -16,6 +16,7 @@ export const data: readonly Case[] = [
     name: 'data is frozen through before a handler sees it, and a refused change freezes nothing',
     run: (kernel) => {
       const seen: boolean[] = []
+      const handed = { deep: [1] }
       const state = define({
         data: { list: given, thing: given, extra: null },
         setup: ({ data }) => {
@@ -24,7 +25,7 @@ export const data: readonly Case[] = [
         },
         on: {
           SET: (event) => ({ data: { extra: valueOf(event) } }),
-          BAD: (event) => ({ data: { extra: valueOf(event), nope: 1 } }),
+          BAD: () => ({ data: { extra: handed, nope: 1 } }),
         },
       })
       const b = bench(kernel)
@@ -48,8 +49,7 @@ export const data: readonly Case[] = [
         'so a write to it throws',
       )
 
-      const handed = { deep: [1] }
-      const out = b.event('s', carrying('BAD', handed))
+      const out = b.event('s', 'BAD')
       equal(of(out, 'defect').length, 1, 'a change to a field no state declares is refused')
       ok(b.read('s')?.data['extra'] === extra, 'and is not made')
       ok(!Object.isFrozen(handed) && !Object.isFrozen(handed.deep), 'and what it handed over stays unfrozen')
@@ -106,7 +106,11 @@ export const data: readonly Case[] = [
       const out = b.start('s', loose)
       equal(b.read('s'), undefined, 'a definition that was not built is not started')
       equal(of(out, 'defect').length, 1, 'and that is reported')
-      equal(logOf(out), undefined, 'in no step')
+      equal(
+        logOf(out)?.handled,
+        [{ ref: 's', kind: 'start', name: 'start', outcome: 'refused' }],
+        'in a step that says the start was refused',
+      )
     },
   },
 
