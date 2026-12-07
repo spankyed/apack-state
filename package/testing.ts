@@ -44,24 +44,17 @@ export const manualClock = (start = 0): ManualClock => {
   }
 }
 
-/**
- * Settles with what the state shows once `is` says it is so: now, or after a step that changed it leaves. It
- * rejects, saying what it last showed, if the system closes first.
- */
+/** Settles with what the state shows once `is` says it is so: now, or when a step that changed it has left. */
 export const waitFor = <S extends Shape>(
   system: System,
   of: Handle<S, never>,
   is: (shown: Shown<S>) => boolean,
 ): Promise<Shown<S>> =>
-  new Promise((resolve, reject) => {
+  new Promise((resolve) => {
     const look = (): boolean => {
       const shown = system.read(of)
-      if (shown !== undefined && is(shown)) {
-        resolve(shown)
-        return true
-      }
-      if (!system.closed()) return false
-      reject(new Error(`${of.ref} never came to be so before its system closed: ${JSON.stringify(shown)}`))
+      if (shown === undefined || !is(shown)) return false
+      resolve(shown)
       return true
     }
     if (look()) return

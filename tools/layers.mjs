@@ -17,7 +17,7 @@ export const LAYERS = {
   door: { is: 'A definition written against its shape, checked by the compiler', sees: ['contract'], pure: true },
   'type-tests': {
     is: 'Programs the door must refuse, and ones it must take',
-    sees: ['contract', 'door', 'host', 'runtime'],
+    sees: ['contract', 'door', 'host', 'runtime', 'package'],
   },
   exemplars: {
     is: 'What apack needs, written the way apack would write it',

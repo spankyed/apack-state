@@ -2,15 +2,24 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": ".",
-    "outDir": "../dist/package",
-    "lib": ["es2022", "dom"]
+    "outDir": "../dist/package"
   },
   "include": ["*.ts"],
   "references": [
-    { "path": "../contract" },
-    { "path": "../door" },
-    { "path": "../host" },
-    { "path": "../runtime" },
-    { "path": "../reference" }
+    {
+      "path": "../contract"
+    },
+    {
+      "path": "../door"
+    },
+    {
+      "path": "../host"
+    },
+    {
+      "path": "../runtime"
+    },
+    {
+      "path": "../reference"
+    }
   ]
 }

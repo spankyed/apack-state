@@ -1,7 +1,7 @@
 // What a program imports, used as a program uses it: a Vue component's reading of a state, and what a test uses.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
+import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
 import { state, system } from '../../package/index.ts'
@@ -98,7 +98,7 @@ test('a component in an app given no system, or reading where no state has run, 
 })
 
 test('two components reading one state share one box, and the system is listened to only while one reads', async (t) => {
-  const { sys, useState, setup } = mounted(t)
+  const { sys } = mounted(t)
   const listening = []
   const subscribe = sys.subscribe
   const watched = {
@@ -122,8 +122,6 @@ test('two components reading one state share one box, and the system is listened
   equal(listening, ['on'], 'which goes on while one still reads')
   two.scope.stop()
   equal(listening, ['on', 'off'], 'and ends with the last')
-  void useState
-  void setup
 })
 
 test('a clock moved by hand runs each timer as it falls due, in order', () => {
@@ -151,17 +149,32 @@ test('a clock moved by hand runs each timer as it falls due, in order', () => {
   equal([ran.at(-1), clock.now(), clock.pending()], [['c', 130], 220, 0], 'and the clock is where it was moved to')
 })
 
-test('a wait settles when the state is so, and is refused when its system closes first', async () => {
+test('a wait settles when the state is so, and listens no longer', async () => {
   const sys = system({ clock: manualClock() })
+  const listening = new Set()
+  const subscribe = sys.subscribe
+  const watched = {
+    ...sys,
+    subscribe: (told) => {
+      listening.add(told)
+      const off = subscribe(told)
+      return () => (listening.delete(told), off())
+    },
+  }
   const s = sys.start('s', counter)
-  const at2 = waitFor(sys, s, (shown) => shown.data.n === 2)
-  equal((await waitFor(sys, s, (shown) => shown.data.n === 0)).data.n, 0, 'one that is so already settles at once')
+  const at2 = waitFor(watched, s, (shown) => shown.data.n === 2)
+  equal((await waitFor(watched, s, (shown) => shown.data.n === 0)).data.n, 0, 'one that is so already settles at once')
+  equal(listening.size, 1, 'and never listened')
   sys.send(s, { type: 'INC' })
+  await sys.settled()
+  equal(listening.size, 1, 'one that is not yet so goes on listening')
   sys.send(s, { type: 'INC' })
-  equal((await at2).data.n, 2, 'one that comes to be so settles then')
-  const never = waitFor(sys, s, (shown) => shown.data.n === 9)
+  equal((await at2).data.n, 2, 'and settles when it comes to be so')
+  equal(listening.size, 0, 'and listens no more')
+  const gone = waitFor(watched, sys.at('nowhere'), () => true)
+  sys.start('nowhere', counter)
+  equal((await gone).data.n, 0, 'a state that does not run yet is waited for')
   sys.close()
-  await rejects(never, /s never came to be so before its system closed/)
 })
 
 test('a guard keeps the defects a system reports, and two systems are joined and parted', async () => {

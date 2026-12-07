@@ -8,7 +8,37 @@
     "type": "git",
     "url": "git+https://github.com/spankyed/apack-state.git"
   },
+  "files": [
+    "dist/contract/**/*.js",
+    "dist/door/**/*.js",
+    "dist/host/**/*.js",
+    "dist/runtime/**/*.js",
+    "dist/reference/**/*.js",
+    "dist/package/**/*.js",
+    "dist/contract/**/*.d.ts",
+    "dist/door/**/*.d.ts",
+    "dist/host/**/*.d.ts",
+    "dist/runtime/**/*.d.ts",
+    "dist/reference/**/*.d.ts",
+    "dist/package/**/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/package/index.d.ts",
+      "import": "./dist/package/index.js"
+    },
+    "./vue": {
+      "types": "./dist/package/vue.d.ts",
+      "import": "./dist/package/vue.js"
+    },
+    "./testing": {
+      "types": "./dist/package/testing.d.ts",
+      "import": "./dist/package/testing.js"
+    }
+  },
   "scripts": {
     "check": "node tools/check.mjs",
     "gate": "node tools/gate.mjs",
@@ -18,7 +48,8 @@
     "conformance": "node --test 'checks/**/*.test.mjs'",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "oxlint --deny-warnings"
+    "lint": "oxlint --deny-warnings",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -b"
   },
   "devDependencies": {
     "@apackdev/orderings": "https://github.com/spankyed/apack-orderings/releases/download/pkg-65dda86e8e69679dd420ed32d8c3b5df171cbe2c/apackdev-orderings-0.1.0.tgz",
@@ -26,6 +57,14 @@
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
     "vue": "3.5.13"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "peerDependenciesMeta": {
+    "vue": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24.12.0"
