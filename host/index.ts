@@ -25,6 +25,13 @@ import type {
 /** An input without its time, which the host reads from its clock. */
 export type Body = Input extends infer I ? (I extends unknown ? Omit<I, 'at'> : never) : never
 
+/**
+ * What makes a signal, which every place a program runs has. It is named here as far as it is used, since this
+ * layer is compiled against no one of them.
+ */
+declare const AbortController: new () => { readonly signal: Signal; readonly abort: () => void }
+type Aborts = InstanceType<typeof AbortController>
+
 // ---- The ports ----
 
 /** What the store says of itself after it has been written to. */
@@ -81,6 +88,12 @@ export interface Tie {
 export interface Outside {
   /** A peer is sent an event, with the step that sent it. */
   readonly peer?: (peer: string, event: AnyEvent, tie: Tie) => void
+  /**
+   * Work asks a peer, with the step that launched the work. `done` is told how it ended, and what is told after
+   * the first is not heard. What it gives says whoever asked has gone, which is said once and only of an ask
+   * `done` was not told of. Without it, a peer that is asked is `unavailable`.
+   */
+  readonly ask?: (peer: string, name: string, args: unknown, done: (outcome: Outcome) => void, tie: Tie) => () => void
   /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
   readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
   readonly defect?: (defect: { readonly message: string; readonly ref?: string; readonly error?: unknown }) => void
@@ -234,7 +247,9 @@ export const host = (ports: Ports): Host => {
   const open = new Map<string, Open>()
   /** How far the store has said it is durable, which is how far the gate has let go. */
   let durable = 0
-  const signals = new Map<number, { aborted: boolean }>()
+  const signals = new Map<number, Aborts>()
+  /** What each piece of work has asked of a peer and not heard back from, as a way to give each up. */
+  const asking = new Map<number, Set<(outcome: Outcome) => void>>()
   const live = new Set<number>()
   const holdings = new Map<number, Holding>()
   const timers = new Map<number, () => void>()
@@ -334,8 +349,9 @@ export const host = (ports: Ports): Host => {
    */
   const shut = (kind: string, why: string): void => {
     closed = kind
-    for (const signal of signals.values()) signal.aborted = true
+    for (const signal of signals.values()) abort(signal)
     live.clear()
+    for (const work of [...asking.keys()]) abandon(work, { ok: false, failure: { kind, message: why } })
     for (const cancel of timers.values()) safe('timer', cancel)
     timers.clear()
     for (const stop of views.values()) safe('view', stop)
@@ -348,6 +364,63 @@ export const host = (ports: Ports): Host => {
       for (const settles of table.values()) for (const settle of settles) settle([])
       table.clear()
     }
+  }
+
+  /** Aborts a signal. What listens to it is the work's own, and one that throws is a fault. */
+  const abort = (signal: Aborts): void => void safe('signal', () => signal.abort())
+
+  /** Gives up every ask a piece of work has made of a peer, each ended as `outcome`. */
+  const abandon = (work: number, outcome: Outcome): void => {
+    const asked = asking.get(work)
+    asking.delete(work)
+    for (const giveUp of asked ?? []) giveUp(outcome)
+  }
+
+  const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'gone', message } })
+
+  /** Work asks a peer. The ask is the work's: it is given up when the work ends, is dropped, or the gate closes. */
+  const far = (work: number, to: unknown, what: string, args: unknown, step: number): Promise<Outcome> => {
+    const peer = to === null || typeof to !== 'object' ? undefined : (to as { readonly peer?: unknown }).peer
+    if (typeof peer !== 'string') throw new Error(`work ${work}: what it asked is neither a name nor a peer`)
+    return new Promise((resolve) => {
+      if (closed !== undefined) {
+        resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
+        return
+      }
+      if (!live.has(work)) return resolve(ended('the work that asked has ended'))
+      const asks = outside.ask
+      if (asks === undefined) {
+        resolve({ ok: false, failure: { kind: 'unavailable', message: `${peer} is a peer nothing asks` } })
+        return
+      }
+      const asked = asking.get(work) ?? new Set()
+      asking.set(work, asked)
+      let over = false
+      let left = false
+      let gone: (() => void) | undefined
+      const end = (outcome: Outcome): void => {
+        if (over) return
+        over = true
+        asked.delete(giveUp)
+        if (asked.size === 0 && asking.get(work) === asked) asking.delete(work)
+        resolve(outcome)
+      }
+      const giveUp = (outcome: Outcome): void => {
+        if (over) return
+        end(outcome)
+        left = true
+        if (gone !== undefined) safe('ask', gone)
+      }
+      asked.add(giveUp)
+      const gave = safe('ask', () => ({ gone: asks(peer, what, args, end, Object.freeze({ system: name, step })) }))
+      if (gave === undefined) {
+        end({ ok: false, failure: { kind: 'unavailable', message: `${peer} could not be asked` } })
+        return
+      }
+      gone = gave.gone
+      // It was given up while it was being asked, before there was a way to say so
+      if (left) safe('ask', gone)
+    })
   }
 
   const send = (input: Body): void => {
@@ -367,9 +440,10 @@ export const host = (ports: Ports): Host => {
         for (const told of subscribers) safe('subscriber', () => told(output.changed))
         break
       case 'launch': {
-        const signal = { aborted: false }
+        const controller = new AbortController()
+        const signal = controller.signal
         const work = output.work
-        signals.set(work, signal)
+        signals.set(work, controller)
         live.add(work)
         let asked = 0
         landing += 1
@@ -382,8 +456,9 @@ export const host = (ports: Ports): Host => {
               progress: (update) => {
                 if (live.has(work)) send({ kind: 'progress', work, updates: [update] })
               },
-              ask: (to, ask, args) =>
-                new Promise((resolve) => {
+              ask: (to, ask, args) => {
+                if (typeof to !== 'string') return far(work, to, ask, args, step)
+                return new Promise((resolve) => {
                   let from = `work ${work} ask ${++asked}`
                   // A name the host makes is one no open ask has
                   while (open.has(from)) from = `work ${work} ask ${++asked}`
@@ -393,21 +468,24 @@ export const host = (ports: Ports): Host => {
                   }
                   open.set(from, { resolve })
                   send({ kind: 'ask', to, name: ask, args, from, by: work })
-                }),
+                })
+              },
             }),
           (how) =>
             land(() => {
               live.delete(work)
+              abandon(work, ended('the work that asked has ended'))
               send({ kind: 'settled', work, outcome: how.ok ? how : failed(how.error) })
             }),
         )
         break
       }
       case 'acquire': {
-        const signal = { aborted: false }
+        const controller = new AbortController()
+        const signal = controller.signal
         const hold = output.hold
         const holding: Holding = { release: output.release, state: 'acquiring', kept: undefined, released: false }
-        signals.set(hold, signal)
+        signals.set(hold, controller)
         holdings.set(hold, holding)
         live.add(hold)
         landing += 1
@@ -452,8 +530,9 @@ export const host = (ports: Ports): Host => {
       }
       case 'abort': {
         const signal = signals.get(output.id)
-        if (signal !== undefined) signal.aborted = true
+        if (signal !== undefined) abort(signal)
         live.delete(output.id)
+        abandon(output.id, ended('the work that asked was dropped'))
         break
       }
       case 'follow': {
@@ -689,7 +768,7 @@ export const host = (ports: Ports): Host => {
         rests.push(resolve)
         rest()
       }),
-    signal: (id) => signals.get(id),
+    signal: (id) => signals.get(id)?.signal,
     faults,
   }
 }

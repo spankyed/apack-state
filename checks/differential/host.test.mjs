@@ -797,6 +797,88 @@ for (const [name, kernel] of kernels) {
     g.close()
   })
 
+  // holds: work.asks-a-peer
+  test(`${name}: what work asks of a peer ends once, and is given up once where the peer had not answered`, async (t) => {
+    const tally = { answered: 0, gaveUp: 0, late: 0 }
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const asked = []
+      const went = []
+      const ends = []
+      // What the peer answered, once it had been asked: each answer is the count of them
+      const said = []
+      let told
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        name: 'here',
+        outside: {
+          ask: (peer, name, args, done, tie) => {
+            asked.push([peer, name, args, tie])
+            told = done
+            return () => void went.push(name)
+          },
+        },
+      })
+      h.start(
+        's',
+        define({
+          answers: {
+            FAR: {
+              work: async (_input, { ask }) => {
+                const end = await ask({ peer: 'far' }, 'GET', 1)
+                ends.push(end)
+                return end
+              },
+              done: (outcome) => outcome.ok && outcome.value,
+            },
+          },
+        }),
+      )
+      const asking = h.ask('s', 'FAR')
+      schedule.does(
+        'peer',
+        ['answers', () => told?.({ ok: true, value: said.push('far') })],
+        ['answers again', () => told?.({ ok: true, value: said.push('twice') })],
+      )
+      schedule.does('asker', ['goes', () => asking.gone()])
+      schedule.does('system', ['closes', () => h.close('closed')])
+      return async () => {
+        await asking.outcome
+        await h.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+        ok(asked.length <= 1 && ends.length <= 1 && went.length <= 1, 'it is asked, ends and is given up at most once')
+        if (asked.length === 0) {
+          tally.late += 1
+          equal(went, [], 'what was never asked is never given up')
+          return
+        }
+        const [[peer, name, args, tie]] = asked
+        equal([peer, name, args], ['far', 'GET', 1], 'the peer is asked by its name, with the ask and its arguments')
+        equal(
+          [tie.system, typeof tie.step, Object.isFrozen(tie)],
+          ['here', 'number', true],
+          'and the step that launched',
+        )
+        equal(ends.length, 1, 'the ask has ended, whoever ended it')
+        if (ends[0].ok) {
+          tally.answered += 1
+          equal([ends[0].value, went], [1, []], 'by the peer’s first answer, and it is not given up')
+        } else {
+          tally.gaveUp += 1
+          equal(went, ['GET'], 'or it is given up, once, and no answer after is heard')
+        }
+      }
+    })
+    ok(
+      tally.answered > 0 && tally.gaveUp > 0,
+      `the peer answered in ${tally.answered} orders, and was left in ${tally.gaveUp}`,
+    )
+    t.diagnostic(`${orders} orders, ${tally.late} in which the work never asked`)
+  })
+
   test(`${name}: an asker that has gone, of a system that goes on, aborts the work of its ask`, async (t) => {
     let went = 0
     const orders = await everyOrder((schedule) => {

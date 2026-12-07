@@ -10,7 +10,11 @@ type Pack = {
     }
     logs: { events: { type: 'LINE'; line: string } }
   }
-  peers: { window: { events: { type: 'CHANGED'; n: number } }; other: { events: { type: 'BYE' } } }
+  peers: {
+    window: { events: { type: 'CHANGED'; n: number } }
+    other: { events: { type: 'BYE' } }
+    backend: { events: never; asks: { READ: { args: { path: string }; answer: string } } }
+  }
   views: {
     notes: { all: { args: { page: number }; rows: readonly string[] }; count: { args: undefined; rows: number } }
   }
@@ -78,6 +82,24 @@ export const asking = [
           void ask(either, 'COUNT', { of: 'x' })
           // @ts-expect-error an answer is read only once it is known to be one
           void counted.value
+          // A peer that says what it answers is asked as a peer
+          const read = await ask({ peer: 'backend' }, 'READ', { path: 'a' })
+          if (read.ok) read.value satisfies string
+          // @ts-expect-error an ask that peer does not answer
+          void ask({ peer: 'backend' }, 'COUNT', { of: 'all' })
+          // @ts-expect-error the arguments of a peer's ask are what it declares
+          void ask({ peer: 'backend' }, 'READ', { path: 1 })
+          // @ts-expect-error a peer that answers nothing
+          void ask({ peer: 'window' }, 'READ', { path: 'a' })
+          // @ts-expect-error a peer is not asked as a state of this system
+          void ask('backend', 'READ', { path: 'a' })
+          // @ts-expect-error a state of this system is not asked as a peer
+          void ask({ peer: 'notes' }, 'COUNT', { of: 'all' })
+          const peer = Math.random() > 0.5 ? ('backend' as const) : ('window' as const)
+          // @ts-expect-error a peer that may be either of two
+          void ask({ peer }, 'READ', { path: 'a' })
+          // @ts-expect-error an address is what `child` gave, and nothing work can write
+          void ask({ started: 'pack/kid' }, 'READ', { path: 'a' })
           return counted.ok ? (counted.value satisfies number) : 0
         },
         done: (outcome) => ({ data: { n: outcome.ok ? outcome.value : 0 } }),

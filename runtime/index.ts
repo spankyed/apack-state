@@ -135,8 +135,9 @@ export interface System {
   /** This system, as another reaches it. */
   readonly port: Port
   /**
-   * Joins another system: what is told to a name no peer has goes to it, and views are followed through it. One
-   * joined twice is told once, and is parted when each join has been taken back, which each can be once.
+   * Joins another system: what is told to a name no peer has goes to it, and views are followed through it. What
+   * work asks of a peer is asked of the first that is joined. One joined twice is told once, and is parted when
+   * each join has been taken back, which each can be once.
    */
   readonly attach: (port: Port) => () => void
   /** Names a peer. A name is one peer's: a second is refused. It gives a way to take the name back. */
@@ -201,6 +202,15 @@ export const runtime =
           if (attached.size === 0)
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
+        },
+        ask: (name, ask, args, done, tie) => {
+          // A peer that is told never answers, and what answers is a system this one is joined to: the first
+          const [port] = attached.keys()
+          if (peers.has(name) || port === undefined) {
+            done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
+            return () => {}
+          }
+          return port.ask(name, ask, args, () => {}, done, { origin: tie })
         },
         view: (feature, view, args, rows) => {
           if (options.views !== undefined) return options.views(feature, view, args, rows)

@@ -210,6 +210,68 @@ for (const [name, kernel] of kernels) {
     )
   })
 
+  // holds: work.asks-a-peer
+  test(`${name}: work in one system asks a state of another, is answered once that is durable, and gives up with it`, async (t) => {
+    const window = runtime(kernel)({ name: 'window', clock, transact: (run) => run() })
+    const { sys: backend, store, defects } = on(t, kernel)
+    t.after(() => window.close())
+    window.attach(backend.port)
+    const dropped = []
+    backend.start(
+      'notes',
+      state()({
+        data: {},
+        answers: (answer) => ({
+          PUT: (args) => (store.put('n', args.n), args.n),
+          SLOW: answer('SLOW', {
+            work: async (_input, { signal }) => {
+              while (!signal.aborted) await sleep(2)
+              dropped.push('the backend’s work was told to stop')
+            },
+            done: () => 'never',
+          }),
+        }),
+      }),
+    )
+    const seen = []
+    const page = window.start(
+      'page',
+      state()({
+        data: { put: null },
+        initial: 'open',
+        states: {
+          open: {
+            loads: (load) => ({
+              put: load({
+                work: async (_input, { ask }) => {
+                  const put = await ask({ peer: 'notes' }, 'PUT', { n: 7 })
+                  seen.push([store.get('n'), store.durable() >= store.committed()])
+                  return put
+                },
+                done: (outcome) => ({ data: { put: outcome.ok ? outcome.value : null } }),
+              }),
+              slow: load({
+                work: async (_input, { ask }) => void seen.push(await ask({ peer: 'notes' }, 'SLOW', undefined)),
+                done: () => {},
+              }),
+            }),
+            on: { SHUT: () => ({ at: 'shut' }) },
+          },
+          shut: {},
+        },
+      }),
+    )
+    while (window.read(page)?.data.put === null) await sleep(2)
+    equal(window.read(page)?.data.put, { ok: true, value: 7 }, 'the other system answered')
+    equal(seen, [[7, true]], 'and its answer left only once what it wrote was durable')
+    window.send(page, { type: 'SHUT' })
+    while (dropped.length === 0) await sleep(2)
+    await sleep(10)
+    equal(seen[1]?.failure?.kind, 'gone', 'work that is dropped is told its ask has gone')
+    equal(dropped.length, 1, 'and the system it asked aborts what was answering it')
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: log.carries-no-payload
   test(`${name}: two systems joined by their ports tie their logs by system and step, and nothing they said`, async (t) => {
     const logs = { window: [], backend: [] }

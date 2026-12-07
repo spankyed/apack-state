@@ -256,6 +256,52 @@ for (const [name, kernel] of kernels) {
     equal(only(b.event('pack/p', 'PEER'), 'send').peer, 'pack/pack/p/x', 'as a peer written the same way is')
   })
 
+  test(`${name}: work asks a peer by its name resolved, and a state its own started by the address it was handed`, async () => {
+    const resolved = []
+    const define = stateIn((bare) => {
+      if (bare === 'nobody') throw new Error('no feature nobody')
+      resolved.push(bare)
+      return `pack/${bare}`
+    })()
+    const asked = []
+    const scope = {
+      signal: {},
+      progress: () => {},
+      ask: async (to, name, args) => (asked.push([to, name, args]), 'ended'),
+    }
+    const run = (targets) => {
+      const def = define({
+        data: {},
+        run: (run) => run({ work: (_input, { ask }) => targets.map((to) => ask(to, 'GET', 1)) }),
+      })
+      const launch = only(bench(kernel).start('pack/s', def), 'launch')
+      return launch.fn(launch.input, scope)
+    }
+    const kid = Object.freeze({ started: 'pack/s/kid' })
+    const trapped = {
+      peer: 'far',
+      get started() {
+        throw new Error('unread')
+      },
+    }
+    const odd = [{ peer: 5 }, { started: 5 }, {}, null, 7]
+    equal(await Promise.all(run(['notes', { peer: 'far' }, kid, trapped, ...odd])), Array(9).fill('ended'))
+    equal(
+      asked.map(([to]) => to),
+      ['pack/notes', { peer: 'pack/far' }, 'pack/s/kid', { peer: 'pack/far' }, ...odd],
+      'a name and a peer’s name are resolved, an address is asked as it is, and the rest is handed on to be refused',
+    )
+    equal(resolved, ['notes', 'far', 'far'], 'resolve is handed the names, and no address')
+    equal(asked[1].slice(1), ['GET', 1], 'with the ask and its arguments as they were')
+    let failed
+    try {
+      run([{ peer: 'nobody' }])
+    } catch (error) {
+      failed = error.message
+    }
+    equal(failed, 'no feature nobody', 'and a peer’s name that resolve refuses fails the work')
+  })
+
   test(`${name}: what work asks is resolved whatever the name, and a name resolve refuses fails the work`, async () => {
     const refusing = (bare) => {
       if (bare === 'Bad Name' || bare === 'worse') throw new Error(`"${bare}" is not a ref`)
