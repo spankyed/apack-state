@@ -467,7 +467,10 @@ export type Input = {
   /** Time never goes back: a step's time is the latest any input gave. An `at` that is no finite number gives none. */
   readonly at: Time
 } &
-  /** Starts a state at an address. `owner` is whoever it belongs to, which a drain names. */
+  /**
+   * Starts a state at an address. `owner` is whoever it belongs to, which a drain names. The addresses under it,
+   * `<ref>/...`, are for what it starts: no input starts a state under one an input started, or above one.
+   */
   (
     | {
         readonly kind: 'start'
