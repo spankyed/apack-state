@@ -1708,8 +1708,11 @@ const drainOwner = (w: Working, owner: string): void => {
 
 // ---- What a state declares follows from its data ----
 
+/** A key as one part of an address: its `%` and its `/` written so that no two keys share a part. */
+const part = (key: string): string => key.replaceAll('%', '%25').replaceAll('/', '%2F')
+
 const childRef = (ref: string, name: string, key: string | undefined): string =>
-  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key}`
+  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${part(key)}`
 
 /** What a key is held under: the one a declaration with no `each` asks under is none. */
 const keyOf = (key: string | undefined): string => (key === undefined ? '' : `/${key}`)
@@ -1792,11 +1795,10 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
   try {
     const data = visible(r, d.depth)
     const keys: readonly (string | undefined)[] = each === undefined ? [undefined] : each(data)
+    if (thenable(keys)) throw new Error('its each is synchronous, and gives what could be awaited')
     if (!Array.isArray(keys) || (each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
-    if (declaration.kind === 'starts' && keys.some((key) => key?.includes('/')))
-      throw new Error('its each gives a key that holds a /, which parts an address')
     const asked: (string | undefined)[] = []
     let wanted = empty<Wanted>()
     keys.forEach((key: string | undefined) => {

@@ -263,6 +263,9 @@ const keysFor = (name) => (data) => {
   late()
   const keys = data.want?.[name]?.keys
   if (keys === 'throw') throw new Error('the each was asked to throw')
+  // What could be awaited, and a list of keys that could be
+  if (keys === 'awaits') return thenable
+  if (keys === 'awaits a list') return Object.assign(['k1'], { [THEN]: () => {} })
   return keys === undefined ? [] : keys
 }
 
@@ -513,7 +516,7 @@ const under = (ref) => (/\/(grand|always|deep)$/.test(ref) ? leaf : ref.endsWith
 const KEYS = ['k1', 'k2', 'k3']
 // What is declared, and what is not; a key, none, and what is no key
 const DECLARED = ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'sub', 'deep', 'me', 'nope']
-const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', 5, '5', null, 'k/2', Symbol('no key')]
+const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', 5, '5', null, 'k/2', '%', Symbol('no key')]
 const OWNERS = [undefined, undefined, 'o1', 'o1', 'o2']
 const ASKERS = ['q1', 'q2', 'q3']
 const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', 'WHAT', 'toString']
@@ -593,9 +596,12 @@ const drawKeyed = (rng) => {
           ['k1', undefined],
           // A list with a place that holds nothing, which no key is read from
           Object.assign(Array(2), { 1: 'k2' }),
+          // A key is any text, and its / and its % are written apart in the address
           ['k1', 'k/2'],
-          ['/'],
+          ['k/2', 'k%2F2', '%', '/'],
           ['/', '/'],
+          'awaits',
+          'awaits a list',
         ])
       : KEYS.filter(() => rng.chance(0.5)).sort(() => rng.next() - 0.5)
   if (rng.chance(0.05)) return { keys, args: rng.pick(['throw', undefined, null, 7]) }
