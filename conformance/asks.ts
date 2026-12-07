@@ -8,6 +8,87 @@ const kindOf = (outcome: Outcome | undefined): string =>
 
 export const asks: readonly Case[] = [
   // holds: answer.ends-once
+  // holds: answer.kept-refusal
+  {
+    name: 'a done that fails or refuses after its work succeeded says so to the asker, and never the work’s value',
+    run: (kernel) => {
+      const put: string[] = []
+      const store = rows()
+      const state = define({
+        data: { n: 0 },
+        answers: {
+          THROWS: {
+            work: () => {},
+            done: () => {
+              store.put('row', 1)
+              throw new Error('broke')
+            },
+          },
+          REFUSES: {
+            work: () => {},
+            done: (_outcome, { refuse, raise }) => {
+              store.put('row', 2)
+              raise({ type: 'SAID' })
+              throw refuse('busy', 'not now')
+            },
+          },
+          KEEPS: {
+            work: () => {},
+            done: (_outcome, { refuse }) => {
+              store.put('kept', 3)
+              return answered(refuse('busy', 'not now'), { data: { n: 1 } })
+            },
+          },
+        },
+        on: { SAID: () => void put.push('said') },
+      })
+      const b = bench(kernel, { unit: store.unit })
+      b.start('s', state)
+      const settle = (name: string): Outcome | undefined => {
+        const work = only(b.ask('s', name, name), 'launch').work
+        const [outcome, ...more] = answersTo(b.settle(work, { ok: true, value: 'what the work gave' }), name)
+        equal(more, [], `${name}: it is answered once`)
+        return outcome
+      }
+      equal(kindOf(settle('THROWS')), 'failed', 'a done that throws ends the ask as failed')
+      equal(kindOf(settle('REFUSES')), 'busy', 'one that throws a refusal ends it as that refusal')
+      equal([store.all(), put, b.read('s')?.data], [{}, [], { n: 0 }], 'and neither leaves a row, a word or a change')
+      equal(kindOf(settle('KEEPS')), 'busy', 'a refusal that is returned answers no')
+      equal([store.all(), b.read('s')?.data], [{ kept: 3 }, { n: 1 }], 'and keeps what its step did')
+    },
+  },
+
+  // holds: answer.prepare-is-a-step
+  {
+    name: 'a prepare that answers at once may move as an answerer may, and one that launches may not leave its state',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        states: {
+          a: {
+            answers: {
+              NOW: { prepare: () => answered('now', { at: 'b' }), work: () => {}, done: () => {} },
+              LATER: { prepare: () => prepared(1, { at: 'b' }), work: () => {}, done: () => {} },
+            },
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const later = b.ask('s', 'LATER', 'asker')
+      equal(
+        [kindOf(answersTo(later, 'asker')[0]), of(later, 'launch'), b.read('s')?.at],
+        ['failed', [], 'a'],
+        'refused',
+      )
+      const now = b.ask('s', 'NOW', 'asker')
+      equal(answersTo(now, 'asker'), [{ ok: true, value: 'now' }], 'one that answers at once is answered')
+      equal([of(now, 'launch'), b.read('s')?.at], [[], 'b'], 'launches nothing, and its move is made')
+    },
+  },
+
+  // holds: answer.ends-once
   {
     name: 'every ask ends once, however it ends, and one whose asker left ends with no answer',
     run: (kernel) => {

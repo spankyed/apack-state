@@ -93,7 +93,8 @@ In the paper's words (section 5.2), with what this kernel adds:
    alternate until both are quiet.
 7. The new configuration and the outputs are the result.
 
-**An input is a step when a handler ran or a state was started or stopped**, and a step is what is numbered and
+**An input is a step when a handler ran, a state was stopped, or it is a start**, taken or refused, and a step is
+what is numbered and
 logged. An input that is not one may still change what the kernel keeps count of and still gives outputs: an ask
 that finds nobody is answered `unavailable`, a kept event is traced, work that was dropped is crossed off when it
 settles. An input that does nothing gives back the configuration it was given.
@@ -198,7 +199,15 @@ Settled in it, each a claim in [claims.md](claims.md):
   has finished.
 - **An answering state left with its work unsettled** is a defect that names it, the work is aborted, and its asker
   is told `abandoned`. A stop does the same with no defect.
-- **`prepare` may not leave the state that answers.** The change it returns is refused if it does.
+- **A `prepare` that launches work may not leave the state that answers.** The change it returns is refused if it
+  does, since the work's `done` needs its state. One that answers at once launches nothing, and may move as any
+  answerer may.
+- **A path has at most one write.** A definition with a write under a state that declares one is not started.
+- **A write whose `done` fails is over.** The failure is reported, and the state is then left as any other is.
+- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for.
+- **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
+- **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
+  `release`, a handler that is no function.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain; the
