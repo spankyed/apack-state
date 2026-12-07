@@ -20,12 +20,12 @@ already declares.
 | 2.4 | `work` may ask another system | #181 at `d74a46d` |
 | 2.6 | A handler is synchronous, and whatever awaits is declared work | Step 2 of section 10 |
 | 2.7 | A state may postpone what it cannot take yet | Step 3 |
-| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `d7a598f`, with five defects found and fixed |
+| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `9963156`: five defects fixed, four open |
 | 5.1 | A drain waits for the work and resolves at the watermark | Step 4, for which [#182](https://github.com/spankyed/apack-state/pull/182) is read |
 
 **What is decided.** All of it is accepted, in this order (section 10):
 
-1. #181 and #186 merge, in either order.
+1. #181 merges, and then #186, once the four defects open in it at `9963156` are fixed (section 4).
 2. Section 2.6 is the next change. An `async` handler no longer compiles, and this repository's own checks and
    documents move with it.
 3. Postponement (section 2.7), before drain.
@@ -48,7 +48,7 @@ that holds the work under its parent, and a paused schedule that owes one run fo
 | 1 | The problem, and a census of the places in apack that work around it |
 | 2 | The six changes, with apack's code before and a sketch after |
 | 3 | Where a write leaves its result, and what makes each place safe |
-| 4 | The durability gate: the rule, what it asks of the store, and the five defects in #186 |
+| 4 | The durability gate: the rule, what it asks of the store, and the defects in #186 |
 | 5 | What the contract asks of drain and of the run combinators |
 | 6 | Three follow-ups, described and not requested |
 | 7 | Nine questions the proposal raises, each answered |
@@ -90,7 +90,7 @@ only read, and what was not verified.
 | apack-state `master`, with its plan for run combinators | `6b5ba07` |
 | #181, two-phase answers | `f41e532`, then `d74a46d` |
 | #182, graceful drain | `fb5c994` |
-| #186, the durability gate | `3f858a2`, `cf44e5b`, then `d7a598f` |
+| #186, the durability gate | `3f858a2`, `cf44e5b`, `d7a598f`, then `9963156` |
 | apack's `monorepo`, on `feat/state-cutover-hardening` | `1b6afd4107` |
 | [apack#736](https://github.com/spankyed/apack/pull/736), which takes routing out of apack's bus | `f5b21c2` |
 | hardwood `master` | `3c7f9ff`, then `82f2845` |
@@ -742,10 +742,18 @@ file above is the same idea for work whose listing leaves something out, kept on
 
 The approved gate holds "answers, outgoing sends (windows, peers), progress, and subscriber notifications" until the
 durability watermark `D` passes the step's commit, and lets steps run ahead of `D`
-([durability-gate.md](../planned/durability-gate.md)). Neither it nor #186's description names the launch of
-own-work. #186's code holds it all the same: own-work is started through the queue that answers and sends leave by,
-so a `call`, a `load`, an ask leaving the system and a timer being armed all wait for `D`, and #181's two-phase `work`
-is started from that queue too. No case in `checks/durability-gate-check.mts` has a call, a load or own-work in it.
+([durability-gate.md](../planned/durability-gate.md)). It does not name the launch of own-work. #186's code holds
+it all the same: own-work is started through the queue that answers and sends leave by, so a `call`, a `load`, an
+ask leaving the system and a timer being armed all wait for `D`. #181's two-phase `work` is started from that queue
+too, and on a trial merge it waits (section 9). At `9963156` the gate's check has a case with a call and a load, and
+its property notes what the store answers at each launch.
+
+At `9963156` #186 holds one thing more: what `sys.read` and `sys.snapshot` answer. A step's states are published
+as the step is let out, so a subscriber told of one step does not read a later step that is not yet durable. It
+follows that a host does not read its own step back until that step's sync: not right after a `send`, not after a
+`start` behind a commit that is not synced, and not inside `afterTransact`. What is proposed: keep it, and say it
+in `docs/guarantees.md`, which is silent on it. A rule that subscribers are told at `D` and read ahead of it would
+hand a subscriber states no notice it was given describes.
 
 The rule proposed: **every launch waits for `D`. A launch may go ahead of it only where its work is declared as work
 that start-up finds and does again, from the durable rows or from the disk.** That is declared on the work, and
@@ -779,7 +787,8 @@ sync. What is recorded now is the one meaning the exemption has when a call site
 - `outside(fn)`, whose `fn` is called at once;
 - what an `async run` or a plain `async` answers handler does after its first `await`;
 - a synchronous `setup` or `run`, which acts inside the step and before its commit;
-- `host.afterTransact`, by the decision that views follow the committed head.
+- `host.afterTransact`, by the decision that views follow the committed head. The rows it sees are the step's;
+  what `sys.read` answers inside it, in #186 at `9963156`, is what was published before the step.
 
 So a write is held at `D` only when it is declared work: a `call`, or a two-phase answer. Each of section 1's 24
 `commitInStep` sites is in a plain `async` handler today and writes with no relation to `D`. This is the third reason
@@ -879,15 +888,17 @@ at `ac457560` waits for hardwood: its test of this case is ignored, and two of i
 `close()` whose sync meets the same answer. [hardwood#232](https://github.com/spankyed/hardwood/pull/232) at
 `40e7d53` and [hardwood#233](https://github.com/spankyed/hardwood/pull/233) at `c0618b0`, both open, change
 `Hold::durable` and leave this case as it is. hardwood#233 answers `Seq::NONE`, the number of a database with no
-commit, as durable. No running apack meets the case, since nothing of the store's contract reaches JavaScript yet.
+commit, as durable. #186 at `9963156` takes the number 0 as durable without asking the store, which does not cover
+this case: the number read here is a commit's. No running apack meets the case, since nothing of the store's
+contract reaches JavaScript yet.
 
 ### The defects in #186
 
 Four were found by reading the change at `3f858a2` beside hardwood's code, and each was reproduced by a probe that
 asserted it. #186 at `cf44e5b` fixed all four and had one defect of its own, the fifth below, which `d7a598f` fixes.
 [settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against `d7a598f`: five cases, one for each
-defect, assert what its fix does, and all pass. Its store is made by hand, since a commit has to fail after its unit
-ran: a `transact` that throws before running it is taken as the kernel's own throw.
+defect, assert what its fix does, and all pass there and at `9963156`. Its store is made by hand, since a commit has
+to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -916,8 +927,9 @@ ran: a `transact` that throws before running it is taken as the kernel's own thr
    number, and lets out the lost step's answer under it. What is proposed is above: no watermark and no arithmetic on
    a number in the kernel, each entry answered for itself and let out in the queue's order, and a head answered
    `lost` stops the system and drops what is behind it, as now. Fixed at `cf44e5b`: the watermark is gone, and the
-   queue lets out its head only while `durable` answers for the head's own number. `gateCommit` still takes the
-   larger of a step's number and the queue's last, which only picks the number to wait behind.
+   queue lets out its head only while `durable` answers for the head's own number. At `cf44e5b` `gateCommit` still
+   took the larger of a step's number and the queue's last to pick the number to wait behind. At `9963156` it does
+   not: an entry's barrier is `seq ?? readSeq`, and an entry behind another is held by the queue's order alone.
 5. **A commit that is durable is reported lost when one before it was.** This was in `cf44e5b` and not in
    `3f858a2`. When the head is answered `lost`, `resolveLost` stops the system and drops every entry behind it with
    the head's reason, so each asker is told its commit "was lost before reaching disk". Within an epoch that is
@@ -928,6 +940,50 @@ ran: a `transact` that throws before running it is taken as the kernel's own thr
    outcome of the third defect. Posted on
    [#186](https://github.com/spankyed/apack-state/pull/186#issuecomment-7474185527), and fixed at `d7a598f`: the
    asker of a durable commit is told "This step's rows were kept, but an earlier commit failed durability".
+
+### #186 at `9963156`
+
+A later review of `d7a598f`, not this document's, found six more defects, and `9963156` fixes them. Each was read
+at that head beside its fix:
+
+| The defect at `d7a598f` | The fix at `9963156` |
+|---|---|
+| A subscriber told of one step read a later step that was not durable | States are published as each step is let out (above) |
+| A stop of the whole system waited behind a commit that was not synced | It lets out what is durable and drops the rest at once |
+| A step refused at its commit logged, and told subscribers, ahead of the steps held before it | Its stop waits at the end of the queue |
+| A `durable` that throws left the queue held for good | One guarded place asks, and a throw stops the system as an unknown outcome |
+| A step that wrote nothing was told its rows were kept, and could pass a step that was not durable | Its barrier is `seq ?? readSeq`, the queue is in step order, and it has words of its own |
+| Across epochs, a wait was asked for a number already durable | The wait is for the newest entry still answered `not_yet` |
+
+The stop is what section 5.1 says of it: `stop` gives a write up, and a drain is the way that waits. Four defects
+are open at `9963156`. Each is asserted by a case of
+[settled-writes-186-stop-probe.mts](settled-writes-186-stop-probe.mts), which passes while they stand.
+
+1. **A stop of the whole system reports a write as failed when none failed.** An entry the stop drops is worded by
+   what the store answers for it, and no wording says the system was stopped. With a commit waiting for its sync,
+   its asker is told "This step's write failed and the system stopped; whether its rows were kept is unknown". The
+   asker of a step behind it that wrote nothing is told "An earlier commit failed durability and the system
+   stopped". Both steps are logged `lost`. Nothing failed, and the row is on disk after the next sync. What is
+   proposed: an entry dropped by a stop has a reason of its own, which says the system was stopped before the
+   step's commit was confirmed, and for a step that wrote nothing that it changed nothing.
+2. **A loss met during a stop is not reported.** When the store already answers `lost` as the stop runs, the asker
+   is told, and no defect is reported until a later step meets the lost commit. What is proposed: the stop reports
+   it as the gate does anywhere else.
+3. **A step refused at its commit answers ahead of the step before it.** Its stop waits at the end of the queue,
+   and its own askers are answered at once. The refusal is true, so nothing false is said, but it leaves ahead of
+   what an earlier step said. What is proposed: its answers wait in the same entry as its stop.
+4. **The log cannot say which loss it was.** `status: 'lost'` now stands for five outcomes: refused before the
+   commit, lost by the store, kept while the system stopped, nothing written, and unknown. An asker is told which.
+   The log is not, and `docs/api.md` still defines `lost` as an outcome that is unknown. What is proposed: the log
+   carries the reason the asker was given.
+
+Two things about its check. The property's `kill-stop` mode asserts nothing about what an asker is told, which is
+how the first of these passes it. Its `all-durable` mode asserts an answer only where one arrived, so no schedule
+fails for an answer that never leaves. It is not vacuous: of 285 schedules in that mode, 270 saw a send, a launch
+and a subscriber's notice.
+
+With #181, one more thing is to be fixed by the second to merge (section 9): when the commit of a `prepare` is lost,
+its asker is told `abandoned`, and the step's log records no answer.
 
 All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
 forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
@@ -1152,17 +1208,28 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 
 ### Run
 
-- #182's owned-execution check (24 cases) and #186's gate check (7) pass, each at the head it had when it was run.
-  The whole suite was not run on either, and #186's checks were not run again at `d7a598f`.
-- Section 4's defects are probed against a store made by hand, which answers as hardwood's `Hold::durable`
-  reads. The probe was run on #186 at `d7a598f`. No recovery was run on hardwood or on elmdb.
+- #182's owned-execution check (24 cases) passes at the head it had when it was run. The whole suite was not run
+  on it.
+- #186 at `9963156`: the typecheck, the lint, the API check and the whole node suite pass (60 files, 1,607 cases).
+  Its gate check is 14 cases and a property in seven modes. A copy of the property that counts what each schedule
+  observed gave section 4's 270 of 285.
+- Section 4's first five defects are probed against a store made by hand, which answers as hardwood's
+  `Hold::durable` reads. The probe was run on #186 at `d7a598f` and at `9963156`. The four open at `9963156` are
+  probed on `checks/store.mts`'s memory store, run at that head. No recovery was run on hardwood or on elmdb.
+- #181 (`d74a46d`) was merged into #186 (`9963156`) in a worktree and the merge then undone. It conflicts in one
+  place, 20 lines, where an answer words a loss. With #186's side kept it type-checks, and #181's answer check, the
+  gate check, the kernel check and the calls check pass on it (171 cases). A two-phase answer was probed there: its
+  `work` starts after the sync of `prepare`'s commit and its answer leaves after the sync of `done`'s, in two waits.
+  With `prepare`'s commit lost, the asker is told `abandoned`, "It stopped before answering", and the step's log
+  records no answer: #181's handler for a lost step takes no reason, and the states are ended before the entries
+  are dropped.
 - A merge of #181, #182 and #186 was tried and not finished. Each pair conflicts in `src/kernel.ts`: #181 (`d74a46d`)
-  with #182 in two places, and in `docs/plan.md`; #181 with #186 in one; #182 with #186 in four. #181 with #182 was
-  resolved by hand, taking #182's pump loop with #181's test for a stale `answer-done`, and keeping both sides where an
-  item is turned away. That tree type-checks, and #181's answer check, the kernel check and the calls check pass on it
-  (150 cases). #182's check does not: nine cases pass and the tenth never returns, "sys.drain settles cleanly under
-  host.limit (including in-flight answers) and when host.transact throws (lost)". Why was not traced, and the fault may
-  be the resolution's. #186 was not merged onto it.
+  with #182 in two places, and in `docs/plan.md`; #181 with #186 in one; #182 with #186 in four, counted at
+  `d7a598f` and not again. #181 with #182 was resolved by hand, taking #182's pump loop with #181's test for a stale
+  `answer-done`, and keeping both sides where an item is turned away. That tree type-checks, and #181's answer check,
+  the kernel check and the calls check pass on it (150 cases). #182's check does not: nine cases pass and the tenth
+  never returns, "sys.drain settles cleanly under host.limit (including in-flight answers) and when host.transact
+  throws (lost)". Why was not traced, and the fault may be the resolution's. #186 was not merged onto it.
 - The model of the hold ([settled-writes-hold-model.mjs](settled-writes-hold-model.mjs)) was run. Section 11.3 has
   what it checks and what it leaves out: it has one hold and no nesting, no drain, no timer and no two-phase answer.
 - The schedule across a sleep ([settled-writes-schedule-sleep.mjs](settled-writes-schedule-sleep.mjs)) was run on the
@@ -1172,7 +1239,7 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 ### Read and not run
 
 - Sections 2.1 to 2.4 are built in #181 and were read there at `d74a46d`. Section 4's gate is built in #186 and was
-  read at three heads. Sections 2.6 and 2.7 and the hold of section 11.3 are not prototyped.
+  read at four heads. Sections 2.6 and 2.7 and the hold of section 11.3 are not prototyped.
 - Section 4's worker, refusal and non-syncing `durable` are built in elmdb's hardwood crate (elmdb#324), read in its
   diff and not run here. `admin.durable` and `admin.waitDurable` are not in JavaScript, and the receipt's `readSeq`
   is taken from the LMDB engine's counter.
@@ -1229,7 +1296,8 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 - How much of #181's kernel path the calls path would replace (section 6.1).
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
-- #186 past `d7a598f`. Its head on 2026-12-07 is `9963156`, which was not read.
+- #186's CI at `9963156`, its mutation jobs among it, which had not finished when the head was read.
+- A stop of the whole system whose own step is refused at its commit. A probe of it did not reach the case.
 - Section 4's condition on hardwood, by a run. elmdb#326's ignored test asserts the case, and it was not run here.
   Nor was it read whether elmdb's worker asks again for a waiter it holds once the session's epoch has begun.
 - What the app does across a real sleep. Section 11.5 takes what a bare timer does on each platform from the
@@ -1241,10 +1309,11 @@ Five changes in a line. Each brings its own properties, under `@apackdev/orderin
 exhaustively where that is feasible and from a seed where it is not. A change is accepted when its properties hold,
 and not when its cases pass.
 
-1. **#181 and #186 merge**, in either order. A trial merge of the two conflicted in one place in
-   `src/kernel.ts` (section 9), which the second to merge resolves. #186 at `d7a598f` has the five defects of
-   section 4 fixed, and does nothing for a store that is a plain `transact`, so it changes nothing in apack until
-   elmdb v3 gives JavaScript the store's contract. At
+1. **#181 merges, and then #186.** The text allows either order: a trial merge of the two conflicts in one place
+   in `src/kernel.ts` (section 9). #186 goes second because it is not accepted at `9963156`. It has the first five
+   defects of section 4 fixed and four open, and the second to merge also words the loss of a `prepare`'s commit,
+   which is the gate's to word. It does nothing for a store that is a plain `transact`, so it changes nothing in
+   apack until elmdb v3 gives JavaScript the store's contract. At
    [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are
    not in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. Before the gate runs over hardwood,
    hardwood also meets section 4's condition on a number read before a session's first write. #181's properties:
@@ -1259,7 +1328,13 @@ and not when its cases pass.
      snapshot it read;
    - a wait the store refuses is answered as unknown, and never as lost;
    - a commit a recovery lost is never let out, whatever is durable in a later epoch;
-   - a commit that is durable is never reported lost, whatever was lost before it.
+   - a commit that is durable is never reported lost, whatever was lost before it;
+   - what `sys.read` answers is never ahead of `D`;
+   - a step dropped by a stop is told the system was stopped, and never that a write failed or that a commit was
+     lost when neither is so;
+   - a loss the gate meets is reported as a defect, at a stop as anywhere else;
+   - nothing a step says leaves before what an earlier step says;
+   - with #181, the asker of a two-phase answer whose `prepare` commit is lost is told that it was lost.
 2. **Section 2.6.** The types that refuse an `async` handler and an `async run`. `outside`, `defer` and `sleep` go,
    `onExit` is left to steps, and three scopes become two. apack-state's own checks and documents move in the same
    change, so no commit has the old form beside its replacement. What holds it is the types: a definition with an

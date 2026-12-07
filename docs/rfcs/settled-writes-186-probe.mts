@@ -1,6 +1,8 @@
 // Probes for the durability gate of #186, beside docs/rfcs/settled-writes.md (section 4). Written against #186 at
-// `d7a598f`. Each case asserts what that head does about one of the five defects the RFC lists, so each passes where
-// its defect is fixed. To run it, copy this file to `checks/rfc-probe-check.mts` in a checkout of that change:
+// `d7a598f`, and passing there and at `9963156`. Each case asserts what that head does about one of the first five
+// defects the RFC lists, so each passes where its defect is fixed. The four open at `9963156` are in
+// settled-writes-186-stop-probe.mts. To run it, copy this file to `checks/rfc-probe-check.mts` in a checkout of that
+// change:
 //
 //   npx vitest run --project node checks/rfc-probe-check.mts --reporter=verbose --disable-console-intercept
 //
