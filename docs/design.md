@@ -411,6 +411,15 @@ contract's definition back, having checked it. The shape says the fields of each
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
+- **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
+  of its system with the events and asks each takes, the peers of its system, and the views it may follow. What a
+  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an
+  event that state does not take and rows of another type do not compile. A state told by the address `child`
+  gave takes any event, since an address does not carry its definition.
+- **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
+  features bare. It is given each name a handler tells, each name its work asks and each feature it follows, and
+  never an address `child` gave. The kernel knows nothing of it: the door hands each handler a scope that
+  resolves, which costs one object for each handler run.
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
   A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so
@@ -536,6 +545,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
   same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
   it is asked from changes, and not when the address is free.
+- **Names are resolved in the door, and the contract has none of it.** A resolver a kernel applied would cost
+  nothing for each handler run, and would be one more thing both kernels and the cases hold; the door's costs an
+  object and touches neither.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`. The owner lifted the clean room on 2026-12-07: anyone may read anything, and what stays is that whoever
   writes a part does not review it.
