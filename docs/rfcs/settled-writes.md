@@ -430,6 +430,29 @@ CHECK: answer('CHECK', {
 The check of `signal` goes, since the kernel makes it. `work` is given what `prepare` returned and nothing else, so it
 cannot act on `data` that has since changed.
 
+**What work is given, and what goes.** Today three scopes share one base: a step's (`EventScope`), `run`'s (`Scope`)
+and a plain answers handler's (`AskScope`), the last two adding `ask`, `sleep`, `outside` and `defer` for use after
+an `await`. With no handler that awaits there are two: a step's, and work's, which is `signal`, `progress`, `ask`
+(section 2.4) and `raise` (section 2.5).
+
+- **`outside` goes.** It binds a promise from elsewhere to the life of a continuation. `work` is that promise, and
+  the kernel started it. apack calls it 10 times, each a bare `await outside(() => …)` that becomes the body of a
+  `work`; none passes `defer`, `onExit` or `onCancel`, so `OutsideOptions` goes with no user.
+- **`defer` goes.** It is a `try`/`finally` in `work`, which runs in the body's own order. apack has 3, each in an
+  `async run`, each undoing a start that was interrupted. Registered on a signal, such a cleanup can start while the
+  body it belongs to is still unwinding.
+- **`onExit` stays, in a step only.** A step runs while its state is active, so a cleanup for the state's life is
+  always registered on a state that has one. Work never has it: what work acquired for the state goes to `done`,
+  which registers it. apack has 8, of which 2 are `commitInStep`'s and go, and 1 is in an `async run`.
+- **`sleep` goes** to `arms`, where the test clock already is. apack has 1.
+
+What this rests on is one rule for the kernel: **work that is dropped is still awaited.** Leaving its state,
+`cancel`, a drain and a stop each abort its `signal` and ignore what it gives, and none of them counts the work as
+ended before its promise has settled. Then the `finally` in `work` is the cleanup, a drain that waits for work waits
+for it, and nothing is registered that a drain could fail to find. Section 10 has it as a property of drain.
+
+apack's two watcher `run`s stay under `run`, each written as work with what it now defers in a `finally`.
+
 **Considered and not proposed in its place:** keeping the `async` spelling and having the kernel start the body
 after the commit. Less is rewritten, the parts stay unnamed, and a row written before the first `await` would then
 be written outside any step.
@@ -951,9 +974,8 @@ and not when its cases pass.
    - a commit a recovery lost is never let out, whatever is durable in a later epoch;
    - a commit that is durable is never reported lost, whatever was lost before it;
 2. **Sections 2.5 and 2.6, in one change.** `raise` on work, the answer an `internal` event declares (section 7,
-   question 6), and the types that refuse an `async` handler and an `async run`. It also says what the scope given
-   to work keeps of `outside`, `defer` and `onExit`, which this document has not decided: each is a way for work to
-   start something a drain then has to find. apack-state's own checks and documents move in the same change, so no
+   question 6), and the types that refuse an `async` handler and an `async run`. `outside`, `defer` and `sleep` go,
+   `onExit` is left to steps, and three scopes become two (section 2.6). apack-state's own checks and documents move in the same change, so no
    commit has the old form beside its replacement. Its property:
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
 3. **Drain, built on the kernel of step 2**, in a change of its own. #182 is read for it and is closed without
