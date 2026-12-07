@@ -687,6 +687,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
   const alive = (): void => {
     if (!live) throw new Error(`${where}: a scope was used after the handler it was given to had returned`)
   }
+  /** The first thing the scope refused to do. A handler that was refused has failed, whether or not it caught it. */
+  let broke: { readonly error: unknown } | undefined
+  const held = <A extends unknown[], T>(does: (...args: A) => T) => {
+    return (...args: A): T => {
+      try {
+        return does(...args)
+      } catch (error) {
+        if (live) broke ??= { error }
+        throw error
+      }
+    }
+  }
   const timerAt = (name: string): { arm: Arm; entry: number } => {
     const now = current(w, ref)
     const defs = defsOn(now.def, now.path)
@@ -716,18 +728,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     at: r.path.join('.'),
     data: visible(r, depth),
     now: w.now,
-    raise: (event) => {
+    raise: held((event) => {
       alive()
       said(event)
       w.queue.push({ ref, item: { kind: 'event', event, origin: 'inside' } })
-    },
-    tell: (to: string | Peer, event) => {
+    }),
+    tell: held((to: string | Peer, event) => {
       alive()
       said(event)
       if (typeof to === 'string') w.queue.push({ ref: to, item: { kind: 'event', event, origin: 'outside' } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
-    },
-    arm: (name, ms) => {
+    }),
+    arm: held((name, ms) => {
       alive()
       const { arm, entry } = timerAt(name)
       const after = ms ?? arm.after
@@ -740,11 +752,11 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       const id = nextId(w)
       w.cfg = { ...w.cfg, timers: [...w.cfg.timers, { id, entry, ref, name }] }
       w.out.push({ kind: 'timer', timer: id, after })
-    },
-    disarm: (name) => {
+    }),
+    disarm: held((name) => {
       alive()
       takeBack(timerAt(name).entry, name)
-    },
+    }),
   }
   const answering: AnswerScope = {
     ...scope,
@@ -754,7 +766,9 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     },
   }
   try {
-    return body(scope, answering)
+    const made = body(scope, answering)
+    if (broke !== undefined) throw broke.error
+    return made
   } finally {
     live = false
   }

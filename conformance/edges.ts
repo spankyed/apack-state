@@ -561,15 +561,39 @@ export const edges: readonly Case[] = [
           },
         )
       /** Each made anew, since a value that was looked at once is no longer what it was. */
-      const none = (): readonly unknown[] => [undefined, null, 5, 'SEE', {}, { type: 5 }, [], typed(), lying()]
+      /** An event is a plain object: a kernel reads nothing of an instance, its type included. */
+      class Typed {
+        readonly type = 'SEE'
+      }
+      const none = (): readonly unknown[] => [
+        undefined,
+        null,
+        5,
+        'SEE',
+        {},
+        { type: 5 },
+        [],
+        typed(),
+        lying(),
+        new Typed(),
+      ]
       const seen: unknown[] = []
       let say: unknown
+      let misuse: (scope: StepScope) => void = () => {}
       const state = define({
         data: { n: 0 },
         on: {
           SEE: (event) => void seen.push(event),
           RAISE: (_event, { raise }) => (raise(say as never), { data: { n: 1 } }),
           TELL: (_event, { tell }) => (tell('s', say as never), { data: { n: 1 } }),
+          CAUGHT: (_event, scope) => {
+            try {
+              misuse(scope)
+            } catch {
+              // A handler that goes on after its scope refused it has failed all the same
+            }
+            return { data: { n: 1 } }
+          },
           SEND: (_event, { tell }) => (tell({ peer: 'p' }, say as never), { data: { n: 1 } }),
         },
       })
@@ -587,7 +611,35 @@ export const edges: readonly Case[] = [
           equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
         }
       }
-      for (const event of [typed(), lying()]) {
+      const misuses: readonly (readonly [string, (scope: StepScope) => void])[] = [
+        ['raises what is no event', ({ raise }) => raise({} as never)],
+        ['tells a state what is no event', ({ tell }) => tell('s', {} as never)],
+        ['tells a peer what is no event', ({ tell }) => tell({ peer: 'p' }, {} as never)],
+        ['sets a timer nothing declares', ({ arm }) => arm('none')],
+        ['takes back a timer nothing declares', ({ disarm }) => disarm('none')],
+      ]
+      for (const [what, does] of misuses) {
+        misuse = does
+        const out = b.event('s', 'CAUGHT')
+        equal(
+          [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, b.read('s')?.data],
+          [['threw'], 1, { n: 0 }],
+          `a handler that ${what}, and catches what that threw, has failed all the same`,
+        )
+      }
+      misuse = (scope) => {
+        try {
+          scope.raise({} as never)
+        } catch {
+          // The first thing refused is what the handler failed with
+        }
+        scope.arm('none')
+      }
+      ok(
+        only(b.event('s', 'CAUGHT'), 'defect').message.includes('what it said was not taken'),
+        'and the defect says the first thing its scope refused',
+      )
+      for (const event of [typed(), lying(), new Typed()]) {
         const out = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)
         equal(
           [out.config === b.config, out.outputs.map((output) => output.kind)],
