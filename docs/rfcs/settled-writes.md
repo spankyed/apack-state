@@ -764,8 +764,8 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 - #186's checks were not run, and no defect in section 4 was reproduced. All three are from reading its kernel beside
   hardwood's door and `Hold::durable` and `Hold::sync` at `3c7f9ff`.
 - Section 4's worker and `readSeq` are agreed and not built, and elmdb's node binding was searched for `waitDurable`
-  and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's reading of its
-  door tests, not checked here.
+  and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's
+  reading of its door tests, not checked here.
 - Whether any state in apack reconciles when it starts in the sense section 4's table needs. The packs runtime reads
   the disk at boot; whether that settles an install cut short was not read.
 - How much of #181's kernel path the calls path would replace (section 6.1).
