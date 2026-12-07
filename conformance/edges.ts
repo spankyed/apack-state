@@ -420,6 +420,79 @@ export const edges: readonly Case[] = [
     },
   },
 
+  // holds: reconcile.follows-data
+  {
+    name: 'what a declaration is given is the same by every key it has, and what is not plain by which it is',
+    run: (kernel) => {
+      const under = Symbol('under')
+      const hidden = (h: number): object => Object.defineProperty({}, 'h', { value: h, enumerable: false })
+      const table = new Map([[1, 1]])
+      /** Pairs of args: each first and second differ, and a kernel that looked at less would take them as one. */
+      const pairs: readonly (readonly [string, () => unknown, () => unknown])[] = [
+        ['a key that is a symbol', () => ({ [under]: 1 }), () => ({ [under]: 2 })],
+        ['a key that is not listed', () => hidden(1), () => hidden(2)],
+        ['a key of another name that holds nothing', () => ({ a: undefined }), () => ({ b: undefined })],
+        ['what is not plain, by which it is', () => ({ m: new Map([[1, 1]]) }), () => ({ m: new Map([[1, 1]]) })],
+      ]
+      /** Pairs that are the same, made anew each time. */
+      const alike: readonly (readonly [string, () => unknown])[] = [
+        ['a key that is a symbol', () => ({ [under]: { v: 1 } })],
+        ['a key that is not listed', () => hidden(1)],
+        ['what is not plain, where it is the one thing', () => ({ m: table })],
+      ]
+      const followed = (first: () => unknown, second: () => unknown): string[] => {
+        const state = define({
+          data: { page: 0 },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['page'],
+              args: (data) => (data['page'] === 0 ? first() : second()),
+              updated: () => {},
+            },
+          },
+          on: { PAGE: () => ({ data: { page: 1 } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        return b
+          .event('s', 'PAGE')
+          .map((output) => output.kind)
+          .filter((kind) => kind.endsWith('follow'))
+      }
+      for (const [what, first, second] of pairs) {
+        equal(followed(first, second), ['unfollow', 'follow'], `${what}: two that differ there are asked for anew`)
+      }
+      for (const [what, make] of alike) equal(followed(make, make), [], `${what}: two alike go on as one`)
+    },
+  },
+
+  // holds: data.frozen
+  {
+    name: 'a value is frozen as it is walked, so one that hides a getter until it is frozen is found',
+    run: (kernel) => {
+      let read = 0
+      const target = Object.defineProperty({}, 'n', { get: () => ++read, enumerable: true, configurable: true })
+      // It says a plain field for as long as its target can be added to, which freezing it ends
+      const box = new Proxy(target, {
+        getOwnPropertyDescriptor: (inner, key) =>
+          key === 'n' && Object.isExtensible(inner)
+            ? { value: 1, writable: true, enumerable: true, configurable: true }
+            : Reflect.getOwnPropertyDescriptor(inner, key),
+      })
+      const seen: unknown[] = []
+      const b = bench(kernel)
+      b.start('s', define({ on: { SEE: (event) => void seen.push(event) } }))
+      equal(
+        b.event('s', { type: 'SEE', box } as unknown as AnyEvent).map((output) => output.kind),
+        ['defect'],
+        'it is no one value, and is a defect',
+      )
+      equal([seen.length, read], [0, 0], 'no handler is given it, and its getter is never called')
+    },
+  },
+
   // holds: data.frozen
   // holds: step.function
   {
