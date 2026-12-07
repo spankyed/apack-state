@@ -1,0 +1,21 @@
+{
+  "name": "@apackdev/state",
+  "version": "0.1.0",
+  "description": "States that reach each other by name, across a backend and its windows: one primitive, steps that are kept whole or not at all, and every ordering checked.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spankyed/apack-state.git"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "check": "node tools/check.mjs",
+    "gate": "node tools/gate.mjs",
+    "claims:check": "node tools/claims-doc.mjs --check",
+    "claims:update": "node tools/claims-doc.mjs --write"
+  }
+}

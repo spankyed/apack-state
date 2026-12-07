@@ -1,7 +1,8 @@
 name: CI
 
-# Every push to master and every pull request. The tree holds no code to check, so this holds the one thing it does
-# have to: no workflow here can publish to npm or hold a token for it.
+# Every push to master and every pull request runs `npm run check`, and nothing else: what passes there passes here,
+# and there is no second list of checks to drift from the first. Nothing is installed, since the tooling has no
+# dependency.
 on:
   push:
     branches: [master]
@@ -25,4 +26,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node scripts/workflows-check.mjs
+      - run: npm run check
