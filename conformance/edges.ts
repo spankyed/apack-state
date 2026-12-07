@@ -433,11 +433,13 @@ export const edges: readonly Case[] = [
         ['a key that is not listed', () => hidden(1), () => hidden(2)],
         ['a key of another name that holds nothing', () => ({ a: undefined }), () => ({ b: undefined })],
         ['what is not plain, by which it is', () => ({ m: new Map([[1, 1]]) }), () => ({ m: new Map([[1, 1]]) })],
+        ['zero and zero below it', () => ({ n: 0 }), () => ({ n: -0 })],
       ]
       /** Pairs that are the same, made anew each time. */
       const alike: readonly (readonly [string, () => unknown])[] = [
         ['a key that is a symbol', () => ({ [under]: { v: 1 } })],
         ['a key that is not listed', () => hidden(1)],
+        ['what is no number, which is the same as itself', () => ({ n: Number.NaN })],
         ['what is not plain, where it is the one thing', () => ({ m: table })],
       ]
       const followed = (first: () => unknown, second: () => unknown): string[] => {

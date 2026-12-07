@@ -512,6 +512,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A reload names a key by its text**, and one given a key that is no text is refused, which fails its handler.
 - **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
   same address is a defect and holds nothing.
+- **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
+- **Two values are the same as `Object.is` says, through their plain objects and arrays**: `NaN` is the same as
+  `NaN`, and `0` is not `-0`. A field named in `from` has changed by the same rule.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`.
 
