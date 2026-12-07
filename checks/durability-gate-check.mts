@@ -409,35 +409,48 @@ await run(
             }),
           )
 
+          const order: string[] = []
           let p1Settled: unknown
+          let p2Settled: unknown
           const p1 = sys.ask(svc, 'INC', { id: 'kept' }).then((r) => {
             p1Settled = r
+            order.push('first')
             return r
           })
           await settle()
           strictEqual(p1Settled, undefined)
 
           store.failNext('WRITE_CONFLICT', 'abort')
-          const out2 = await sys.ask(svc, 'INC', { id: 'conflicted' })
-          strictEqual(!out2.ok && out2.failure.kind, 'failed')
-          ok(!out2.ok && out2.failure.message.includes('nothing in the database was changed'))
-          // Step 1 was NOT prematurely dropped as lost, and Step 2's lost-tail waits behind Step 1 in FIFO order!
+          const p2 = sys.ask(svc, 'INC', { id: 'conflicted' }).then((r) => {
+            p2Settled = r
+            order.push('second')
+            return r
+          })
+          await settle()
+          // Step 1 was NOT prematurely dropped as lost, and Step 2's refused answer AND lost-tail wait behind Step 1
+          // in strict FIFO order (neither answers ahead of Step 1's sync)!
           strictEqual(p1Settled, undefined)
+          strictEqual(p2Settled, undefined)
+          deepStrictEqual(order, [])
           deepStrictEqual(heard, [])
           strictEqual(sys.idle(), false)
 
           store.advanceDurable(1)
           deepStrictEqual(await p1, { ok: true, value: 1 })
+          const out2 = await p2
+          strictEqual(!out2.ok && out2.failure.kind, 'failed')
+          ok(!out2.ok && out2.failure.message.includes('nothing in the database was changed'))
+          deepStrictEqual(order, ['first', 'second'])
           deepStrictEqual(heard, ['kept'])
           strictEqual(store.durableGet('thread', 'kept')?.n, 1)
           strictEqual(store.durableGet('thread', 'conflicted'), undefined)
-          // StepLogs are strictly monotonic: 1 (start), 2 (kept committed), 3 (conflicted lost)!
+          // StepLogs are strictly monotonic: 1 (start), 2 (kept committed), 3 (conflicted lost/pre-commit)!
           deepStrictEqual(
-            logs.map((l) => [l.number, l.status]),
+            logs.map((l) => [l.number, l.status, l.lostReason]),
             [
-              [1, 'committed'],
-              [2, 'committed'],
-              [3, 'lost'],
+              [1, 'committed', undefined],
+              [2, 'committed', undefined],
+              [3, 'lost', 'pre-commit'],
             ],
           )
           // Subscribers observed n=0 (start) -> n=1 (kept) -> undefined (stopped), never a phantom update after stop!
@@ -481,28 +494,39 @@ await run(
             }),
           )
 
-          const p1 = sys.ask(svc, 'INC', { id: 'also-lost' })
+          const order: string[] = []
+          const p1 = sys.ask(svc, 'INC', { id: 'also-lost' }).then((r) => {
+            order.push('first')
+            return r
+          })
           await settle()
           store.failNext('WRITE_CONFLICT', 'abort')
-          const out2 = await sys.ask(svc, 'INC', { id: 'conflicted' })
-          strictEqual(!out2.ok && out2.failure.kind, 'failed')
-          // Stop flush is queued as lost-tail behind p1 until p1 settles.
+          const p2 = sys.ask(svc, 'INC', { id: 'conflicted' }).then((r) => {
+            order.push('second')
+            return r
+          })
+          await settle()
+          // Refused step's answer and stop flush wait in lost-tail behind p1 until p1 settles.
+          deepStrictEqual(order, [])
           strictEqual(subCalls, 1)
 
           store.loseFrom(1)
-          const out1 = await p1
+          const [out1, out2] = await Promise.all([p1, p2])
           strictEqual(!out1.ok && out1.failure.kind, 'failed')
           ok(!out1.ok && out1.failure.message.includes('nothing from it had left'))
+          strictEqual(!out2.ok && out2.failure.kind, 'failed')
+          ok(!out2.ok && out2.failure.message.includes('nothing in the database was changed'))
+          deepStrictEqual(order, ['first', 'second'])
           deepStrictEqual(heard, [])
           // Exactly one final stop notification from lost-tail (2 total: start + stop), never doubled!
           strictEqual(subCalls, 2)
           strictEqual(defects.length, 2)
           deepStrictEqual(
-            logs.map((l) => [l.number, l.status]),
+            logs.map((l) => [l.number, l.status, l.lostReason]),
             [
-              [1, 'committed'],
-              [2, 'lost'],
-              [3, 'lost'],
+              [1, 'committed', undefined],
+              [2, 'lost', 'durability-lost'],
+              [3, 'lost', 'pre-commit'],
             ],
           )
           ok(defects.some((d) => d.message.includes('commit seq 1 was lost')))
@@ -513,7 +537,13 @@ await run(
         {
           const store = memory()
           store.holdDurability()
-          const sys = system({ side: 'backend', transact: store.durability, onDefect: () => {} })
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            transact: store.durability,
+            onDefect: () => {},
+            log: (l) => logs.push(l),
+          })
           const svc = sys.start(
             'svc',
             state<{ data: { n: number } }, never, { INC: { args: { id: string }; answer: number } }>()({
@@ -531,13 +561,24 @@ await run(
           const p1 = sys.ask(svc, 'INC', { id: 'unknown' })
           await settle()
           store.failNext('WRITE_CONFLICT', 'abort')
-          await sys.ask(svc, 'INC', { id: 'conflicted' })
+          const p2 = sys.ask(svc, 'INC', { id: 'conflicted' })
+          await settle()
 
           store.failWait(new Error('device io failed'))
-          const out1 = await p1
+          const [out1, out2] = await Promise.all([p1, p2])
           strictEqual(!out1.ok && out1.failure.kind, 'failed')
           ok(!out1.ok && out1.failure.message.includes('whether its rows were kept is unknown'))
           ok(!out1.ok && !out1.failure.message.includes('was lost before reaching disk'))
+          strictEqual(!out2.ok && out2.failure.kind, 'failed')
+          ok(!out2.ok && out2.failure.message.includes('nothing in the database was changed'))
+          deepStrictEqual(
+            logs.map((l) => [l.number, l.status, l.lostReason]),
+            [
+              [1, 'committed', undefined],
+              [2, 'lost', 'unknown'],
+              [3, 'lost', 'pre-commit'],
+            ],
+          )
           strictEqual(sys.idle(), true)
         }
 
@@ -577,8 +618,8 @@ await run(
           const p2 = sys.ask(svc, 'INC', { id: 'b' })
           await settle()
           store.failNext('WRITE_CONFLICT', 'abort')
-          const out3 = await sys.ask(svc, 'INC', { id: 'c' })
-          strictEqual(!out3.ok && out3.failure.kind, 'failed')
+          const p3 = sys.ask(svc, 'INC', { id: 'c' })
+          await settle()
 
           store.advanceDurable(1)
           deepStrictEqual(await p1, { ok: true, value: 1 })
@@ -586,14 +627,16 @@ await run(
           deepStrictEqual(waitTargets, [1, 2])
           store.advanceDurable(2)
           deepStrictEqual(await p2, { ok: true, value: 2 })
+          const out3 = await p3
+          strictEqual(!out3.ok && out3.failure.kind, 'failed')
           await settle()
           deepStrictEqual(
-            logs.map((l) => [l.number, l.status]),
+            logs.map((l) => [l.number, l.status, l.lostReason]),
             [
-              [1, 'committed'],
-              [2, 'committed'],
-              [3, 'committed'],
-              [4, 'lost'],
+              [1, 'committed', undefined],
+              [2, 'committed', undefined],
+              [3, 'committed', undefined],
+              [4, 'lost', 'pre-commit'],
             ],
           )
           strictEqual(sys.idle(), true)
@@ -1067,7 +1110,14 @@ await run(
           const store = memory()
           store.holdDurability()
           const subSnapshots: Array<Record<string, unknown>> = []
-          const sys = system({ side: 'backend', transact: store.durability, onDefect: () => {} })
+          const defects: Defect[] = []
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            transact: store.durability,
+            onDefect: (d) => defects.push(d),
+            log: (l) => logs.push(l),
+          })
           sys.subscribe(() => subSnapshots.push(sys.snapshot()))
           const svc = sys.start(
             'svc',
@@ -1103,16 +1153,26 @@ await run(
           // Make seq 1 durable without advancing durabilityLane yet; seq 2 stays hung ('not_yet').
           store.advanceDurable(1)
           sys.stop()
-          // Kill-switch completed synchronously: seq 1 released, seq 2 unknown, read read-stopped, HOLD abandoned!
+          // Kill-switch completed synchronously: seq 1 released, seq 2 stopped-unconfirmed (not "write failed"),
+          // read stopped-read (not "failed durability"), HOLD abandoned, and zero defects!
           deepStrictEqual(await p1, { ok: true, value: 1 })
           const out2 = await p2
           strictEqual(!out2.ok && out2.failure.kind, 'failed')
+          ok(!out2.ok && out2.failure.message.includes("The system stopped before this step's commit was confirmed"))
           ok(!out2.ok && out2.failure.message.includes('whether its rows were kept is unknown'))
+          ok(!out2.ok && !out2.failure.message.includes('write failed'))
           const outR = await pr
           strictEqual(!outR.ok && outR.failure.kind, 'failed')
+          ok(!outR.ok && outR.failure.message.includes('The system stopped before an earlier commit was confirmed'))
           ok(!outR.ok && outR.failure.message.includes('nothing in the database was changed'))
+          ok(!outR.ok && !outR.failure.message.includes('failed durability'))
           const outHold = await hold
           strictEqual(!outHold.ok && outHold.failure.kind, 'abandoned')
+          deepStrictEqual(defects, [])
+          deepStrictEqual(
+            logs.filter((l) => l.status === 'lost').map((l) => l.lostReason),
+            ['stopped-unconfirmed', 'stopped-read'],
+          )
           await settle()
           deepStrictEqual({ ...subSnapshots.at(-1) }, {})
           strictEqual(sys.idle(), true)
@@ -1120,6 +1180,256 @@ await run(
           const subCountAfterStop = subSnapshots.length
           sys.stop()
           strictEqual(subSnapshots.length, subCountAfterStop)
+
+          // Defect 3: loss or durable() throw encountered during sys.stop() reports a defect, marks the system broken
+          // (subsequent sys.start throws), and uses failure wording instead of clean-stop wording.
+          {
+            const storeL = memory()
+            storeL.holdDurability()
+            const defectsL: Defect[] = []
+            const logsL: StepLog[] = []
+            const sysL = system({
+              side: 'backend',
+              transact: storeL.durability,
+              onDefect: (d) => defectsL.push(d),
+              log: (l) => logsL.push(l),
+            })
+            const svcDef = state<
+              { data: { n: number } },
+              never,
+              { INC: { args: { id: string }; answer: number }; PEEK: { args: {}; answer: number } }
+            >()({
+              data: { n: 0 },
+              answers: {
+                INC: ({ id }, { data }) => {
+                  const next = data.n + 1
+                  storeL.put('thread', id, { n: next })
+                  return answered(next, { data: { n: next } })
+                },
+                PEEK: (_, { data }) => data.n,
+              },
+            })
+            const svcL = sysL.start('svc', svcDef)
+            const pw = sysL.ask(svcL, 'INC', { id: 'a' })
+            const prL = sysL.ask(svcL, 'PEEK', {})
+            storeL.loseFrom(1)
+            sysL.stop()
+            const outW = await pw
+            const outRL = await prL
+            strictEqual(!outW.ok && outW.failure.kind, 'failed')
+            ok(!outW.ok && outW.failure.message.includes('was lost before reaching disk'))
+            strictEqual(!outRL.ok && outRL.failure.kind, 'failed')
+            ok(!outRL.ok && outRL.failure.message.includes('An earlier commit failed durability'))
+            strictEqual(defectsL.length, 1)
+            ok(defectsL[0]!.message.includes('commit seq 1 was lost'))
+            deepStrictEqual(
+              logsL.filter((l) => l.status === 'lost').map((l) => l.lostReason),
+              ['durability-lost', 'read-stopped'],
+            )
+            let startErr = ''
+            try {
+              sysL.start('svc2', svcDef)
+            } catch (error) {
+              startErr = String(error)
+            }
+            ok(startErr.includes("It stopped after a step's transaction failed"))
+
+            // Also verify a zero-write read at head of gated whose external readSeq was lost reports a defect during sys.stop().
+            const storeR = memory()
+            storeR.holdDurability()
+            const defectsR: Defect[] = []
+            const logsR: StepLog[] = []
+            const sysR = system({
+              side: 'backend',
+              transact: storeR.durability,
+              onDefect: (d) => defectsR.push(d),
+              log: (l) => logsR.push(l),
+            })
+            const svcR = sysR.start('svc', svcDef)
+            storeR.otherProcess((w) => w.put('thread', 'ext', { n: 5 }))
+            const pReadLost = sysR.ask(svcR, 'PEEK', {})
+            storeR.loseFrom(1)
+            sysR.stop()
+            const outReadLost = await pReadLost
+            strictEqual(!outReadLost.ok && outReadLost.failure.kind, 'failed')
+            ok(!outReadLost.ok && outReadLost.failure.message.includes('An earlier commit failed durability'))
+            strictEqual(defectsR.length, 1)
+            ok(defectsR[0]!.message.includes('commit seq 1 was lost'))
+            deepStrictEqual(
+              logsR.filter((l) => l.status === 'lost').map((l) => l.lostReason),
+              ['read-stopped'],
+            )
+          }
+
+          // Mixed sys.stop(): [w1(not_yet), w2(lost), w3(durable), w4(not_yet), r(null)] and durable() throw during stop.
+          {
+            let depthM = 0
+            let seqM = 0
+            let wroteM = false
+            const truthM = new Map<number, 'durable' | 'not_yet' | 'lost' | 'throw'>([
+              [1, 'not_yet'],
+              [2, 'lost'],
+              [3, 'durable'],
+              [4, 'not_yet'],
+            ])
+            const hostM: Transact = {
+              transactWithReceipt: (fn) => {
+                const outer = depthM === 0
+                const readSeq = seqM
+                depthM++
+                try {
+                  const value = fn()
+                  if (!outer) return { value, seq: null, readSeq }
+                  if (!wroteM) return { value, seq: null, readSeq }
+                  wroteM = false
+                  seqM++
+                  return { value, seq: seqM, readSeq }
+                } finally {
+                  depthM--
+                }
+              },
+              durable: (s) => {
+                const state = truthM.get(s) ?? 'not_yet'
+                if (state === 'throw') throw new Error('stop durable boom')
+                return state
+              },
+              waitDurable: () => new Promise<'durable' | 'lost'>(() => {}),
+            }
+            const defectsM: Defect[] = []
+            const logsM: StepLog[] = []
+            const sysM = system({
+              side: 'backend',
+              transact: hostM,
+              onDefect: (d) => defectsM.push(d),
+              log: (l) => logsM.push(l),
+            })
+            const svcM = sysM.start(
+              'svc',
+              state<{}, never, { W: { args: {}; answer: number }; R: { args: {}; answer: string } }>()({
+                answers: {
+                  W: () => {
+                    wroteM = true
+                    return 1
+                  },
+                  R: () => 'READ',
+                },
+              }),
+            )
+            const a1 = sysM.ask(svcM, 'W', {})
+            const a2 = sysM.ask(svcM, 'W', {})
+            const a3 = sysM.ask(svcM, 'W', {})
+            const a4 = sysM.ask(svcM, 'W', {})
+            const a5 = sysM.ask(svcM, 'R', {})
+            await settle()
+            sysM.stop()
+            const [o1, o2, o3, o4, o5] = await Promise.all([a1, a2, a3, a4, a5])
+            ok(!o1.ok && o1.failure.message.includes("The system stopped before this step's commit was confirmed"))
+            ok(!o2.ok && o2.failure.message.includes('was lost before reaching disk'))
+            ok(!o3.ok && o3.failure.message.includes("This step's rows were kept"))
+            ok(!o4.ok && o4.failure.message.includes("This step's write failed and the system stopped"))
+            ok(!o5.ok && o5.failure.message.includes('An earlier commit failed durability'))
+            strictEqual(defectsM.length, 1)
+            ok(defectsM[0]!.message.includes('commit seq 2 was lost'))
+            deepStrictEqual(
+              logsM.filter((l) => l.status === 'lost').map((l) => l.lostReason),
+              ['stopped-unconfirmed', 'durability-lost', 'kept-stopped', 'unknown', 'read-stopped'],
+            )
+            strictEqual(sysM.idle(), true)
+
+            // durable() throwing during sys.stop() (on head AND on a later entry) reports a defect and marks broken.
+            for (const throwSeq of [1, 2] as const) {
+              let d2 = 0
+              let s2 = 0
+              let st2 = false
+              let calls2 = 0
+              const hostT: Transact = {
+                transactWithReceipt: (fn) => {
+                  const outer = d2 === 0
+                  const readSeq = s2
+                  d2++
+                  try {
+                    const value = fn()
+                    if (!outer) return { value, seq: null, readSeq }
+                    if (!st2) {
+                      st2 = true
+                      return { value, seq: null, readSeq }
+                    }
+                    s2++
+                    return { value, seq: s2, readSeq }
+                  } finally {
+                    d2--
+                  }
+                },
+                durable: (s) => {
+                  calls2++
+                  if (s === throwSeq && calls2 >= 4) throw new Error('stop probe boom')
+                  return 'not_yet'
+                },
+                waitDurable: () => new Promise<'durable' | 'lost'>(() => {}),
+              }
+              const defectsT: Defect[] = []
+              const logsT: StepLog[] = []
+              const sysT = system({
+                side: 'backend',
+                transact: hostT,
+                onDefect: (d) => defectsT.push(d),
+                log: (l) => logsT.push(l),
+              })
+              const svcDefT = state<{}, never, { W: { args: {}; answer: number } }>()({ answers: { W: () => 1 } })
+              const svcT = sysT.start('svc', svcDefT)
+              const t1 = sysT.ask(svcT, 'W', {})
+              const t2 = sysT.ask(svcT, 'W', {})
+              await settle()
+              sysT.stop()
+              const [rt1, rt2] = await Promise.all([t1, t2])
+              strictEqual(rt1.ok, false)
+              strictEqual(rt2.ok, false)
+              ok(!rt2.ok && rt2.failure.message.includes('whether its rows were kept is unknown'))
+              strictEqual(defectsT.length, 1)
+              ok(defectsT[0]!.message.includes('stop probe boom'))
+              ok(logsT.some((l) => l.status === 'lost' && l.lostReason === 'unknown'))
+              let errT = ''
+              try {
+                sysT.start('again', svcDefT)
+              } catch (e) {
+                errT = String(e)
+              }
+              ok(errT.includes("It stopped after a step's transaction failed"))
+              strictEqual(sysT.idle(), true)
+            }
+          }
+
+          // Probe E: whole-system sys.stop() whose own step throws at commit (e.g. onExit writes and conflicts)
+          // still drains gated synchronously to idle.
+          {
+            const storeE = memory()
+            storeE.holdDurability()
+            const sysE = system({ side: 'backend', transact: storeE.durability, onDefect: () => {} })
+            const svcE = sysE.start(
+              'svc',
+              state<{ data: { n: number } }, never, { INC: { args: { id: string }; answer: number } }>()({
+                data: { n: 0 },
+                setup: ({ onExit }) => {
+                  onExit(() => storeE.put('thread', 'exit-row', { n: 99 }))
+                },
+                answers: {
+                  INC: ({ id }, { data }) => {
+                    const next = data.n + 1
+                    storeE.put('thread', id, { n: next })
+                    return answered(next, { data: { n: next } })
+                  },
+                },
+              }),
+            )
+            const pE = sysE.ask(svcE, 'INC', { id: 'a' })
+            await settle()
+            storeE.failNext(new Error('refused'))
+            sysE.stop()
+            const outE = await pE
+            strictEqual(!outE.ok && outE.failure.kind, 'failed')
+            ok(!outE.ok && outE.failure.message.includes("The system stopped before this step's commit was confirmed"))
+            strictEqual(sysE.idle(), true)
+          }
 
           // Single-handle sys.stop(svc) while gated + loseFrom(1) still notifies subscribers of 'svc' removal.
           const store2 = memory()
@@ -1775,13 +2085,18 @@ await run(
             }> = []
             const answerBarriers = new Map<string, number>()
             const barrierByN = new Map<number, number>([[0, 0]])
+            const defects: Defect[] = []
+            const logs: StepLog[] = []
 
             const sys = system<GateNet>({
               side: 'backend',
               transact: store.durability,
               later: schedule.later,
-              onDefect: () => {},
-              log: (entry) => stepNumbers.push(entry.number),
+              onDefect: (d) => defects.push(d),
+              log: (entry) => {
+                stepNumbers.push(entry.number)
+                logs.push(entry)
+              },
             })
             sys.peer('out', (event) => {
               const barrier = answerBarriers.get(event.id) ?? 0
@@ -1858,30 +2173,70 @@ await run(
               }
             }
 
-            schedule.does(
-              'writes',
-              [
-                'write w1',
-                () => {
-                  void sys.ask(svc, 'WRITE', { id: 'w1' }).then((out) => {
-                    o1 = out as typeof o1
-                  })
-                  checkNoReadLeak()
-                },
-              ],
-              [
-                'write w2',
-                () => {
-                  if (mode === 'pre-commit-conflict') {
-                    store.failNext(new Error('write conflict'))
-                  }
-                  void sys.ask(svc, 'WRITE', { id: 'w2' }).then((out) => {
-                    o2 = out as typeof o2
-                  })
-                  checkNoReadLeak()
-                },
-              ],
-            )
+            let remainingWork = 2
+            const finishWork = (): void => {
+              if (mode === 'all-durable' && --remainingWork === 0) {
+                schedule.later({ label: 'final sync' }, () => store.advanceDurable())
+              }
+            }
+
+            if (mode === 'kill-stop') {
+              schedule.does(
+                'writes',
+                [
+                  'write w1',
+                  () => {
+                    void sys.ask(svc, 'WRITE', { id: 'w1' }).then((out) => {
+                      o1 = out as typeof o1
+                    })
+                    checkNoReadLeak()
+                  },
+                ],
+                [
+                  'write w2',
+                  () => {
+                    void sys.ask(svc, 'WRITE', { id: 'w2' }).then((out) => {
+                      o2 = out as typeof o2
+                    })
+                    checkNoReadLeak()
+                  },
+                ],
+                [
+                  'read behind writes',
+                  () => {
+                    void sys.ask(svc, 'READ_EXT', {}).then((out) => {
+                      rOut = out as typeof rOut
+                    })
+                  },
+                ],
+              )
+            } else {
+              schedule.does(
+                'writes',
+                [
+                  'write w1',
+                  () => {
+                    void sys.ask(svc, 'WRITE', { id: 'w1' }).then((out) => {
+                      o1 = out as typeof o1
+                    })
+                    checkNoReadLeak()
+                  },
+                ],
+                [
+                  'write w2',
+                  () => {
+                    if (mode === 'pre-commit-conflict') {
+                      store.failNext(new Error('write conflict'))
+                    }
+                    void sys.ask(svc, 'WRITE', { id: 'w2' }).then((out) => {
+                      o2 = out as typeof o2
+                    })
+                    checkNoReadLeak()
+                    finishWork()
+                  },
+                ],
+              )
+            }
 
             if (mode !== 'cross-epoch' && mode !== 'kill-stop') {
               schedule.does('external', [
@@ -1893,6 +2248,7 @@ await run(
                     rOut = out as typeof rOut
                     rStateAtAnswer = store.durability.durable(rObservedBarrier)
                   })
+                  finishWork()
                 },
               ])
             }
@@ -1902,7 +2258,6 @@ await run(
                 'sync',
                 ['advance D to 1', () => store.advanceDurable(1)],
                 ['advance D to latest', () => store.advanceDurable()],
-                ['advance D to final', () => store.advanceDurable()],
               )
             } else if (mode === 'lose-at-1') {
               schedule.does('sync', ['lose from 1', () => store.loseFrom(1)])
@@ -2004,14 +2359,12 @@ await run(
                 for (const item of launched) ok(item.barrier < 2)
                 strictEqual(store.durableGet('thread', 'w2'), undefined)
               } else if (mode === 'all-durable') {
-                if (o1) strictEqual(o1.ok, true)
-                if (o2) strictEqual(o2.ok, true)
-                if (store.durableWatermark >= (answerBarriers.get('w1') ?? 999)) {
-                  strictEqual(store.durableGet('thread', 'w1')?.n, 1)
-                }
-                if (store.durableWatermark >= (answerBarriers.get('w2') ?? 999)) {
-                  strictEqual(store.durableGet('thread', 'w2')?.n, 2)
-                }
+                strictEqual(o1?.ok, true)
+                strictEqual(o2?.ok, true)
+                strictEqual(rOut?.ok, true)
+                strictEqual(store.durableGet('thread', 'w1')?.n, 1)
+                strictEqual(store.durableGet('thread', 'w2')?.n, 2)
+                strictEqual(sys.idle(), true)
               } else if (mode === 'fail-wait') {
                 if (o1 && !o1.ok) ok(!o1.failure?.message.includes('was lost before reaching disk'))
                 if (o2 && !o2.ok) ok(!o2.failure?.message.includes('was lost before reaching disk'))
@@ -2020,7 +2373,32 @@ await run(
               } else if (mode === 'kill-stop') {
                 strictEqual(killStopReadAfterStop, undefined)
                 strictEqual(killStopSnapKeysAfterStop, 0)
-                if (o1 && o2) strictEqual(sys.idle(), true)
+                deepStrictEqual(defects, [])
+                for (const ans of [o1, o2]) {
+                  if (ans && !ans.ok && ans.failure?.kind === 'failed') {
+                    ok(
+                      ans.failure.message.includes("The system stopped before this step's commit was confirmed"),
+                      `unexpected writer stop wording: ${ans.failure.message}`,
+                    )
+                    ok(!ans.failure.message.includes('write failed'))
+                  }
+                }
+                if (rOut && !rOut.ok && rOut.failure?.kind === 'failed') {
+                  ok(
+                    rOut.failure.message.includes('The system stopped before an earlier commit was confirmed'),
+                    `unexpected reader stop wording: ${rOut.failure.message}`,
+                  )
+                  ok(!rOut.failure.message.includes('failed durability'))
+                }
+                for (const entry of logs) {
+                  if (entry.status === 'lost') {
+                    ok(
+                      entry.lostReason === 'stopped-unconfirmed' || entry.lostReason === 'stopped-read',
+                      `unexpected lostReason under clean sys.stop(): ${String(entry.lostReason)}`,
+                    )
+                  }
+                }
+                if (o1 && o2 && rOut) strictEqual(sys.idle(), true)
               }
 
               // 6. Final stop always clears snapshots synchronously.

@@ -615,8 +615,26 @@ export interface StepLog {
   readonly systemId?: string
   /** When this step began, in milliseconds since 1970, if the system was given a clock. */
   readonly now?: number
-  /** `committed`; `lost`, when the step's `transact` threw and the system stopped (whether its rows were kept is unknown); `halted`, when it ran away. */
+  /** `committed`; `lost`, when the step's transaction threw or did not release as durable (see `lostReason`); `halted`, when it ran away. */
   readonly status: 'committed' | 'lost' | 'halted'
+  /**
+   * Present when `status === 'lost'`, naming why the step did not release as durable:
+   * - `'pre-commit'`: outer `transact` threw before commit under a durability frontier; nothing in the database changed.
+   * - `'durability-lost'`: `durable(commitSeq)` answered `'lost'`; nothing from the step left.
+   * - `'kept-stopped'`: `durable(commitSeq)` answered `'durable'`, so its rows were kept, but an earlier entry did not release before the system stopped.
+   * - `'read-stopped'`: zero-write step dropped because an earlier commit failed durability; nothing left and nothing in the database changed.
+   * - `'stopped-unconfirmed'`: writing step dropped by `sys.stop()` while its commit was still `'not_yet'` durable; nothing failed, and whether its rows were kept is unknown.
+   * - `'stopped-read'`: zero-write step dropped by `sys.stop()` while an earlier commit was still `'not_yet'` durable; nothing failed, nothing left, and nothing in the database changed.
+   * - `'unknown'`: outer plain sync `transact` threw, `waitDurable`/`durable` failed, or a writing commit was still `'not_yet'` when a durability failure stopped the system; whether its rows were kept is unknown.
+   */
+  readonly lostReason?:
+    | 'pre-commit'
+    | 'durability-lost'
+    | 'kept-stopped'
+    | 'read-stopped'
+    | 'stopped-unconfirmed'
+    | 'stopped-read'
+    | 'unknown'
   /** Everything it handled and every state placement (`kind: 'start'`), in exact chronological order. */
   readonly handled: readonly Handled[]
   /** Each running state that changed: the fields of its data that did, whether it moved and where it is, and whether its pending calls or armed timers changed. */
@@ -885,10 +903,10 @@ export function system<N extends Net = Net>(host: {
    * the kernel's own word, which leaves whether or not what it was said while handling was made. `unsaid` is what
    * taking one back has to end: an ask that will now never cross the link.
    */
-  type LostReason = 'pre-commit' | 'durability-lost' | 'kept-stopped' | 'read-stopped'
+  type LostReason = NonNullable<StepLog['lostReason']>
   const leaving: Array<
     (() => void) & {
-      lost?: (reason?: LostReason) => void
+      lost?: (reason: LostReason) => void
       said?: Said
       anyway?: true
       unsaid?: () => void
@@ -906,7 +924,7 @@ export function system<N extends Net = Net>(host: {
         readonly commitSeq: number | null
         readonly readSeq: number
         readonly release: () => void
-        readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+        readonly drop: (reason: Exclude<LostReason, 'pre-commit'>) => void
         readonly log?: () => void
       }
     | {
@@ -961,7 +979,14 @@ export function system<N extends Net = Net>(host: {
   let hearing: { readonly id: string; readonly because: ReadonlySet<string> } | undefined
   /** The step being logged: what it has handled, and, once it finishes, what changed and what was sent. */
   let logging:
-    | { now?: number; handled: Handled[]; changed: StepLog['changed']; sent: Sent[]; status: StepLog['status'] }
+    | {
+        now?: number
+        handled: Handled[]
+        changed: StepLog['changed']
+        sent: Sent[]
+        status: StepLog['status']
+        lostReason?: LostReason
+      }
     | undefined
 
   // ── Reentrancy flags ─────────────────────────────────────────────────────────
@@ -1087,6 +1112,25 @@ export function system<N extends Net = Net>(host: {
     }
     return { origin: base }
   }
+  /** Plain-English refusal message for an ask whose step did not release as durable. */
+  const lostMessage = (reason: LostReason): string => {
+    switch (reason) {
+      case 'pre-commit':
+        return "This step's write failed before commit and the system stopped; nothing in the database was changed"
+      case 'durability-lost':
+        return "This step's commit was lost before reaching disk and the system stopped; nothing from it had left"
+      case 'kept-stopped':
+        return "This step's rows were kept, but an earlier commit did not release before the system stopped; it must not be retried as though refused"
+      case 'read-stopped':
+        return 'An earlier commit failed durability and the system stopped; nothing from this step had left and nothing in the database was changed'
+      case 'stopped-unconfirmed':
+        return "The system stopped before this step's commit was confirmed durable; whether its rows were kept is unknown, so it must not be retried as though refused"
+      case 'stopped-read':
+        return 'The system stopped before an earlier commit was confirmed durable; nothing from this step had left and nothing in the database was changed'
+      case 'unknown':
+        return "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused"
+    }
+  }
   /** An answer leaves when the step's transaction returns. If it throws, whoever asked is told that it failed. */
   const answer = (question: Question, outcome: AnyOutcome): void => {
     const asked = askedOf.get(question)!
@@ -1099,22 +1143,8 @@ export function system<N extends Net = Net>(host: {
     }
     leaving.push(
       Object.assign(() => question.end(outcome, wireHow(asked.id, asked.ref)), {
-        lost: (reason?: LostReason) =>
-          question.end(
-            refusal(
-              'failed',
-              reason === 'pre-commit'
-                ? "This step's write failed before commit and the system stopped; nothing in the database was changed"
-                : reason === 'durability-lost'
-                  ? "This step's commit was lost before reaching disk and the system stopped; nothing from it had left"
-                  : reason === 'kept-stopped'
-                    ? "This step's rows were kept, but an earlier commit failed durability and the system stopped before its output left; it must not be retried as though refused"
-                    : reason === 'read-stopped'
-                      ? 'An earlier commit failed durability and the system stopped; nothing from this step had left and nothing in the database was changed'
-                      : "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
-            ),
-            wireHow(asked.id, asked.ref),
-          ),
+        lost: (reason: LostReason) =>
+          question.end(refusal('failed', lostMessage(reason)), wireHow(asked.id, asked.ref)),
         said,
         anyway: true as const,
       }),
@@ -3680,7 +3710,7 @@ export function system<N extends Net = Net>(host: {
    */
   const lost = (error: unknown, told: typeof logging): (() => void) => {
     broken = true
-    const reason = durability ? ('pre-commit' as const) : undefined
+    const reason: LostReason = durability ? 'pre-commit' : 'unknown'
     defect(
       durability
         ? `${called}'s step transaction failed before commit, and it has stopped: nothing in the database was changed. ${said(error)}`
@@ -3690,22 +3720,34 @@ export function system<N extends Net = Net>(host: {
     )
     clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
-    // Earlier already-committed entries waiting in `gated` are NOT dropped here: they stay ahead of this stop in
-    // FIFO order and are still settled by `waitDurable` before this step's stop flush and `StepLog` emit.
-    if (told) told.status = 'lost'
+    // Earlier already-committed entries waiting in `gated` are NOT dropped here: this step's own answers, turnAways,
+    // stop flush, and `StepLog` wait behind them in its `lost-tail` entry so outputs stay strictly in step order.
+    if (told) {
+      told.status = 'lost'
+      told.lostReason = reason
+    }
+    const stepLeaving: typeof leaving = []
     for (const leave of leaving.splice(0)) {
       if (!leave.lost) continue
-      safely('what leaves at the commit', () => leave.lost!(reason))
-      recordSent(told, leave.said, true)
+      if (leave.anyway) stepLeaving.push(leave)
+      else {
+        safely('what leaves at the commit', () => leave.lost!(reason))
+      }
     }
-    turnAway(inside.drain(), STOPPED)
-    turnAway(held.splice(0), STOPPED)
+    const turnedInside = inside.drain()
+    const turnedHeld = held.splice(0)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const endedRefs = [...changed]
     clearScratch()
     latest.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
+      for (const leave of stepLeaving) {
+        safely('what leaves at the commit', () => leave.lost!(reason))
+        recordSent(told, leave.said, true)
+      }
+      turnAway(turnedInside, STOPPED)
+      turnAway(turnedHeld, STOPPED)
       const refs = durability ? [...committed.keys()] : endedRefs
       committed.clear()
       for (const leave of stopLeaving) {
@@ -3725,11 +3767,11 @@ export function system<N extends Net = Net>(host: {
       return { error }
     }
   }
-  /** Computes the truthful per-entry drop reason for a gated step entry. */
-  const dropReasonOf = (entry: Extract<GateEntry, { kind: 'step' }>): Exclude<LostReason, 'pre-commit'> | undefined => {
+  /** Computes the truthful per-entry drop reason for a gated step entry stopped by a durability failure. */
+  const dropReasonOf = (entry: Extract<GateEntry, { kind: 'step' }>): Exclude<LostReason, 'pre-commit'> => {
     if (entry.commitSeq === null) return 'read-stopped'
     const status = probeDurable(entry.commitSeq)
-    return status === 'lost' ? 'durability-lost' : status === 'durable' ? 'kept-stopped' : undefined
+    return status === 'lost' ? 'durability-lost' : status === 'durable' ? 'kept-stopped' : 'unknown'
   }
   /**
    * Releases every leading durable step and any trailing `lost-tail` in strict FIFO order, returning `undefined` when
@@ -3774,10 +3816,6 @@ export function system<N extends Net = Net>(host: {
     broken = true
     const dropped = gated.splice(0)
     defect(defectMessage, undefined, error)
-    for (const ref of [...running.keys()].reverse()) end(ref)
-    clearScratch()
-    latest.clear()
-    const stopLeaving = leaving.splice(0)
     flushing = true
     try {
       for (const entry of dropped) {
@@ -3792,6 +3830,10 @@ export function system<N extends Net = Net>(host: {
       }
       activeStep = undefined
       if (!alreadyBroken) {
+        for (const ref of [...running.keys()].reverse()) end(ref)
+        clearScratch()
+        latest.clear()
+        const stopLeaving = leaving.splice(0)
         const refs = [...committed.keys()]
         committed.clear()
         for (const leave of stopLeaving) {
@@ -3924,17 +3966,42 @@ export function system<N extends Net = Net>(host: {
    */
   /**
    * Synchronously drains any remaining durability-gated entries during a whole-system `sys.stop()`: releases any
-   * genuinely durable prefix first, drops unsettled `'step'` entries truthfully, and flushes any queued `'lost-tail'`.
+   * genuinely durable prefix first, reports a defect and marks the system broken if any probe observes `'lost'` or
+   * throws, drops remaining unsettled `'step'` entries with truthful stop-vs-failure wording, and flushes any queued
+   * `'lost-tail'`.
    */
   const flushStopAllGate = (): void => {
     waitToken = {}
     waitingSeq = undefined
     const alreadyFlushing = flushing
     flushing = true
+    let failureReported = false
+    const reportStopFailure = (seq: number, status: 'lost' | { readonly error: unknown }): void => {
+      broken = true
+      if (failureReported) return
+      failureReported = true
+      if (status === 'lost') {
+        defect(
+          `${called}'s commit seq ${seq} was lost before reaching disk, and it has stopped: nothing from seq >= ${seq} left.`,
+        )
+      } else {
+        defect(
+          `${called}'s durability wait failed, and it has stopped: whether its unsettled commits reached disk is unknown. ${said(status.error)}`,
+          undefined,
+          status.error,
+        )
+      }
+    }
     try {
       while (gated.length > 0) {
         const head = gated[0]!
-        if (head.kind === 'lost-tail' || probeDurable(head.commitSeq ?? head.readSeq) !== 'durable') break
+        if (head.kind === 'lost-tail') break
+        const barrier = head.commitSeq ?? head.readSeq
+        const status = probeDurable(barrier)
+        if (status !== 'durable') {
+          if (status !== 'not_yet') reportStopFailure(barrier, status)
+          break
+        }
         gated.shift()
         activeStep = head.stepNumber
         head.release()
@@ -3947,7 +4014,24 @@ export function system<N extends Net = Net>(host: {
           entry.log?.()
           continue
         }
-        entry.drop(dropReasonOf(entry))
+        let reason: Exclude<LostReason, 'pre-commit'>
+        if (entry.commitSeq === null) {
+          reason = failureReported ? 'read-stopped' : 'stopped-read'
+        } else {
+          const status = probeDurable(entry.commitSeq)
+          if (status === 'lost') {
+            reportStopFailure(entry.commitSeq, status)
+            reason = 'durability-lost'
+          } else if (status === 'durable') {
+            reason = 'kept-stopped'
+          } else if (typeof status === 'object') {
+            reportStopFailure(entry.commitSeq, status)
+            reason = 'unknown'
+          } else {
+            reason = failureReported ? 'unknown' : 'stopped-unconfirmed'
+          }
+        }
+        entry.drop(reason)
         entry.log?.()
       }
     } finally {
@@ -3961,7 +4045,7 @@ export function system<N extends Net = Net>(host: {
     stepNumber: number,
     prepared: {
       readonly release: () => void
-      readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+      readonly drop: (reason: Exclude<LostReason, 'pre-commit'>) => void
       readonly flushStopAll: () => void
     },
     emitLog: (() => void) | undefined,
@@ -4002,7 +4086,7 @@ export function system<N extends Net = Net>(host: {
   ): {
     readonly check: () => void
     readonly release: () => void
-    readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+    readonly drop: (reason: Exclude<LostReason, 'pre-commit'>) => void
     readonly flushStopAll: () => void
   } => {
     let committedRefs: string[] | undefined
@@ -4079,7 +4163,10 @@ export function system<N extends Net = Net>(host: {
         }
       },
       drop: (reason) => {
-        if (told) told.status = 'lost'
+        if (told) {
+          told.status = 'lost'
+          told.lostReason = reason
+        }
         for (const leave of now) {
           if (!leave.lost) continue
           safely('what leaves at the commit', () => leave.lost!(reason))
@@ -4126,7 +4213,7 @@ export function system<N extends Net = Net>(host: {
       | {
           readonly check: () => void
           readonly release: () => void
-          readonly drop: (reason?: Exclude<LostReason, 'pre-commit'>) => void
+          readonly drop: (reason: Exclude<LostReason, 'pre-commit'>) => void
           readonly flushStopAll: () => void
         }
       | undefined
@@ -4254,6 +4341,7 @@ export function system<N extends Net = Net>(host: {
             flushStop: lostFlush,
             ...(emitLog ? { log: emitLog } : {}),
           })
+          if (stopAll) flushStopAllGate()
         } else {
           lostFlush()
           emitLog?.()

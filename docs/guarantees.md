@@ -23,12 +23,22 @@ network) that already ran.
 
 - **One step, whole or none.** Inside a step, a handler that throws or returns a refused data/transition update rolls back
   its own data edits, savepointed database rows, and everything it said (`unsay`), leaving the rest of the system intact.
-- **Database transaction failure (`status: 'lost'`).** If the outer `transact` throws, previously captured frozen
-  snapshots are untouched while live state is cleared during shutdown, nothing normal leaves from the kernel to windows
-  or peers, outstanding asks are settled as failed without claiming nothing changed (whether the database rolled back
-  or threw after committing — e.g., a post-commit durability error — is unknown to the kernel; database-native watches
-  may already have seen a committed write), `Defect.error` preserves the original thrown error, `afterTransact` is
-  skipped, the step is logged with `status: 'lost'`, and the system stops.
+- **Database transaction failure (`status: 'lost'`).** Under plain synchronous `transact`, if the outer `transact` throws,
+  previously captured frozen snapshots are untouched while live state is cleared during shutdown, nothing normal leaves
+  from the kernel to windows or peers, outstanding asks are settled as failed without claiming nothing changed (whether
+  the database rolled back or threw after committing — e.g., a post-commit durability error — is unknown to the kernel;
+  database-native watches may already have seen a committed write), `Defect.error` preserves the original thrown error,
+  `afterTransact` is skipped, the step is logged with `status: 'lost'` and `lostReason: 'unknown'`, and the system stops.
+  Under a durability frontier (`transactWithReceipt` + `durable` + `waitDurable`), each non-releasing step records its
+  specific `StepLog.lostReason` (`'pre-commit'`, `'durability-lost'`, `'kept-stopped'`, `'read-stopped'`,
+  `'stopped-unconfirmed'`, `'stopped-read'`, or `'unknown'`), and a pre-commit refusal keeps earlier committed steps
+  ahead of it in FIFO order until their own durability settles.
+- **Durability-gated external reads (`sys.read()` / `sys.snapshot()`).** When `transact` is wired with a durability
+  frontier, pipelined steps execute against the latest committed head (`latest`), while externally observable snapshots
+  (`sys.read()`, `sys.snapshot()`, and subscriber notifications) stay at the last confirmed durable step (`committed`)
+  and advance strictly in FIFO order as each step's sync confirms `'durable'`. Accordingly, right after a writing step,
+  inside `host.afterTransact`, or right after `sys.start()` queued behind an un-synced commit, `sys.read()` returns the
+  prior durable snapshot (or `undefined` for a newly started state) until that step's sync releases.
 - **Runaway step halt.** If synchronous local propagation within one step hits the runaway queue budget (`RUNAWAY`),
   the kernel reports a defect, logs the step with `status: 'halted'`, and commits the accepted prefix processed so far
   (subsequent outside inputs remain accepted).
@@ -285,7 +295,7 @@ Every callback supplied to `system(...)` has a defined failure contract:
 | `Port.ask` / `Port.tell` | Yes (`safely` → defect / failure outcome) | Ask settles as `failed`; system continues running |
 | `forNet(resolve)` | Yes (`try/catch` + non-empty string check → defect) | Reported as a defect before mutating `following`/`awaiting`/`pending`; `ask()` resolves to `failed`; valid results memoized per running state |
 | `transact(fn)` | Atomic boundary | Inner throw rolls back one handler; outer commit throw stops the system (`status: 'lost'`) and settles pending asks |
-| `afterTransact()` | Yes (`safely` → defect with `step`) | Fires once on every committed step (including without `transact`, and on committed `stop()` / `'halted'` steps) after `transact` returns and before `flush()` / `log()`, while `flushing` queues any follow-up `raise`/`tell`/`send`/`ask`/`start`/`stop` for the next step without re-entrancy. Skipped on rolled-back (`lost`) or aborted steps. Both sync throws and returned rejected promises preserve `defect.step`. For follow-ups: a root `setup` `raise` stays alive while the root state runs but stamps the `start` step as `since`; a committing `EventScope` handler's `raise` stamps the committing step only if its state did not exit (not from sync `run`/`answers`, whose signal aborts on return); `sys.send` dispatches externally with no `since` edge (`on` only). |
+| `afterTransact()` | Yes (`safely` → defect with `step`) | Fires once on every committed step (including without `transact`, and on committed `stop()` / `'halted'` steps) after `transact` returns and before `flush()` / `log()`, while `flushing` queues any follow-up `raise`/`tell`/`send`/`ask`/`start`/`stop` for the next step without re-entrancy. Under plain sync `transact` (or no `transact`), committed snapshots are already installed for `sys.read()`; under a durability frontier, `sys.read()` / `sys.snapshot()` still reflect the last confirmed durable step until this step's sync releases. Skipped on rolled-back (`lost`) or aborted steps. Both sync throws and returned rejected promises preserve `defect.step`. For follow-ups: a root `setup` `raise` stays alive while the root state runs but stamps the `start` step as `since`; a committing `EventScope` handler's `raise` stamps the committing step only if its state did not exit (not from sync `run`/`answers`, whose signal aborts on return); `sys.send` dispatches externally with no `since` edge (`on` only). |
 | `clock.now()` / `clock.after()` | `after` throw rejects `sleep()` or reports a `Defect` for `arms` (preserving any prior armed timer on re-arm); `cancel` isolated (`safely`); `now` during `stop()` falls back to last timestamp | A healthy clock must not throw from `now()` during normal steps; `clock.now()` is assumed monotonic and clamped if it moves backward |
 
 ## Cycle and deadlock boundaries

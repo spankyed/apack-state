@@ -870,6 +870,7 @@ export interface StepLog {
         readonly armed: boolean;
     }>>;
     readonly handled: readonly Handled[];
+    readonly lostReason?: 'pre-commit' | 'durability-lost' | 'kept-stopped' | 'read-stopped' | 'stopped-unconfirmed' | 'stopped-read' | 'unknown';
     readonly now?: number;
     readonly number: number;
     readonly sent: readonly Sent[];
