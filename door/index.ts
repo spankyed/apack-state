@@ -69,16 +69,22 @@ type NetOf<R> = R extends { readonly [NET]?: infer N extends Net } ? N : never
 
 declare const STARTED: unique symbol
 /** The address of a state another started, as `child` gives it. */
-export type Started = string & { readonly [STARTED]?: true }
+export type Started = string & { readonly [STARTED]: true }
+
+/**
+ * `K` where it is one name. One of several is refused: the event would be held to what any of them takes, and the
+ * state told is only one of them.
+ */
+type Single<K> = [K] extends [Meet<K>] ? K : never
 
 /** Tells a state of this system or a peer of it an event. Nobody waits. */
 type Tell<N extends Net> = [N] extends [never]
   ? (to: string | Peer, event: AnyEvent) => void
   : {
-      <K extends keyof N['here'] & string>(to: K, event: N['here'][K]['events']): void
-      <K extends keyof N['peers'] & string>(to: { readonly peer: K }, event: N['peers'][K]['events']): void
+      <K extends keyof N['here'] & string>(to: Single<K>, event: N['here'][K]['events']): void
+      <K extends keyof N['peers'] & string>(to: { readonly peer: Single<K> }, event: N['peers'][K]['events']): void
       /** A state this one started takes what its definition says, which its address does not carry. */
-      (to: Started & { readonly [STARTED]: true }, event: AnyEvent): void
+      (to: Started, event: AnyEvent): void
     }
 
 type AsksOf<N extends Net, K extends keyof N['here']> = N['here'][K] extends { readonly asks: infer A extends Asks }
@@ -94,7 +100,7 @@ export type AskEnded<Q extends AskShape> =
 type Ask<N extends Net> = [N] extends [never]
   ? WorkScope['ask']
   : <K extends keyof N['here'] & string, Q extends keyof AsksOf<N, K> & string>(
-      to: K,
+      to: Single<K>,
       name: Q,
       args: (AsksOf<N, K>[Q] & AskShape)['args'],
     ) => PromiseLike<AskEnded<AsksOf<N, K>[Q] & AskShape>>
@@ -221,7 +227,7 @@ export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEve
   /** Hands the state that started this one an event: one its shape says it reports. */
   readonly report: (event: Reported<R>) => void
   /** The address of a state declared under `starts` on this state or one above it. */
-  readonly child: (name: string, key?: string) => Started & { readonly [STARTED]: true }
+  readonly child: (name: string, key?: string) => [NetOf<R>] extends [never] ? string : Started
   /** Launches a read declared under `loads` again, once this step has handled everything. */
   readonly reload: (name: string, key?: string) => void
 }
@@ -284,6 +290,8 @@ export interface WorkGiven<P, N extends Net = never> {
   readonly signal: WorkScope['signal']
   readonly progress: (update: P) => void
   readonly ask: Ask<N>
+  /** Work written for one net is work of that net: what it may ask is not what another's may. */
+  readonly [NET]?: (net: N) => N
 }
 
 /**
@@ -608,44 +616,47 @@ type Table = Readonly<Record<string, unknown>>
 
 /**
  * The same definition, with every name a handler tells, every name its work asks and every feature it follows
- * handed through `resolve` first. An address `child` gave the handler is an address already, and is left as it is.
+ * handed through `resolve` first. Text that begins with the handler's own address and a `/` is the address of a state
+ * it started, and is left as it is.
  */
 const naming = (def: Def, resolve: (name: string) => string): Def => {
   /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
   const step = (fn: unknown, at: number): unknown => {
     if (typeof fn !== 'function') return fn
     return (...given: unknown[]): unknown => {
-      const scope = given[at] as { tell: (to: string | Peer, event: AnyEvent) => void; child: Fn }
-      const started = new Set<unknown>()
-      given[at] = Object.create(scope, {
-        child: {
-          value: (...asked: unknown[]) => {
-            const address = scope.child(...asked)
-            started.add(address)
-            return address
-          },
-        },
-        tell: {
-          value: (to: string | Peer, event: AnyEvent) =>
-            scope.tell(
-              typeof to === 'string' ? (started.has(to) ? to : resolve(to)) : { peer: resolve(to.peer) },
-              event,
-            ),
-        },
-      })
-      return (fn as Fn)(...given)
+      const scope = given[at] as { ref: string; tell: (to: string | Peer, event: AnyEvent) => void }
+      // A name that is refused has failed the handler, whether or not the handler caught it
+      let refused: { readonly error: unknown } | undefined
+      const named = (name: string): string => {
+        try {
+          return resolve(name)
+        } catch (error) {
+          refused ??= { error }
+          throw error
+        }
+      }
+      const under = `${scope.ref}/`
+      given[at] = {
+        ...scope,
+        tell: (to: string | Peer, event: AnyEvent) =>
+          scope.tell(
+            typeof to === 'string' ? (to.startsWith(under) ? to : named(to)) : { peer: named(to.peer) },
+            event,
+          ),
+      }
+      const gave = (fn as Fn)(...given)
+      if (refused !== undefined) throw refused.error
+      return gave
     }
   }
   /** Work, given a way to ask that resolves whom it asks. */
   const work = (fn: unknown): unknown => {
     if (typeof fn !== 'function') return fn
     return (input: unknown, scope: WorkScope): unknown =>
-      (fn as Fn)(
-        input,
-        Object.create(scope, {
-          ask: { value: (to: string, name: string, args: unknown) => scope.ask(resolve(to), name, args) },
-        }),
-      )
+      (fn as Fn)(input, {
+        ...scope,
+        ask: (to: string, name: string, args: unknown) => scope.ask(resolve(to), name, args),
+      })
   }
   /** Each entry of a table, with the handlers under `steps` given their scope at the place each names. */
   const each = (table: unknown, steps: Readonly<Record<string, number>>, more?: (entry: Table) => Table): unknown => {

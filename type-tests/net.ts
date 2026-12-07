@@ -1,6 +1,6 @@
 // What a state that says what it can reach may tell, ask and follow, and what it is refused, each refusal under
 // the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
-import { stateIn } from '../door/index.ts'
+import { state, stateIn, type Started, type Work } from '../door/index.ts'
 
 type Pack = {
   here: {
@@ -10,7 +10,7 @@ type Pack = {
     }
     logs: { events: { type: 'LINE'; line: string } }
   }
-  peers: { window: { events: { type: 'CHANGED'; n: number } } }
+  peers: { window: { events: { type: 'CHANGED'; n: number } }; other: { events: { type: 'BYE' } } }
   views: {
     notes: { all: { args: { page: number }; rows: readonly string[] }; count: { args: undefined; rows: number } }
   }
@@ -24,7 +24,7 @@ export const telling = [
   define({
     data,
     on: {
-      GO: (_event, { tell, child }) => {
+      GO: (_event, { tell, child, data }) => {
         tell('notes', { type: 'SAVE', text: '' })
         tell('notes', { type: 'CLEAR' })
         tell({ peer: 'window' }, { type: 'CHANGED', n: 1 })
@@ -42,6 +42,13 @@ export const telling = [
         tell({ peer: 'window' }, { type: 'CLEAR' })
         // @ts-expect-error a state of this system is not told as a peer
         tell({ peer: 'notes' }, { type: 'CLEAR' })
+        // One of several names is refused, since the event would be held to what any of them takes
+        const to = data.n > 0 ? 'notes' : 'logs'
+        // @ts-expect-error a name that may be either of two states
+        tell(to, { type: 'LINE', line: '' })
+        const peer = data.n > 0 ? 'window' : 'other'
+        // @ts-expect-error a peer that may be either of two
+        tell({ peer }, { type: 'BYE' })
         // @ts-expect-error text that `child` did not give is a name, and is held to the net
         tell('pack/kid' as string, { type: 'ANY' })
       },
@@ -64,6 +71,9 @@ export const asking = [
           void ask('logs', 'COUNT', { of: 'all' })
           // @ts-expect-error a name the net does not have
           void ask('nobody', 'COUNT', { of: 'all' })
+          const either = Math.random() > 0.5 ? ('notes' as const) : ('logs' as const)
+          // @ts-expect-error a name that may be either of two states
+          void ask(either, 'COUNT', { of: 'x' })
           // @ts-expect-error an answer is read only once it is known to be one
           void counted.value
           return counted.ok ? (counted.value satisfies number) : 0
@@ -105,5 +115,47 @@ export const following = [
         updated: (rows) => ({ data: { rows } }),
       }),
     }),
+  }),
+]
+
+// Work written for no net asks any name, so a state in a net does not take it
+const untyped: Work<undefined, number> = async (_input, { ask }) => {
+  await ask('nobody', 'DROP', {})
+  return 0
+}
+export const foreign = [
+  define({
+    data,
+    // @ts-expect-error work of no net is not work of this one
+    loads: (load) => ({ count: load({ work: untyped, done: () => {} }) }),
+  }),
+]
+
+// An address `child` gave may be kept, and told from a later handler
+type Keeps = { data: { kid: Started | null } }
+export const kept = [
+  stateIn<Pack>()<Keeps, { type: 'KEEP' } | { type: 'TELL' }>()({
+    data: { kid: null },
+    on: {
+      KEEP: (_event, { child }) => ({ data: { kid: child('kid') } }),
+      TELL: (_event, { tell, data }) => {
+        if (data.kid !== null) tell(data.kid, { type: 'ANY' })
+      },
+    },
+  }),
+]
+
+// A state that says nothing of what it can reach is as it was: an address is text, and text is told
+export const open = [
+  state<{ data: { n: number } }, { type: 'GO' }>()({
+    data: { n: 0 },
+    on: {
+      GO: (_event, { child, tell }) => {
+        let to = child('kid')
+        if (Math.random() > 0.5) to = 'elsewhere'
+        tell(to, { type: 'X' })
+        tell({ peer: 'anyone' }, { type: 'Y' })
+      },
+    },
   }),
 ]
