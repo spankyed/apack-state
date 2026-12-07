@@ -345,6 +345,44 @@ for (const [name, kernel] of kernels) {
     equal(await run(asking(['log'], all)), [OK], 'and work launched after it is not failed by it')
   })
 
+  test(`${name}: what is neither a name, a peer nor an address is refused as it is by a state with no net`, () => {
+    const resolved = []
+    const none = [undefined, null, 5, true, {}, [], { peer: 5 }, { started: 5 }, { peer: undefined }]
+    const telling = (make) =>
+      make({
+        data: { n: 0 },
+        on: {
+          GO: (event, { tell, data }) => {
+            try {
+              tell(none[event.at], { type: 'X' })
+            } catch {
+              // Caught, and it has failed all the same
+            }
+            return { data: { n: data.n + 1 } }
+          },
+        },
+      })
+    const ends = (def) => {
+      const b = bench(kernel)
+      b.start('pack/s', def)
+      return none.map((_to, at) => {
+        const out = b.event('pack/s', { type: 'GO', at })
+        return [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'send')]
+      })
+    }
+    const plain = ends(telling(state()))
+    equal(
+      ends(telling(stateIn((bare) => (resolved.push(bare), `pack/${bare}`))())),
+      plain,
+      'each ends as it does there',
+    )
+    equal(
+      [plain.every(([outcomes, defects]) => outcomes[0] === 'threw' && defects === 1), resolved],
+      [true, []],
+      'which is as a handler that has failed, and nothing of it is handed to resolve',
+    )
+  })
+
   test(`${name}: a feature that is no text is refused as it is by a state with no net`, () => {
     const follows = (make) =>
       make({ follows: (follow) => ({ r: follow({ feature: 7, view: 'all', updated: () => {} }) }) })
