@@ -1,0 +1,23 @@
+{
+  "overrides": [
+    {
+      "files": ["contract/**", "reference/**"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          { "name": "Promise", "message": "A step is a function: nothing in this layer awaits." },
+          { "name": "Date", "message": "A step is given its time by its input and reads no clock." }
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Math",
+            "property": "random",
+            "message": "A step makes its identifiers from the configuration and draws no number."
+          }
+        ],
+        "oxc/no-async-await": "error"
+      }
+    }
+  ]
+}

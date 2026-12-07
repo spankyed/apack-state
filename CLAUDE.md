@@ -51,12 +51,34 @@ does every types mark while there is no such config.
 - **`docs/claims.md` is generated.** Run `npm run claims:update` after changing the ledger or a mark.
 - **`docs/design.md` is what the kernel is**, and its Open section is what nobody has decided.
 
+## Layers
+
+Each layer is a TypeScript project in a folder of its own. `tools/layers.mjs` is the table: what each layer may
+import, and which a step runs in. The compiler refuses an import the table does not allow, and no layer sees a
+library but the language's own, so there is no `setTimeout` or `process` to call. In a layer a step runs in, the
+linter also refuses `Promise`, `async`, `Date` and `Math.random` (`.oxlintrc.json`).
+
+- **A new layer is a row of the table first**, then a folder with a `tsconfig.json` that references what the row
+  lists. `npm run check` fails where the two differ.
+- **The reference is written to be read**: every lookup a scan, every change a copy. A line of it that no case can
+  tell from its absence is removed, not kept for safety.
+- **A case in `conformance/` takes a kernel and throws where it does not do what the contract says.** It uses no
+  library, and is marked `// holds: <id>` with the claim it holds.
+- **Mutate a copy.** To ask whether the cases would notice a change to the reference, change a copy of the tree
+  outside the checkout and run `node --test 'checks/**/*.test.mjs'` there. A case earns its mark when a mutant of
+  what it claims fails it.
+
 ## Commands
 
 ```bash
+npm ci                    # the compiler, the formatter and the linter, which the checks run
 npm run check             # everything a change must pass, and all CI runs
+npm run conformance       # the cases against the reference
+npm run typecheck         # every layer, by the compiler
+npm run format            # rewrite what the formatter would
 npm run gate -- <stage>   # what a stage's gate still needs; exits 1 while anything is open
 npm run claims:update     # write docs/claims.md from the ledger and the tree
 ```
 
-The tooling under `tools/` has no dependency, so nothing is installed to run it.
+The ledger and the gate under `tools/` have no dependency, so `npm run gate` and `npm run claims:update` run with
+nothing installed.

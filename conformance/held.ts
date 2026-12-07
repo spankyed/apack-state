@@ -1,0 +1,116 @@
+// What a state holds outside the kernel: acquired after it is entered, released when it is left, and waited for.
+import { define } from '../contract/index.ts'
+import { bench, logOf, of, only, type Case } from './bench.ts'
+import { equal, ok } from './expect.ts'
+
+const OK = { ok: true } as const
+
+export const held: readonly Case[] = [
+  // holds: held.declared
+  {
+    name: 'what a state holds is acquired by an output of the step that enters it, and released when it is left',
+    run: (kernel) => {
+      const told: string[] = []
+      const acquire = (): void => {}
+      const release = (): void => {}
+      const state = define({
+        data: { dir: '/x' },
+        initial: 'closed',
+        states: {
+          closed: { on: { OPEN: () => ({ at: 'open' }) } },
+          open: {
+            on: { CLOSE: () => ({ at: 'closed' }) },
+            holds: {
+              watcher: {
+                args: (data) => ({ dir: data['dir'] }),
+                acquire,
+                release,
+                acquired: () => void told.push('acquired'),
+                failed: (failure) => {
+                  told.push(failure.message)
+                  return { at: 'closed' }
+                },
+              },
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      equal(of(b.start('s', state), 'acquire'), [], 'nothing is acquired before its state is entered')
+
+      const acquiring = only(b.event('s', 'OPEN'), 'acquire')
+      ok(acquiring.fn === acquire, 'entering the state gives an output that names what to acquire with')
+      equal(acquiring.input, { dir: '/x' }, 'and what its args make of the data')
+      equal(told, [], 'and the state is not told it is held yet')
+
+      const acquired = b.step({ kind: 'acquired', hold: acquiring.hold, outcome: OK })
+      equal(told, ['acquired'], 'once it is acquired the state is told')
+      equal(logOf(acquired)?.handled, [{ ref: 's', kind: 'acquired', name: 'watcher', outcome: 'ok' }], 'in a step')
+
+      const releasing = only(b.event('s', 'CLOSE'), 'release')
+      equal(releasing.hold, acquiring.hold, 'leaving the state releases what it held')
+      ok(releasing.fn === release, 'with the release it declares')
+
+      const second = only(b.event('s', 'OPEN'), 'acquire').hold
+      b.step({
+        kind: 'acquired',
+        hold: second,
+        outcome: { ok: false, failure: { kind: 'failed', message: 'no such dir' } },
+      })
+      equal(told, ['acquired', 'no such dir'], 'an acquire that fails is told to the state')
+      equal(b.read('s')?.at, 'closed', 'which may move')
+      equal(
+        of(b.all, 'release').map((output) => output.hold),
+        [acquiring.hold],
+        'and nothing that was not acquired is released',
+      )
+    },
+  },
+
+  // holds: held.release-is-awaited
+  {
+    name: 'a release is waited for by whatever waits for its state to be gone',
+    run: (kernel) => {
+      const state = define({ holds: { thing: { acquire: () => {}, release: () => {} } } })
+      const b = bench(kernel)
+
+      const first = only(b.start('s', state), 'acquire').hold
+      ok(!kernel.idle(b.config), 'the system is not idle while it acquires')
+      b.step({ kind: 'acquired', hold: first, outcome: OK })
+      ok(kernel.idle(b.config), 'and is once it holds')
+      const stopping = b.stop('s')
+      equal(only(stopping, 'release').hold, first, 'a stop releases what is held')
+      equal(of(stopping, 'stopped'), [], 'and has not finished')
+      ok(!kernel.idle(b.config), 'nor is the system idle')
+      equal(
+        of(b.step({ kind: 'released', hold: first, outcome: OK }), 'stopped').length,
+        1,
+        'until the release has ended',
+      )
+      ok(kernel.idle(b.config), 'when it is')
+
+      // Left while it is being acquired: what comes of the acquire is released, and that is waited for too
+      const second = only(b.start('s', state), 'acquire').hold
+      const early = b.stop('s')
+      equal(of(early, 'abort'), [{ kind: 'abort', id: second }], 'a state left while it acquires aborts the acquire')
+      equal([of(early, 'release'), of(early, 'stopped')], [[], []], 'releases nothing yet and has not finished')
+      const late = b.step({ kind: 'acquired', hold: second, outcome: OK })
+      equal(only(late, 'release').hold, second, 'what the acquire then gives is released')
+      equal(of(late, 'stopped'), [], 'and the stop still waits')
+      equal(of(b.step({ kind: 'released', hold: second, outcome: OK }), 'stopped').length, 1, 'for that release')
+
+      const third = only(b.start('s', state), 'acquire').hold
+      b.stop('s')
+      const failed = b.step({
+        kind: 'acquired',
+        hold: third,
+        outcome: { ok: false, failure: { kind: 'failed', message: 'no' } },
+      })
+      equal(
+        [of(failed, 'release').length, of(failed, 'stopped').length],
+        [0, 1],
+        'an acquire that fails after its state has gone releases nothing, and the stop finishes',
+      )
+    },
+  },
+]

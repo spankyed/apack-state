@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 import { CLAIMS } from './claims.mjs'
 import { docsProblems } from './docs-check.mjs'
+import { LAYERS, layersProblems } from './layers.mjs'
 import { ROOT, readTree, renderDoc, writtenDoc } from './tree.mjs'
 
 const failed = []
@@ -19,6 +20,8 @@ const run = (name, args, passed) => {
   const said = `${ran.stdout}${ran.stderr}`.trim().split('\n')
   part(name, ran.status === 0 ? [] : said, passed ?? said.at(-1))
 }
+// A command of a package this one depends on for development
+const bin = (name, file, args, passed) => run(name, [path.join('node_modules', file), ...args], passed)
 
 run('workflows', [path.join('tools', 'workflows-check.mjs')])
 
@@ -31,8 +34,20 @@ if (problems.length === 0) {
 
 part('documents', docsProblems(ROOT), 'every relative link resolves and no line of prose is over 120 columns')
 
+part(
+  'layers',
+  layersProblems(ROOT),
+  `${Object.keys(LAYERS).length} layers, each a project that references only what it may see`,
+)
+bin('types', 'typescript/bin/tsc', ['-b'], 'every layer compiles, against the language’s own library and nothing else')
+bin('format', 'oxfmt/bin/oxfmt', ['--check', '.'], 'every file is as the formatter leaves it')
+bin('lint', 'oxlint/bin/oxlint', ['--deny-warnings'], 'the linter finds nothing')
+
 // The tooling's own cases
 run('tools', ['--test', 'tools/*.test.mjs'], 'its cases pass')
+
+// The reference against the conformance suite
+run('conformance', ['--test', 'checks/**/*.test.mjs'], 'the reference does what every case says')
 
 if (failed.length > 0) {
   console.error(`\n${failed.length} of the checks failed: ${failed.join(', ')}`)
