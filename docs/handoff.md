@@ -16,24 +16,39 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 
 | | Holds | State |
 |---|---|---|
-| 191 to 194, 196, 197, 199 to 201 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models | Merged into `master` |
+| 191 to 194, 196, 197, 199 to 201, 204, 206 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, four findings from core | Merged into `master` |
+| 205 | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | In review: four passes, each finding fixed |
+| 207 | The runtime (`runtime/`): a system with handles, peers, ports and joins. On 205 | In review: its own findings fixed |
+| 208 | The door for a net (`stateIn`), names resolved in the door, a tell of neither an address nor a peer refused | In review: three passes, each finding fixed |
+| 209 | The package (`package/`): root entry, Vue binding, test helpers, tarball smoke test, publishing from `master`. On 207, holds 208 | In review: one pass, each finding fixed |
+| 195, 198, 203 | `core/`, in three slices, by core-kernel. 203 holds all three | One finding open: catching up a halted start is quadratic |
 
-| 204 | The reference walks a value without the stack | From the review of 198. Awaiting a first pass |
-| feat/sim | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | Open on `master` |
-| 195, 198, 203 | `core/`, in three slices, by core-kernel | 198: one finding, shared with the reference (204) |
-
-Each merges into `master` once review has no open finding and CI is green: retarget it to `master`, merge `master`
-into its branch, and merge when `ci-pass` is green.
+Each merges into `master` once review has no open finding and CI is green, in the order 205, 207, 208, 209: retarget
+a stacked one to `master`, merge `master` into its branch, and merge when `ci-pass` is green. 203 merges once its
+finding is fixed and it passes the case 208 adds.
 
 ## Gates
 
 | Stage | Open |
 |---|---|
 | 1 to 3 | None |
-| 4 | 71 on feat/sim, each a claim `core/` is to be held to the reference on, which waits for `core/` on `master` |
-| 5, 6 | Not begun |
+| 4 | 70, each a claim with no differential: `core/` is to be held to the reference on it by `checks/core/differential.test.mjs` |
+| 5 | The 70 of stage 4, and none of its own |
+| 6 | Not begun: the 70 of stage 4 |
 
-`npm run gate -- 4` lists each.
+`npm run gate -- 4` lists each. They close when `core/` is on `master` and its differential tells the reference's
+mutants from the reference: measured at 1500 sequences it killed 269, missed 88 and could not run 65; about 40 of
+the missed are of the models and the store, and about 45 are of the kernel (freezing, timers, work called in the
+step, asks, holds, order, reconciling). core-kernel has the list.
+
+## What is left
+
+- `core/` on `master`, then `package/index.ts` makes its system from `core` (one line) and the checks that list
+  kernels (host, runtime, real, door, package, models) list it. They pass on `core` at ad98905 in a scratch tree.
+- The differential marks of stage 4.
+- Stage 6: apack on the new package, as one pull request left for the owner. Not begun. apack installs the old
+  kernel by release tarball; about 194 files import it, about 70 definitions and 150 fixtures are written for it,
+  and its generated facade (`forNet`) becomes `stateIn<PackNet>(resolve)`.
 
 ## Decided for the owner
 
@@ -67,13 +82,24 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A value is as deep as it is: no limit on depth in the contract, and a kernel walks a value without the stack.
 - An ask made of a system that has closed ends at once, as the kind its close was.
 
+- In a net, what `child` gives is a value of its own (`Started`) and not text. All text is a name and is resolved.
+  Addresses are compared by what they hold.
+- A name `resolve` refuses fails the handler or the work that used it, though it caught what was thrown.
+- What is told is an address or a peer: anything else fails the handler.
+- An asker's name is one open ask's, and is kept from when the asker goes until its answer can no longer leave.
+- A system attached twice is told once, and parted when each join is taken back.
+- A system is made for a kernel, `runtime(kernel)`; until `core/` is on `master` the package's is the reference.
+- A component reads a whole state, and a wait ends only by the state being so.
+- A clock moved by hand never goes back.
+- The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.
+
 ## Not verified
 
-- The models and the host's checks were run on the reference only. `core/` is not yet on a branch that has them.
-- `checks/core/differential.test.mjs` has not been measured with the reference's mutants, so no claim is marked as
-  held by it.
-- What a halted step left to begin waits for the next step, and `idle` does not count it. No runtime exists yet to
-  show whether that is what a host needs.
+- The publishing workflow has not run on `master`: it runs when 209 is merged. The tarball was packed, installed
+  and compiled against by hand and by `tools/package-smoke.mjs`.
+- The Vue binding was run in a scope with no page: no component was mounted in a browser.
+- Nothing of apack has run on the new package.
+- `core/` passed every check that lists kernels in a scratch tree, not on a branch.
 - The simulated store is written to by one process. Commits from another process are not modelled.
 - The ledger reads a suite's list and a project's files with a reader of its own, not the compiler.
 - The door cannot tell an instance of a class with fields alone from a table; the kernel refuses it when given.
