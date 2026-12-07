@@ -100,7 +100,7 @@ where a close and a second restart each mean what that place says.
 runtime opens when the state reaches `idle`, and five of them (create, close, restart, keep, open a recording) then
 do a step's worth before their work. That is a wait, a step, work and a step, with an asker waiting for the end. It
 is not a line through one place: the ask means "not yet" in `initializing` and "do it" in `idle`. By the rule it is
-states, and the trigger below does not name it. Section 2.5 of the RFC has what it leaves open.
+states, and the trigger below does not name it. Section 2.7 of the RFC decides it: `initializing` postpones the ask.
 
 **It is a second way to say a sequence.** The library's own way is a path. A list of phases is a small machine inside
 an answer, and it leaves unused the idea that a state's active path "determines its available fields, handlers and
@@ -114,9 +114,9 @@ want a caller before building it, and not a reason against it for a real line.
   while its owner drains is dropped and traced, so this is for work that a start does again, as the terminal's
   restore is.
 - Anything with one of the three signs of section 2.5 is states.
-- apack's restart keeps its three `dispatchStep` calls, and create and close their first, inside the `work` of a
-  two-phase answer, until the terminal is states. They reach the state through the runtime's own `dispatch`, which
-  no change in the RFC takes away.
+- apack's restart keeps its two `dispatchStep` calls, inside the `work` of a two-phase answer whose `prepare` is
+  `BEGIN_RESTART`, until the terminal is states. They reach the state through the runtime's own `dispatch`, which no
+  change in the RFC takes away, and they are the one place left where work waits on its own state.
 
 ## Trigger that brings it back
 

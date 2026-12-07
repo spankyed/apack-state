@@ -4,7 +4,7 @@ Request for comments, December 6, 2026
 
 **Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
 before it merges, a fifth that leaves one way to write work
-that awaits, and one rule for the durability gate
+that awaits, a sixth that lets a state postpone what it cannot take yet, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
 with five defects found in #186, all fixed at its present head. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
@@ -18,10 +18,13 @@ top-level export or a second kind of thing: it is a contract for work a state al
 - **Section 2.6 is the next change** after those. It makes an `async` handler not compile, and apack-state's own
   checks and documents move in it.
 - **Nothing is built for work that asks its own state.** Six of the terminal's seven operations have one piece of
-  work, and its restart is states (section 2.5). Seven of its 12 sites go once section 2.3 is in. Five stay until
-  the terminal is rewritten, because create, close and restart wait for restore before their first step. Declared
-  work with several phases is deferred ([phases.md](../deferred/phases.md)) and holds nothing up.
-- **Drain is built after that change**, once, on the kernel as it then is. #182 is what it is built from and is
+  work, and its restart is states (section 2.5). Declared work with several phases is deferred
+  ([phases.md](../deferred/phases.md)) and holds nothing up.
+- **A state may postpone what it cannot take yet** (section 2.7), built after section 2.6 and before drain. Five of
+  the terminal's operations wait for restore before their first step, and the brain's flow system keeps a list of
+  events by hand while it is paused. With it ten of the terminal's 12 sites go, and restart's two stay until the
+  terminal is states.
+- **Drain is built after those two**, once, on the kernel as it then is. #182 is what it is built from and is
   closed without merging.
 - **apack moves in one change**, which is its pin moving to the commit that has drain. It never pins a commit where
   both forms compile, so its typecheck lists every site and proves the move finished.
@@ -159,11 +162,12 @@ Three more things at these sites are outside the model, and they come from the s
 - **An operation's state kept outside its state.** `claimPackOperation`, the `teardowns` map, `pendingCommits` and an
   `active` flag hold what is in flight, where no snapshot shows it.
 
-## 2. Proposal: five changes
+## 2. Proposal: six changes
 
-None of the five adds an export. Sections 2.1 to 2.4 change one sentence of the guarantees, what a returned refusal
-means, the type of `prepare`'s scope and one member of `WorkScope`. Section 2.6 takes two forms away. Section 2.5
-changes nothing: it says what the terminal's sites become, and defers the one thing they might have asked for.
+None of the six adds an export. Sections 2.1 to 2.4 change one sentence of the guarantees, what a returned refusal
+means, the type of `prepare`'s scope and one member of `WorkScope`. Section 2.6 takes two forms away, and section 2.7
+adds one key to a state. Section 2.5 changes nothing: it says what the terminal's sites become, and defers the one
+thing they might have asked for.
 
 ### 2.1. `done` runs whenever the answering state is still active
 
@@ -350,10 +354,8 @@ terminal up. That step cannot be `prepare`, which runs when the ask arrives, whi
 By the rule below that is states and not phases. The ask means "not yet" in `initializing` and "do it" in `idle`,
 both of which the terminal has, and `restoreReady` is that path kept by hand as a promise. What the library lacks is
 a way for an ask to wait for a state that takes it: one that no active state handles is answered `unavailable`.
-It ends one of two ways, and neither is decided here: `initializing` refuses the five as `not-ready`, which create,
-close and restart already declare, or the kernel holds an ask for a later state. Until the terminal is rewritten,
-each of the five is a two-phase answer whose `work` waits for restore and then asks for its first step through
-`dispatchStep`, which `KEEP_TERMINAL` and `REWIND` do not do today and would have to.
+Section 2.7 adds it. `initializing` postpones the eight, each is handled once the terminal is `idle`, and the step
+that came after the wait is then a `prepare`.
 
 **Phases or states.** An operation with more than one piece of work is a straight line, or it is not.
 
@@ -374,9 +376,9 @@ Each terminal's record carries a `state.kind` of `live`, `exited` or `closing`, 
 work branches on whether a session was taken up again or opened. A second `RESTART_TERMINAL` for the same terminal
 is joined to the first through a map of promises on the runtime. So a terminal is a state of its own, with
 `restarting` a place in it. That is a rewrite of the terminal, and apack's move does not wait for it: until then a
-restart keeps its three `dispatchStep` calls inside the `work` of a two-phase answer. With create's first and
-close's, five of the 12 sites are left. They reach the state through the runtime's own `dispatch`, which nothing
-here takes away.
+restart is a two-phase answer whose `prepare` is `BEGIN_RESTART` and whose `work` keeps its two `dispatchStep`
+calls. They reach the state through the runtime's own `dispatch`, which nothing here takes away, and they are the
+one place left where work waits on its own state.
 
 A straight line of two or more works would be declared as phases, which
 [phases.md](../deferred/phases.md) sketches and defers: the census above found no caller for it.
@@ -397,7 +399,7 @@ things in this document cannot reach it:
 - the gate cannot hold what runs after an `await` (section 4).
 
 Five of the terminal's answers do not divide into those three parts: each waits, then reads its state, then works
-(section 2.5).
+(section 2.5). Section 2.7 takes the wait away, and they divide as the rest do.
 
 The change proposed, in four rules:
 
@@ -475,6 +477,73 @@ write. It is a change to the door and does not hold up #181.
 
 What it does not settle, section 7's question 3 does.
 
+### 2.7. A state may postpone what it cannot take yet
+
+Something that arrives where no active state handles it has two ends today: an ask is answered `unavailable`, and an
+event is ignored. Two features of apack need a third, "not yet", and each built it by hand:
+
+- **The terminal.** Eight answers await `restoreReady`, a promise the runtime opens when the state reaches `idle`
+  (section 2.5). That is the path from `initializing` to `idle` kept a second time, outside the state, where the
+  kernel cannot see who is waiting on it.
+- **The brain's flow system.** `TRACK_EVENT` reads a `paused` flag in `data` and appends the event to
+  `pendingEvents`, and `SET_PAUSED` raises each of them again (`flow-system.ts`, lines 737 and 765 at `1b6afd4107`).
+
+The change is that a state names what it postpones:
+
+```ts
+initializing: {
+  postpones: ['terminal.CREATE_TERMINAL', 'terminal.CLOSE_TERMINAL', 'terminal.REFRESH_LIST', /* … */],
+  // …
+},
+```
+
+- While a state that postpones a name is active, an ask or an event of that name is kept and no handler runs. A
+  postponement on an inner state wins over a handler on an outer one, as an inner handler does.
+- When a step commits that changes the active path, what was kept is handled, in the order it arrived and before
+  anything that arrived after it. A state that postpones it again keeps it. On a path with no handler for it an ask
+  ends as `unavailable` and an event is ignored, as now. A change to `data` alone handles nothing again.
+- A postponed ask ends exactly once, as every ask does: handled, `abandoned` when its asker leaves, or `unavailable`
+  when its system stops or drains. A drain waits for none of them, since none has launched anything.
+- Postponing writes nothing and is not a step. The trace records it beside what it ignores, and the inspector lists
+  what a state is keeping. A system that only keeps something is idle; whoever asked is not, as with any ask.
+- The types check each name against the state's events and asks. The graph check refuses a postponement that no
+  state reachable from it handles.
+- How many a state keeps is bounded. Past the bound an ask ends as `unavailable`, an event is dropped, and either is
+  a `Defect`.
+- Nothing kept outlives its process. No state is kept across one yet.
+
+The spelling is a sketch. The rules are the proposal.
+
+**This library has already said so.** [restore-postpone-and-timers.md](../deferred/restore-postpone-and-timers.md)
+deferred postponement on 2026-11-25, to be started by "two or three real `apack` ports hand-rolling" a buffer and a
+replay. Those are the two above. [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined
+`take(event)` in a `run` because what a state takes must be read from where the state is and from the graph, and
+named what an early event needs: "event postponement". The paper has the reason both rest on: the active path
+"determines its available fields, handlers and work scopes".
+
+**Why it is declared.** `gen_statem` spells it as something a handler returns as it runs. A list on the state is in
+the graph and in the types, and a decision taken inside a handler is in neither. UML declares it on the state too.
+
+**Why an ask as well.** The deferred sketch leaned towards events only, since a postponed ask holds a caller's
+promise open across a change of state. That is what `await restoreReady` does today, with nothing able to end it
+but the asker's own signal. Held by the kernel it has the three ends above and shows in the inspector.
+
+**Precedent, each read in its own documentation.**
+
+- Erlang/OTP's `gen_statem` has `postpone`. A postponed event is retried after a change of state, the queue
+  starting again from the oldest of them, so they are handled before newer events. A change of data retries
+  nothing, and its guide says to put a value that decides which events are handled into the state. That is the
+  ordering above, and it is why the brain's `paused` becomes a state.
+- UML state machines give a state a list of deferrable triggers. An event on it stays queued until the machine is in
+  a configuration that does not defer it.
+- Akka has `Stash`, and the example its documentation teaches it with is an actor that stashes what arrives until
+  its first state has loaded from a database: the terminal's case. Its typed form makes the capacity an argument
+  and fails when it is passed, which is the bound above.
+
+**What it takes away from apack.** In the terminal: `restoreReady`, `openRestore`, `awaitRestore` and the eight
+awaits, and with them the reason create, close, restart, keep and open-a-recording could not begin with a
+`prepare`. In the brain's flow system: `pendingEvents` and its replay, with `paused` a state.
+
 ### What these cover
 
 | Shape | Sites | Covered by |
@@ -484,7 +553,7 @@ What it does not settle, section 7's question 3 does.
 | K | 7 | 2.1 and 2.2 |
 | R | 9 | 2.2, and 2.3 where it comes before the work |
 | I | 1 | 2.3 |
-| S | 12 call sites in the terminal | 2.3 for seven of them; create's first, close's and restart's three stay until the terminal is states (2.5) |
+| S | 12 call sites in the terminal | 2.3 and 2.7 for ten of them; restart's two stay until the terminal is states (2.5) |
 
 Two K sites, 611 and 677, come after a second claim, on the pack id a manifest names, taken in the middle of the
 work. It is not a step (section 7, question 5).
@@ -495,8 +564,8 @@ writing the `trustedRepositories` setting. As a two-phase answer the read is `wo
 
 What goes from apack once the sites are moved: both `commitInStep` helpers, `CommitSettlement`,
 `afterCommittedOperation`, `pendingCommits`, the `active` flag, the eleven internal events whose bodies move into
-`done` (eight in the packs system, three in the library), the function on four of the terminal's nine, and the seven
-`await Promise.resolve()`. `dispatchStep` and `pendingSteps` stay for five of the 12 sites until the terminal is
+`done` (eight in the packs system, three in the library), the function on seven of the terminal's nine, and the seven
+`await Promise.resolve()`. `dispatchStep` and `pendingSteps` stay for restart's two events until the terminal is
 states (section 2.5).
 
 ## 3. A write outside the store
@@ -917,6 +986,11 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 - **A row of intent written by `prepare`.** Section 3 has why a row is kept for one kind of write only, and why
   apack's installer needs a file of its own and not a row.
 - **Work that asks its own state.** Section 2.5 has what the sites that do it become.
+- **Refusing as `not-ready` what arrives too early.** The terminal's contract already declares the kind. It hands
+  the wait to every asker as a retry, which is polling, and it fails a flow that opens a terminal while the app
+  starts, which waits today. Section 2.7 has what is proposed.
+- **Keeping the means to answer in `data`**, and answering from a later step, as `gen_statem` allows with a stored
+  `From`. It is the function in an event that section 6.2 takes away, and a path can forget to answer.
 - **A new kind of thing called an effect.** What is proposed is a contract for work that `calls` and two-phase
   `answers` already declare. There is still one primitive.
 
@@ -945,6 +1019,10 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   terminal's answers of section 2.5. The terminal's `run` reads it between its two works. The git watcher's `run`,
   `pr.MERGE_PR` and `pr.DELETE_BRANCH` read it after their work, as a `done` would, and one is not a handler. The scan
   does not see `data` taken apart in the parameter list, or a read inside the awaited expression.
+- Section 2.7 is not prototyped. Its two callers were found by reading the terminal whole and by a search of the
+  built-in pack and the host for a field that holds a list of events; the brain's `pendingNextSteps`, beside
+  `pendingEvents`, was not read, and no surface was searched. `gen_statem`, UML and Akka were read from their
+  documentation on 2026-12-07 and not run.
 - The terminal's 12 call sites and the nine handlers they reach were read one by one. All are awaited and are
   reached from work a state declares, two of them through `scope.outside` in a `run`. A restart's promise is
   kept on the runtime and takes no signal, so it outlives its asker, and a second asker awaits steps it did not
@@ -968,7 +1046,7 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 
 ## 10. Sequence and gates
 
-Four changes in a line. Each brings its own properties, under `@apackdev/orderings`, on the memory store,
+Five changes in a line. Each brings its own properties, under `@apackdev/orderings`, on the memory store,
 exhaustively where that is feasible and from a seed where it is not. A change is accepted when its properties hold,
 and not when its cases pass.
 
@@ -994,15 +1072,24 @@ and not when its cases pass.
    `onExit` is left to steps, and three scopes become two. apack-state's own checks and documents move in the same
    change, so no commit has the old form beside its replacement. What holds it is the types: a definition with an
    `async` handler or an `async run` does not compile, at the floor the package supports as well.
-3. **Drain, built on the kernel of step 2**, in a change of its own. #182 is read for it and is closed without
+3. **Postponement (section 2.7)**, in a change of its own, before drain so that drain is built knowing what a state
+   may be keeping. Its properties:
+   - what a state postpones runs no handler and takes no step while that state is active;
+   - when the active path changes, what was kept is handled in the order it arrived, before anything that arrived
+     after it;
+   - a postponed ask ends exactly once: handled, `abandoned` when its asker leaves, or `unavailable` when its
+     system stops or its state's bound is passed;
+   - a definition that postpones a name no state reachable from it handles is refused.
+4. **Drain, built on the kernel of step 3**, in a change of its own. #182 is read for it and is closed without
    merging. It conflicts with `master`, with #181 and with #186, a merge with #181 resolved by hand hangs one of its
    cases (section 9), and part of what it handles is an `async run`, which step 2 removes. After step 2 there is one
    kind of thing that awaits, launched by the kernel, so a drain waits on the promise the kernel started and on
    nothing wrapped around it. The five points of section 5.1 are built in it. Its properties:
    - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
    - a drain does not resolve while work it interrupted, or a cleanup of that work, is still running;
-   - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
-4. **apack moves, in one change.** Its pin goes from where it is to the commit of step 3, with every site moved: the
+   - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained;
+   - a drain ends every postponed ask as `unavailable`, and waits for none of them.
+5. **apack moves, in one change.** Its pin goes from where it is to the commit of step 4, with every site moved: the
    37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
    question 2. What section 2 lists is deleted in it, and the terminal's sites move as
    section 2.5 sorts them. That is apack's change and not this repository's.

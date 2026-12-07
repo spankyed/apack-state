@@ -51,6 +51,9 @@ not before.
 
 ## 2. Event postponement (`postpone`)
 
+**Taken up, 2026-12-07.** [settled-writes.md](../rfcs/settled-writes.md), section 2.7, decides that it is built, for
+asks as well as events, and answers the questions below. What follows is the record from before that.
+
 ### What it is
 
 In Erlang/OTP's `gen_statem`, a handler in a transient state (such as `booting`, `connecting`, or `saving`) can
