@@ -12,11 +12,11 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 75 | 63 |
+| 1 | The contract and the reference | 72 | 63 |
 | 2 | Exemplars and the typed door | 7 | 7 |
-| 3 | Models | 23 | 0 |
+| 3 | Models | 24 | 0 |
 | 4 | The kernel and the simulated host | 76 | 0 |
-| 5 | The runtime | 5 | 0 |
+| 5 | The runtime | 8 | 0 |
 | 6 | apack moves | 0 | 0 |
 
 ## Kinds of evidence
@@ -79,7 +79,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `publish.coherent` | Whoever reads the system sees the configuration before a step or after it, never a mixture, and every read made while one notification is handled is of one revision. | paper §5.2, §6 | conformance, by stage 1: `conformance/observed.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `publish.reentry-waits` | An input sent while a step’s outputs are leaving is queued and taken as a later step. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `publish.reentry-waits` | An input sent while a step’s outputs are leaving is queued and taken as a later step. | legacy guarantees, Atomicity and delivery | model, by stage 3: open<br>differential, by stage 4: open<br>real, by stage 5: open |
 | `publish.rows-before-messages` | A window is not sent a step’s message before it has been sent the rows of the views that step changed. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: open<br>model, by stage 3: open<br>differential, by stage 4: open<br>real, by stage 5: open |
 
 ## Work
@@ -186,7 +186,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
-| `host.callbacks-contained` | A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving. | legacy guarantees, Trusted-host boundary | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `host.callbacks-contained` | A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving. | legacy guarantees, Trusted-host boundary | differential, by stage 4: open<br>real, by stage 5: open |
 | `host.time-never-goes-back` | The time a step is given is never earlier than the time the step before it was given. | legacy guarantees, Trusted-host boundary | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: open |
 | `host.step-limit` | Past the limit on steps no handler runs and nothing is a step. A start, an event and an ask are refused with no log, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable. | docs/design.md, What a step takes from outside | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: open |
 | `host.invariants-only-observe` | A state’s invariants are read from what a step committed and change nothing: one that fails or throws is a defect naming the state and the step. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: open |
@@ -196,7 +196,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `log.one-for-each-step` | Every step taken is logged once, with what began it, what changed, what left and how it ended. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: open |
-| `log.carries-no-payload` | What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
+| `log.carries-no-payload` | What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer. | legacy guarantees, Cycle and deadlock boundaries | differential, by stage 4: open<br>real, by stage 5: open |
 
 ## Starting from rows
 

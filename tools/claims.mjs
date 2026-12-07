@@ -70,6 +70,9 @@ const BEHAVIOUR = { conformance: 1, differential: 4 }
 // A protocol: also a model, with every ordering visited, before there is code.
 const PROTOCOL = { conformance: 1, model: 3, differential: 4 }
 const TYPES = { types: 2 }
+// What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
+// these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
+const HOSTED = { differential: 4, real: 5 }
 
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
@@ -241,7 +244,7 @@ export const CLAIMS = [
     id: 'publish.reentry-waits',
     says: 'An input sent while a step’s outputs are leaving is queued and taken as a later step.',
     from: `${GUARANTEES}, Atomicity and delivery`,
-    needs: BEHAVIOUR,
+    needs: { model: 3, ...HOSTED },
   },
   {
     id: 'publish.rows-before-messages',
@@ -575,7 +578,7 @@ export const CLAIMS = [
     id: 'host.callbacks-contained',
     says: 'A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving.',
     from: `${GUARANTEES}, Trusted-host boundary`,
-    needs: BEHAVIOUR,
+    needs: HOSTED,
   },
   {
     id: 'host.time-never-goes-back',
@@ -607,7 +610,7 @@ export const CLAIMS = [
     id: 'log.carries-no-payload',
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
-    needs: BEHAVIOUR,
+    needs: HOSTED,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

@@ -254,6 +254,10 @@ Settled in it, each a claim in [claims.md](claims.md):
   work is aborted and answers nobody, and one that was kept ends. An ask by work that has ended is `abandoned`.
 - **Depth.** An ask made by the work of an answer is one deeper than the ask that work answers. At `limits.asks`
   deep the next is failed, as a defect that names the cycle from the ask it comes back to, or the whole chain.
+- **What only a host does is held on a host.** A kernel is a function: it queues no input, calls nothing back and
+  reaches no other system. So that an input sent while outputs leave waits, that a callback of the host's that
+  throws ends nothing early, and that what ties two systems' logs carries no payload are held on the simulated host
+  at stage 4 and the real one at stage 5, not by a case of the suite, which could only be vacuous.
 - **The order holds are given back in.** Leaving a state aborts what it was still acquiring, in the order declared,
   then releases what it holds, in the order each came to be held. States are left innermost first, so across states
   what was entered last is given back first.
