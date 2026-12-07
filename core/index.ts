@@ -700,6 +700,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
   const alive = (): void => {
     if (!live) throw new Error(`${where}: a scope was used after the handler it was given to had returned`)
   }
+  /** The first thing the scope refused to do. A handler that was refused has failed, whether or not it caught it. */
+  let broke: { readonly error: unknown } | undefined
+  const held = <A extends unknown[], R>(does: (...args: A) => R) => {
+    return (...args: A): R => {
+      try {
+        return does(...args)
+      } catch (error) {
+        broke ??= { error }
+        throw error
+      }
+    }
+  }
   /** The timer of this name declared on the scope's state or above it, and the running state as it now is. */
   const timerAt = (name: string): { arm: Arm; depth: number; now: Running } => {
     const now = current(w, ref)
@@ -728,18 +740,18 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     at: leafOf(r).at,
     data: visible(r, depth),
     now: w.now,
-    raise: (event) => {
+    raise: held((event) => {
       alive()
       said(event)
       w.back.push({ ref, item: { kind: 'event', event, inside: true } })
-    },
-    tell: (to: string | Peer, event) => {
+    }),
+    tell: held((to: string | Peer, event) => {
       alive()
       said(event)
       if (typeof to === 'string') w.back.push({ ref: to, item: { kind: 'event', event, inside: false } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
-    },
-    arm: (name, ms) => {
+    }),
+    arm: held((name, ms) => {
       alive()
       const { arm, depth: declared, now } = timerAt(name)
       const after = ms ?? arm.after
@@ -756,22 +768,24 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
         levels: withLevel(now.levels, declared, { ...level, timers: [...timers, { name, id }] }),
       })
       w.out.push({ kind: 'timer', timer: id, after })
-    },
-    disarm: (name) => {
+    }),
+    disarm: held((name) => {
       alive()
       const { depth: declared, now } = timerAt(name)
       const level = must(now.levels[declared])
       const timers = takeBack(level, name)
       if (timers !== level.timers)
         setRunning(w, { ...now, levels: withLevel(now.levels, declared, { ...level, timers }) })
-    },
+    }),
   }
   const refuse: Refuse = (kind, message, data) => {
     alive()
     return new Refusal(kind, message, data)
   }
   try {
-    return body(scope, refuse)
+    const made = body(scope, refuse)
+    if (broke !== undefined) throw broke.error
+    return made
   } finally {
     live = false
   }
