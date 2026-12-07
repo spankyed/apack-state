@@ -72,7 +72,25 @@ export interface StepScope {
   readonly arm: (name: string, ms?: number) => void
   /** Takes a timer back. */
   readonly disarm: (name: string) => void
+  /**
+   * Hands the state that started this one an event, handled later in this step as one that state raised. A state
+   * nothing started has nobody to hand it to, and it is ignored.
+   */
+  readonly report: (event: AnyEvent) => void
+  /**
+   * The address of a state declared under `starts` on this state or one above it, running or not: `<ref>/<name>`,
+   * or `<ref>/<name>/<key>` with the key's `%` written `%25` and its `/` written `%2F`.
+   */
+  readonly child: (name: string, key?: string) => string
+  /**
+   * Launches a read declared under `loads` on this state or one above it again, once this step has handled
+   * everything: what was in flight is aborted, and its `args` is asked again. With a key, that one alone.
+   */
+  readonly reload: (name: string, key?: string) => void
 }
+
+/** The scope of a handler of something declared once for each key: `key` is the one it is for. */
+export type KeyedScope = StepScope & { readonly key: string | undefined }
 
 export type Handler = (event: AnyEvent, scope: StepScope) => Next | void
 
@@ -231,6 +249,48 @@ export interface Hold {
 }
 
 /**
+ * What `starts`, `follows` and `loads` share: what a state asks for follows from its data. It is asked when the
+ * state is entered, and again after a step that set a field named in `from` to another value. What it asked for
+ * before and asks for still, under the same key with the same `args`, goes on as it is.
+ */
+export interface Declared {
+  /** The fields what is asked for is read from. Without it, it is asked once, when the state is entered. */
+  readonly from?: readonly string[]
+  /** One for each key this gives. Without it, one. */
+  readonly each?: (data: Data) => readonly string[]
+  /**
+   * What it is given. `null`, `undefined` or `false` asks for nothing under that key. Without it, it is given
+   * nothing and is asked for.
+   */
+  readonly args?: (data: Data, key: string | undefined) => unknown
+}
+
+/**
+ * A state this one starts. It runs at `<ref>/<name>`, or `<ref>/<name>/<key>` for each key, given what `args`
+ * makes, for as long as this state is active and asks for it. It is stopped with the state that started it.
+ */
+export interface Starts extends Declared {
+  readonly state: Def
+}
+
+/** A view of the store this state follows. `updated` takes its rows, in a step, each time the runtime has them. */
+export interface Follows extends Declared {
+  readonly feature: string
+  readonly view: string
+  readonly updated: (rows: unknown, scope: KeyedScope) => Next | void
+}
+
+/**
+ * A standing read: work launched when it is asked for, and again when what it is given changes or a handler
+ * reloads it. It is dropped when its state is left or stops asking for it.
+ */
+export interface Loads extends Declared {
+  readonly work: Work
+  readonly done: (outcome: WorkOutcome, scope: KeyedScope) => Next | void
+  readonly progress?: (update: unknown, scope: KeyedScope) => Next | void
+}
+
+/**
  * A timer a handler sets by name. It belongs to the state that declares it, whichever handler on or under that
  * state set it: it is taken back when that state is left or entered again.
  */
@@ -264,6 +324,12 @@ export interface Def {
   readonly holds?: Readonly<Record<string, Hold>>
   readonly write?: Write
   readonly run?: Run
+  /** States this one starts, by name. */
+  readonly starts?: Readonly<Record<string, Starts>>
+  /** Views this one follows, by name. */
+  readonly follows?: Readonly<Record<string, Follows>>
+  /** Standing reads, by name. */
+  readonly loads?: Readonly<Record<string, Loads>>
   /** Read from what a step committed. One that gives `false` or a string, or throws, is a defect. */
   readonly invariants?: Readonly<Record<string, (value: Value) => boolean | string>>
 }
@@ -301,7 +367,7 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
 }
 
 /** The tables of a definition whose entries are tables themselves. */
-const NESTED = ['answers', 'arms', 'holds'] as const
+const NESTED = ['answers', 'arms', 'holds', 'starts', 'follows', 'loads'] as const
 const TABLES = ['data', 'on', 'internal', 'invariants', 'write', 'run', ...NESTED] as const
 
 /**
@@ -327,7 +393,12 @@ const settleDef = (def: unknown, what: string, seen: Set<object>): void => {
   for (const key of NESTED) {
     const entries = own[key]
     if (typeof entries !== 'object' || entries === null) continue
-    for (const [name, entry] of Object.entries(entries)) settle(entry, `${what}'s ${key} ${name}`)
+    for (const [name, entry] of Object.entries(entries)) {
+      settle(entry, `${what}'s ${key} ${name}`)
+      // A state it starts is a definition of its own, settled as this one is
+      if (key === 'starts' && typeof entry === 'object' && entry !== null)
+        settleDef((entry as { state?: unknown }).state, `${what}'s ${key} ${name}`, seen)
+    }
   }
   const states = own['states']
   settle(states, `${what}'s states`)
@@ -395,39 +466,57 @@ export type Outcome =
 export type Input = {
   /** Time never goes back: a step's time is the latest any input gave. An `at` that is no finite number gives none. */
   readonly at: Time
-} & (
-  | { readonly kind: 'start'; readonly ref: string; readonly state: Def; readonly given?: Data }
-  /** Stops one running state, or all of them. */
-  | { readonly kind: 'stop'; readonly ref?: string }
-  | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
-  | {
-      readonly kind: 'ask'
-      readonly to: string
-      readonly name: string
-      readonly args: unknown
-      readonly from: string
-      /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
-      readonly by?: number
-    }
-  | { readonly kind: 'asker-gone'; readonly from: string }
-  /** Work a `launch` named reported these updates, in this order. */
-  | { readonly kind: 'progress'; readonly work: number; readonly updates: readonly unknown[] }
-  /** Work a `launch` named has ended. */
-  | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
-  | { readonly kind: 'expired'; readonly timer: number }
-  /** An `acquire` has ended. */
-  | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
-  /** What is being acquired, or is held, reported an event. */
-  | { readonly kind: 'reported'; readonly hold: number; readonly event: AnyEvent }
-  /** A `release` has ended. */
-  | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
-)
+} &
+  /**
+   * Starts a state at an address. `owner` is whoever it belongs to, which a drain names. The addresses under it,
+   * `<ref>/...`, are for what it starts: no input starts a state under one an input started, or above one.
+   */
+  (
+    | {
+        readonly kind: 'start'
+        readonly ref: string
+        readonly state: Def
+        readonly given?: Data
+        readonly owner?: string
+      }
+    /** Stops one state that an input started, with everything it started, or all of them. */
+    | { readonly kind: 'stop'; readonly ref?: string }
+    /**
+     * Stops every state an owner's starts began, and takes no start for that owner until everything they launched
+     * has settled and everything they held is released, which a `drained` output says.
+     */
+    | { readonly kind: 'drain'; readonly owner: string }
+    /** The rows of a view a `follow` named. */
+    | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
+    | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
+    | {
+        readonly kind: 'ask'
+        readonly to: string
+        readonly name: string
+        readonly args: unknown
+        readonly from: string
+        /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
+        readonly by?: number
+      }
+    | { readonly kind: 'asker-gone'; readonly from: string }
+    /** Work a `launch` named reported these updates, in this order. */
+    | { readonly kind: 'progress'; readonly work: number; readonly updates: readonly unknown[] }
+    /** Work a `launch` named has ended. */
+    | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
+    | { readonly kind: 'expired'; readonly timer: number }
+    /** An `acquire` has ended. */
+    | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
+    /** What is being acquired, or is held, reported an event. */
+    | { readonly kind: 'reported'; readonly hold: number; readonly event: AnyEvent }
+    /** A `release` has ended. */
+    | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
+  )
 
 // ---- What a kernel gives back ----
 
 export interface Handled {
   readonly ref: string
-  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired'
+  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired' | 'updated'
   /** The event's type, the ask's name, or what was declared: never a payload. */
   readonly name: string
   readonly outcome: 'ok' | 'refused' | 'threw'
@@ -482,6 +571,16 @@ export type Output =
   | { readonly kind: 'abort'; readonly id: number }
   /** Call `fn` with what is kept under `hold`, and say how it ended as `released`. */
   | { readonly kind: 'release'; readonly hold: number; readonly fn: (held: unknown) => unknown }
+  /** Follow a view of the store for the state at `ref`, and hand over its rows as `view` inputs. */
+  | {
+      readonly kind: 'follow'
+      readonly follow: number
+      readonly ref: string
+      readonly feature: string
+      readonly view: string
+      readonly args: unknown
+    }
+  | { readonly kind: 'unfollow'; readonly follow: number }
   | { readonly kind: 'timer'; readonly timer: number; readonly after: number }
   | { readonly kind: 'untimer'; readonly timer: number }
   | { readonly kind: 'send'; readonly peer: string; readonly event: AnyEvent }
@@ -496,8 +595,18 @@ export type Output =
       readonly error?: unknown
     }
   | { readonly kind: 'trace'; readonly about: 'ignored' | 'kept' | 'dropped' | 'gone'; readonly line: string }
-  /** A stop has finished: every piece of work it dropped has settled and everything held is released. */
+  /**
+   * A stop an input asked for has finished: every piece of work it dropped has settled and everything held is
+   * released.
+   */
   | { readonly kind: 'stopped'; readonly ref: string | undefined; readonly gaveUp: readonly string[] }
+  /**
+   * A state its starter stopped has given back everything it left: its work has settled and what it held is
+   * released. No input asked for it and nothing waits for it, and another run may be at `ref` by now.
+   */
+  | { readonly kind: 'ended'; readonly ref: string; readonly gaveUp: readonly string[] }
+  /** A drain has finished: everything the owner's states launched has settled and everything held is released. */
+  | { readonly kind: 'drained'; readonly owner: string; readonly gaveUp: readonly string[] }
   /** The step's log. An input that makes none took no step. */
   | { readonly kind: 'log'; readonly step: StepLog }
 
@@ -604,6 +713,9 @@ export interface Kernel {
   read(config: Config, ref: string): Value | undefined
   /** Every running state by its address, in a map with no prototype. */
   snapshot(config: Config): Readonly<Record<string, Value>>
-  /** Whether nothing is in flight: no work, no acquire or release, no stop still waiting. */
+  /**
+   * Whether nothing is in flight: no work, no acquire or release, no stop still waiting. What a halted step did
+   * not get to begin is not in flight: it was reported with the halt, and the next step begins it.
+   */
   idle(config: Config): boolean
 }

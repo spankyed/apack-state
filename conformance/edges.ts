@@ -364,6 +364,8 @@ export const edges: readonly Case[] = [
         acquired: [{ hold: 1, outcome: { ok: true } }, ['hold']],
         reported: [{ hold: 1, event: { type: 'SEE' } }, ['hold', 'event']],
         released: [{ hold: 1, outcome: { ok: true } }, ['hold']],
+        drain: [{ owner: 'pack' }, ['owner']],
+        view: [{ follow: 1, rows: [] }, ['follow']],
       }
       for (const [kind, [fields, must]] of Object.entries(kinds)) {
         for (const field of must) {
@@ -379,6 +381,12 @@ export const edges: readonly Case[] = [
           }
         }
       }
+      const owned = kernel.step(b.config, { at: 1, kind: 'start', ref: 'new', state, owner: 7 } as unknown as Input)
+      equal(
+        owned.outputs.map((output) => output.kind),
+        ['defect'],
+        'nor is a start for an owner that is no name',
+      )
       class Typed {
         type = 'SEE'
       }
@@ -617,6 +625,9 @@ export const edges: readonly Case[] = [
         ['tells a peer what is no event', ({ tell }) => tell({ peer: 'p' }, {} as never)],
         ['sets a timer nothing declares', ({ arm }) => arm('none')],
         ['takes back a timer nothing declares', ({ disarm }) => disarm('none')],
+        ['reports what is no event', ({ report }) => report({} as never)],
+        ['names a state nothing starts', ({ child }) => void child('none')],
+        ['reloads a read nothing declares', ({ reload }) => reload('none')],
       ]
       for (const [what, does] of misuses) {
         misuse = does

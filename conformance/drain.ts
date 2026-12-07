@@ -1,0 +1,214 @@
+// A drain of an owner, and a stop of a state with what it started: each ends when nothing it left is still owed.
+import { define, given, prepared, type Def, type Output } from '../contract/index.ts'
+import { bench, logOf, of, only, type Bench, type Body, type Case } from './bench.ts'
+import { equal } from './expect.ts'
+
+const work = (): void => {}
+const OK = { ok: true } as const
+const running = (b: Bench): string[] => Object.keys(b.kernel.snapshot(b.config)).sort()
+const handledOf = (outputs: readonly Output[]): string[] =>
+  (logOf(outputs)?.handled ?? []).map((handled) => `${handled.kind} ${handled.ref} ${handled.name} ${handled.outcome}`)
+const startFor = (b: Bench, owner: string | undefined, ref: string, state: Def): readonly Output[] =>
+  b.step({ kind: 'start', ref, state, ...(owner === undefined ? {} : { owner }) } as Body)
+
+/** A state with work standing, something held, and a state of its own under it that writes. */
+const writer: Def = { initial: 'w', states: { w: { write: { work, done: () => ({ at: 'done' }) } }, done: {} } }
+const busy = define({
+  run: { work },
+  holds: { h: { acquire: work, release: work } },
+  starts: { under: { state: writer } },
+})
+
+export const drain: readonly Case[] = [
+  // holds: drain.waits-for-everything
+  {
+    name: 'a drain stops what its owner started, and ends when all their work has settled and all they held is released',
+    run: (kernel) => {
+      const b = bench(kernel)
+      const mine = startFor(b, 'pack', 'a', busy)
+      const other = startFor(b, 'other', 'b', busy)
+      startFor(b, undefined, 'c', busy)
+      const hold = only(mine, 'acquire').hold
+      b.step({ kind: 'acquired', hold, outcome: OK })
+      const [run, write] = of(mine, 'launch').map((launch) => launch.work) as [number, number]
+
+      const drained = b.step({ kind: 'drain', owner: 'pack' })
+      equal(
+        running(b),
+        ['b', 'b/under', 'c', 'c/under'],
+        'every state the owner started is stopped, with what it started',
+      )
+      equal(handledOf(drained), ['stop a/under stop ok', 'stop a stop ok'], 'innermost first, as a step')
+      equal(
+        [
+          of(drained, 'abort')
+            .map((abort) => abort.id)
+            .sort(),
+          of(drained, 'release').map((release) => release.hold),
+          of(drained, 'drained'),
+        ],
+        [[run, write].sort(), [hold], []],
+        'their work is aborted and what they held released, and the drain waits',
+      )
+      equal(of(b.settle(run), 'drained'), [], 'for the work of the state')
+      equal(of(b.step({ kind: 'released', hold, outcome: OK }), 'drained'), [], 'for what it held to be released')
+      equal(
+        of(b.settle(write), 'drained'),
+        [{ kind: 'drained', owner: 'pack', gaveUp: ["a/under:w's write"] }],
+        'and ends when the work of what it started has settled, naming the write it gave up',
+      )
+      equal(
+        [of(other, 'launch').length, running(b)],
+        [2, ['b', 'b/under', 'c', 'c/under']],
+        'and what another owner started, or none, goes on',
+      )
+
+      equal(
+        of(b.step({ kind: 'drain', owner: 'nobody' }), 'drained'),
+        [{ kind: 'drained', owner: 'nobody', gaveUp: [] }],
+        'a drain of an owner with nothing has ended',
+      )
+
+      const late = startFor(b, 'slow', 'd', define({ run: { work } }))
+      b.stop('d')
+      const after = b.step({ kind: 'drain', owner: 'slow' })
+      equal(of(after, 'drained'), [], 'a drain waits too for what a stop before it left unsettled')
+      equal(
+        of(b.settle(only(late, 'launch').work), 'drained').length +
+          of(b.all, 'stopped').filter((s) => s.ref === 'd').length,
+        2,
+        'and both end when it settles',
+      )
+
+      const reading = startFor(b, 'reader', 'e', define({ loads: { r: { work, done: () => {} } } }))
+      equal(of(b.step({ kind: 'drain', owner: 'reader' }), 'drained'), [], 'and for a read that is under way')
+      equal(of(b.settle(only(reading, 'launch').work), 'drained').length, 1, 'until it settles')
+    },
+  },
+
+  // holds: drain.launches-nothing
+  {
+    name: 'nothing is started for an owner that is draining, and what settles for it runs no handler',
+    run: (kernel) => {
+      let ran = 0
+      const state = define({
+        run: { work, done: () => void ran++ },
+        holds: { h: { acquire: work, release: work, acquired: () => void ran++ } },
+      })
+      const b = bench(kernel)
+      const started = startFor(b, 'pack', 'a', state)
+      const hold = only(started, 'acquire').hold
+      const run = only(started, 'launch').work
+      b.step({ kind: 'drain', owner: 'pack' })
+
+      const refused = startFor(b, 'pack', 'a', state)
+      equal(
+        [handledOf(refused), of(refused, 'defect').length, of(refused, 'launch').length, of(refused, 'acquire').length],
+        [['start a start refused'], 1, 0, 0],
+        'a start for the owner is refused while it drains, and launches nothing',
+      )
+      equal(handledOf(startFor(b, 'other', 'z', state)), ['start z start ok'], 'a start for another owner is taken')
+
+      const settled = b.settle(run)
+      const acquired = b.step({ kind: 'acquired', hold, outcome: OK })
+      equal(
+        [ran, settled, acquired.map((output) => output.kind)],
+        [0, [], ['release']],
+        'what settles runs no handler, and what was acquired too late is released',
+      )
+      equal(
+        of(b.step({ kind: 'released', hold, outcome: OK }), 'drained').length,
+        1,
+        'the drain ends when that release has settled',
+      )
+      equal(handledOf(startFor(b, 'pack', 'a', state)), ['start a start ok'], 'and then a start for the owner is taken')
+    },
+  },
+
+  // holds: handle.stop-is-its-own
+  {
+    name: 'a stop of a state an input started stops it and everything it started, and nothing else',
+    run: (kernel) => {
+      const leaf: Def = { run: { work } }
+      const branch: Def = { starts: { leaf: { state: leaf } }, holds: { h: { acquire: work, release: work } } }
+      const tree = define({
+        data: { keys: ['x', 'y'] },
+        starts: { branch: { each: (data) => data['keys'] as string[], state: branch } },
+      })
+      const b = bench(kernel)
+      b.start('one', tree)
+      const two = b.start('two', tree)
+      equal(running(b).length, 10, 'two states, each with two it started, each of those with one')
+
+      const child = b.stop('one/branch/x')
+      equal(
+        [of(child, 'defect').length, of(child, 'stopped'), of(child, 'ended'), running(b).length, logOf(child)],
+        [1, [{ kind: 'stopped', ref: 'one/branch/x', gaveUp: [] }], [], 10, undefined],
+        'a state another started is that state’s to stop: a stop of it is a defect that stops nothing, and has finished',
+      )
+
+      const stopped = b.stop('two')
+      equal(
+        handledOf(stopped),
+        [
+          'stop two/branch/x/leaf stop ok',
+          'stop two/branch/x stop ok',
+          'stop two/branch/y/leaf stop ok',
+          'stop two/branch/y stop ok',
+          'stop two stop ok',
+        ],
+        'what it started is stopped with it, innermost first, in the order declared',
+      )
+      equal(
+        running(b),
+        ['one', 'one/branch/x', 'one/branch/x/leaf', 'one/branch/y', 'one/branch/y/leaf'],
+        'and nothing else is',
+      )
+      equal(of(stopped, 'stopped'), [], 'the stop waits for what the states under it left')
+      const aborted = { ok: false, failure: { kind: 'failed', message: 'its state was left' } } as const
+      for (const { hold } of of(two, 'acquire'))
+        equal(of(b.step({ kind: 'acquired', hold, outcome: aborted }), 'stopped'), [], 'each acquire it aborted')
+      const owed = of(two, 'launch').map((launch) => launch.work)
+      const last = owed.pop() as number
+      for (const id of owed) equal(of(b.settle(id), 'stopped'), [], 'and each piece of their work')
+      equal(
+        of(b.settle(last), 'stopped'),
+        [{ kind: 'stopped', ref: 'two', gaveUp: [] }],
+        'and says once that it has finished, for the state the input named',
+      )
+
+      const all = b.stop()
+      equal(
+        [running(b), handledOf(all).at(-1), handledOf(all).length],
+        [[], 'stop one stop ok', 5],
+        'a stop of everything stops what each started with it',
+      )
+    },
+  },
+
+  // holds: handle.stop-is-its-own
+  {
+    name: 'a handler that is undone leaves what its state started running, and nothing of the stop in the log',
+    run: (kernel) => {
+      const kid: Def = { data: { id: given } }
+      const state = define({
+        initial: 'open',
+        states: {
+          open: {
+            starts: { kid: { args: () => ({ id: 'k' }), state: kid } },
+            answers: { SAVE: { prepare: () => prepared(1, { at: 'shut' }), work, done: () => 1 } },
+          },
+          shut: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const asked = b.ask('s', 'SAVE', 'me')
+      equal(
+        [handledOf(asked), running(b), of(asked, 'stopped'), b.read('s')?.at],
+        [['ask s SAVE refused'], ['s', 's/kid'], [], 'open'],
+        'a move that is taken back takes back the stop of what the state it left had started',
+      )
+    },
+  },
+]
