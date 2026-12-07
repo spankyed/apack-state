@@ -149,14 +149,92 @@ export const edges: readonly Case[] = [
       const mark = Symbol('mark')
       const under = { deep: [1] }
       const hidden = { deep: [2] }
-      let read = 0
       const event = { type: 'SEE', [mark]: under } as AnyEvent
       Object.defineProperty(event, 'hidden', { value: hidden, enumerable: false })
-      Object.defineProperty(event, 'computed', { get: () => ++read, enumerable: true })
       b.event('s', event)
       ok(Object.isFrozen(under) && Object.isFrozen(under.deep), 'what is under a symbol key is frozen through')
       ok(Object.isFrozen(hidden) && Object.isFrozen(hidden.deep), 'and what is under a key that is not listed')
-      equal(read, 0, 'and no getter is called to look')
+    },
+  },
+
+  // holds: step.input-frozen
+  {
+    name: 'a value that reads a key through a getter is not one value, and is taken nowhere',
+    run: (kernel) => {
+      let read = 0
+      const live = (): object => ({ deep: [Object.defineProperty({}, 'n', { get: () => ++read, enumerable: true })] })
+      const seen: unknown[] = []
+      const state = define({
+        data: { n: 0, box: given },
+        run: { work, done: (outcome) => void seen.push(outcome) },
+        holds: { g: { acquire: work, release: work, failed: (failure) => void seen.push(failure) } },
+        on: {
+          SEE: (event) => void seen.push(event),
+          LIVE: () => ({ data: { n: live() } }) as unknown as Next,
+        },
+        answers: { GET: (args) => (seen.push(args), 1) },
+      })
+      ok(
+        throws(() => define({ data: { box: live() } })),
+        'a definition whose data reads through a getter below its top is not defined',
+      )
+
+      const b = bench(kernel)
+      const refused = b.start('r', state, { box: live() })
+      equal(
+        [b.read('r'), of(refused, 'defect').length, of(refused, 'launch').length],
+        [undefined, 1, 0],
+        'a start that gives one starts nothing',
+      )
+      const started = b.start('s', state, { box: 1 })
+      const sent = b.event('s', { type: 'SEE', ...live() })
+      equal([of(sent, 'defect').length, logOf(sent)], [1, undefined], 'an event that holds one is a defect and no step')
+      const asked = b.ask('s', 'GET', 'me', live())
+      equal(
+        [answersTo(asked, 'me').map((outcome) => !outcome.ok && outcome.failure.kind), of(asked, 'defect').length],
+        [['failed'], 1],
+        'an ask whose args hold one is answered that it failed',
+      )
+      equal(seen, [], 'and no handler is given any of them')
+
+      const changed = b.event('s', 'LIVE')
+      equal(
+        [logOf(changed)?.handled[0]?.outcome, of(changed, 'defect').length, b.read('s')?.data],
+        ['refused', 1, { n: 0, box: 1 }],
+        'a change whose data holds one is refused',
+      )
+
+      const settled = b.settle(only(started, 'launch').work, { ok: true, value: live() })
+      const acquired = b.step({
+        kind: 'acquired',
+        hold: only(started, 'acquire').hold,
+        outcome: { ok: false, failure: live() as WorkFailure },
+      })
+      equal(
+        [of(settled, 'defect').length, of(acquired, 'defect').length],
+        [1, 1],
+        'what work ended with that holds one is a defect',
+      )
+      equal(
+        seen.map((outcome) => {
+          const failure = (outcome as { failure?: WorkFailure }).failure ?? (outcome as WorkFailure)
+          return failure.kind
+        }),
+        ['failed', 'failed'],
+        'and the work has still ended: it failed',
+      )
+
+      const held = define({ holds: { g: { acquire: work, release: work } } })
+      const hold = only(b.start('t', held), 'acquire').hold
+      b.step({ kind: 'acquired', hold, outcome: { ok: true } })
+      b.stop('t')
+      const released = b.step({ kind: 'released', hold, outcome: { ok: false, failure: live() as WorkFailure } })
+      equal(
+        of(released, 'stopped').map((stopped) => stopped.ref),
+        ['t'],
+        'nor is a release that ended with one waited for: the stop it held up is done',
+      )
+      equal(read, 0, 'and no getter is called to find any of this out')
     },
   },
 
@@ -440,7 +518,7 @@ export const edges: readonly Case[] = [
 
   // holds: host.time-never-goes-back
   {
-    name: 'an input whose time is no number is given the time of the step before it, and later steps go on',
+    name: 'an input whose time is no finite number is given the time of the step before it, and later steps go on',
     run: (kernel) => {
       const seen: number[] = []
       const state = define({ on: { NOW: (_event, { now }) => void seen.push(now) } })
@@ -452,9 +530,10 @@ export const edges: readonly Case[] = [
         return logOf(stepped.outputs)?.now
       }
       config = kernel.step(config, { at: 10, kind: 'start', ref: 's', state }).config
-      const logged = [Number.NaN, 100, undefined, '300', 200].map(at)
-      equal(seen, [10, 100, 100, 100, 200], 'a time that is no number moves nothing')
-      equal(logged, [10, 100, 100, 100, 200], 'and is logged as the time the step had')
+      const never = Number.POSITIVE_INFINITY
+      const logged = [Number.NaN, 100, undefined, '300', never, -never, 200].map(at)
+      equal(seen, [10, 100, 100, 100, 100, 100, 200], 'a time that is no finite number moves nothing')
+      equal(logged, [10, 100, 100, 100, 100, 100, 200], 'and is logged as the time the step had')
     },
   },
 

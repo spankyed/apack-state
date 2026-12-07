@@ -14,7 +14,9 @@ export type AnyEvent = { readonly type: string }
 /**
  * A state's fields. A kernel reads into and freezes plain objects and arrays, through every own key. Any other
  * value, a class instance, a `Map`, a date, bytes, an error, is opaque to it: never frozen and never read, and
- * whoever hands it over keeps it unchanged. The same holds for what an input carries.
+ * whoever hands it over keeps it unchanged. The same holds for what an input carries. A plain object that reads a
+ * field through a getter is not one value: `define` throws for it, a change that holds it is refused, and an input
+ * that holds it is not taken, as a defect.
  */
 export type Data = Readonly<Record<string, unknown>>
 
@@ -336,7 +338,10 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
   Object.freeze(value)
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
-    if (held !== undefined && 'value' in held) freezeThrough(held.value, seen)
+    if (held === undefined) continue
+    if (!('value' in held))
+      throw new TypeError(`a definition reads ${String(key)} through a getter, so it could change after it was defined`)
+    freezeThrough(held.value, seen)
   }
 }
 
@@ -436,7 +441,7 @@ export type Outcome =
  * which is all the kernel knows of it and what its answer is addressed to.
  */
 export type Input = {
-  /** Time never goes back: a step's time is the latest any input gave. An `at` that is no number gives none. */
+  /** Time never goes back: a step's time is the latest any input gave. An `at` that is no finite number gives none. */
   readonly at: Time
 } & (
   /** Starts a state at an address. `owner` is whoever it belongs to, which a drain names. */

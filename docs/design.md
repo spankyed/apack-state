@@ -283,11 +283,14 @@ Settled in it, each a claim in [claims.md](claims.md):
   or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
   `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
   every value copied. This replaces "what it was handed stays unfrozen".
-- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every
-  own key, text or symbol, listed or not, and calls no getter. Any other value, a class instance, a `Map`, a date,
-  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error
-  and work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they
-  are left alone.
+- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every own
+  key, text or symbol, listed or not, and calls no getter. A plain value that reads a key through a getter, at any
+  depth, is not one value: a getter can answer differently each time, so freezing settles nothing. It is taken
+  nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
+  holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
+  so it is settled as `failed` and never left in flight. Any other value, a class instance, a `Map`, a date, bytes, an
+  error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and work gives
+  bytes, so such values cannot be refused; a step is a function of its input for as long as they are left alone.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.
@@ -297,10 +300,11 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A definition is checked whole before anything is started**: every table is a table, every function a
   function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
   no definition makes `step` throw.
-- **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field
-  through a getter. A kernel starts only what `define` built, which `defined` tells; a definition frozen by hand
-  is refused.
-- **Time.** An input whose `at` is no number is given the time of the step before it.
+- **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field through a
+  getter, in its tables or anywhere in its data. A kernel starts only what `define` built, which `defined` tells; a
+  definition frozen by hand is refused.
+- **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
+  would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
   and does not throw on leaves the handler failed, and a unit that throws by itself fails the handler it ran.
 
