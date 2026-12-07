@@ -363,6 +363,108 @@ export const edges: readonly Case[] = [
 
   // holds: step.function
   {
+    name: 'values that hold themselves are the same where every way into them holds the same',
+    run: (kernel) => {
+      const kindsOf = (outputs: readonly Output[]): string[] => outputs.map((output) => output.kind)
+      /** One that holds itself, and two that hold each other: every way into either comes to a table under `p`. */
+      const loops = (): [object, object] => {
+        const one: { p?: unknown } = {}
+        one.p = one
+        const two: { p?: unknown } = {}
+        two.p = { p: two }
+        return [one, two]
+      }
+      for (const first of [0, 1] as const) {
+        const state = define({
+          data: { page: 0 },
+          follows: {
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['page'],
+              args: (data) => {
+                const page = Number(data['page'])
+                if (page < 2) return loops()[page === 0 ? first : 1 - first]
+                if (page === 2) return { p: { p: 1 } }
+                // One table twice, then two tables of which one differs: in either place
+                const twice = { v: 1 }
+                if (page === 3) return { x: twice, y: twice }
+                return page === 4 ? { x: { v: 1 }, y: { v: 2 } } : { x: { v: 2 }, y: { v: 1 } }
+              },
+              updated: () => {},
+            },
+          },
+          on: { PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }) },
+        })
+        const b = bench(kernel)
+        b.start('s', state)
+        equal(
+          kindsOf(b.event('s', { type: 'PAGE', page: 1 } as AnyEvent)),
+          ['publish', 'log'],
+          'one that holds itself and two that hold each other are the same, whichever was asked for first',
+        )
+        equal(
+          kindsOf(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+          ['unfollow', 'follow'],
+          'and one that comes to an end is another',
+        )
+        b.event('s', { type: 'PAGE', page: 3 } as AnyEvent)
+        for (const page of [4, 3, 5, 3]) {
+          equal(
+            kindsOf(b.event('s', { type: 'PAGE', page } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+            ['unfollow', 'follow'],
+            'a table held twice is not the same as two tables of which one differs, wherever that one is',
+          )
+        }
+      }
+    },
+  },
+
+  // holds: data.frozen
+  // holds: step.function
+  {
+    name: 'every key a value has is walked at every depth: one under a symbol is frozen, and a getter is refused',
+    run: (kernel) => {
+      const under = Symbol('under')
+      const state = define({
+        data: { seen: 0 },
+        on: {
+          GO: (event) => {
+            const inner = (event as unknown as { deep: Record<symbol, { n: number }> }).deep[under]
+            if (inner === undefined) return
+            inner.n += 1
+            return { data: { seen: inner.n } }
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const input = {
+        kind: 'event',
+        to: 's',
+        event: { type: 'GO', deep: { [under]: { n: 0 } } },
+        at: 1,
+      } as unknown as Input
+      for (const time of ['once', 'again']) {
+        const stepped = kernel.step(b.config, input)
+        equal(
+          [stepped.outputs.some((output) => output.kind === 'defect'), kernel.read(stepped.config, 's')?.data['seen']],
+          [true, 0],
+          `${time}: what is under a symbol one level down is frozen, so a handler that writes to it fails`,
+        )
+      }
+      const hidden = Object.defineProperty({}, 'x', { get: () => 1, enumerable: false })
+      const refused = b.event('s', { type: 'GO', deep: { inner: hidden } } as unknown as AnyEvent)
+      equal(
+        refused.map((output) => output.kind),
+        ['defect'],
+        'and a getter that is not listed, one level down, is refused as no one value',
+      )
+    },
+  },
+
+  // holds: step.function
+  {
     name: 'a step does not throw, whatever it is handed as an input, and says what it did not take',
     run: (kernel) => {
       const seen: unknown[] = []

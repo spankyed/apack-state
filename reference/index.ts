@@ -1595,7 +1595,8 @@ const setDecl = (w: Working, d: Decl, patch: Partial<Decl>): Decl => {
 
 /** Whether two values a declaration was given are the same: plain values by what they hold, any other by which it is. */
 const same = (a: unknown, b: unknown): boolean => {
-  const seen = new Map<object, object>()
+  // Each pair is compared once: an object is met with as many others as there are, where values hold themselves
+  const seen = new Map<object, Set<object>>()
   // The pairs still to compare are kept here and not on the stack, so how deep a value goes is no limit on it
   const todo: [unknown, unknown][] = [[a, b]]
   for (let pair = todo.pop(); pair !== undefined; pair = todo.pop()) {
@@ -1603,8 +1604,9 @@ const same = (a: unknown, b: unknown): boolean => {
     if (Object.is(one, other)) continue
     if (typeof one !== 'object' || typeof other !== 'object' || one === null || other === null) return false
     if (!plain(one) || !plain(other) || Array.isArray(one) !== Array.isArray(other)) return false
-    if (seen.get(one) === other) continue
-    seen.set(one, other)
+    const paired = seen.get(one) ?? new Set<object>()
+    if (paired.has(other)) continue
+    seen.set(one, paired.add(other))
     const keys = Reflect.ownKeys(one)
     if (keys.length !== Reflect.ownKeys(other).length) return false
     for (const key of keys) {
