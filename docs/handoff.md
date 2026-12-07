@@ -52,7 +52,7 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A timer belongs to the state that declares it, not the state whose handler set it.
 - `create` throws for a limit that is no count, and `define` throws for a table it cannot settle.
 - A state another started is stopped only by its starter's data; a `stop` naming it is a defect. Its own stop is
-  said as `stopped` where its starter goes on.
+  said as `ended`, which nothing waits for.
 - A drain waits for everything under its owner, whichever stop left it, and refuses that owner's starts meanwhile.
 - A delivery that sets a field its declaration is asked from is refused as a circle, only while its state stays
   active.

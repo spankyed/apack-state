@@ -62,13 +62,13 @@ export const reconcile: readonly Case[] = [
         'what is new is started before what is gone is stopped',
       )
       equal(
-        [of(changed, 'abort').map((abort) => abort.id), of(changed, 'launch').length, of(changed, 'stopped')],
+        [of(changed, 'abort').map((abort) => abort.id), of(changed, 'launch').length, of(changed, 'ended')],
         [[launchOf(started, 's/kid/a')], 1, []],
         'the work of the one stopped is aborted, and its stop waits for it',
       )
       equal(
-        of(b.settle(launchOf(started, 's/kid/a')), 'stopped'),
-        [{ kind: 'stopped', ref: 's/kid/a', gaveUp: [] }],
+        of(b.settle(launchOf(started, 's/kid/a')), 'ended'),
+        [{ kind: 'ended', ref: 's/kid/a', gaveUp: [] }],
         'and says it has finished once that has settled',
       )
 
@@ -512,13 +512,13 @@ export const reconcile: readonly Case[] = [
         'innermost first, as part of the move',
       )
       equal(
-        [of(shut, 'unfollow').length, of(shut, 'release').map((release) => release.hold), of(shut, 'stopped')],
+        [of(shut, 'unfollow').length, of(shut, 'release').map((release) => release.hold), of(shut, 'ended')],
         [1, [hold], []],
         'what they followed and held is ended, and the stop waits for the release',
       )
       equal(
-        of(b.step({ kind: 'released', hold, outcome: { ok: true } }), 'stopped'),
-        [{ kind: 'stopped', ref: 's/branch', gaveUp: [] }],
+        of(b.step({ kind: 'released', hold, outcome: { ok: true } }), 'ended'),
+        [{ kind: 'ended', ref: 's/branch', gaveUp: [] }],
         'and is said once, for the state the starter stopped',
       )
     },
@@ -544,6 +544,33 @@ export const reconcile: readonly Case[] = [
       equal(running(b), ['s', 's/kid/a', 's/kid/b'], 'and the next step starts what its budget allows')
       b.event('s', 'NOTHING')
       equal(running(b), ['s', 's/kid/a', 's/kid/b', 's/kid/c'], 'until all that is asked for runs')
+
+      const ending = define({
+        data: { keys: ['a'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+        on: {
+          DROP: (_event, { raise }) => {
+            raise({ type: 'X' })
+            raise({ type: 'X' })
+            return { data: { keys: [] } }
+          },
+          X: () => {},
+        },
+      })
+      const c = bench(kernel, { limits: { budget: 2 } })
+      c.start('e', ending)
+      equal(
+        [logOf(c.event('e', 'DROP'))?.status, running(c)],
+        ['halted', ['e', 'e/kid/a']],
+        'a halted step leaves what it no longer asks for running',
+      )
+      equal(
+        [c.step({ kind: 'expired', timer: 999 }), running(c)],
+        [[], ['e', 'e/kid/a']],
+        'which an input that takes no step does not end',
+      )
+      c.event('e', 'X')
+      equal(running(c), ['e'], 'and the next step does')
     },
   },
 
@@ -751,7 +778,7 @@ export const reconcile: readonly Case[] = [
         'each declaration whose args throws is one defect, and the handler’s change is kept',
       )
       equal(
-        [b.read('s/kid')?.data, of(threw, 'abort'), of(threw, 'launch'), of(threw, 'stopped')],
+        [b.read('s/kid')?.data, of(threw, 'abort'), of(threw, 'launch'), of(threw, 'ended')],
         [{ id: 'x', n: 1 }, [], [], []],
         'the state it started and the read it launched go on as they were',
       )
@@ -896,6 +923,129 @@ export const reconcile: readonly Case[] = [
       equal(moves({ a: 1 }), [1, 1], 'nor one that holds less at its top')
       equal(moves([1]), [1, 1], 'a list is not a table')
       equal(moves({ 0: 1 }), [1, 1], 'nor a table a list, though they hold the same under the same keys')
+      equal(moves([1]), [1, 1], 'either way')
+      equal(moves({ 0: 1, length: 1 }), [1, 1], 'nor one that names its length as a list does')
+      equal(moves(false), [1, 0], 'args that give false ask for nothing')
+      equal(moves(null), [0, 0], 'as null does')
+      equal(moves({ a: 1 }), [0, 1], 'until they give something again')
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a name or a key of what a state starts is one part of an address, so neither holds a /',
+    run: (kernel) => {
+      const leaf: Def = {}
+      const named = bench(kernel)
+      const refused = named.start(
+        's',
+        define({ starts: { a: { each: () => ['x'], state: leaf }, 'a/x': { state: leaf } } }),
+      )
+      equal(
+        [of(refused, 'defect').length, running(named)],
+        [1, []],
+        'a definition that starts a state under a name with a / is refused, since it could share an address',
+      )
+      const keyed = bench(kernel)
+      const state = define({
+        data: { keys: ['k'] },
+        starts: { a: { from: ['keys'], each: keysOf, state: leaf } },
+        on: { KEYS: set('keys') },
+      })
+      keyed.start('s', state)
+      const parted = keyed.event('s', { type: 'KEYS', keys: ['k', 'k/x'] } as AnyEvent)
+      equal(
+        [of(parted, 'defect').length, running(keyed)],
+        [1, ['s', 's/a/k']],
+        'keys with a / among them are one defect, and what runs goes on',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a reload a halted step did not get to is done by the step after it, and two reloads are one when they name the same',
+    run: (kernel) => {
+      const state = define({
+        loads: { r: { work, done: () => {} } },
+        on: {
+          R: (_event, { reload, raise }) => {
+            reload('r')
+            for (let times = 0; times < 3; times++) raise({ type: 'X' })
+          },
+          X: () => {},
+          NOTHING: () => {},
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 3 } })
+      b.settle(only(b.start('s', state), 'launch').work, DONE)
+      const halted = b.event('s', 'R')
+      equal(
+        [logOf(halted)?.status, handledOf(halted)[0], of(halted, 'launch')],
+        ['halted', 'event s R ok', []],
+        'the handler that asked is kept, and the halted step launches nothing',
+      )
+      const none = b.step({ kind: 'expired', timer: 999 })
+      equal(
+        [none, b.kernel.idle(b.config)],
+        [[], true],
+        'an input that takes no step begins nothing, and what is owed is not in flight',
+      )
+      equal(of(b.event('s', 'NOTHING'), 'launch').length, 1, 'so the step after it does')
+      equal(of(b.event('s', 'NOTHING'), 'launch').length, 0, 'once')
+
+      const names = define({
+        data: { keys: ['x '] },
+        loads: {
+          r: { each: keysOf, work, done: () => {} },
+          'r /x': { work, done: () => {} },
+        },
+        on: {
+          BOTH: (_event, { reload }) => {
+            reload('r', 'x ')
+            reload('r /x')
+            reload('r', 'x ')
+          },
+        },
+      })
+      const c = bench(kernel)
+      for (const launch of of(c.start('n', names), 'launch')) c.settle(launch.work, DONE)
+      equal(of(c.event('n', 'BOTH'), 'launch').length, 2, 'two reads told to reload are two, however their names read')
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle found among what a read reported ends what it is handed',
+    run: (kernel) => {
+      const state = define({
+        data: { q: 0, seen: [] as string[] },
+        loads: {
+          r: {
+            from: ['q'],
+            args: (data) => ({ q: data['q'] }),
+            work,
+            progress: (update, { data }) =>
+              update === 'bump'
+                ? { data: { q: (data['q'] as number) + 1 } }
+                : { data: { seen: [...(data['seen'] as string[]), update as string] } },
+            done: () => {},
+          },
+        },
+      })
+      const b = bench(kernel)
+      const read = only(b.start('s', state), 'launch').work
+      const out = b.step({ kind: 'progress', work: read, updates: ['one', 'bump', 'two', 'bump'] })
+      equal(
+        [handledOf(out), of(out, 'defect').length, b.read('s')?.data],
+        [['progress s r ok', 'progress s r refused'], 1, { q: 0, seen: ['one'] }],
+        'the update that sets the field it is asked from is refused once, and nothing after it is handed over',
+      )
+      equal(
+        of(out, 'abort').map((abort) => abort.id),
+        [read],
+        'and the read is ended',
+      )
     },
   },
 
@@ -926,6 +1076,16 @@ export const reconcile: readonly Case[] = [
         c.settle(only(started, 'launch').work, DONE),
       ]
       equal([ran, outs], [0, [[], [], []]], 'rows, what a read says and how it ends run no handler')
+
+      const owing = define({
+        data: { keys: ['a', 'b'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+      })
+      const late = bench(kernel, { limits: { budget: 2, steps: 2 } })
+      late.start('z', define({}))
+      equal(logOf(late.start('s', owing))?.status, 'halted', 'a step halted at the limit leaves a state still to start')
+      late.stop('z')
+      equal(running(late), ['s', 's/kid/a'], 'which a stop taken past the limit does not begin')
     },
   },
 
