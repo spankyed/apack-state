@@ -1386,19 +1386,21 @@ const create = (setup: Setup = {}): Config =>
 
 const text = (value: unknown): boolean => typeof value === 'string'
 const count = (value: unknown): boolean => typeof value === 'number'
+/** An event: a table whose `type` is a field that holds text. */
+const event = (value: unknown): boolean => table(value) && text(Object.getOwnPropertyDescriptor(value, 'type')?.value)
 
 /** What each kind of input must say for a step to be taken on it. What it carries is looked at where it is used. */
 const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = {
   start: { ref: text },
   stop: { ref: (value) => value === undefined || text(value) },
-  event: { to: text },
+  event: { to: text, event },
   ask: { to: text, name: text, from: text },
   progress: { work: count, updates: Array.isArray },
   'asker-gone': { from: text },
   settled: { work: count },
   expired: { timer: count },
   acquired: { hold: count },
-  reported: { hold: count },
+  reported: { hold: count, event },
   released: { hold: count },
 }
 
@@ -1415,7 +1417,8 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   }
   let wrong: string | undefined
   try {
-    single(outcome)
+    // Frozen here, so that what hides a getter from one look is found now, while how it ended can still be said
+    freeze(outcome)
   } catch (error) {
     wrong = textOf(error)
   }
@@ -1508,7 +1511,6 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     if (input.kind === 'ask') freeze(input.args)
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
-    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)
