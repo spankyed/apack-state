@@ -88,6 +88,26 @@ const late = () => {
   else scope.refuse?.('late', 'a refusal made after its handler returned')
 }
 
+/**
+ * Whom a handler tells that is neither an address nor a peer, or a peer only as first read, each made anew where it is
+ * told so that each kernel meets its own. A program names one by its place, since what it holds would not survive
+ * the copy each kernel is handed.
+ */
+const NOBODY = [
+  () => undefined,
+  () => null,
+  () => 5,
+  () => ({}),
+  () => [],
+  () => ({ peer: 5 }),
+  () => ({ started: 's' }),
+  () => Object.assign(() => {}, { peer: 'window' }),
+  () => {
+    let named = 0
+    return Object.defineProperty({}, 'peer', { get: () => (named++ === 0 ? 'window' : 5), enumerable: true })
+  },
+]
+
 // ---- Definitions whose handlers do what their event, their ask or their data tells them ----
 
 /** Does what a program says with the scope, and gives the change it carries. A handler has no state of its own. */
@@ -102,7 +122,7 @@ const run = (program, scope) => {
         continue
       }
     } else if (op === 'raise') scope.raise(a)
-    else if (op === 'tell') scope.tell(a, b)
+    else if (op === 'tell') scope.tell(typeof a === 'number' ? NOBODY[a]() : a, b)
     else if (op === 'arm') scope.arm(a, b)
     else if (op === 'disarm') scope.disarm(a)
     else if (op === 'report') scope.report(a)
@@ -785,7 +805,13 @@ function drawProgram(rng, depth, shape) {
     const roll = rng.next()
     if (roll < 0.25) ops.push(['raise', drawEvent(rng, depth, shape)])
     else if (roll < 0.4) {
-      const to = rng.chance(0.2) ? { peer: 'window' } : rng.chance(0.15) ? rng.pick(UNDER)[0] : rng.pick(REFS)
+      const to = rng.chance(0.2)
+        ? { peer: 'window' }
+        : rng.chance(0.15)
+          ? rng.pick(UNDER)[0]
+          : rng.chance(0.06)
+            ? rng.below(NOBODY.length)
+            : rng.pick(REFS)
       ops.push(['tell', to, drawEvent(rng, depth, undefined)])
     } else if (roll < 0.64) ops.push(['arm', rng.pick(TIMERS), rng.pick(WAITS)])
     else if (roll < 0.76) ops.push(['disarm', rng.pick(TIMERS)])
