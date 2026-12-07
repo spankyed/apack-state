@@ -134,7 +134,10 @@ export interface System {
   readonly subscribe: (changed: (refs: readonly string[]) => void) => () => void
   /** This system, as another reaches it. */
   readonly port: Port
-  /** Joins another system: what is told to a name no peer has goes to it, and views are followed through it. */
+  /**
+   * Joins another system: what is told to a name no peer has goes to it, and views are followed through it. One
+   * joined twice is told once, and is parted when each join has been taken back, which each can be once.
+   */
   readonly attach: (port: Port) => () => void
   /** Names a peer. A name is one peer's: a second is refused. It gives a way to take the name back. */
   readonly peer: (name: string, peer: Peer) => () => void
@@ -167,7 +170,8 @@ export const runtime =
   (kernel: Kernel) =>
   (options: Options): System => {
     const peers = new Map<string, Peer>()
-    const attached = new Set<Port>()
+    /** Each port that is attached, with how many times: it is told once, and parted when each has been taken back. */
+    const attached = new Map<Port, number>()
     const defect = (told: Defect): void => options.onDefect?.(told)
     const fault = (error: unknown, what: string): void => {
       try {
@@ -189,11 +193,11 @@ export const runtime =
           if (peer !== undefined) return peer(event, tie)
           if (attached.size === 0)
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
-          for (const port of attached) port.tell(name, event, { origin: tie })
+          for (const port of attached.keys()) port.tell(name, event, { origin: tie })
         },
         view: (feature, view, args, rows) => {
           if (options.views !== undefined) return options.views(feature, view, args, rows)
-          const [port] = attached
+          const [port] = attached.keys()
           if (port !== undefined) return port.follow(feature, view, args, rows)
           defect({ message: `${feature} ${view} is followed, and nothing serves a view` })
           return () => {}
@@ -245,8 +249,15 @@ export const runtime =
       subscribe: h.subscribe,
       port,
       attach: (other) => {
-        attached.add(other)
-        return () => void attached.delete(other)
+        attached.set(other, (attached.get(other) ?? 0) + 1)
+        let parted = false
+        return () => {
+          if (parted) return
+          parted = true
+          const left = (attached.get(other) ?? 1) - 1
+          if (left > 0) attached.set(other, left)
+          else attached.delete(other)
+        }
       },
       peer: (name, peer) => {
         if (peers.has(name)) throw new Error(`${name} is a peer already, and a name is one peer's`)

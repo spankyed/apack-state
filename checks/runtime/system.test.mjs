@@ -129,6 +129,34 @@ for (const [name, kernel] of kernels) {
     equal([defects, one.defects, two.defects], [[], [], []], 'with no defect')
   })
 
+  test(`${name}: a system attached twice is told once, and is parted when each join has been taken back`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const other = make(t, kernel)
+    const far = other.sys.start('far', teller)
+    const [one, two] = [sys.attach(other.sys.port), sys.attach(other.sys.port)]
+    const s = sys.start('s', teller)
+    /** Tells `far`, and gives what it was told by: ten and the count of the tells before, each time it is told. */
+    const tell = async () => {
+      const before = other.sys.read(far)?.data.told
+      sys.send(s, { type: 'TELL', to: 'far' })
+      await Promise.all([sys.settled(), other.sys.settled()])
+      return other.sys.read(far)?.data.told - before
+    }
+    const told = [await tell()]
+    one()
+    told.push(await tell())
+    // The join that was taken back is taken back once
+    one()
+    told.push(await tell())
+    equal([told, defects], [[10, 11, 12], []], 'it is told once for each tell, while a join is left')
+    two()
+    equal(
+      [await tell(), defects],
+      [0, ['far was told HELLO, and nothing has that name']],
+      'with each taken back nothing is attached, and what is told has nowhere to go',
+    )
+  })
+
   test(`${name}: a view is served by the system’s own views, or through the first system attached`, async (t) => {
     const own = serving()
     const far = serving()
