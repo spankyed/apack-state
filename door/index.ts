@@ -672,9 +672,10 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
         if (refused !== undefined) throw refused.error
         return gave
       }
-      const gave = failing((fn as Fn)(input, { ...scope, ask }))
+      const gave = (fn as Fn)(input, { ...scope, ask })
       const later = gave !== null && typeof gave === 'object' && typeof (gave as Table)['then'] === 'function'
-      return later ? (gave as PromiseLike<unknown>).then(failing) : gave
+      // What work gave to be awaited is handed on with its failure, so that nothing it rejects with is left unheard
+      return later ? (gave as PromiseLike<unknown>).then(failing) : failing(gave)
     }
   }
   /** Each entry of a table, with the handlers under `steps` given their scope at the place each names. */
