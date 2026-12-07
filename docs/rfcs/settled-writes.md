@@ -1017,7 +1017,8 @@ and not when its cases pass.
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 4. **apack moves, in one change.** Its pin goes from where it is to the commit of step 3, with every site moved: the
    37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
-   question 2. What section 2 lists is deleted in it, and the terminal's 12 sites become phases (section 2.5). That is
+   question 2. What section 2 lists is deleted in it, and the terminal's 12 sites become phases or states, by the rule
+   in section 2.5. That is
    apack's change and not this repository's.
 
 The follow-ups of section 6 come each when its trigger is met. The run combinators wait for theirs, and for
