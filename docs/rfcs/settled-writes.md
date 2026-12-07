@@ -558,8 +558,9 @@ flow system: `pendingEvents` and its replay, with `paused` a state.
 
 - **The flow system's `pendingNextSteps`.** A step's report is handled in full while the flow is paused: its run node
   is finished, its track counted, and the flow completed if that was its last. Only starting the next step is put
-  off, and the list holds the starts that are owed. Postponing the report would put off all of it. The list is data
-  that a `paused` state owns.
+  off, and the list holds the starts that are owed. Postponing the report would put off all of it. As the code
+  stands the list is data that a `paused` state owns. Section 11 has two ways it goes: the kernel holds the start,
+  or the start becomes an event of its own that `paused` postpones.
 - **The shell's `awaitingSurface`.** It keeps an open or a send for a surface whose pack has not loaded, and raises
   it again when that surface arrives. Each entry waits for a surface of its own, a later open replaces one that is
   waiting, one can be cancelled by its token, and one that no pack will provide is refused to the user. That is a
@@ -1160,6 +1161,9 @@ acquisition are not", and cancellation that is "weaker than that join guarantee"
   collections, a count, a flag on each load and a check at each place something ends, to answer what is still held
   under an owner. In a kernel whose configuration lists what is held and by whom, that is one read of the list, and
   the run combinators ask only that the list be a tree.
+- **Pause.** A state says that nothing below it is launched while it is active. What is in flight settles and its
+  `done` runs, and what the configuration has come to ask for is started when the state is left. It is the door the
+  gate holds until `D` and a drain holds for good, held here until a resume.
 - **Replay after a write conflict.** Run the step again.
   [step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md) lists what replay would take
   today: undoing every state's `at` and `data`, undoing timers, calls and standing bookkeeping, discarding held
@@ -1189,3 +1193,43 @@ acquisition are not", and cancellation that is "weaker than that join guarantee"
    write to make room for another, which apack does at 15 sites (section 7, question 2), cannot then be written.
 3. **The step is a function.** With the first two in, nothing in a step acts outside. What is left is whatever a step
    still takes from outside besides its input, which is to be listed then and given to it as its time is.
+
+**One more, which waits for none of those three: a state that holds what is below it.** It comes from reading the
+brain (section 2.7), where a pause is built by hand and kept in three kinds of place:
+
+- the brain's own path, `running.paused`;
+- a `paused` flag in every flow's `data`, set by a `SET_PAUSED` that `PAUSE_BRAIN` and `RESUME_BRAIN` tell each flow;
+- a `startPaused` on each subflow's spec, copied from the brain's path as the subflow is spawned.
+
+Beside them are three lists: the brain's `eventQueue`, and each flow's `pendingEvents` and `pendingNextSteps`.
+
+What the brain means by a pause is one thing. Steps that are running finish and their reports are handled, no new
+step is started, and what arrives waits. So `running.paused` would say it once:
+
+```ts
+paused: {
+  holds: true, // nothing under `running` is started or launched while this state is active
+  postpones: ['TRIGGER_BRAIN_EVENT', 'HANDLE_BRAIN_EVENT'],
+},
+```
+
+- While a state that holds is active, no child state is started and no declared work is launched under its parent.
+  A handler still runs and still writes: a flow's handler for a step's report adds the next step to `steps`, as it
+  does today, and the kernel does not start that child.
+- What was in flight when the hold began goes on, and its `done` runs as a step.
+- When the state is left for a sibling, the kernel reconciles: what the configuration asks for and is not running is
+  started, in the order it was asked for. When the parent is left, there is nothing to start.
+- A drain of something held waits only for what was in flight.
+
+Then a flow does not know it is paused. The flag, `startPaused`, `SET_PAUSED` and its fan-out go, and so do
+`pendingNextSteps` and `pendingEvents`: the first because the start is held, the second because a flow can take an
+event while paused once nothing it starts will run. The brain's `eventQueue` goes to section 2.7.
+
+**Short of that**, and with nothing beyond section 2.7: `paused` is a state of the flow that postpones `TRACK_EVENT`,
+and the report of a step is two events, the bookkeeping and an internal "start the next step" that `paused` postpones
+as well. The three lists go. The flag's copies and the fan-out stay.
+
+Not designed, and none of it prototyped. Open: whether a timer armed under a hold is held; what `idle()` says of a
+system that is only holding; how a hold and the gate share the one door when both are shut; and whether an event
+taken while paused should be recorded in the run history when it arrives, which this would do, or when the brain
+resumes, which is what happens today.
