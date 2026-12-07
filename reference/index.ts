@@ -453,32 +453,45 @@ const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
 const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
-const single = (value: unknown, seen = new Set<object>()): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
+/** Whether a value is walked into: a plain object or an array that this walk has not been into. */
+const walked = (value: unknown, seen: Set<object>): value is object =>
+  typeof value === 'object' && value !== null && !seen.has(value) && plain(value)
+
+/**
+ * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
+ * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is walked, whatever
+ * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. What is still to walk
+ * is kept here and not on the stack, so how deep a value goes is no limit on it.
+ */
+const walk = (value: unknown, enter: (value: object) => void): void => {
+  const seen = new Set<object>()
+  if (!walked(value, seen)) return
   seen.add(value)
-  // Every own key, whatever it is and whether or not it is listed, and no getter is called to look
-  for (const key of Reflect.ownKeys(value)) {
-    const held = Object.getOwnPropertyDescriptor(value, key)
+  enter(value)
+  const todo: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
+    { value, keys: Reflect.ownKeys(value), next: 0 },
+  ]
+  for (let top = todo.at(-1); top !== undefined; top = todo.at(-1)) {
+    if (top.next === top.keys.length) {
+      todo.pop()
+      continue
+    }
+    const key = top.keys[top.next] as PropertyKey
+    top.next += 1
+    const held = Object.getOwnPropertyDescriptor(top.value, key)
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
     if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-    single(held.value, seen)
+    const under: unknown = held.value
+    if (!walked(under, seen)) continue
+    seen.add(under)
+    enter(under)
+    todo.push({ value: under, keys: Reflect.ownKeys(under), next: 0 })
   }
 }
 
-const frozen = (value: unknown, seen: Set<object>): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
-  seen.add(value)
-  Object.freeze(value)
-  for (const key of Reflect.ownKeys(value)) {
-    const held = Object.getOwnPropertyDescriptor(value, key)
-    if (held === undefined) continue
-    // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
-    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-    frozen(held.value, seen)
-  }
-}
+/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
+const single = (value: unknown): void => walk(value, () => {})
 
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not one value and
@@ -487,7 +500,8 @@ const frozen = (value: unknown, seen: Set<object>): void => {
  */
 const freeze = (value: unknown): void => {
   single(value)
-  frozen(value, new Set())
+  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+  walk(value, Object.freeze)
 }
 
 /**
@@ -1580,19 +1594,27 @@ const setDecl = (w: Working, d: Decl, patch: Partial<Decl>): Decl => {
 }
 
 /** Whether two values a declaration was given are the same: plain values by what they hold, any other by which it is. */
-const same = (a: unknown, b: unknown, seen = new Map<object, object>()): boolean => {
-  if (Object.is(a, b)) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (!plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return false
-  if (seen.get(a) === b) return true
-  seen.set(a, b)
-  const keys = Reflect.ownKeys(a)
-  if (keys.length !== Reflect.ownKeys(b).length) return false
-  return keys.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(b, key) &&
-      same((a as Record<PropertyKey, unknown>)[key], (b as Record<PropertyKey, unknown>)[key], seen),
-  )
+const same = (a: unknown, b: unknown): boolean => {
+  // Each pair is compared once: an object is met with as many others as there are, where values hold themselves
+  const seen = new Map<object, Set<object>>()
+  // The pairs still to compare are kept here and not on the stack, so how deep a value goes is no limit on it
+  const todo: [unknown, unknown][] = [[a, b]]
+  for (let pair = todo.pop(); pair !== undefined; pair = todo.pop()) {
+    const [one, other] = pair
+    if (Object.is(one, other)) continue
+    if (typeof one !== 'object' || typeof other !== 'object' || one === null || other === null) return false
+    if (!plain(one) || !plain(other) || Array.isArray(one) !== Array.isArray(other)) return false
+    const paired = seen.get(one) ?? new Set<object>()
+    if (paired.has(other)) continue
+    seen.set(one, paired.add(other))
+    const keys = Reflect.ownKeys(one)
+    if (keys.length !== Reflect.ownKeys(other).length) return false
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(other, key)) return false
+      todo.push([(one as Record<PropertyKey, unknown>)[key], (other as Record<PropertyKey, unknown>)[key]])
+    }
+  }
+  return true
 }
 
 /** What a declaration's state declared it as, and the data it reads. */
