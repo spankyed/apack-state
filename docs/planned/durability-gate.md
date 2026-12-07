@@ -35,19 +35,20 @@ single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gon
 - **`transact` never waits for disk sync and never throws after a commit:** the host wires `transactWithReceipt`
   **without** `waitDurable: true`.
 - **Ordered leaving queue (`src/kernel.ts`):** each step's answers, outgoing sends (windows, peers), progress,
-  own-work launches (`calls`, `loads`, timers), and subscriber notifications go into an in-memory leaving queue ordered
-  by the step's durability barrier `max(seq ?? readSeq, tailSeq)`.
+  own-work launches (`calls`, `loads`, timers), and subscriber notifications go into an in-memory leaving queue keyed by
+  the step's own sequence (`seq ?? (readSeq || tailSeq)`), with no cross-epoch arithmetic or watermark cache.
   - **Snapshot barrier (`readSeq`) and causal barrier:** every receipt carries `readSeq`, the snapshot sequence the
     unit read, so even a read-only step (`seq === null`) that observed a non-durable commit made by another process
-    (`apack db exec`) waits for `D >= readSeq` before anything leaves. Taking `max(seq ?? readSeq, tailSeq)` also
-    keeps speculative in-memory reads behind any earlier queued step.
-  - **Every launch waits for `D`:** own-work (`calls` and `loads`) launches through the same leaving queue, so no
-    external work launches for a step with barrier `> D` or for a `lost` suffix.
-  - When `D` advances, every queued entry with `seq <= D` is released in FIFO order — **O(1) amortized** per step.
-  - When durability reports `lost` from `L`, only entries confirmed durable (`< L`) are released, every queued entry
-    with `seq >= L` is dropped (and in-step asks failed as `lost`), nothing above `D` ever left, and the system stops.
-  - When `waitDurable` rejects (store refused the wait), any confirmed durable prefix is released and unsettled entries
-    are failed with the unknown-outcome refusal (never falsely claiming `'lost'`).
+    (`apack db exec`) waits for `durable(readSeq) === 'durable'` before anything leaves. A zero-write step that read
+    `readSeq === 0` while speculative entries are queued inherits `tailSeq`.
+  - **Every launch waits for durability:** own-work (`calls` and `loads`) launches through the same leaving queue, so no
+    external work launches ahead of durability or for a `lost` suffix.
+  - **Per-entry release and drop wording across epochs:** when `waitDurable` settles, leading entries confirmed
+    `'durable'` release in FIFO order. If a leading entry is `'lost'` (or `waitDurable` rejects), the system stops and
+    each remaining entry being dropped is asked `durable(entry.seq)` and worded by its own answer: `'lost'` reports that
+    the commit was lost before reaching disk; `'durable'` (e.g., committed in a later epoch after recovery) reports that
+    its rows were kept and the system stopped before its output left (must not be retried); `'not_yet'` reports the
+    unknown-outcome refusal.
   - When a later step throws pre-commit (`WRITE_CONFLICT`), earlier commits already queued in the gate are NOT dropped
     prematurely; their in-flight `waitDurable` still settles them as durable, lost, or unknown.
 - **One wait per group sync, not per step:** while queued entries exist, the kernel awaits durability once on the newest

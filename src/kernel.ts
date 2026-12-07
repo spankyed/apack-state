@@ -884,7 +884,7 @@ export function system<N extends Net = Net>(host: {
    */
   const leaving: Array<
     (() => void) & {
-      lost?: (reason?: 'pre-commit' | 'durability-lost') => void
+      lost?: (reason?: 'pre-commit' | 'durability-lost' | 'kept-stopped') => void
       said?: Said
       anyway?: true
       unsaid?: () => void
@@ -892,14 +892,14 @@ export function system<N extends Net = Net>(host: {
   > = []
   /**
    * Durability output gate (prototype for `elmdb` v3 on `hardwood`): committed step outputs ordered by commit `seq`,
-   * released in FIFO order as watermark `D` advances (with at most one `waitDurable` in flight per group sync), or
-   * dropped from `L` when durability reports `'lost'`.
+   * released in FIFO order as `durable(seq)` confirms them (with at most one `waitDurable` in flight per group sync),
+   * or dropped with per-entry durability wording when a leading commit is `'lost'` or `waitDurable` fails.
    */
   const gated: Array<{
     readonly seq: number
     readonly stepNumber: number
     readonly release: () => void
-    readonly drop: (reason?: 'durability-lost') => void
+    readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
     readonly log?: () => void
   }> = []
   let waitingSeq: number | undefined
@@ -1085,7 +1085,7 @@ export function system<N extends Net = Net>(host: {
     }
     leaving.push(
       Object.assign(() => question.end(outcome, wireHow(asked.id, asked.ref)), {
-        lost: (reason?: 'pre-commit' | 'durability-lost') =>
+        lost: (reason?: 'pre-commit' | 'durability-lost' | 'kept-stopped') =>
           question.end(
             refusal(
               'failed',
@@ -1093,7 +1093,9 @@ export function system<N extends Net = Net>(host: {
                 ? "This step's write failed before commit and the system stopped; nothing in the database was changed"
                 : reason === 'durability-lost'
                   ? "This step's commit was lost before reaching disk and the system stopped; nothing from it had left"
-                  : "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
+                  : reason === 'kept-stopped'
+                    ? "This step's rows were kept, but an earlier commit failed durability and the system stopped before its output left; it must not be retried as though refused"
+                    : "This step's write failed and the system stopped; whether its rows were kept is unknown, so it must not be retried as though refused",
             ),
             wireHow(asked.id, asked.ref),
           ),
@@ -3713,10 +3715,10 @@ export function system<N extends Net = Net>(host: {
     }
   }
   /**
-   * Stops the system (if not already stopped by a pre-commit failure) and drops every remaining queued output with
-   * either a definite `'durability-lost'` refusal or an unknown-outcome refusal (when `waitDurable` itself failed).
+   * Stops the system (if not already stopped by a pre-commit failure) and drops every remaining queued output,
+   * wording each dropped entry by its own `durability.durable(entry.seq)` answer (`'lost'`, `'durable'`, or `'not_yet'`).
    */
-  const settleGatedStop = (reason: 'durability-lost' | undefined, defectMessage: string, error?: unknown): void => {
+  const settleGatedStop = (defectMessage: string, error?: unknown): void => {
     waitToken = {}
     waitingSeq = undefined
     const alreadyBroken = broken
@@ -3736,7 +3738,8 @@ export function system<N extends Net = Net>(host: {
     try {
       for (const entry of dropped) {
         activeStep = entry.stepNumber
-        entry.drop(reason)
+        const status = durability!.durable(entry.seq)
+        entry.drop(status === 'lost' ? 'durability-lost' : status === 'durable' ? 'kept-stopped' : undefined)
         entry.log?.()
       }
       activeStep = undefined
@@ -3750,7 +3753,7 @@ export function system<N extends Net = Net>(host: {
   }
   /**
    * Durability reported `'lost'`: release any genuinely confirmed durable prefix, keep waiting if an earlier commit is
-   * still `'not_yet'`, or otherwise stop and drop every remaining entry from the exact first lost sequence `L`.
+   * still `'not_yet'`, or otherwise stop and drop every remaining entry worded by its own durability status.
    */
   const resolveLost = (target: number): void => {
     releaseConfirmed()
@@ -3762,7 +3765,6 @@ export function system<N extends Net = Net>(host: {
     }
     const firstLost = head ? head.seq : target
     settleGatedStop(
-      'durability-lost',
       `${called}'s commit seq ${firstLost} was lost before reaching disk, and it has stopped: nothing from seq >= ${firstLost} left.`,
     )
   }
@@ -3777,20 +3779,20 @@ export function system<N extends Net = Net>(host: {
         if (token !== waitToken) return
         waitingSeq = undefined
         if (outcome === 'durable') {
+          const before = gated.length
           releaseConfirmed()
           const head = gated[0]
           if (head && durability!.durable(head.seq) === 'lost') {
             resolveLost(head.seq)
             return
           }
-          scheduleDurabilityWait()
+          scheduleDurabilityWait(head && gated.length === before ? head.seq : undefined)
           pump()
           return
         }
         if (outcome === 'error') {
           releaseConfirmed()
           settleGatedStop(
-            undefined,
             `${called}'s durability wait failed, and it has stopped: whether its unsettled commits reached disk is unknown. ${said(error)}`,
             error,
           )
@@ -3849,15 +3851,15 @@ export function system<N extends Net = Net>(host: {
     }
   }
   /**
-   * Routes a committed step through the durability output gate: uses `max(commitSeq ?? readSeq, tailSeq)` as the
-   * barrier so both own writes, reads of non-durable external commits (`readSeq`), and speculative in-memory reads
-   * wait behind the monotonic durability watermark `D`.
+   * Routes a committed step through the durability output gate without comparing sequences across epochs:
+   * each writing step uses its own `commitSeq`, a read-only step uses `readSeq` (falling back to `tailSeq` when
+   * `readSeq === 0` while speculative entries are queued), and release is always decided per entry by `durable(seq)`.
    */
   const gateCommit = (
     commitSeq: number | null,
     readSeq: number,
     stepNumber: number,
-    prepared: { readonly release: () => void; readonly drop: (reason?: 'durability-lost') => void },
+    prepared: { readonly release: () => void; readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void },
     emitLog: (() => void) | undefined,
   ): number | 'wait' | undefined => {
     if (!durability) {
@@ -3866,7 +3868,7 @@ export function system<N extends Net = Net>(host: {
       return undefined
     }
     const tailSeq = gated.length > 0 ? gated[gated.length - 1]!.seq : 0
-    const effectiveSeq = Math.max(commitSeq ?? readSeq, tailSeq)
+    const effectiveSeq = commitSeq ?? (readSeq || tailSeq)
     const state = durability.durable(effectiveSeq)
     if (state === 'durable' && gated.length === 0) {
       prepared.release()
@@ -3887,7 +3889,7 @@ export function system<N extends Net = Net>(host: {
   ): {
     readonly check: () => void
     readonly release: () => void
-    readonly drop: (reason?: 'durability-lost') => void
+    readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
   } => {
     let committedRefs: string[] | undefined
     if (changed.size) {
@@ -3979,7 +3981,7 @@ export function system<N extends Net = Net>(host: {
       | {
           readonly check: () => void
           readonly release: () => void
-          readonly drop: (reason?: 'durability-lost') => void
+          readonly drop: (reason?: 'durability-lost' | 'kept-stopped') => void
         }
       | undefined
     let commitSeq: number | null = null

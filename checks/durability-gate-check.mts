@@ -1046,6 +1046,169 @@ await run(
         strictEqual(sys.idle(), true)
       },
     ],
+    [
+      'cross-epoch stop words each dropped commit by its own durable(seq) status and waits on head when tail resolves early',
+      async () => {
+        const E1 = 2 ** 32
+        // 1. a1 durable in epoch 1, a2 lost in epoch 1, b durable in epoch 2, c still not_yet in epoch 2.
+        {
+          const a1 = E1 + 9
+          const a2 = E1 + 10
+          const b = 2 * E1 + 2
+          const c = 2 * E1 + 3
+          const seqs = [a1, a2, b, c]
+          let next = 0
+          let depth = 0
+          let last = 0
+          let started = false
+          const truth = new Map<number, 'durable' | 'not_yet' | 'lost'>([[0, 'durable']])
+          const waiters: Array<{ readonly seq: number; readonly resolve: (s: 'durable' | 'lost') => void }> = []
+          const host: Transact = {
+            transactWithReceipt: (fn) => {
+              const outer = depth === 0
+              depth++
+              try {
+                const value = fn()
+                if (!outer) return { value, seq: null, readSeq: last }
+                if (!started) {
+                  started = true
+                  return { value, seq: null, readSeq: last }
+                }
+                const seq = seqs[next++]!
+                const readSeq = last
+                last = seq
+                truth.set(seq, 'not_yet')
+                return { value, seq, readSeq }
+              } finally {
+                depth--
+              }
+            },
+            durable: (s) => truth.get(s) ?? 'not_yet',
+            waitDurable: (s) =>
+              new Promise<'durable' | 'lost'>((resolve) => {
+                waiters.push({ seq: s, resolve })
+              }),
+          }
+          const sys = system({ side: 'backend', transact: host, onDefect: () => {} })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { W: { args: {}; answer: number } }>()({
+              data: { n: 0 },
+              answers: { W: (_, { data }) => answered(data.n + 1, { data: { n: data.n + 1 } }) },
+            }),
+          )
+          const asks = [
+            sys.ask(svc, 'W', {}),
+            sys.ask(svc, 'W', {}),
+            sys.ask(svc, 'W', {}),
+            sys.ask(svc, 'W', {}),
+          ] as const
+          await settle()
+          truth.set(a1, 'durable')
+          truth.set(a2, 'lost')
+          truth.set(b, 'durable')
+          truth.set(c, 'not_yet')
+          // Drain waiters: a1 releases ok, then tail wait on c/b triggers resolveLost on lost head a2.
+          while (waiters.length > 0) {
+            const w = waiters.shift()!
+            const s = truth.get(w.seq)
+            w.resolve(s === 'durable' ? 'durable' : 'lost')
+            await settle()
+            await settle()
+          }
+          const [o1, o2, o3, o4] = await Promise.all(asks)
+          deepStrictEqual(o1, { ok: true, value: 1 })
+          strictEqual(!o2.ok && o2.failure.kind, 'failed')
+          ok(!o2.ok && o2.failure.message.includes('was lost before reaching disk'))
+          strictEqual(!o3.ok && o3.failure.kind, 'failed')
+          ok(!o3.ok && o3.failure.message.includes("This step's rows were kept"))
+          ok(!o3.ok && o3.failure.message.includes('must not be retried'))
+          ok(!o3.ok && !o3.failure.message.includes('unknown'))
+          ok(!o3.ok && !o3.failure.message.includes('was lost before reaching disk'))
+          strictEqual(!o4.ok && o4.failure.kind, 'failed')
+          ok(!o4.ok && o4.failure.message.includes('whether its rows were kept is unknown'))
+          ok(!o4.ok && !o4.failure.message.includes('was lost before reaching disk'))
+          strictEqual(sys.idle(), true)
+        }
+
+        // 2. Tail (b, epoch 2) resolves durable while head (a2, epoch 1) is still not_yet: kernel waits on head (a2)
+        //    instead of spinning on tail (b), then releases both in order once a2 becomes durable.
+        {
+          const a1 = E1 + 1
+          const a2 = E1 + 2
+          const b = 2 * E1 + 1
+          const seqs = [a1, a2, b]
+          let next = 0
+          let depth = 0
+          let last = 0
+          let started = false
+          const truth = new Map<number, 'durable' | 'not_yet' | 'lost'>([[0, 'durable']])
+          const waitTargets: number[] = []
+          const waiters = new Map<number, (s: 'durable' | 'lost') => void>()
+          const host: Transact = {
+            transactWithReceipt: (fn) => {
+              const outer = depth === 0
+              depth++
+              try {
+                const value = fn()
+                if (!outer) return { value, seq: null, readSeq: last }
+                if (!started) {
+                  started = true
+                  return { value, seq: null, readSeq: last }
+                }
+                const seq = seqs[next++]!
+                const readSeq = last
+                last = seq
+                truth.set(seq, 'not_yet')
+                return { value, seq, readSeq }
+              } finally {
+                depth--
+              }
+            },
+            durable: (s) => truth.get(s) ?? 'not_yet',
+            waitDurable: (s) => {
+              waitTargets.push(s)
+              return new Promise<'durable' | 'lost'>((resolve) => {
+                waiters.set(s, resolve)
+              })
+            },
+          }
+          const sys = system({ side: 'backend', transact: host })
+          const svc = sys.start(
+            'svc',
+            state<{ data: { n: number } }, never, { W: { args: {}; answer: number } }>()({
+              data: { n: 0 },
+              answers: { W: (_, { data }) => answered(data.n + 1, { data: { n: data.n + 1 } }) },
+            }),
+          )
+          const p1 = sys.ask(svc, 'W', {})
+          const p2 = sys.ask(svc, 'W', {})
+          const p3 = sys.ask(svc, 'W', {})
+          await settle()
+          // Release a1 so the next coalesced wait targets tail b.
+          truth.set(a1, 'durable')
+          waiters.get(a1)!('durable')
+          deepStrictEqual(await p1, { ok: true, value: 1 })
+          await settle()
+          deepStrictEqual(waitTargets, [a1, b])
+          // Tail b resolves durable while head a2 is still not_yet -> kernel switches to waitDurable(a2).
+          truth.set(b, 'durable')
+          waiters.get(b)!('durable')
+          await settle()
+          await settle()
+          deepStrictEqual(waitTargets, [a1, b, a2])
+          // Head a2 becomes durable -> both a2 and b release cleanly.
+          truth.set(a2, 'durable')
+          waiters.get(a2)!('durable')
+          deepStrictEqual(await Promise.all([p2, p3]), [
+            { ok: true, value: 2 },
+            { ok: true, value: 3 },
+          ])
+          strictEqual(sys.idle(), true)
+          sys.stop()
+        }
+      },
+    ],
   ],
   async ({ every }) => {
     for (const mode of ['all-durable', 'lose-at-1', 'lose-at-2', 'fail-wait'] as const) {
