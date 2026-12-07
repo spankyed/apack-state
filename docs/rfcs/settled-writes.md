@@ -6,7 +6,7 @@ Request for comments, December 6, 2026
 before it merges, a fifth to own-work of every kind that can follow it, a sixth that leaves one way to write work
 that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
-with three defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
+with four defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
 described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level export or a
 second kind of thing: it is a contract for work a state already declares.
@@ -469,6 +469,21 @@ with what `work` returned as a hint and never as the truth, and the system runs 
 starts. Making the change visible first and recording it second means one reconciliation finds both halves. All 24
 sites are of this kind.
 
+apack's installs already work this way, and from the disk, not from rows. A pack's directory is what makes it
+installed, and `installed-packs.json` beside it holds only what the directory cannot say. Before any discovery, boot
+puts back a build that a replacement cut short had moved aside, restores its record and removes stale staging
+(`prepareHostDataDirs`), and then builds the packs system's view from the directories. `COMMIT_INSTALL` starts the
+pack and broadcasts, and writes no row about the install. So a lost `COMMIT_INSTALL` leaves what a kept one leaves:
+the next boot finds the directory and starts the pack.
+
+**An answer about files is true only once the files are synced.** The gate (section 4) holds an answer until the
+store has synced the step's commit, and that commit says nothing about a file. Work that writes outside the store
+and answers for it syncs what it wrote, and the directory of each rename, before the step that answers. apack's
+installer does not: `writeInstalledPacks` writes a temporary file and renames it with no sync of the file or its
+directory, and nothing under `apack-host/src/packs` or in `replace-dir.ts` calls `fsync`. That holds through a crash
+of the process and not through a loss of power, after which a pack the user was told is installed can be missing, at
+its previous build, or have its record back as it was. The work is the installer's and not the gate's.
+
 **Outside, and it cannot be listed.** This is where a row of intent is needed, and it is the one place. No site in
 apack is of this kind today.
 
@@ -482,14 +497,14 @@ so a `call`, a `load`, an ask leaving the system and a timer being armed all wai
 is started from that queue too. No case in `checks/durability-gate-check.mts` has a call, a load or own-work in it.
 
 The rule proposed: **every launch waits for `D`. A launch may go ahead of it only where its work is declared as work
-that can be found and done again from the durable rows.** That is declared on the work, and never read off the key
-the work is written under.
+that start-up finds and does again, from the durable rows or from the disk.** That is declared on the work, and
+never read off the key the work is written under.
 
-| Work | Can it be found and done again from durable rows? |
+| Work | Is it found and done again when the system starts? |
 |---|---|
 | A read | Yes |
 | A result built aside and linked in a commit (section 3, in the store) | Yes: unlinked, it is free again |
-| A change outside that can be listed, in a state that reconciles when it starts | Yes: a crash in the middle of the work leaves what a launch followed by `lost` leaves, and the reconciliation finds both |
+| A change outside that can be listed, in a state that reconciles when it starts | Yes: a crash in the middle of the work leaves what a launch followed by `lost` leaves, and the reconciliation finds both. apack's installs are of this kind (section 3) |
 | A change outside that cannot be listed | No: its row of intent has to be durable before the request leaves |
 
 An earlier draft of this section said that a write's launch waits and a read's does not. That rests on something the
@@ -518,6 +533,9 @@ sync. What is recorded now is the one meaning the exemption has when a call site
 So a write is held at `D` only when it is declared work: a `call`, or a two-phase answer. Every site in section 1 is
 in a plain `async` handler today and writes with no relation to `D`. This is the third reason behind section 2.6,
 after an asker leaving and a drain.
+
+Nor does the gate answer for anything outside the store. An answer that says a file is in place waits for the sync
+of a commit that does not mention the file (section 3).
 
 **The watermark moves only when somebody syncs.** In hardwood's door at `3c7f9ff`, `durable(seq)` reads and
 `wait_durable(seq)` syncs, and nothing runs in the background. Its design has syncs running back to back while
@@ -555,19 +573,31 @@ number its reader slot holds. `durable` is answered for `seq ?? readSeq`, where 
 whenever the unit wrote nothing. The gate's barrier is then `seq ?? readSeq` for every step, with no rule of its own
 for a step that wrote nothing.
 
+Two things were settled after that:
+
+- **Numbers are ordered across hardwood's epochs, and durability is not.** elmdb gives JavaScript
+  `(epoch << 32) | place` (`seq_to_u64`, `crates/elmdb-hardwood/src/layout.rs` at `de4fdc36`), so a number of a later
+  epoch is above every number of an earlier one. hardwood answers a number by its own epoch, and its design says of a
+  number of an earlier epoch: "It is never compared with a number of another epoch." So the gate keeps no watermark
+  of its own. Each entry held awaits `waitDurable` for its own number, and the queue lets out its head when the
+  head's answer arrives. The fourth defect below is #186 doing otherwise.
+- **`close()` syncs once more**, answers the waits that sync covers, and rejects the rest as closed, which the gate
+  reads as unknown.
+
 Four things are open between the two repositories:
 
-- whether the number JavaScript is given is ordered across hardwood's epochs. #186 keeps a watermark of its own and
-  compares with `<=`, and hardwood never compares a number of an earlier epoch with the durable number. If it is not
-  ordered, the gate asks `durable(seq)` for each entry and compares nothing itself;
-- what `close()` does with waits that are pending: reject them, which the gate reads as unknown, or answer those the
-  closing sync covers;
-- whether the middle answer is spelled `not_yet`, as #186 types it, or `notYet`, as elmdb's owed spec has it;
-- whether `transact`'s `waitDurable` option stays in the node binding.
+- whether the middle answer is spelled `not_yet`, as #186 types it, or `notYet`, as elmdb's owed spec has it.
+  elmdb's session and this RFC lean to `not_yet`;
+- whether `transact`'s `waitDurable` option stays in the node binding. Both lean to dropping it there and keeping
+  the blocking wait in Rust;
+- what elmdb does at epoch 2^21, past which the number is not exact in JavaScript. What is asked is a refusal, and
+  never a rounded number;
+- whether hardwood's answer for a number of an earlier epoch, by the end its epochs tree records, is built at the
+  commit elmdb pins. The design has it; the door was not read for it.
 
-### Three defects in #186 as it stands
+### Four defects in #186 as it stands
 
-All three are from reading the change at `3f858a2`, with hardwood's code for what the store answers. None was run.
+All four are from reading the change at `3f858a2`, with hardwood's code for what the store answers. None was run.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -585,9 +615,19 @@ All three are from reading the change at `3f858a2`, with hardwood's code for wha
    commit "was lost before reaching disk". A refused wait says the outcome is unknown, and the commit may be kept.
    What is proposed: a rejection is answered as a failed plain `transact` is today, with "whether its rows were kept
    is unknown".
+4. **A commit lost in an earlier epoch is let out by a later one.** The kernel keeps a watermark of its own:
+   `releaseUpTo` lets out every entry whose number is at or below it without asking the store, the path for a step
+   that wrote nothing compares the same way, and `lostFrom` lets out what is below the lost number by
+   `releaseUpTo(fromSeq - 1)`. After a recovery that comparison is false. A step commits and is held; a sync fails,
+   recovery loses that commit and opens a new epoch, and a later step commits there while the first is still held
+   and answered `not_yet`. #186 then waits on the newest entry, is told it is durable, raises its watermark to that
+   number, and lets out the lost step's answer under it. What is proposed is above: no watermark and no arithmetic on
+   a number in the kernel, each entry answered for itself and let out in the queue's order, and a head answered
+   `lost` stops the system and drops what is behind it, as now.
 
-All of this can be modelled now. The model runs against the contract (a watermark that only moves forward, or `lost`
-from one commit on) on `checks/store.mts`'s schedule-controlled frontier, and does not touch elmdb. Only the check on
+All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
+forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
+schedule-controlled frontier, and does not touch elmdb. Only the check on
 elmdb itself waits for v3. Section 5.1 adds one more thing that waits for `D`: a drain's resolving.
 
 ## 5. Where the contract meets drain and the run combinators
@@ -761,13 +801,20 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 - Whether `acceptInstalledPack` sends through `tell` before the commit at the K sites.
 - Whether any R broadcast could go without a window showing something stale. Nine sites exist only to send again a
   list that is held in a registry object, outside any state, where no view can follow it.
-- #186's checks were not run, and no defect in section 4 was reproduced. All three are from reading its kernel beside
+- #186's checks were not run, and no defect in section 4 was reproduced. All four are from reading its kernel beside
   hardwood's door and `Hold::durable` and `Hold::sync` at `3c7f9ff`.
 - Section 4's worker and `readSeq` are agreed and not built, and elmdb's node binding was searched for `waitDurable`
   and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's
   reading of its door tests, not checked here.
-- Whether any state in apack reconciles when it starts in the sense section 4's table needs. The packs runtime reads
-  the disk at boot; whether that settles an install cut short was not read.
+- Section 3's account of apack's installs was read at `1b6afd4107`: `discovery.ts` and `installed.ts` for what the
+  record is, `server/src/runtime/index.ts` for when boot repairs, and `COMMIT_INSTALL` in the packs system.
+  `recoverStagingDirs`, `replaceDir` and `preparePack` were not read through here; what they do is the hardwood
+  session's reading. Whether starting a pack inside `COMMIT_INSTALL` writes rows was not checked. That nothing on
+  the path is synced is from reading `writeInstalledPacks` and a search for `fsync` under `apack-host/src/packs`,
+  `apack-host/src/features/packs` and in `replace-dir.ts`.
+- Section 4's fourth defect is from reading #186's `releaseUpTo`, `lostFrom` and `scheduleDurabilityWait` beside
+  hardwood's design text on epochs. Whether hardwood's door answers a number of an earlier epoch as the design says
+  was not read, and no recovery was run.
 - How much of #181's kernel path the calls path would replace (section 6.1).
 - The terminal's 12 call sites one by one. The restart's three were read; the other nine were counted. Whether each
   is reached from work a state declares was not checked, and one reached from elsewhere gets nothing from section 2.5
@@ -789,7 +836,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 
 ## 10. Sequence and gates
 
-1. **The model first.** Nine properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
+1. **The model first.** Ten properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
    feasible and from a seed where it is not:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
@@ -800,6 +847,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
    - with a second writer on the store, a step that wrote nothing lets nothing out before `D` has passed the
      snapshot it read;
    - a wait the store refuses is answered as unknown, and never as lost;
+   - a commit a recovery lost is never let out, whatever is durable in a later epoch;
    - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`. Section 2.5 is a
@@ -807,7 +855,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 3. **#182, after #181.** Both change `src/kernel.ts` and five of the same other files, so the second is rebuilt on
    the first, and what a drain waits for is decided by section 2.1. Points 1, 2 and 5 of section 5.1 are cases in
    `checks/owned-execution-check.mts`.
-4. **The gate rule of section 4**, in #186 or after it, with its three defects and point 4 of section 5.1.
+4. **The gate rule of section 4**, in #186 or after it, with its four defects and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
 6. **Section 2.6**, once question 3 is answered: apack moves its `run` bodies and `async` handlers, and the change
    that makes the old forms not compile follows it.
