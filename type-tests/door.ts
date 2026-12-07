@@ -258,6 +258,8 @@ export const followsThePath = [
 // Children that mark one field with two types: which of them a move into their parent enters is what its type says
 type Two = { states: { idle: {}; p: { states: { a: { given: { id: string } }; b: { given: { id: number } } } } } }
 type First = { states: { idle: {}; p: { initial: 'a'; states: Two['states']['p']['states'] } } }
+type Missing = { states: { idle: {}; p: { initial: 'aa'; states: Two['states']['p']['states'] } } }
+type PartlyMissing = { states: { idle: {}; p: { initial: 'a' | 'aa'; states: Two['states']['p']['states'] } } }
 type Either = { states: { idle: {}; p: { initial: 'a' | 'b'; states: Two['states']['p']['states'] } } }
 const p = { initial: 'a', states: { a: { data: { id: given } }, b: { data: { id: given } } } } as const
 export const startsIn = [
@@ -320,6 +322,22 @@ export const startsIn = [
     states: {
       idle: { on: { INC: () => ({ at: 'p.a', data: { id: 'x' } }) } },
       p: { ...p, initial: (): 'a' | 'b' => 'b' },
+    },
+  }),
+  state<Missing, E>()({
+    initial: 'idle',
+    states: {
+      idle: {},
+      // @ts-expect-error a shape that starts in a state it does not have defines nothing, whatever is written
+      p: { ...p, initial: 'a' },
+    },
+  }),
+  state<PartlyMissing, E>()({
+    initial: 'idle',
+    states: {
+      idle: {},
+      // @ts-expect-error nor does one that names a state it has beside one it does not
+      p: { ...p, initial: 'a' },
     },
   }),
 ]
