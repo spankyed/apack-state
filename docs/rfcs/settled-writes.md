@@ -948,11 +948,12 @@ properties hold, and not when its cases pass.
    phase, which is what section 2.5 cannot hold. That is apack's change and not this repository's.
 
 5. **The gate, built again on the kernel of step 3**, as a draft pull request of this repository's own. It can start
-   as soon as step 3 is in and does not wait for step 4. #186 is read for it and is not merged or rebased: it
-   has neither #181 nor #182 under it, and each pair of the three conflicts in `src/kernel.ts` (section 9). What it takes from #186 at `cf44e5b` is the queue that every launch leaves by, no watermark in the
-   kernel, `readSeq` as the barrier of a step that wrote nothing, and a refused wait answered as unknown. What it
-   does that #186 does not is the fifth defect of section 4 and point 4 of section 5.1. After step 3 everything that
-   awaits is declared work, so it holds all of it with no further change in apack.
+   as soon as step 3 is in and does not wait for step 4. #186 is read for it and is not merged or rebased: it has
+   neither #181 nor #182 under it, and each pair of the three conflicts in `src/kernel.ts` (section 9). What it takes
+   from #186 at `cf44e5b` is the queue that every launch leaves by, no watermark in the kernel, `readSeq` as the
+   barrier of a step that wrote nothing, and a refused wait answered as unknown. What it does that #186 does not is
+   the fifth defect of section 4 and point 4 of section 5.1. After step 3 everything that awaits is declared work, so
+   it holds all of it with no further change in apack.
 
    It is built against the store's contract of section 4 on `checks/store.mts`'s frontier, and stays a draft until
    elmdb v3 gives JavaScript that contract. At [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not:
