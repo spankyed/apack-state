@@ -20,12 +20,12 @@ already declares.
 | 2.4 | `work` may ask another system | #181 at `d74a46d` |
 | 2.6 | A handler is synchronous, and whatever awaits is declared work | Step 2 of section 10 |
 | 2.7 | A state may postpone what it cannot take yet | Step 3 |
-| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `9963156`: five defects fixed, four open |
+| 4 | Every launch waits for the durability watermark | [#186](https://github.com/spankyed/apack-state/pull/186) at `bc646c5`: one defect open |
 | 5.1 | A drain waits for the work and resolves at the watermark | Step 4, for which [#182](https://github.com/spankyed/apack-state/pull/182) is read |
 
 **What is decided.** All of it is accepted, in this order (section 10):
 
-1. #181 merges, and then #186, once the four defects open in it at `9963156` are fixed (section 4).
+1. #181 merges, and then #186, once the one defect open in it at `bc646c5` is fixed (section 4).
 2. Section 2.6 is the next change. An `async` handler no longer compiles, and this repository's own checks and
    documents move with it.
 3. Postponement (section 2.7), before drain.
@@ -90,7 +90,7 @@ only read, and what was not verified.
 | apack-state `master`, with its plan for run combinators | `6b5ba07` |
 | #181, two-phase answers | `f41e532`, then `d74a46d` |
 | #182, graceful drain | `fb5c994` |
-| #186, the durability gate | `3f858a2`, `cf44e5b`, `d7a598f`, then `9963156` |
+| #186, the durability gate | `3f858a2`, `cf44e5b`, `d7a598f`, `9963156`, then `bc646c5` |
 | apack's `monorepo`, on `feat/state-cutover-hardening` | `1b6afd4107` |
 | [apack#736](https://github.com/spankyed/apack/pull/736), which takes routing out of apack's bus | `f5b21c2` |
 | hardwood `master` | `3c7f9ff`, then `82f2845` |
@@ -751,9 +751,9 @@ its property notes what the store answers at each launch.
 At `9963156` #186 holds one thing more: what `sys.read` and `sys.snapshot` answer. A step's states are published
 as the step is let out, so a subscriber told of one step does not read a later step that is not yet durable. It
 follows that a host does not read its own step back until that step's sync: not right after a `send`, not after a
-`start` behind a commit that is not synced, and not inside `afterTransact`. What is proposed: keep it, and say it
-in `docs/guarantees.md`, which is silent on it. A rule that subscribers are told at `D` and read ahead of it would
-hand a subscriber states no notice it was given describes.
+`start` behind a commit that is not synced, and not inside `afterTransact`. What is proposed: keep it. A rule
+that subscribers are told at `D` and read ahead of it would hand a subscriber states no notice it was given
+describes. At `bc646c5` `docs/guarantees.md` and `docs/api.md` say it.
 
 The rule proposed: **every launch waits for `D`. A launch may go ahead of it only where its work is declared as work
 that start-up finds and does again, from the durable rows or from the disk.** That is declared on the work, and
@@ -897,8 +897,8 @@ contract reaches JavaScript yet.
 Four were found by reading the change at `3f858a2` beside hardwood's code, and each was reproduced by a probe that
 asserted it. #186 at `cf44e5b` fixed all four and had one defect of its own, the fifth below, which `d7a598f` fixes.
 [settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against `d7a598f`: five cases, one for each
-defect, assert what its fix does, and all pass there and at `9963156`. Its store is made by hand, since a commit has
-to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own throw.
+defect, assert what its fix does, and all pass there, at `9963156` and at `bc646c5`. Its store is made by hand, since a
+commit has to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -941,7 +941,7 @@ to fail after its unit ran: a `transact` that throws before running it is taken 
    [#186](https://github.com/spankyed/apack-state/pull/186#issuecomment-7474185527), and fixed at `d7a598f`: the
    asker of a durable commit is told "This step's rows were kept, but an earlier commit failed durability".
 
-### #186 at `9963156`
+### #186 at `9963156` and at `bc646c5`
 
 A later review of `d7a598f`, not this document's, found six more defects, and `9963156` fixes them. Each was read
 at that head beside its fix:
@@ -956,8 +956,9 @@ at that head beside its fix:
 | Across epochs, a wait was asked for a number already durable | The wait is for the newest entry still answered `not_yet` |
 
 The stop is what section 5.1 says of it: `stop` gives a write up, and a drain is the way that waits. Four defects
-are open at `9963156`. Each is asserted by a case of
-[settled-writes-186-stop-probe.mts](settled-writes-186-stop-probe.mts), which passes while they stand.
+were open at `9963156`, and `bc646c5` fixes them. Each is asserted by a case of
+[settled-writes-186-stop-probe.mts](settled-writes-186-stop-probe.mts), which passes at `9963156` and fails at
+`bc646c5`.
 
 1. **A stop of the whole system reports a write as failed when none failed.** An entry the stop drops is worded by
    what the store answers for it, and no wording says the system was stopped. With a commit waiting for its sync,
@@ -965,25 +966,43 @@ are open at `9963156`. Each is asserted by a case of
    asker of a step behind it that wrote nothing is told "An earlier commit failed durability and the system
    stopped". Both steps are logged `lost`. Nothing failed, and the row is on disk after the next sync. What is
    proposed: an entry dropped by a stop has a reason of its own, which says the system was stopped before the
-   step's commit was confirmed, and for a step that wrote nothing that it changed nothing.
+   step's commit was confirmed, and for a step that wrote nothing that it changed nothing. Fixed at `bc646c5`: the
+   writer is told "The system stopped before this step's commit was confirmed durable; whether its rows were kept
+   is unknown", the other that nothing was changed, and no defect is reported.
 2. **A loss met during a stop is not reported.** When the store already answers `lost` as the stop runs, the asker
    is told, and no defect is reported until a later step meets the lost commit. What is proposed: the stop reports
-   it as the gate does anywhere else.
+   it as the gate does anywhere else. Fixed at `bc646c5`: the stop reports the defect.
 3. **A step refused at its commit answers ahead of the step before it.** Its stop waits at the end of the queue,
    and its own askers are answered at once. The refusal is true, so nothing false is said, but it leaves ahead of
-   what an earlier step said. What is proposed: its answers wait in the same entry as its stop.
+   what an earlier step said. What is proposed: its answers wait in the same entry as its stop. Fixed at
+   `bc646c5`, and the fix has the defect below.
 4. **The log cannot say which loss it was.** `status: 'lost'` now stands for five outcomes: refused before the
    commit, lost by the store, kept while the system stopped, nothing written, and unknown. An asker is told which.
    The log is not, and `docs/api.md` still defines `lost` as an outcome that is unknown. What is proposed: the log
-   carries the reason the asker was given.
+   carries the reason the asker was given. Fixed at `bc646c5`: `StepLog.lostReason` is one of seven reasons, and
+   `docs/api.md` defines each.
 
-Two things about its check. The property's `kill-stop` mode asserts nothing about what an asker is told, which is
-how the first of these passes it. Its `all-durable` mode asserts an answer only where one arrived, so no schedule
-fails for an answer that never leaves. It is not vacuous: of 285 schedules in that mode, 270 saw a send, a launch
-and a subscriber's notice.
+One defect is open at `bc646c5`, and it is not behind a frontier.
+[settled-writes-186-asker-probe.mts](settled-writes-186-asker-probe.mts) asserts it, and fails at `9963156`.
 
-With #181, one more thing is to be fixed by the second to merge (section 9): when the commit of a `prepare` is lost,
-its asker is told `abandoned`, and the step's log records no answer.
+- **A state whose ask is answered by a step that is lost is cancelled, and never told.** To keep a refused step's
+  answers in order, the step's own answers now leave with its stop, and the stop runs after every state has been
+  ended. An asker outside the system still hears the refusal. A state of the same system that asked from its `run`
+  has been ended by then, so its ask throws "Cancelled: GET was cancelled before it finished" where at `9963156` it
+  was answered `failed`. That is so on a plain `transact`, which is every system apack runs today, and it fails one
+  case of #181 on a merge (section 9). What is proposed: where nothing is held ahead of the refused step, which is
+  always so without a frontier, its answers leave before the states are ended, as before. They wait with the stop
+  only when the queue holds an earlier step.
+
+Two things about its check at `9963156` are closed at `bc646c5`. The property's `kill-stop` mode asserted nothing
+about what an asker is told, and now asserts the stop's wording and that no defect is reported. Its `all-durable`
+mode asserted an answer only where one arrived, and now ends by syncing everything and asserts each answer and that
+the system is idle. It was not vacuous at `9963156`: of 285 schedules in that mode, 270 saw a send, a launch and a
+subscriber's notice. That count was not taken again.
+
+With #181, two things are to be fixed by the second to merge (section 9). When the commit of a `prepare` is lost,
+its asker is not told that it was lost. When a stop drops it, its asker is told `abandoned` while the log says
+`stopped-unconfirmed`.
 
 All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
 forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
@@ -1210,19 +1229,23 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 
 - #182's owned-execution check (24 cases) passes at the head it had when it was run. The whole suite was not run
   on it.
-- #186 at `9963156`: the typecheck, the lint, the API check and the whole node suite pass (60 files, 1,607 cases).
-  Its gate check is 14 cases and a property in seven modes. A copy of the property that counts what each schedule
-  observed gave section 4's 270 of 285.
+- #186 at `9963156` and again at `bc646c5`: the typecheck, the lint, the API check and the whole node suite pass (60
+  files, 1,607 cases at each). Its gate check is 13 cases and a property in seven modes. At `9963156` a copy of the
+  property that counts what each schedule observed gave section 4's 270 of 285.
 - Section 4's first five defects are probed against a store made by hand, which answers as hardwood's
-  `Hold::durable` reads. The probe was run on #186 at `d7a598f` and at `9963156`. The four open at `9963156` are
-  probed on `checks/store.mts`'s memory store, run at that head. No recovery was run on hardwood or on elmdb.
-- #181 (`d74a46d`) was merged into #186 (`9963156`) in a worktree and the merge then undone. It conflicts in one
-  place, 20 lines, where an answer words a loss. With #186's side kept it type-checks, and #181's answer check, the
-  gate check, the kernel check and the calls check pass on it (171 cases). A two-phase answer was probed there: its
-  `work` starts after the sync of `prepare`'s commit and its answer leaves after the sync of `done`'s, in two waits.
-  With `prepare`'s commit lost, the asker is told `abandoned`, "It stopped before answering", and the step's log
-  records no answer: #181's handler for a lost step takes no reason, and the states are ended before the entries
-  are dropped.
+  `Hold::durable` reads. The probe was run on #186 at `d7a598f`, `9963156` and `bc646c5`. The four open at
+  `9963156` are probed on `checks/store.mts`'s memory store: every case passes there, and every case fails at
+  `bc646c5`, where what each then does was read from a second run. The one open at `bc646c5` is probed on a plain
+  `transact`, and was run at both heads. No recovery was run on hardwood or on elmdb.
+- #181 (`d74a46d`) was merged into #186 in a worktree, at `9963156` and at `bc646c5`, and the merge then undone. At
+  `9963156` it conflicts in one place, 20 lines, where an answer words a loss, and at `bc646c5` in two. With #186's
+  side kept it type-checks at both. A two-phase answer was probed there: its `work` starts after the sync of
+  `prepare`'s commit and its answer leaves after the sync of `done`'s, in two waits. Of #181's answer check, the gate
+  check, the kernel check and the calls check, all 171 cases pass at `9963156`. At `bc646c5` 170 pass, and one of
+  #181's fails for section 4's open defect: "two-phase same-step answering-state exit followed by lost() settles
+  abandoned once with no duplicate sent entry". With `prepare`'s commit lost at `bc646c5`, the asker is told the
+  outcome is unknown and the step's log records no answer: #181's handler for a lost step takes no reason. With a
+  stop over it, the asker is told `abandoned`, since the stop's own step ends the state before the entry is dropped.
 - A merge of #181, #182 and #186 was tried and not finished. Each pair conflicts in `src/kernel.ts`: #181 (`d74a46d`)
   with #182 in two places, and in `docs/plan.md`; #181 with #186 in one; #182 with #186 in four, counted at
   `d7a598f` and not again. #181 with #182 was resolved by hand, taking #182's pump loop with #181's test for a stale
@@ -1296,8 +1319,10 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 - How much of #181's kernel path the calls path would replace (section 6.1).
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
-- #186's CI at `9963156`, its mutation jobs among it, which had not finished when the head was read.
+- #186's CI at `bc646c5`, which had not finished when the head was read.
 - A stop of the whole system whose own step is refused at its commit. A probe of it did not reach the case.
+- Whether an ask whose handler was not made is answered ahead of held steps when its step is refused. The code at
+  `bc646c5` reads so, and it was not run.
 - Section 4's condition on hardwood, by a run. elmdb#326's ignored test asserts the case, and it was not run here.
   Nor was it read whether elmdb's worker asks again for a waiter it holds once the session's epoch has begun.
 - What the app does across a real sleep. Section 11.5 takes what a bare timer does on each platform from the
@@ -1310,8 +1335,8 @@ exhaustively where that is feasible and from a seed where it is not. A change is
 and not when its cases pass.
 
 1. **#181 merges, and then #186.** The text allows either order: a trial merge of the two conflicts in one place
-   in `src/kernel.ts` (section 9). #186 goes second because it is not accepted at `9963156`. It has the first five
-   defects of section 4 fixed and four open, and the second to merge also words the loss of a `prepare`'s commit,
+   in `src/kernel.ts` (section 9). #186 goes second because it is not accepted at `bc646c5`. It has one defect of
+   section 4 open, and the second to merge also words the loss of a `prepare`'s commit,
    which is the gate's to word. It does nothing for a store that is a plain `transact`, so it changes nothing in
    apack until elmdb v3 gives JavaScript the store's contract. At
    [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are
@@ -1334,6 +1359,8 @@ and not when its cases pass.
      lost when neither is so;
    - a loss the gate meets is reported as a defect, at a stop as anywhere else;
    - nothing a step says leaves before what an earlier step says;
+   - whoever asked in a step that is lost is told so, a state of the same system included, with a frontier or
+     without one;
    - with #181, the asker of a two-phase answer whose `prepare` commit is lost is told that it was lost.
 2. **Section 2.6.** The types that refuse an `async` handler and an `async run`. `outside`, `defer` and `sleep` go,
    `onExit` is left to steps, and three scopes become two. apack-state's own checks and documents move in the same
