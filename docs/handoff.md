@@ -32,20 +32,17 @@ finding is fixed and it passes the case 208 adds.
 | Stage | Open |
 |---|---|
 | 1 to 3 | None |
-| 4 | 70, each a claim with no differential: `core/` is to be held to the reference on it by `checks/core/differential.test.mjs` |
-| 5 | The 70 of stage 4, and none of its own |
-| 6 | Not begun: the 70 of stage 4 |
+| 4 to 6 | None |
 
-`npm run gate -- 4` lists each. They close when `core/` is on `master` and its differential tells the reference's
-mutants from the reference: measured at 1500 sequences it killed 269, missed 88 and could not run 65; about 40 of
-the missed are of the models and the store, and about 45 are of the kernel (freezing, timers, work called in the
-step, asks, holds, order, reconciling). core-kernel has the list.
+Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference
+input by input, `gate.test.mjs` the two gates, and `host.test.mjs` the simulated host under every order. Each mark
+there was placed with a mutant of `core/` or of the host that only its check kills. Stage 6 lists nothing because
+the ledger has no need for apack's move: that is the pull request left for the owner, below.
 
 ## What is left
 
 - `core/` on `master`, then `package/index.ts` makes its system from `core` (one line) and the checks that list
   kernels (host, runtime, real, door, package, models) list it. They pass on `core` at ad98905 in a scratch tree.
-- The differential marks of stage 4.
 - Stage 6: apack on the new package, as one pull request left for the owner. Not begun. apack installs the old
   kernel by release tarball; about 194 files import it, about 70 definitions and 150 fixtures are written for it,
   and its generated facade (`forNet`) becomes `stateIn<PackNet>(resolve)`.
@@ -78,7 +75,8 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
   it does not compile: it names the child. Before, the door asked for all their fields, which the kernel refuses.
 - A stop is modelled with a store durable as far as it said, and with one flushed as it closes.
 - The host is one program over ports, and the model host is that program on simulated ports.
-- The per-input check of `core/` against the reference is core-kernel's, in `checks/core/`. No second one is written.
+- The per-input check of `core/` against the reference is core-kernel's, in `checks/differential/`. No second one is
+  written.
 - A value is as deep as it is: no limit on depth in the contract, and a kernel walks a value without the stack.
 - An ask made of a system that has closed ends at once, as the kind its close was.
 
