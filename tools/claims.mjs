@@ -500,9 +500,21 @@ export const CLAIMS = [
   },
   {
     id: 'gate.closed-gives-back',
-    says: 'When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it.',
+    says: 'When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired that no release that left has given back is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it.',
     from: 'review of pull request 194',
     needs: { differential: 4, real: 5 },
+  },
+  {
+    id: 'gate.closed-ends-asks',
+    says: 'When the gate halts or is stopped, the runtime ends every ask it delivered that neither an answer that left nor a dropped step has ended: as `lost` after a halt, and as `unconfirmed` after a stop. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept.',
+    from: 'review of pull request 194',
+    needs: { differential: 4, real: 5 },
+  },
+  {
+    id: 'gate.loss-after-close',
+    says: 'A store that says it kept less than it had said it was durable up to has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped.',
+    from: 'review of pull request 194',
+    needs: { conformance: 1 },
   },
   {
     id: 'gate.absent-without-a-watermark',

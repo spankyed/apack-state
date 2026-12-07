@@ -450,8 +450,10 @@ export type GateOutput =
   | { readonly kind: 'defect'; readonly message: string }
   /**
    * Stop the system: its store lost what the configuration was built on. No step is taken to do it. The runtime
-   * gives back what it has outside by itself: it aborts every signal, releases what it holds once each acquire has
-   * ended, and takes back every timer. It does the same after it tells the gate `stop`.
+   * gives back what it has outside by itself: it aborts every signal, releases what it holds that no release that
+   * left has given back, once each acquire has ended, and takes back every timer. It ends every ask it delivered
+   * that neither an answer that left nor a dropped step has ended, as `lost`. It does the same after it tells the
+   * gate `stop`, which no stop of the kernel need come before, and those asks end as `unconfirmed`.
    */
   | { readonly kind: 'halt' }
 
@@ -464,7 +466,8 @@ export interface GateConfig {
 /**
  * Holds the outputs of steps that committed until the store is durable past them. A step leaves when the store is
  * durable up to its commit and every step committed before it has left. Once it has halted or stopped it holds
- * nothing: a step committed after is dropped as it arrives.
+ * nothing: a step committed after is dropped as it arrives. A store that says it kept less than it had said it was
+ * durable up to is a defect whenever it says so, a closed gate included, and halts a gate that has not halted.
  */
 export interface Gate {
   /** `watermark` is whether the store says how far it is durable. Where it does not, a step leaves as it commits. */

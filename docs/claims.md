@@ -11,11 +11,11 @@ runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 73 | 58 |
+| 1 | The contract and the reference | 74 | 59 |
 | 2 | Exemplars and the typed door | 7 | 6 |
 | 3 | Models | 23 | 0 |
-| 4 | The kernel and the simulated host | 74 | 0 |
-| 5 | The runtime | 4 | 0 |
+| 4 | The kernel and the simulated host | 75 | 0 |
+| 5 | The runtime | 5 | 0 |
 | 6 | apack moves | 0 | 0 |
 
 ## Kinds of evidence
@@ -159,7 +159,9 @@ runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 | `gate.loss-is-reported` | A commit the store says was lost has none of its outputs leave, has its asks end as failed with the reason, is reported as a defect, and stops the system. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `gate.stop-keeps-what-is-durable` | A stop lets go every held step that is already durable, as it was, and drops the rest, each with why. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `gate.readers-see-what-left` | A reader is given the configuration of the last step the gate let go, and never that of a step still held or dropped. | review of pull request 194 | conformance, by stage 1: `conformance/gate.ts`<br>differential, by stage 4: open<br>real, by stage 5: open |
-| `gate.closed-gives-back` | When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it. | review of pull request 194 | differential, by stage 4: open<br>real, by stage 5: open |
+| `gate.closed-gives-back` | When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired that no release that left has given back is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it. | review of pull request 194 | differential, by stage 4: open<br>real, by stage 5: open |
+| `gate.closed-ends-asks` | When the gate halts or is stopped, the runtime ends every ask it delivered that neither an answer that left nor a dropped step has ended: as `lost` after a halt, and as `unconfirmed` after a stop. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept. | review of pull request 194 | differential, by stage 4: open<br>real, by stage 5: open |
+| `gate.loss-after-close` | A store that says it kept less than it had said it was durable up to has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped. | review of pull request 194 | conformance, by stage 1: `conformance/gate.ts` |
 | `gate.absent-without-a-watermark` | With a store that only commits, a step’s outputs leave when its commit returns. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>differential, by stage 4: open |
 
 ## Drain and stop

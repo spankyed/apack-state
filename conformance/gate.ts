@@ -254,7 +254,95 @@ export const gate: readonly Case[] = [
         'its ask ending as unconfirmed too',
       )
       equal(b.tell({ kind: 'durable', upTo: 9 }), [], 'whatever the store says')
-      equal(b.tell({ kind: 'lost', durable: 0, why: 'late' }), [], 'and a loss after a stop halts nothing')
+      equal(b.tell({ kind: 'lost', durable: 9, why: 'late' }), [], 'and a loss of nothing that left halts nothing')
+      equal(b.tell({ kind: 'stop', durable: 9, why: 'again' }), [], 'nor does a second stop')
+    },
+  },
+
+  // holds: gate.loss-after-close
+  {
+    name: 'a store that kept less than it had said has lost what left, and says so whenever it is told',
+    run: (kernel) => {
+      const told = (b: GateBench, input: GateInput): [string[], string] => {
+        const out = b.tell(input)
+        const defect = out.find((output) => output.kind === 'defect')
+        return [out.map((output) => output.kind), defect?.kind === 'defect' ? defect.message : '']
+      }
+      const left = (): GateBench => {
+        const b = gateBench(kernel)
+        b.committed(1, [answer('a')])
+        b.committed(2, [answer('b')])
+        equal(went(b.tell({ kind: 'durable', upTo: 2 })), [1, 2], 'two steps leave')
+        return b
+      }
+
+      const stopping = left()
+      stopping.committed(3, [answer('c')])
+      const stopped = stopping.tell({ kind: 'stop', durable: 0, why: 'closing' })
+      equal(
+        stopped.map((output) => output.kind),
+        ['dropped', 'defect', 'halt'],
+        'a stop that finds less than was said is a loss: a defect and a halt',
+      )
+      const [gone] = dropped(stopped)
+      ok(
+        gone?.why.includes('durable up to 2') === true && gone.why.includes('has left') && gone.why.includes('closing'),
+        'in words that say what had left',
+      )
+      equal(
+        gone?.answers.map(({ to, outcome }) => [to, !outcome.ok && outcome.failure.kind]),
+        [['c', 'lost']],
+        'and what it held is lost, not unconfirmed',
+      )
+
+      const after = left()
+      equal(after.tell({ kind: 'stop', durable: 2, why: 'closing' }), [], 'a stop with nothing held says nothing')
+      const [kinds, message] = told(after, { kind: 'lost', durable: 0, why: 'disk' })
+      equal(kinds, ['defect', 'halt'], 'a loss after a stop is a defect, and halts the gate that had only stopped')
+      ok(message.includes('durable up to 2') && message.includes('disk'), 'naming what the store had said')
+      equal(
+        dropped(after.committed(3, [], 'late')).map((step) =>
+          step.answers.map(({ outcome }) => !outcome.ok && outcome.failure.kind),
+        ),
+        [['lost']],
+        'and what commits after is lost',
+      )
+
+      const twice = left()
+      equal(told(twice, { kind: 'lost', durable: 2, why: 'one' })[0], ['defect', 'halt'], 'a loss halts')
+      const [deeper, words] = told(twice, { kind: 'lost', durable: 0, why: 'two' })
+      equal(deeper, ['defect'], 'a deeper loss after it is a defect again, and no second halt')
+      ok(words.includes('durable up to 2') && words.includes('two'), 'naming what the store had said')
+      equal(told(twice, { kind: 'lost', durable: 0, why: 'three' })[0], [], 'and the same loss again says nothing')
+      equal(
+        told(twice, { kind: 'stop', durable: -1, why: 'four' })[0],
+        ['defect'],
+        'a stop that finds less is one more',
+      )
+
+      const raised = left()
+      raised.tell({ kind: 'stop', durable: 2, why: 'closing' })
+      raised.tell({ kind: 'durable', upTo: 7 })
+      const [, more] = told(raised, { kind: 'lost', durable: 5, why: 'flush' })
+      ok(more.includes('durable up to 7'), 'what the store says is durable after a stop is held to as well')
+
+      const lower = left()
+      lower.tell({ kind: 'stop', durable: 2, why: 'closing' })
+      lower.tell({ kind: 'durable', upTo: 0 })
+      ok(
+        told(lower, { kind: 'lost', durable: 1, why: 'flush' })[1].includes('durable up to 2'),
+        'and it never says less than it has said',
+      )
+
+      const below = left()
+      below.tell({ kind: 'lost', durable: 1, why: 'one' })
+      equal(told(below, { kind: 'lost', durable: 1, why: 'same' })[0], [], 'a loss leaves the gate at what was kept')
+      const above = left()
+      above.tell({ kind: 'stop', durable: 5, why: 'closing' })
+      ok(
+        told(above, { kind: 'lost', durable: 3, why: 'flush' })[1].includes('durable up to 5'),
+        'and a stop leaves it at what the stop found',
+      )
     },
   },
 
