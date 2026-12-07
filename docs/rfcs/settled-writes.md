@@ -508,7 +508,8 @@ initializing: {
 - What a state keeps, it keeps for its siblings. It is handled when the path moves to another state under the same
   parent, and it ends when that parent is left: an ask as `unavailable`, an event dropped and traced. The brain's
   list is `running`'s data and is emptied whenever `running` is entered, so what was held while paused does not
-  reach the next run. A list handled on any change of path would carry it there.
+  reach the next run. `RESTART_BRAIN` goes from `running.paused` to a new `running.active` in one step, so a list
+  handled on any change of path would carry it there.
 - A postponed ask ends exactly once, as every ask does: handled, `abandoned` when its asker leaves, or `unavailable`
   when the parent of the state keeping it is left, which a stop and a drain both do. A drain waits for none of
   them, since none has launched anything.
@@ -1054,8 +1055,9 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   state. The names in state machines were read where they are set and used; those in components were read by name.
   A replay written without such a loop or such a name is not seen: a search by name alone had missed the brain's
   `eventQueue`. `gen_statem`, UML and Akka were read from their documentation on 2026-12-07 and not run.
-- Whether the brain is restarted from `running.paused` in one step or through `stopped` was not read. The rule that
-  a parent's leaving ends what was kept gives the same result either way.
+- `RESTART_BRAIN` was read: `running` handles it for both of its states and returns `{ at: 'running' }` with fresh
+  data, so a restart from `running.paused` leaves `running` and enters it again in one step, without passing through
+  `stopped`, and the new run starts `active`. That is the case section 2.7's rule about a parent exists for.
 - The terminal's 12 call sites and the nine handlers they reach were read one by one. All are awaited and are
   reached from work a state declares, two of them through `scope.outside` in a `run`. A restart's promise is
   kept on the runtime and takes no signal, so it outlives its asker, and a second asker awaits steps it did not
