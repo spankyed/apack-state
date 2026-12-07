@@ -121,13 +121,19 @@ export interface WorkFailure {
 }
 /**
  * What a state's own work is given beside what `args` made: `signal` aborts when what it is done for is no longer
- * wanted, and `progress` emits frame-batched progress updates when a `progress` handler is declared.
+ * wanted, `ask` asks another system or handle on the net (cancelled when the work ends or its owning state exits),
+ * and `progress` emits progress updates when declared.
  */
-export type WorkScope<P = never> = [P] extends [never]
+export type WorkScope<P = never, N extends Net = Nothing> = ([P] extends [never]
   ? { readonly signal: AbortSignal; readonly progress?: undefined }
-  : { readonly signal: AbortSignal; readonly progress: (this: void, update: P) => void }
+  : { readonly signal: AbortSignal; readonly progress: (this: void, update: P) => void }) &
+  Pick<Scope<{}, '', never, N>, 'ask'>
 /** Work of a state's own, done where an ask would be made: given what `args` made, it gives a value or a promise of one. */
-export type OwnWork<A, T, P = never> = (this: void, args: A, scope: WorkScope<P>) => T | PromiseLike<T>
+export type OwnWork<A, T, P = never, N extends Net = Nothing> = (
+  this: void,
+  args: A,
+  scope: WorkScope<P, N>,
+) => T | PromiseLike<T>
 /** What an ask says before it answers. */
 export type ProgressOf<A extends AskShape> = A extends { progress: infer P } ? P : never
 /** How an ask ends: its answer, or a failure of one of the kinds it may fail with. */
@@ -560,6 +566,13 @@ export type EventScope<R, H extends string, E extends AnyEvent, N extends Net> =
   'ask' | 'sleep' | 'outside' | 'defer'
 >
 
+declare const REFUSAL_FOR: unique symbol
+/**
+ * An error created by `refuse(...)`. Throw it to undo the current step and answer refused, or return
+ * `answered(refuse(...), next?)` to commit the step (and any `next` change) while answering refused.
+ */
+type AskRefusal<A extends AskShape> = Error & { readonly [REFUSAL_FOR]: A }
+
 export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net, A extends AskShape> extends Scope<
   R,
   H,
@@ -567,11 +580,12 @@ export interface AskScope<R, H extends string, E extends AnyEvent, N extends Net
   N
 > {
   /**
-   * `throw refuse(kind, message)` answers with one of the refusals the ask declares. A kind that carries data takes
-   * it as a third argument: required when the declaration has required fields, and not accepted when it has none.
-   * Use `isRefusal(err)` in a `catch` block to recognise and rethrow errors constructed here.
+   * `throw refuse(kind, message)` rolls back the step and answers with one of the refusals the ask declares;
+   * `return answered(refuse(kind, message), next?)` commits the step (and optional `next`) while answering refused.
+   * A kind that carries data takes it as a third argument: required when the declaration has required fields, and not
+   * accepted when it has none. Use `isRefusal(err)` in a `catch` block to recognise and rethrow errors constructed here.
    */
-  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): Error
+  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): AskRefusal<A>
   /** Tells whoever asked something before the answer. Only they hear it. */
   progress(update: Read<ProgressOf<A>>): void
 }
@@ -622,10 +636,105 @@ type NextAfterAwait<R, H extends string> =
         : { at: T; data: Givable<Gained<R, H, T>> }
     }[Paths<R>]
 
+/** @internal Brand marking a two-phase `{ prepare?, work, done }` ask descriptor built by `answers: (answer) => ...`. */
+export const TWO_PHASE_ANSWER = Symbol()
+declare const ANSWER_FOR: unique symbol
+
+/** Synchronous committing scope passed to `prepare` in a two-phase `answers` entry (runs inside the arriving step). */
+type AnswerPrepareScope<R, H extends string, E extends AnyEvent, A extends AskShape, N extends Net> = EventScope<
+  R,
+  H,
+  E,
+  N
+> & {
+  /**
+   * `throw refuse(kind, message)` rolls back this arriving step and answers refused without launching `work`.
+   * `return answered(refuse(kind, message))` commits this arriving step, answers refused, and skips `work`.
+   */
+  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): AskRefusal<A>
+}
+
+/** Synchronous committing scope passed to `done` in a two-phase `answers` entry (runs inside a fresh step transaction). */
+type AnswerDoneScope<R, H extends string, E extends AnyEvent, A extends AskShape, N extends Net> = EventScope<
+  R,
+  H,
+  E,
+  N
+> & {
+  /** The deeply frozen arguments passed to this ask. */
+  readonly args: Read<A['args']>
+  /**
+   * `throw refuse(kind, message)` rolls back this committing step and answers with one of the refusals the ask
+   * declares; `return answered(refuse(kind, message), next?)` commits the step (and optional `next`) while answering
+   * refused.
+   */
+  refuse<K extends Refuses<A>>(kind: K, message: string, ...data: RefusalData<Refusals<A>[K]>): AskRefusal<A>
+}
+
+/** Synchronous return allowed from an `answers` handler or two-phase `done` callback. */
+type AnswerReturn<R, H extends string, A extends AskShape> =
+  | Read<A['answer']>
+  | Answered<Read<A['answer']> | AskRefusal<A>, Next<R, H> | undefined>
+
+/** Branded two-phase ask handler returned by the `answer` builder in `answers: (answer) => ({ ... })`. */
+interface TwoPhaseAnswer<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net, Q extends string> {
+  readonly [ANSWER_FOR]: Q
+  readonly _?: (scope: [R, H, E, A, N]) => [R, H, E, A, N]
+}
+
+/** Builder handed to `answers: (answer) => ({ ... })` for declaring two-phase `{ prepare?, work, done }` ask handlers. */
+interface AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> {
+  /**
+   * Declares a two-phase asynchronous ask handler: `work` runs off-transaction with `WorkScope`, and `done` runs
+   * synchronously in a fresh committing step inside `host.transact` with `EventScope`, `args`, and `refuse`.
+   */
+  <Q extends keyof A & string, T>(
+    name: Q,
+    spec: {
+      readonly prepare?: undefined
+      readonly work: (
+        this: void,
+        args: Read<A[Q]['args']>,
+        scope: WorkScope<Read<ProgressOf<A[Q]>>, N>,
+      ) => T | PromiseLike<T>
+      readonly done: (
+        this: void,
+        outcome: Outcome<Awaited<T>, WorkFailure>,
+        scope: AnswerDoneScope<R, H, E, A[Q], N>,
+      ) => AnswerReturn<R, H, A[Q]>
+    },
+  ): TwoPhaseAnswer<R, H, E, A, N, Q>
+  /**
+   * Declares a two-phase asynchronous ask handler with a synchronous `prepare` pre-step (runs inside the arriving step
+   * with `EventScope` and `refuse` before launching off-transaction `work`), followed by synchronous `done`.
+   */
+  <Q extends keyof A & string, I, T>(
+    name: Q,
+    spec: {
+      readonly prepare: (
+        this: void,
+        args: Read<A[Q]['args']>,
+        scope: AnswerPrepareScope<R, H, E, A[Q], N>,
+      ) => (I extends PromiseLike<unknown> ? never : I) | Answered<AskRefusal<A[Q]>, undefined>
+      readonly work: (
+        this: void,
+        input: Exclude<I, Answered<AskRefusal<A[Q]>, undefined>>,
+        scope: WorkScope<Read<ProgressOf<A[Q]>>, N>,
+      ) => T | PromiseLike<T>
+      readonly done: (
+        this: void,
+        outcome: Outcome<Awaited<T>, WorkFailure>,
+        scope: AnswerDoneScope<R, H, E, A[Q], N>,
+      ) => AnswerReturn<R, H, A[Q]>
+    },
+  ): TwoPhaseAnswer<R, H, E, A, N, Q>
+}
+
 /**
  * Asks: may be async. What a handler returns is the answer. Return `answered(answer)` to mark an answer with no
- * change (disambiguating `unknown`/`{}`/record/generic types for static graph analysis), or `answered(answer, next)`
- * to change state or data in the same step.
+ * change (disambiguating `unknown`/`{}`/record/generic types for static graph analysis), `answered(answer, next)`
+ * to change state or data in the same step, or `answered(refuse(...), next?)` to commit the step while answering
+ * refused.
  */
 type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
   [Q in keyof A]?: (
@@ -633,9 +742,15 @@ type Answering<R, H extends string, E extends AnyEvent, A extends Asks, N extend
     args: A[Q]['args'],
     scope: AskScope<R, H, E, N, A[Q]>,
   ) =>
-    | Read<A[Q]['answer']>
-    | Answered<Read<A[Q]['answer']>, Next<R, H> | undefined>
-    | Promise<Read<A[Q]['answer']> | Answered<Read<A[Q]['answer']>, NextAfterAwait<R, H> | undefined>>
+    | AnswerReturn<R, H, A[Q]>
+    | Promise<
+        Read<A[Q]['answer']> | Answered<Read<A[Q]['answer']> | AskRefusal<A[Q]>, NextAfterAwait<R, H> | undefined>
+      >
+}
+
+/** Built asks table returned by `answers: (answer) => ({ ... })`, allowing both plain and two-phase ask handlers. */
+type BuiltAnswering<R, H extends string, E extends AnyEvent, A extends Asks, N extends Net> = {
+  [Q in keyof A]?: Answering<R, H, E, A, N>[Q] | TwoPhaseAnswer<R, H, E, A, N, Q & string>
 }
 
 /**
@@ -667,8 +782,13 @@ export type Def<R, S, H extends string, E extends AnyEvent, A extends Asks, N ex
    * sent to it from outside is looked for in `on` alone.
    */
   internal?: On<R, H, InternalOf<R>, E, N>
-  /** The asks it answers while it is the case. An ask goes to the innermost state that answers it. */
-  answers?: Answering<R, H, E, A, N>
+  /**
+   * The asks it answers while it is the case. An ask goes to the innermost state that answers it. Accepts either an
+   * object map of handlers or a builder `(answer) => ({ ... })` for two-phase `{ prepare?, work, done }` asks.
+   */
+  answers?:
+    | Answering<R, H, E, A, N>
+    | ((this: void, answer: AnswerBuilder<R, H, E, A, N>) => BuiltAnswering<R, H, E, A, N>)
   /**
    * Synchronous, state-scoped setup hook held for as long as this state is the case (e.g. subscriptions, resource
    * acquisition, cleanup registration, timer arming, and communication). Runs synchronously on entry before `run` with
@@ -1422,7 +1542,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T, P>
+    work: OwnWork<A, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1440,7 +1560,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T>
+    work: OwnWork<A, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1452,7 +1572,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: 'ignore' | 'restart'
     readonly concurrency?: undefined
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1468,7 +1588,7 @@ type CallSingleWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: 'ignore' | 'restart'
     readonly concurrency?: undefined
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1514,7 +1634,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
       : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T, P>
+    work: OwnWork<A, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1532,7 +1652,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, key: string, data: Read<DataAt<R, H>>) => A
       : (this: void, key: string, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T>
+    work: OwnWork<A, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1544,7 +1664,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: 'ignore' | 'restart'
     readonly concurrency?: number
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1560,7 +1680,7 @@ type CallEachWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: 'ignore' | 'restart'
     readonly concurrency?: number
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1606,7 +1726,7 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T, P>
+    work: OwnWork<A, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1624,7 +1744,7 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     args: [NoInfer<I>] extends [never]
       ? (this: void, data: Read<DataAt<R, H>>) => A
       : (this: void, input: Read<NoInfer<I>>, data: Read<DataAt<R, H>>) => A
-    work: OwnWork<A, T>
+    work: OwnWork<A, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1636,7 +1756,7 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: undefined
     readonly concurrency?: number
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, P, N>
     progress: (
       this: void,
       updates: readonly P[],
@@ -1652,7 +1772,7 @@ type CallManyWork<R, H extends string, E extends AnyEvent, N extends Net> = {
     readonly whenPending?: undefined
     readonly concurrency?: number
     args?: undefined
-    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T>
+    work: OwnWork<[NoInfer<I>] extends [never] ? {} : Read<NoInfer<I>>, T, never, N>
     progress?: undefined
     done: (
       this: void,
@@ -1851,7 +1971,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). To gate a read on a mode or lifecycle rather than a field, place it on that substate. */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
-        work: OwnWork<Exclude<A, null | undefined | false>, T, P>
+        work: OwnWork<Exclude<A, null | undefined | false>, T, P, N>
         progress: (this: void, updates: readonly P[], scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
         done: (
           this: void,
@@ -1877,7 +1997,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         /** Builds arguments from `from` (and `each` key). Return `null`, `undefined`, or `false` (or omit return) to abort any in-flight work and run nothing (`done` is not called). To gate a read on a mode or lifecycle rather than a field, place it on that substate. */
         args: (this: void, ...given: Given_<R, H, From, Many>) => A | null | undefined | false
-        work: OwnWork<Exclude<A, null | undefined | false>, T>
+        work: OwnWork<Exclude<A, null | undefined | false>, T, never, N>
         progress?: undefined
         done: (
           this: void,
@@ -1902,7 +2022,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args?: undefined
-        work: OwnWork<{}, T, P>
+        work: OwnWork<{}, T, P, N>
         progress: (this: void, updates: readonly P[], scope: EventScope<R, H, E, N> & Keyed<Many>) => Next<R, H> | void
         done: (
           this: void,
@@ -1926,7 +2046,7 @@ type LoadWork<R, H extends string, E extends AnyEvent, N extends Net> = {
       LoadConcurrencyOpt<Many> & {
         readonly every?: number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
         args?: undefined
-        work: OwnWork<{}, T>
+        work: OwnWork<{}, T, never, N>
         progress?: undefined
         done: (
           this: void,
@@ -2185,6 +2305,7 @@ export const freezeDefinition = <T>(value: T): T => {
  * @internal
  */
 export interface Tables {
+  readonly answers: Readonly<Record<string, unknown>>
   readonly follows: Readonly<Record<string, unknown>>
   readonly loads: Readonly<Record<string, unknown>>
   readonly calls: Readonly<Record<string, unknown>>
@@ -2223,6 +2344,21 @@ const armEntry = (kind: 'single' | 'each', options?: unknown): object => {
   }
   return { kind, after, whenArmed, expired }
 }
+/**
+ * A two-phase ask handler as its builder was called. Validates the name and spec functions eagerly so broken
+ * definitions fail at `state()(def)` construction time instead of post-commit.
+ */
+const answerEntry = (name: unknown, spec: unknown): object => {
+  if (typeof name !== 'string' || !name) throw new Error('answer() requires a non-empty ask name')
+  if (typeof spec !== 'object' || spec === null)
+    throw new Error(`answer('${name}') requires a { prepare?, work, done } spec`)
+  const { prepare, work, done } = spec as { prepare?: unknown; work?: unknown; done?: unknown }
+  if (prepare !== undefined && typeof prepare !== 'function')
+    throw new Error(`answer('${name}').prepare must be a function`)
+  if (typeof work !== 'function') throw new Error(`answer('${name}').work must be a function`)
+  if (typeof done !== 'function') throw new Error(`answer('${name}').done must be a function`)
+  return { [TWO_PHASE_ANSWER]: true, name, prepare, work, done }
+}
 /** Calls a definition's table builder under `key` with what makes its entries, and freezes them. */
 const called = (def: object, key: string, helpers: unknown): Readonly<Record<string, unknown>> => {
   const builder = declares(def, key)
@@ -2233,17 +2369,34 @@ const calledOf =
   (of: unknown, ask?: string, options?: object): object => ({ kind, ...entryOf(of, ask, options) })
 
 /**
- * The `follows`, `loads`, `calls` and `arms` tables `def` declares, made once and frozen with everything plain they
- * hold: each entry, and what its builder closes over and hands back, a `from` list or an `every` among them. A
- * definition built by `state()(def)` has them made and frozen as it is built; one that was not, the first time they
+ * The `answers`, `follows`, `loads`, `calls` and `arms` tables `def` declares, made once and frozen with everything
+ * plain they hold: each entry, and what its builder closes over and hands back, a `from` list or an `every` among them.
+ * A definition built by `state()(def)` has them made and frozen as it is built; one that was not, the first time they
  * are read.
  * @internal
  */
 export const tablesOf = (def: object): Tables => {
   let made = tables.get(def)
   if (!made) {
+    const rawAnswers = declares(def, 'answers')
+    let builtAnswers: Readonly<Record<string, unknown>>
+    if (typeof rawAnswers === 'function') {
+      builtAnswers = called(def, 'answers', answerEntry)
+      for (const [key, entry] of Object.entries(builtAnswers)) {
+        const declared = (entry as { [TWO_PHASE_ANSWER]?: boolean; name?: string } | null | undefined)?.[
+          TWO_PHASE_ANSWER
+        ]
+          ? (entry as { name: string }).name
+          : undefined
+        if (declared !== undefined && declared !== key)
+          throw new Error(`answers.${key} was built with answer('${declared}'), expected answer('${key}')`)
+      }
+    } else {
+      builtAnswers = freezeDefinition((rawAnswers as Record<string, unknown> | undefined) ?? {})
+    }
     // Each table is frozen through as it is made; what holds them is the kernel's alone.
     made = Object.freeze({
+      answers: builtAnswers,
       follows: called(def, 'follows', (feature: string, view: string, options?: object) => ({
         feature,
         view,

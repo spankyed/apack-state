@@ -15,6 +15,7 @@ import {
   unwrapTransparentOrFreeze,
   type FlattenedEntry,
   type SpreadCache,
+  type TableKind,
 } from './literal.ts'
 import { graphText, type PlacedEntry } from './text.ts'
 import {
@@ -1145,6 +1146,41 @@ const analyseState = (
     string,
     { readonly names: readonly string[] | 'any'; readonly note: string | undefined; readonly node: TS.Node | undefined }
   >()
+  const readAnswerReturns = (
+    returned: readonly TS.Type[],
+    path: string,
+    label: string,
+    here: Site,
+    table: string,
+    node?: TS.Node,
+  ): void => {
+    if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
+      markAnywhere(here, where(path, label))
+      handlerAt(path, label, table).unknown = true
+      noteTypeUncertain(
+        path,
+        label,
+        table,
+        `could not statically read moves of ${where(path, label)} (returns any)`,
+        node,
+      )
+    }
+    const changes = returned.filter(
+      (value) =>
+        Boolean(value.getProperty('next')) &&
+        value
+          .getProperties()
+          .some(
+            (prop) =>
+              prop.name.startsWith('__@ANSWERED@') &&
+              prop.declarations !== undefined &&
+              prop.declarations[0]!.getSourceFile() === library,
+          ),
+    )
+    const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
+    if (nexts.length) read(nexts, path, label, here, table, node)
+  }
+
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
@@ -1164,40 +1200,23 @@ const analyseState = (
           if (returned) read(returned, path, h.name, here, property.name, h.valueDeclaration)
         }
       } else if (property.name === 'answers') {
+        const sigs = type.getCallSignatures()
+        const answerProps =
+          sigs.length > 0 ? sigs.flatMap((sig) => sig.getReturnType().getProperties()) : type.getProperties()
+        const seenAsks = new Set<string>()
         const askNames: string[] = []
-        for (const h of type.getProperties()) {
-          askNames.push(h.name)
-          heardByType.push({ path, on: `${h.name} (answering)`, table: 'answers' })
-          takes.add(h.name)
-          answers.push(where(path, h.name))
-          placed.push({ path, kind: 'answers', name: h.name, detail: '' })
+        for (const h of answerProps) {
+          if (!seenAsks.has(h.name)) {
+            seenAsks.add(h.name)
+            askNames.push(h.name)
+            heardByType.push({ path, on: `${h.name} (answering)`, table: 'answers' })
+            takes.add(h.name)
+            answers.push(where(path, h.name))
+            placed.push({ path, kind: 'answers', name: h.name, detail: '' })
+          }
           const returned = returnedBy(real(env, typeOf(env, h))[0]) ?? []
           const label = `${h.name} (answering)`
-          if (returned.some((value) => Boolean(value.flags & ts.TypeFlags.Any))) {
-            markAnywhere(here, where(path, label))
-            handlerAt(path, label, 'answers').unknown = true
-            noteTypeUncertain(
-              path,
-              label,
-              'answers',
-              `could not statically read moves of ${where(path, label)} (returns any)`,
-              h.valueDeclaration,
-            )
-          }
-          const changes = returned.filter(
-            (value) =>
-              Boolean(value.getProperty('next')) &&
-              value
-                .getProperties()
-                .some(
-                  (prop) =>
-                    prop.name.startsWith('__@ANSWERED@') &&
-                    prop.declarations !== undefined &&
-                    prop.declarations[0]!.getSourceFile() === library,
-                ),
-          )
-          const nexts = changes.flatMap((value) => real(env, typeOf(env, value.getProperty('next')!)))
-          if (nexts.length) read(nexts, path, label, here, 'answers', h.valueDeclaration)
+          readAnswerReturns(returned, path, label, here, 'answers', h.valueDeclaration)
         }
         if (askNames.length) answersByPath.set(path, askNames)
       } else if (property.name === 'run') {
@@ -1353,9 +1372,15 @@ const analyseState = (
     name: string,
     property?: TS.Node,
   ): void => {
+    let tableObj = made
+    let builderFn: TS.ArrowFunction | undefined
+    if (name === 'answers' && made && ts.isArrowFunction(made)) {
+      builderFn = made
+      tableObj = unwrapTransparentOrFreeze(env, made.body)
+    }
     // Handlers that are not each written out under a name of their own are not all read.
-    if (!made || !ts.isObjectLiteralExpression(made)) {
-      noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
+    if (!tableObj || !ts.isObjectLiteralExpression(tableObj)) {
+      noteUncertain(`could not statically read ${where(path, name)}`, tableObj ?? property)
       unreadHandler(here, where(path, name))
       markUnreadTable(name)
       for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
@@ -1365,21 +1390,75 @@ const analyseState = (
     }
     const known = new Set<string>()
     let hasUnread = false
-    for (const item of flattenObjectLiteral(env, made, spreadCache)) {
-      if (item.kind === 'prop') scanHandler(item.node, here, 1, name === 'answers' ? item.name : undefined)
-      else scan(item.node, here)
+    for (const item of flattenObjectLiteral(env, tableObj, spreadCache)) {
       if (item.kind === 'unread') {
+        scan(item.node, here)
         hasUnread = true
         known.clear()
         markUnreadTable(name)
         noteUncertain(unreadPropNote(item.node, where(path, name)), item.node)
         unreadBy(item.node, here, false)
         markAnywhere(here, where(path, name))
-      } else {
-        const label = name === 'answers' ? `${item.name} (answering)` : item.name
-        known.add(label)
-        handler(item.node, here, path, label, name)
+        continue
       }
+      const label = name === 'answers' ? `${item.name} (answering)` : item.name
+      known.add(label)
+      const init = ts.isPropertyAssignment(item.node)
+        ? unwrapTransparentOrFreeze(env, item.node.initializer)
+        : undefined
+      if (
+        builderFn &&
+        init &&
+        ts.isCallExpression(init) &&
+        madeByHelper(env, init.expression, builderFn, name as TableKind, spreadCache)
+      ) {
+        const markUnknown = (message: string, node: TS.Node): void => {
+          noteUncertain(message, node)
+          unreadHandler(here, where(path, label))
+          handlerAt(path, label, name).unknown = true
+        }
+        const opts = unwrapTransparentOrFreeze(env, init.arguments[1])
+        if (!opts || !ts.isObjectLiteralExpression(opts) || ts.isSpreadElement(init.arguments[0]!)) {
+          markUnknown(`could not statically read ${where(path, label)}`, init)
+          scan(init, here)
+          continue
+        }
+        scan(init.arguments[0]!, here)
+        const entries = flattenObjectLiteral(env, opts, spreadCache)
+        const doneFound = findFlattenedOption(entries, 'done')
+        let hasUnreadOpt = false
+        for (const opt of entries) {
+          if (opt.kind === 'unread') {
+            hasUnreadOpt = true
+            scan(opt.node, here)
+            markUnknown(unreadPropNote(opt.node, where(path, label)), opt.node)
+          } else if (opt.kind === 'accessor') {
+            scan(opt.node, here)
+            markUnknown(`could not statically read ${where(path, `${label}.${opt.name}`)}`, opt.node)
+          } else if (opt === doneFound?.entry || opt.name === 'prepare') {
+            scanHandler(opt.node, here, 1, item.name)
+          } else {
+            scan(opt.node, here, undefined, item.name)
+          }
+        }
+        if (doneFound?.entry.kind === 'prop') {
+          const doneNode = ts.isPropertyAssignment(doneFound.entry.node)
+            ? doneFound.entry.node.initializer
+            : doneFound.entry.node
+          if (isNothing(doneNode)) {
+            markUnknown(`could not statically read ${where(path, label)}`, doneFound.entry.node)
+          } else {
+            const doneReturned = real(env, checker.getTypeAtLocation(doneNode)).flatMap((fn) => returnedBy(fn) ?? [])
+            readAnswerReturns(doneReturned, path, label, here, name, doneFound.entry.node)
+            handler(doneFound.entry.node, here, path, label, name)
+          }
+        } else if (!doneFound && !hasUnreadOpt) {
+          markUnknown(`could not statically read ${where(path, label)}`, init)
+        }
+        continue
+      }
+      scanHandler(item.node, here, 1, name === 'answers' ? item.name : undefined)
+      handler(item.node, here, path, label, name)
     }
     if (hasUnread) {
       for (const entry of handled) {

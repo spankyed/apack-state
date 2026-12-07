@@ -315,7 +315,7 @@
     "why": "With no field edited the loop is over a name that is not a field, whose value is undefined and so is never a list to report"
   },
   {
-    "key": "src/kernel.ts | ConditionalExpression | if (error instanceof Refusal) return refusal(error.kind, error.message, error.data) | true",
+    "key": "src/kernel.ts | ConditionalExpression | if (error instanceof Refusal) return { outcome: refusal(error.kind, error.message, error.data), kept: false } | true",
     "original": "error instanceof Refusal",
     "why": "apply throws nothing that is not a refusal: an edit's error is caught and reported inside it, so the refusal test is always true when reached"
   },

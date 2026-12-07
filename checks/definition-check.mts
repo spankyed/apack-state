@@ -485,16 +485,20 @@ await run([
         PING: { args: { x: number }; answer: number; progress: number }
       }
       const svc = state<{}, never, SvcAsks>()({
-        answers: {
+        answers: unbound('answers.builder', (answer: any) => ({
           FETCH: unbound('answers.FETCH', (args: { k: string }, scope: { progress: (v: string) => void }) => {
             scope.progress(`p:${args.k}`)
             return `v:${args.k}`
           }),
-          PING: unbound('answers.PING', (args: { x: number }, scope: { progress: (v: number) => void }) => {
-            scope.progress(args.x + 1)
-            return args.x * 2
+          PING: answer('PING', {
+            prepare: unbound('answers.PING.prepare', (args: { x: number }) => args.x),
+            work: unbound('answers.PING.work', async (x: number, scope: { progress: (v: number) => void }) => {
+              scope.progress(x + 1)
+              return x * 2
+            }),
+            done: unbound('answers.PING.done', (out: { ok: boolean; value?: number }) => (out.ok ? out.value! : 0)),
           }),
-        },
+        })),
       })
 
       type Net = {
@@ -715,8 +719,11 @@ await run([
         'arms.builder',
         'arms.beat.expired',
         'arms.keyed.expired',
+        'answers.builder',
         'answers.FETCH',
-        'answers.PING',
+        'answers.PING.prepare',
+        'answers.PING.work',
+        'answers.PING.done',
         'setup',
         'setup.cleanup',
         'onExit',
@@ -791,6 +798,89 @@ await run([
         ok(seen.has(name), `expected ${name} to run`)
         strictEqual(seen.get(name), undefined, `expected ${name} to receive undefined as this`)
       }
+    },
+  ],
+  [
+    'two-phase answer(name, spec) validates name, spec functions, and key match eagerly at state construction time',
+    () => {
+      type Asks = {
+        A: { args: {}; answer: number }
+        B: { args: {}; answer: number }
+        C: { args: {}; answer: number }
+        D: { args: {}; answer: number }
+      }
+      const noop = () => 1
+      const asyncNoop = async () => 1
+      // Empty / non-string name
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('', { work: asyncNoop, done: noop }),
+          })) as never,
+        })
+      }, /non-empty ask name/)
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer(123, { work: asyncNoop, done: noop }),
+          })) as never,
+        })
+      }, /non-empty ask name/)
+      // Null / non-object spec
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('A', null),
+          })) as never,
+        })
+      }, /answer\('A'\) requires a \{ prepare\?, work, done \} spec/)
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('A', 'bad'),
+          })) as never,
+        })
+      }, /answer\('A'\) requires a \{ prepare\?, work, done \} spec/)
+      // Invalid prepare / work / done
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('A', { prepare: 42, work: asyncNoop, done: noop }),
+          })) as never,
+        })
+      }, /answer\('A'\)\.prepare must be a function/)
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('A', { work: 'not-fn', done: noop }),
+          })) as never,
+        })
+      }, /answer\('A'\)\.work must be a function/)
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('A', { work: asyncNoop, done: undefined }),
+          })) as never,
+        })
+      }, /answer\('A'\)\.done must be a function/)
+      // Mismatched key vs answer(name, ...)
+      throws(() => {
+        state<{}, never, Asks>()({
+          answers: ((answer: (name: unknown, spec: unknown) => unknown) => ({
+            A: answer('B', { work: asyncNoop, done: noop }),
+          })) as never,
+        })
+      }, /answers\.A was built with answer\('B'\), expected answer\('A'\)/)
+      // Valid mixed builder: two-phase with prepare, two-phase without prepare, plain handler, undefined, and null-cast entry
+      const valid = state<{}, never, Asks>()({
+        answers: ((answer: (name: string, spec: object) => unknown) => ({
+          A: answer('A', { prepare: () => 1, work: asyncNoop, done: noop }),
+          B: () => 2,
+          C: undefined,
+          D: null,
+        })) as never,
+      })
+      ok(valid.def)
     },
   ],
 ])

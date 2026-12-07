@@ -7,9 +7,10 @@ type Asks = { FIND: { args: { id: string }; answer: string } }
 type Net = { systems: { finder: { events: never; asks: Asks } }; surfaces: {}; views: {} }
 const state = forNet<Net>()
 declare const client: { exists(id: string, signal: AbortSignal): Promise<boolean>; packs(): Promise<{ id: string }[]> }
+declare const workAsk: WorkScope['ask']
 const pingWork: OwnWork<string, number> = (id: string, scope: WorkScope) => { void scope.signal; return id.length }
-// Calling an `OwnWork<A, T>` (default `P = never`) with `{ signal }` compiles without requiring `progress`.
-void pingWork('u1', { signal: new AbortController().signal })
+// Calling an `OwnWork<A, T>` (default `P = never`) with `{ signal, ask }` compiles without requiring `progress`.
+void pingWork('u1', { signal: new AbortController().signal, ask: workAsk })
 // Work sits inside options after `args`: its parameter is inferred from `args` (or `input` when `args` is omitted), preserving `readonly`.
 export const own = state<{ data: { id: string; ids: string[]; box: { n: number }; exists: boolean | null; packs: Record<string, true>; error: WorkFailure | null }; calls: { save: { single: { text: string } }; ping: { single: string }; batch: { many: string[] }; open: 'each' } }>()({
   data: { id: 'x', ids: [], box: { n: 0 }, exists: null, packs: {}, error: null },
