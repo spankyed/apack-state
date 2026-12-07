@@ -1,0 +1,1740 @@
+// The kernel against the reference, on inputs no case was written for: sequences drawn from a seed over a few small
+// definitions, with every output, every readable state and whether anything is in flight compared after each input.
+// Functions are compared by identity. Each kernel is handed a copy of its own of every input, so what one freezes
+// of what it was given the other does not see frozen. How frozen each value is, what each kernel was handed among
+// them, is compared as well. A step touches no clock or timer and calls no work, which is held of each kernel.
+//
+//   node --test 'checks/differential/kernel.test.mjs'
+//
+// A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/kernel.test.mjs` runs that one again.
+import { deepStrictEqual, ok } from 'node:assert'
+import { test } from 'node:test'
+import { answered, define, defined, given, prepared } from '../../contract/index.ts'
+import { core } from '../../core/index.ts'
+import { reference } from '../../reference/index.ts'
+
+const SEQUENCES = Number(process.env.SEQUENCES ?? 12000)
+const FIRST = Number(process.env.SEED ?? 1)
+const LENGTH = 48
+
+// ---- A seed ----
+
+const seeded = (seed) => {
+  let a = seed >>> 0
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const below = (n) => Math.floor(next() * n)
+  return { next, below, pick: (list) => list[below(list.length)], chance: (p) => next() < p }
+}
+
+// ---- Rows, one store for each kernel, with the unit that takes back what a failed handler wrote ----
+
+const store = () => {
+  let held = new Map()
+  return {
+    put: (key, value) => void held.set(key, value),
+    all: () => Object.fromEntries(held),
+    copy: () => {
+      const other = store()
+      for (const [key, value] of held) other.put(key, value)
+      return other
+    },
+    unit: (run) => {
+      const before = new Map(held)
+      try {
+        return run()
+      } catch (error) {
+        held = before
+        throw error
+      }
+    },
+  }
+}
+
+/** The store the handlers write to: whichever kernel is being stepped. */
+let rows = store()
+/** A scope a handler kept past its return, and what is tried with it later: that kernel's, like its rows. */
+let stashed
+/** What handlers made of their own in this step, not taken from an input: whether each is frozen is compared. */
+let made = []
+
+/** Whether a value takes a write: the write is tried, and what it did is the answer. */
+const takes = (value) => {
+  try {
+    value.tampered = true
+    return 'took a write'
+  } catch {
+    return 'refused a write'
+  }
+}
+
+/** Uses a scope that was kept, from where a move calls: its handler has returned, so the scope is dead. */
+const late = () => {
+  if (stashed === undefined) return
+  const { scope, how } = stashed
+  stashed = undefined
+  if (how === 'raise') scope.raise({ type: 'GO' })
+  else if (how === 'tell') scope.tell('s', { type: 'GO' })
+  else if (how === 'arm') scope.arm('t1')
+  else if (how === 'disarm') scope.disarm('t1')
+  else if (how === 'report') scope.report({ type: 'GO' })
+  else if (how === 'child') scope.child('kid', 'k1')
+  else if (how === 'reload') scope.reload('rows')
+  else scope.refuse?.('late', 'a refusal made after its handler returned')
+}
+
+/**
+ * Whom a handler tells that is neither an address nor a peer, or a peer only as first read, each made anew where it is
+ * told so that each kernel meets its own. A program names one by its place, since what it holds would not survive
+ * the copy each kernel is handed.
+ */
+const NOBODY = [
+  () => undefined,
+  () => null,
+  () => 5,
+  () => ({}),
+  () => [],
+  () => ({ peer: 5 }),
+  () => ({ started: 's' }),
+  () => Object.assign(() => {}, { peer: 'window' }),
+  () => {
+    let named = 0
+    return Object.defineProperty({}, 'peer', { get: () => (named++ === 0 ? 'window' : 5), enumerable: true })
+  },
+]
+
+// ---- Definitions whose handlers do what their event, their ask or their data tells them ----
+
+/** Does what a program says with the scope, and gives the change it carries. A handler has no state of its own. */
+const run = (program, scope) => {
+  if (program === null || typeof program !== 'object') return undefined
+  for (const [op, a, b] of program.ops ?? []) {
+    // A handler that catches what its scope threw goes on, and has failed all the same
+    if (op === 'caught') {
+      try {
+        run({ ops: [a] }, scope)
+      } catch {
+        continue
+      }
+    } else if (op === 'raise') scope.raise(a)
+    else if (op === 'tell') scope.tell(typeof a === 'number' ? NOBODY[a]() : a, b)
+    else if (op === 'arm') scope.arm(a, b)
+    else if (op === 'disarm') scope.disarm(a)
+    else if (op === 'report') scope.report(a)
+    else if (op === 'reload') scope.reload(a, b)
+    // The address a state names is compared as a row: it is all a handler makes of it
+    else if (op === 'child') rows.put(`child ${a} ${b}`, scope.child(a, b))
+    else if (op === 'put') {
+      const key = 'key' in scope ? `:${scope.key}` : ''
+      rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}${key}`)
+    } else if (op === 'poke') program.bag.n++
+    else if (op === 'pokeData' && typeof scope.data.n === 'object') (scope.data.n[SYM] ?? scope.data.n).deep.push(1)
+    else if (op === 'stash') stashed = { scope, how: a }
+    // What a handler is given takes no write, and a value it made is frozen only where its change is taken
+    else if (op === 'tamper') rows.put(`tamper ${scope.ref}`, takes(scope.data))
+    else if (op === 'fresh') {
+      const value = { made: [b] }
+      made.push(value)
+      return { ...program.next, data: { ...program.next?.data, [a]: value } }
+    } else if (op === 'throw') throw new Error(a)
+    else if (op === 'refuse') throw scope.refuse('declined', a, b === 2 ? { why: b, ...OVERRIDING } : { why: b })
+    else if (op === 'reads' && a === 'raise') scope.raise({ type: 'GO', held: unsoundOf(b) })
+    else if (op === 'reads' && a === 'tell') scope.tell('s', { type: 'GO', held: unsoundOf(b) })
+    // A change whose data reads a field through a getter, made here: one that came in an input was not taken
+    else if (op === 'reads') return { ...program.next, data: { ...program.next?.data, n: unsoundOf(b) } }
+  }
+  return program.next
+}
+
+const on = (event, scope) => run(event.program, scope)
+/** A handler of what a state raised, which says it is the one that ran. */
+const inside = (event, scope) => (rows.put('handled inside', `${scope.ref} ${event?.type}`), on(event, scope))
+
+/** Ends an ask the way `how` says, with `next` the change the program carried. */
+// holds: answer.kept-refusal
+// holds: answer.kept-refusal-with-refused-change
+const end = (how, value, next, scope, extra) => {
+  if (how === 'answered') return answered(value, next)
+  if (how === 'declined') return answered(scope.refuse('declined', 'kept', { value }), next)
+  if (how === 'refusal') return scope.refuse('declined', 'returned')
+  if (how === 'overriding') return scope.refuse('declined', 'returned', { ...OVERRIDING, value })
+  if (how === 'thenable') return extra
+  return value
+}
+
+const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope, args?.thenable)
+
+/** How often work, an acquire or a release was called. A kernel only says to call them, so this stays 0. */
+let called = 0
+const work = (input) => (called++, input)
+// holds: answer.prepare-is-a-step
+// holds: answer.unsettled-exit-is-a-defect
+// holds: work.standing-or-settled
+const twoPhase = {
+  prepare: (args, scope) => {
+    const next = run(args?.program, scope)
+    if (args?.how === 'prepared') return prepared(args.value, next)
+    return end(args?.how, args?.value, next, scope, args?.thenable)
+  },
+  work,
+  done: (outcome, scope) => {
+    const told = outcome.ok ? outcome.value : outcome.failure.error
+    const promised = (value) => value === thenable || value === callable
+    const value = promised(told?.value) ? told.value : [told?.value, promised(scope.args?.value)]
+    return end(told?.how, value, run(told?.program, scope), scope, told?.thenable)
+  },
+}
+const noPrepare = { work, done: twoPhase.done }
+/** An answer whose done says it is the one that ran, beside one of the same name above it that does not. */
+const ownDone = {
+  work,
+  done: (outcome, scope) => (rows.put('done of its own', scope.ref), twoPhase.done(outcome, scope)),
+}
+
+const done = (outcome, scope) => run(outcome.ok ? outcome.value?.program : outcome.failure.error?.program, scope)
+const progress = (update, scope) => run(update?.program, scope)
+const args = (data) => {
+  late()
+  if (data.bad === true) throw new Error('the args were asked to throw')
+  // What the state may read is part of what it launches with
+  return { n: data.n, sees: Object.keys(data).join(',') }
+}
+const acquire = () => void called++
+const release = () => void called++
+const hold = {
+  args,
+  acquire,
+  release,
+  acquired: (scope) => run(scope.data.plan?.acquired, scope),
+  failed: (failure, scope) => run(failure.error?.program, scope),
+}
+const bare = { acquire, release }
+const expired = (scope) => run(scope.data.plan?.expired, scope)
+const setup = (scope) => void run(scope.data.plan?.setup, scope)
+const invariant = (value) => {
+  if (value.data.inv === 'throw') throw new Error('the invariant was asked to throw')
+  return value.data.inv
+}
+
+// holds: handler.innermost-first
+// holds: handler.internal-is-inside-only
+// holds: path.leaves-then-enters
+// holds: path.enters-in-order
+// holds: data.goes-with-its-state
+// holds: data.given-is-given
+// holds: write.is-a-state
+// holds: held.declared
+// holds: held.released-in-order
+// holds: timer.belongs-to-its-state
+// holds: postpone.keeps
+// holds: postpone.is-not-a-step
+// holds: postpone.handled-in-order
+// holds: postpone.ends-with-the-parent
+// holds: host.invariants-only-observe
+const tree = define({
+  data: { n: 0, first: 'a', plan: null, inv: true, bad: false },
+  initial: (data) => {
+    late()
+    // What was given is frozen before anything reads it, a state's own start included
+    if (data.bad === true && typeof data.n === 'object') data.n.deep.push(1)
+    if (data.bad === true) rows.put('initial', takes(data))
+    return data.first
+  },
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on, GO: inside },
+  answers: { GET: answerer, SLOW: twoPhase },
+  postpones: ['ROOTKEEP'],
+  arms: { t1: { after: 5, expired }, t2: { whenArmed: 'ignore', expired } },
+  invariants: { inv: invariant },
+  states: {
+    a: {
+      data: { ax: 1 },
+      initial: 'x',
+      postpones: ['KEEPME', 'SLOW'],
+      on: { PING: on },
+      setup,
+      holds: { h1: hold, h2: bare },
+      // Work on a state whose child postpones an ask: what the work asks is kept under the state the work is on
+      run: { args, work, done, progress },
+      states: {
+        x: { on: { GO: on }, run: { args, work, done, progress } },
+        y: {
+          data: { yy: 0 },
+          postpones: ['GO', 'SLOW'],
+          answers: { GET: answerer, QUICK: noPrepare },
+          arms: { t1: { after: 1, expired } },
+          on: { KEEPME: on },
+          invariants: { low: (value) => (value.data.yy > 5 ? 'yy is over five' : true) },
+        },
+      },
+    },
+    b: {
+      data: { must: given },
+      write: { args, work, done, progress },
+      on: { PING: on },
+      // An answer with work on the state of a write: which of the two settles first decides which move is made
+      answers: { GET: answerer, QUICK: noPrepare },
+    },
+    c: {
+      initial: 'w',
+      setup,
+      states: {
+        w: { run: { work }, holds: { h: bare }, postpones: ['PING'] },
+        v: { setup, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: ownDone } },
+      },
+    },
+  },
+})
+
+const flat = define({
+  data: { n: 0, plan: null, inv: true, bad: false },
+  on: { GO: on, PING: on, TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase, QUICK: noPrepare },
+  postpones: ['KEEPME'],
+  arms: { t1: { after: 2, expired }, t2: { after: 9, whenArmed: 'ignore', expired } },
+  holds: { h1: hold },
+  run: { args, work, progress },
+  setup,
+  invariants: { inv: invariant },
+})
+
+const writer = define({
+  data: { n: 0, plan: null, bad: false },
+  initial: 'idle',
+  setup,
+  states: {
+    idle: { on: { GO: on, PING: on }, answers: { GET: answerer } },
+    busy: {
+      data: { must: 0 },
+      write: { args, work, done, progress },
+      postpones: ['GO', 'GET', 'SLOW'],
+      on: { PING: on },
+      answers: { QUICK: twoPhase },
+      holds: { h1: hold },
+    },
+    after: { answers: { SLOW: twoPhase, GET: answerer }, on: { GO: on }, internal: { TICK: on } },
+  },
+})
+
+// ---- Definitions whose data says what they start, follow and load ----
+
+const updated = (rows, scope) => run(rows?.program, scope)
+
+/** The keys a declaration is asked under: whatever the state's `want` holds for it, a list of keys or not. */
+const keysFor = (name) => (data) => {
+  late()
+  const keys = data.want?.[name]?.keys
+  if (keys === 'throw') throw new Error('the each was asked to throw')
+  // What could be awaited, and a list of keys that could be
+  if (keys === 'awaits') return thenable
+  if (keys === 'awaits a list') return Object.assign(['k1'], { [THEN]: () => {} })
+  return keys === undefined ? [] : keys
+}
+
+/** What a declaration is given: what `want` holds for it, under the key where there is one. */
+const given1 = (wanted, key) => {
+  const args = key === undefined ? wanted : wanted?.[key]
+  if (args === 'throw') throw new Error('the args were asked to throw')
+  // Not one value, made here: a change that held it would not have been made
+  if (args === 'reads') return reads(false)
+  if (args === 'awaits') return thenable
+  return args
+}
+const argsFor = (name) => (data, key) => given1(data.want?.[name]?.args, key)
+const argsOne = (field, name) => (data) => given1(data[field]?.[name], undefined)
+
+const timers = { t1: { after: 4, expired }, t2: { after: 2, whenArmed: 'ignore', expired } }
+
+const LEAF = {
+  data: { n: 0, plan: null },
+  setup,
+  on: { GO: on, PING: on },
+  arms: timers,
+  holds: { h: bare },
+  run: { work },
+}
+const leaf = define({ ...LEAF })
+// A state a state starts need not be built by define itself: its starter's define settles it. Its write is what a
+// stop of its starter gives up while the write is on its way
+const writes = { ...LEAF, initial: 'w', states: { w: { write: { args, work, done } }, x: {} } }
+
+const kid = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase },
+  arms: timers,
+  holds: { h1: hold },
+  starts: { grand: { from: ['want'], args: argsOne('want', 'grand'), state: leaf } },
+  loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done, progress } },
+  // Only a state's name is a part of an address: a view's may hold a /
+  follows: { 'a/b': { feature: 'f', view: 'slash', updated } },
+})
+
+// holds: work.declared
+// holds: reconcile.kept-identity
+// holds: reconcile.args-that-throw
+// holds: reconcile.circle-refused
+const host = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  initial: 'out',
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase },
+  arms: { ...timers, t3: { expired } },
+  starts: {
+    kid: { from: ['want'], each: keysFor('kid'), args: argsFor('kid'), state: kid },
+    solo: { from: ['want', 'n'], args: argsOne('want', 'solo'), state: kid },
+    always: { state: writes },
+  },
+  follows: {
+    feed: { from: ['want'], each: keysFor('feed'), args: argsFor('feed'), feature: 'f', view: 'feed', updated },
+    one: { feature: 'f', view: 'one', updated },
+  },
+  loads: {
+    rows: { from: ['want'], each: keysFor('rows'), args: argsFor('rows'), work, done, progress },
+    once: { work, done },
+  },
+  states: {
+    out: { on: { GO: on } },
+    in: {
+      data: { iw: null },
+      postpones: ['KEEPME'],
+      on: { PING: on },
+      // An answer whose prepare may move out of the state that starts something: the stop of what it started is
+      // taken back with the move
+      answers: { SLOW: twoPhase },
+      starts: { deep: { from: ['iw'], args: argsOne('iw', 'deep'), state: leaf } },
+      follows: { near: { from: ['iw', 'n'], args: argsOne('iw', 'near'), feature: 'f', view: 'near', updated } },
+      loads: { inner: { from: ['iw'], args: argsOne('iw', 'inner'), work, done } },
+    },
+  },
+})
+
+// A state that starts one of its own kind, as deep as its data says
+const again = {
+  data: { n: 0, plan: null, want: null },
+  setup,
+  on: { GO: on, PING: on },
+  arms: timers,
+  loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done } },
+  starts: { me: { from: ['want'], args: argsOne('want', 'me') } },
+}
+again.starts.me.state = again
+define(again)
+
+// A declaration that is no enumerable key of its definition is none: nothing answers by it
+// holds: data.own-keys-only
+const hidden = define(
+  Object.defineProperty({ data: { n: 0, plan: null, inv: true, bad: false }, on: { GO: on } }, 'answers', {
+    value: { GET: answerer },
+    enumerable: false,
+  }),
+)
+
+// Two declarations that give one address: what the first started is its own, and the second's is a defect
+const twice = define({
+  data: { n: 0, plan: null, want: null, bad: false },
+  initial: 'in',
+  starts: { kid: { state: leaf } },
+  on: { GO: on, PING: on },
+  states: { in: { starts: { kid: { state: leaf } }, on: { GO: on } }, out: {} },
+})
+
+/** What `define` makes of a definition, or nothing where it refuses to build it. */
+const built = (def) => {
+  try {
+    return define(def)
+  } catch {
+    return undefined
+  }
+}
+
+// Definitions that must not start, each for a reason of its own
+// holds: data.definition-checked
+// holds: data.definition-frozen
+const broken = [
+  { on: { GO: on } },
+  Object.freeze({ on: Object.freeze({ GO: on }) }),
+  ...[
+    { write: null },
+    { run: null },
+    { run: 5 },
+    { initial: 'a', states: { a: null } },
+    { initial: 'a', states: { a: 5 } },
+    { initial: 'a', states: null },
+    { holds: [] },
+    { holds: { h: null } },
+    { on: 5 },
+    { data: 5 },
+    { answers: { GET: null } },
+    { arms: { t1: null } },
+    { arms: { t1: { expired, after: 'soon' } } },
+    { arms: { t1: { expired, after: -1 } } },
+    { arms: { t1: { expired, after: Number.POSITIVE_INFINITY } } },
+    { arms: { t1: { expired, whenArmed: 'never' } } },
+    { invariants: { inv: 5 } },
+    { invariants: [] },
+    { run: { work, progress: 1 } },
+    { write: { work, done, progress: 'no' } },
+    { initial: 'a', states: { a: { initial: 'b', states: { b: { internal: [] } } } } },
+    { starts: [] },
+    { starts: { a: null } },
+    { starts: { 'a/b': { state: {} } } },
+    { starts: { 'a/b': null } },
+    { starts: { a: { state: { starts: { 'b/': { state: {} } } } } } },
+    { starts: { a: { state: 5 } } },
+    { starts: { a: { state: { on: 5 } } } },
+    { starts: { a: { state: { data: { n: 0 } }, each: 1 } } },
+    { starts: { a: { state: {}, args: 'no' } } },
+    { starts: { a: { state: {}, from: 'n' } } },
+    { data: { n: 0 }, starts: { a: { state: {}, from: ['n', 'zzz'] } } },
+    { initial: 'a', states: { a: { data: { ax: 1 } } }, loads: { rows: { from: ['ax'], work, done } } },
+    { starts: { a: { state: { starts: { b: { state: { run: { done } } } } } } } },
+    { starts: { a: { state: { initial: 'x', states: {} } } } },
+    { follows: { a: { view: 'v', updated } } },
+    { follows: { a: { feature: 'f', view: 'v' } } },
+    { follows: { a: { feature: 'f', view: 7, updated } } },
+    { follows: 7 },
+    { loads: { a: { work } } },
+    { loads: { a: { done } } },
+    { loads: { a: { work, done, progress: 1 } } },
+    { loads: { a: 'rows' } },
+    { initial: 'a', states: { a: { loads: { a: { work, done, from: [1] } } } } },
+    // A field named __proto__, on what is started and on what that starts
+    { data: { ['__proto__']: 0 } },
+    { starts: { a: { state: { data: { ['__proto__']: 0 } } } } },
+  ]
+    .map(built)
+    .filter((def) => def !== undefined),
+  define({ data: { n: 0 }, initial: 'a', states: { a: { data: { n: 1 } } } }),
+  // A field a state two above declares
+  define({ data: { n: 0 }, initial: 'a', states: { a: { initial: 'b', states: { b: { data: { n: 1 } } } } } }),
+  define({ initial: 'nope', states: { a: {} } }),
+  define({ states: { a: {} } }),
+  define({ initial: 'a', states: { a: {}, 'b.c': {} } }),
+  define({ initial: 'a', states: { a: {}, '': {} } }),
+  define({ data: { must: given }, initial: 'a', states: { a: {} } }),
+  define({
+    write: { work, done },
+    initial: 'a',
+    states: { a: { initial: 'b', states: { b: { write: { work, done } } } } },
+  }),
+  define({ run: { done } }),
+  define({ write: { work } }),
+  define({ initial: 'a', states: { a: { holds: { h: { acquire } } } } }),
+  define({ holds: { h: { acquire, release, failed: 1 } } }),
+  define({ answers: { GET: { work } } }),
+  define({ answers: { GET: { work, done, prepare: 1 } } }),
+  define({ initial: 'a', states: { a: { on: { GO: 1 } } } }),
+  define({ internal: { GO: null } }),
+  define({ arms: { t1: { after: 1 } } }),
+  define({ setup: 1 }),
+  define({ postpones: 'GO' }),
+  define({ initial: 'a', states: { a: { postpones: ['GO', 1] } } }),
+]
+
+// What a change may name on each definition: the paths it has, and the fields declared on the way to each
+const ROOT = ['n', 'plan', 'inv', 'bad']
+const SHAPES = new Map([
+  [
+    tree,
+    {
+      fields: [...ROOT, 'first', 'ax', 'yy'],
+      paths: [
+        ['a', [...ROOT, 'first', 'ax']],
+        ['a.x', [...ROOT, 'first', 'ax']],
+        ['a.y', [...ROOT, 'first', 'ax', 'yy']],
+        ['a.y', [...ROOT, 'first', 'ax', 'yy']],
+        ['b', [...ROOT, 'first', 'must'], 'must'],
+        ['b', [...ROOT, 'first', 'must'], 'must'],
+        ['c', [...ROOT, 'first']],
+        ['c.w', [...ROOT, 'first']],
+        ['c.v', [...ROOT, 'first']],
+      ],
+      starts: [undefined, {}, { first: 'b', must: 1 }, { first: 'c' }, { first: 'a', n: 2 }],
+    },
+  ],
+  [flat, { fields: ROOT, paths: [], starts: [undefined, {}, { n: 3 }] }],
+  [hidden, { fields: ROOT, paths: [], starts: [undefined, {}] }],
+  [
+    writer,
+    {
+      fields: ['n', 'plan', 'bad', 'must'],
+      paths: [
+        ['idle', ['n', 'plan', 'bad']],
+        ['busy', ['n', 'plan', 'bad', 'must']],
+        ['busy', ['n', 'plan', 'bad', 'must']],
+        ['after', ['n', 'plan', 'bad']],
+      ],
+      starts: [undefined, {}, { n: 1 }],
+    },
+  ],
+])
+
+const WANTS = ['n', 'plan', 'want', 'bad']
+for (const [state, shape] of [
+  [
+    host,
+    {
+      fields: [...WANTS, 'iw'],
+      paths: [
+        ['out', WANTS],
+        ['in', [...WANTS, 'iw']],
+        ['in', [...WANTS, 'iw']],
+      ],
+      declares: ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'deep'],
+    },
+  ],
+  [kid, { fields: WANTS, paths: [], declares: ['grand', 'sub'] }],
+  [
+    twice,
+    {
+      fields: WANTS,
+      paths: [
+        ['in', WANTS],
+        ['out', WANTS],
+      ],
+      declares: ['kid'],
+    },
+  ],
+  [leaf, { fields: ['n', 'plan'], paths: [] }],
+  [again, { fields: ['n', 'plan', 'want'], paths: [], declares: ['me', 'sub'] }],
+]) {
+  SHAPES.set(state, { ...shape, starts: [undefined, {}, { n: 1 }], wants: state !== leaf })
+}
+
+const DEFS = [tree, flat, writer, host, host, host, kid, again, hidden, twice]
+const REFS = ['s', '1', '__proto__']
+// Where the states that states start run, and what each is, were its starter a `host` or an `again`
+const UNDER = [
+  ['s/kid', leaf],
+  ['s/kid/k1', kid],
+  ['s/kid/k2', kid],
+  ['s/solo', kid],
+  ['s/always', leaf],
+  ['s/deep', leaf],
+  ['s/kid/k1/grand', leaf],
+  ['s/solo/grand', leaf],
+  ['s/me', again],
+  ['s/me/me', again],
+  ['1/kid/k1', kid],
+  ['1/solo', kid],
+  ['1/me', again],
+]
+/** What a state at an address a state started is, by the name it was started under. */
+const under = (ref) => (/\/(grand|always|deep|kid)$/.test(ref) ? leaf : ref.endsWith('/me') ? again : kid)
+const KEYS = ['k1', 'k2', 'k3']
+// What is declared, and what is not; a key, none, and what is no key
+const DECLARED = ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'sub', 'deep', 'me', 'nope']
+// What cannot be written as JSON, and what writes itself as a key, are no key either
+const NO_KEY = [5, null, Symbol('no key'), 10n, { toJSON: () => 'k1' }]
+const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', '5', 'k/2', '%', ...NO_KEY]
+const OWNERS = [undefined, undefined, 'o1', 'o1', 'o2']
+const ASKERS = ['q1', 'q2', 'q3']
+const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', 'WHAT', 'toString']
+const NAMES = ['GET', 'GET', 'SLOW', 'SLOW', 'QUICK', 'KEEPME', 'WHAT', 'constructor']
+const PATHS = ['a', 'a.x', 'a.y', 'b', 'c', 'c.w', 'c.v', 'idle', 'busy', 'after', 'nope', 'a.nope', '']
+const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
+const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
+const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
+const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
+// What a refusal's data may say of itself, which is not what the refusal says
+const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
+const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload']
+// What a handler that was not synchronous would return
+const thenable = Promise.resolve()
+// And a record with a field named `then` that holds data, which nothing could await: a value like any other
+const THEN = ['th', 'en'].join('')
+const plan = (value) => ({ first: 'a', [THEN]: value })
+// A function that could be awaited is a promise as much as an object that could
+const callable = Object.assign(() => {}, { [THEN]: (resolve) => resolve(1) })
+// A key that is no text, and values a kernel neither reads nor freezes. Nothing here changes them
+const SYM = Symbol('under a symbol')
+class Box {}
+const OPAQUE = [new Map([['k', 1]]), new Date(0), new Box()]
+/** The values made that are not one value. A kernel takes none, and leaves each as it was: none is ever frozen. */
+let unsound = []
+/** A plain value that reads a key through a getter, at its top or below it: not one value, and taken nowhere. */
+const reads = (deep) => {
+  const top = Object.defineProperty({ first: 1 }, 'second', { get: () => 2, enumerable: !deep })
+  const value = deep ? { deep: [0, { under: top }] } : top
+  unsound.push(value)
+  return value
+}
+/**
+ * A value made to lie: it says a key is a field the first time it is looked at, and reads it through a getter
+ * after. Once frozen it can no longer say so, which is when a kernel finds it, so it is left partly frozen.
+ */
+const liar = () => {
+  let looks = 0
+  const told = { value: 1, writable: true, enumerable: true, configurable: true }
+  const target = Object.defineProperty({ first: 1 }, 'second', { get: () => 2, enumerable: true, configurable: true })
+  return new Proxy(target, {
+    getOwnPropertyDescriptor: (held, key) =>
+      key === 'second' && looks++ === 0 ? told : Reflect.getOwnPropertyDescriptor(held, key),
+  })
+}
+/** What is not one value, made where it is used: `how` is whether it lies, or else how deep its getter is. */
+const unsoundOf = (how) => (how === 'lies' ? liar() : reads(how))
+/** A change's data with a field that is not listed, which is no field of it. */
+const unlisted = () => Object.defineProperty({}, 'n', { value: 5, enumerable: false })
+
+// ---- What a sequence is drawn from ----
+
+/** What one declaration is given: the fields of a state, what asks for nothing, and what cannot be asked for. */
+const drawArgs = (rng) => {
+  const roll = rng.next()
+  if (roll < 0.5) return { n: rng.below(2) }
+  if (roll < 0.62) return {}
+  if (roll < 0.78) return rng.pick([null, false, undefined])
+  if (roll < 0.84) return { n: 1, want: { sub: { n: rng.below(2) }, grand: rng.chance(0.6) ? {} : null, me: {} } }
+  if (roll < 0.88) return { n: { deep: [rng.below(2)] } }
+  if (roll < 0.92) return { zzz: 1 }
+  // A list, and a table that holds what the list does under the same keys: they are not the same
+  if (roll < 0.97) return rng.pick([[1], { 0: 1, length: 1 }])
+  return rng.pick([7, 'text', [1], 'throw', 'reads', 'awaits', { n: given }])
+}
+
+/** The keys a declaration is asked under, and what it is given under each. */
+const drawKeyed = (rng) => {
+  const roll = rng.next()
+  const keys =
+    roll < 0.06
+      ? rng.pick([
+          'throw',
+          'k1',
+          7,
+          null,
+          ['k1', 'k1'],
+          [1],
+          ['k1', undefined],
+          // A list with a place that holds nothing, which no key is read from
+          Object.assign(Array(2), { 1: 'k2' }),
+          // A key is any text, and its / and its % are written apart in the address
+          ['k1', 'k/2'],
+          ['k/2', 'k%2F2', '%', '/'],
+          ['/', '/'],
+          'awaits',
+          'awaits a list',
+        ])
+      : KEYS.filter(() => rng.chance(0.5)).sort(() => rng.next() - 0.5)
+  if (rng.chance(0.05)) return { keys, args: rng.pick(['throw', undefined, null, 7]) }
+  const args = {}
+  for (const key of KEYS) args[key] = drawArgs(rng)
+  return { keys, args }
+}
+
+/** What a state's data asks for: each declaration's keys and what it is given, by its name. */
+const drawWant = (rng) => {
+  if (rng.chance(0.12)) return rng.pick([null, null, 7, {}])
+  const want = {}
+  for (const name of ['kid', 'feed', 'rows']) if (rng.chance(0.75)) want[name] = drawKeyed(rng)
+  for (const name of ['solo', 'grand', 'sub', 'me', 'deep', 'near', 'inner']) {
+    if (rng.chance(0.6)) want[name] = drawArgs(rng)
+  }
+  return want
+}
+
+const drawValue = (rng, field, depth, shape) => {
+  if (field === 'want' || field === 'iw') return drawWant(rng)
+  if (field === 'first') return rng.pick(['a', 'a', 'b', 'c', 'c', 'nope', 7])
+  if (field === 'inv') return rng.pick([true, true, true, true, false, 'said no', 'throw'])
+  if (field === 'bad') return rng.chance(0.2)
+  if (field === 'plan') {
+    if (rng.chance(0.2)) return null
+    const [setup, expired, acquired] = [0, 1, 2].map(() => drawProgram(rng, depth, shape))
+    return { setup, expired, acquired }
+  }
+  if (rng.chance(0.03)) return given
+  if (rng.chance(0.1)) return Object.freeze({ deep: [rng.below(3)] })
+  if (rng.chance(0.04)) return { [SYM]: { deep: [rng.below(3)] } }
+  if (rng.chance(0.03)) return rng.pick(OPAQUE)
+  return rng.pick([0, 1, 7, 9, 'text', { deep: [rng.below(3)] }])
+}
+
+/** A change: mostly one the definition at hand could take, now and then one no definition could. */
+// holds: handler.returns-a-change
+// holds: data.frozen
+const drawNext = (rng, depth, shape) => {
+  const roll = rng.next()
+  if (roll < 0.3) return undefined
+  if (roll < 0.33) {
+    const odd = [7, null, [1], { nope: 1 }, { at: 3 }, { data: 4 }, thenable, { at: 'a', data: [] }, plan(1)]
+    const data = [{ data: null }, { data: new Map([['n', 1]]) }, { data: thenable }, { data: unlisted() }]
+    return rng.pick([...odd, ...data, callable, { at: 'a', data: unlisted() }, { data: { n: plan(null) } }])
+  }
+  const next = {}
+  const wild = shape === undefined || rng.chance(0.12)
+  const data = (fields, needed) => {
+    next.data = {}
+    for (let count = rng.below(3); count > 0; count--) {
+      const field = rng.pick(fields)
+      next.data[field] = drawValue(rng, field, depth, shape)
+    }
+    if (needed !== undefined && rng.chance(0.9)) next.data[needed] = rng.below(5)
+  }
+  if (wild) {
+    if (rng.chance(0.55)) next.at = rng.pick(PATHS)
+    if (rng.chance(0.7)) data(FIELDS)
+  } else if (shape.paths.length > 0 && rng.chance(0.55)) {
+    const [at, fields, needed] = rng.pick(shape.paths)
+    next.at = at
+    if (needed !== undefined || rng.chance(0.6)) data(fields, needed)
+  } else data(rng.chance(0.85) ? shape.fields.slice(0, 3) : shape.fields)
+  return next
+}
+
+const drawEvent = (rng, depth, shape) => {
+  if (rng.chance(0.02)) return rng.pick([null, {}, { type: 3 }])
+  return { type: rng.pick(TYPES), program: drawProgram(rng, depth - 1, shape) }
+}
+
+/** Something a scope may refuse to do, for a handler that catches what that throws. */
+const drawMisuse = (rng) => {
+  const event = rng.chance(0.5) ? {} : drawEvent(rng, 1, undefined)
+  return rng.pick([
+    ['raise', event],
+    ['tell', rng.pick(REFS), event],
+    ['arm', rng.pick(TIMERS), rng.pick(WAITS)],
+    ['disarm', rng.pick(TIMERS)],
+    ['report', rng.pick([null, {}, 5])],
+    ['child', 'nope', 'k1'],
+    ['reload', 'nope'],
+    ['throw', 'caught by the handler'],
+  ])
+}
+
+/**
+ * A handler that reloads all of a read and one key of it, and leaves that key with args that cannot be asked: the
+ * read is asked once, however many reloads name it, so it is one defect and not one for each.
+ */
+const drawReloads = (rng) => {
+  const key = rng.pick(KEYS)
+  const ops = [
+    ['reload', 'rows', undefined],
+    ['reload', 'rows', key],
+  ]
+  const rows = drawKeyed(rng)
+  if (typeof rows.args === 'object' && rows.args !== null) rows.args[key] = rng.pick(['throw', 'awaits', { n: 1 }])
+  return { ops: rng.chance(0.7) ? ops : ops.reverse(), next: { data: { want: { rows } } }, bag: { n: 0 } }
+}
+
+// holds: handler.said-in-order
+// holds: step.whole-or-none
+// holds: handler.later-failure-keeps-earlier
+// holds: handler.scope-ends-with-it
+// holds: timer.declared
+// holds: timer.taken-back-with-its-handler
+function drawProgram(rng, depth, shape) {
+  if (depth <= 0 || rng.chance(0.15)) return undefined
+  if (shape?.wants === true && rng.chance(0.02)) return drawReloads(rng)
+  const ops = []
+  for (let count = rng.below(4); count > 0; count--) {
+    const roll = rng.next()
+    if (roll < 0.25) ops.push(['raise', drawEvent(rng, depth, shape)])
+    else if (roll < 0.4) {
+      const to = rng.chance(0.2)
+        ? { peer: 'window' }
+        : rng.chance(0.15)
+          ? rng.pick(UNDER)[0]
+          : rng.chance(0.06)
+            ? rng.below(NOBODY.length)
+            : rng.pick(REFS)
+      ops.push(['tell', to, drawEvent(rng, depth, undefined)])
+    } else if (roll < 0.64) ops.push(['arm', rng.pick(TIMERS), rng.pick(WAITS)])
+    else if (roll < 0.76) ops.push(['disarm', rng.pick(TIMERS)])
+    else if (roll < 0.87) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
+    else if (roll < 0.905) ops.push(['report', drawEvent(rng, depth, undefined)])
+    else if (roll < 0.95) {
+      // Mostly of what the state at hand declares: a name nothing declares fails the handler
+      const names = shape?.declares
+      if (names === undefined && rng.chance(0.85)) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
+      else {
+        const name = names !== undefined && rng.chance(0.85) ? rng.pick(names) : rng.pick(DECLARED)
+        const key = rng.pick(KEYED)
+        ops.push([roll < 0.935 ? 'reload' : 'child', name, key])
+        // Now and then two keys of one read, which are launched again in the order they are asked for
+        if (roll < 0.935 && key !== undefined && rng.chance(0.4)) ops.push(['reload', name, rng.pick(KEYS)])
+      }
+    } else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
+    else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
+    else if (roll < 0.985) ops.push([rng.pick(['poke', 'pokeData', 'tamper'])])
+    else if (roll < 0.99) ops.push(['fresh', rng.pick(shape?.fields ?? FIELDS), rng.below(3)])
+    else if (roll < 0.995) ops.push(['stash', rng.pick(LATE)])
+    else if (roll < 0.998) {
+      // One misuse or two, since the first that was refused is what the handler failed with
+      for (let misuses = 1 + rng.below(2); misuses > 0; misuses--) ops.push(['caught', drawMisuse(rng)])
+    } else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.pick([true, false, 'lies'])])
+  }
+  // Now and then frozen at its top and not below, as a careless caller would hand it over
+  const program = { ops, next: drawNext(rng, depth, shape), bag: { n: 0 } }
+  // A handler that reloads one key often changes what is asked for under the others too
+  if (shape?.wants === true && ops.some((op) => op[0] === 'reload' && op[2] !== undefined) && rng.chance(0.6))
+    program.next = { data: { want: drawWant(rng) } }
+  return rng.chance(0.1) ? Object.freeze(program) : program
+}
+
+const drawTold = (rng, shape) => ({
+  program: drawProgram(rng, 2, shape),
+  how: rng.pick(HOWS),
+  value: rng.chance(0.06) ? rng.pick([thenable, callable]) : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
+  thenable,
+})
+
+const failed = (rng, shape) => ({
+  ok: false,
+  failure: { kind: 'failed', message: 'it broke', ...(rng.chance(0.6) ? { error: drawTold(rng, shape) } : {}) },
+})
+
+const drawStart = (rng, flight, ref, state) => {
+  const shape = SHAPES.get(state)
+  const start = { kind: 'start', ref, state }
+  const owner = rng.pick(OWNERS)
+  if (owner !== undefined) start.owner = owner
+  const give = shape === undefined || rng.chance(0.15) ? undefined : rng.pick(shape.starts)
+  if (rng.chance(0.03)) start.given = rng.pick([null, 5, [1], new Map([['n', 1]]), unlisted()])
+  // A state whose data asks for something is mostly started asking for it
+  else if (shape?.wants === true && rng.chance(0.75)) start.given = { ...give, want: drawWant(rng) }
+  else if (give !== undefined) start.given = give
+  else if (rng.chance(0.3)) {
+    start.given = {}
+    for (let count = rng.below(3); count > 0; count--) {
+      const field = rng.pick(FIELDS)
+      start.given[field] = drawValue(rng, field, 2, shape)
+    }
+  }
+  if (shape !== undefined && !flight.shapes.has(ref)) flight.shapes.set(ref, shape)
+  return start
+}
+
+/** One input, drawn from what the outputs so far say is on its way, and now and then from what is not. */
+const drawInput = (rng, flight, index) => {
+  const some = (list, used) => {
+    if (rng.chance(0.05) || list.length === 0)
+      return used.length > 0 && rng.chance(0.7) ? rng.pick(used) : rng.below(60)
+    const [id] = list.splice(rng.below(list.length), 1)
+    used.push(id)
+    return id
+  }
+  // Mostly the two addresses a sequence starts something at, and now and then where what they start runs
+  const ref = () => {
+    const roll = rng.next()
+    // Of the two, mostly one where something runs, so that most of what is sent finds a state to handle it
+    if (roll < 0.7) return flight.tops.size > 0 && rng.chance(0.8) ? rng.pick([...flight.tops]) : REFS[rng.below(2)]
+    if (roll < 0.9 && flight.under.size > 0) return rng.pick([...flight.under])
+    return roll < 0.95 ? rng.pick(UNDER)[0] : rng.pick(REFS)
+  }
+  const shapeAt = (to) => flight.shapes.get(to) ?? (to.includes('/') ? SHAPES.get(under(to)) : undefined)
+  // What comes back belongs to one address or the other, and which is not known here
+  const either = () => flight.shapes.get(REFS[rng.below(2)])
+  const starting = () => {
+    // Now and then at an address a state would start one at, which is then taken
+    const under = rng.chance(0.1) ? rng.pick(UNDER) : undefined
+    const to = under?.[0] ?? rng.pick(REFS)
+    flight.shapes.delete(to)
+    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(DEFS)))
+  }
+  const event = () => {
+    // Where nothing runs at all, mostly something is started, so that a sequence does not end at its first stop
+    if (flight.tops.size === 0 && rng.chance(0.6)) return starting()
+    const to = ref()
+    return { kind: 'event', to, event: drawEvent(rng, 3, shapeAt(to)) }
+  }
+  if (index < 2) return drawStart(rng, flight, REFS[index], rng.pick(DEFS))
+  const roll = rng.next()
+  // Something that comes back is drawn where something is on its way, and now and then where nothing is
+  const nothing = (list) => list.length === 0 && rng.chance(0.85)
+  if (roll < 0.24) return event()
+  if (roll < 0.285) {
+    // The rows of a view: mostly of one that is followed, now and then of one that never was or is no longer
+    const follow = flight.follows.length > 0 && rng.chance(0.9) ? rng.pick(flight.follows) : rng.below(60)
+    return { kind: 'view', follow, rows: rng.chance(0.1) ? rng.pick([null, 7, [1]]) : drawTold(rng, either()) }
+  }
+  // holds: drain.waits-for-everything
+  // holds: drain.launches-nothing
+  if (roll < 0.3) return { kind: 'drain', owner: rng.pick(['o1', 'o1', 'o2', 'nobody']) }
+  // holds: work.ask-ends-with-it
+  // holds: answer.ends-once
+  // holds: handle.is-an-address
+  if (roll < 0.44) {
+    const to = ref()
+    const ask = {
+      kind: 'ask',
+      to,
+      name: rng.pick(NAMES),
+      from: rng.pick(ASKERS),
+      args: drawTold(rng, shapeAt(to)),
+    }
+    // Now and then work asks: mostly work that is on its way, and often the last launched, which is likely the
+    // work of an answer, so that asks nest under the asks that work answers
+    if (rng.chance(0.4)) {
+      const last = flight.work[flight.work.length - 1]
+      const known = rng.chance(0.6) ? last : rng.pick(flight.work)
+      ask.by = known !== undefined && rng.chance(0.9) ? known : rng.below(60)
+      if (rng.chance(0.7)) ask.name = rng.pick(['SLOW', 'SLOW', 'QUICK'])
+    }
+    return ask
+  }
+  // holds: work.progress-in-order
+  if (roll < 0.5) {
+    const work = flight.work.length > 0 && rng.chance(0.9) ? rng.pick(flight.work) : rng.below(60)
+    const updates = []
+    for (let count = rng.below(5); count > 0; count--) updates.push(drawTold(rng, either()))
+    return { kind: 'progress', work, updates: rng.chance(0.2) ? Object.freeze(updates) : updates }
+  }
+  // holds: work.unhandled-failure-is-a-defect
+  // holds: work.dropped-is-awaited
+  if (roll < 0.62) {
+    if (nothing(flight.work)) return event()
+    const outcome = rng.chance(0.75) ? { ok: true, value: drawTold(rng, either()) } : failed(rng, either())
+    return { kind: 'settled', work: some(flight.work, flight.used), outcome }
+  }
+  // holds: step.stale-takes-none
+  if (roll < 0.68) {
+    // Now and then a timer that was taken back, which expires into nothing
+    if (flight.untimed.length > 0 && rng.chance(0.2)) return { kind: 'expired', timer: rng.pick(flight.untimed) }
+    return nothing(flight.timers) ? event() : { kind: 'expired', timer: some(flight.timers, flight.used) }
+  }
+  if (roll < 0.76) {
+    if (nothing(flight.acquiring)) return event()
+    const hold = some(flight.acquiring, flight.used)
+    const outcome = rng.chance(0.7) ? { ok: true } : failed(rng, either())
+    if (outcome.ok) flight.held.push(hold)
+    return { kind: 'acquired', hold, outcome }
+  }
+  // holds: held.reports-while-held
+  if (roll < 0.8) {
+    const from = rng.chance(0.5) ? flight.held : flight.acquiring
+    const hold = from.length > 0 && rng.chance(0.9) ? rng.pick(from) : rng.below(60)
+    return { kind: 'reported', hold, event: drawEvent(rng, 2, either()) }
+  }
+  // holds: held.release-is-awaited
+  if (roll < 0.86) {
+    if (nothing(flight.releasing)) return event()
+    const outcome = rng.chance(0.8) ? { ok: true } : failed(rng, undefined)
+    return { kind: 'released', hold: some(flight.releasing, flight.used), outcome }
+  }
+  if (roll < 0.92) return starting()
+  // holds: handle.stop-is-its-own
+  // holds: handle.stop-leaves-in-order
+  if (roll < 0.96) {
+    if (rng.chance(0.25)) {
+      flight.shapes.clear()
+      return { kind: 'stop' }
+    }
+    // Now and then a state another started, which is its starter's to stop
+    const to = rng.chance(0.15) ? rng.pick(UNDER)[0] : rng.pick(REFS)
+    flight.shapes.delete(to)
+    return { kind: 'stop', ref: to }
+  }
+  // holds: answer.done-while-active
+  return { kind: 'asker-gone', from: rng.pick(ASKERS) }
+}
+
+/**
+ * Puts a value that is not one value somewhere in what an input carries: at its top where `top`, or under it. No
+ * handler is to see such an input: an event, an ask or a start is not taken, and work that ended with one failed.
+ */
+const spoil = (input, top, bad) => {
+  if (input.kind === 'event' || input.kind === 'reported') {
+    if (input.event === null || typeof input.event !== 'object') return input
+    return { ...input, event: { ...input.event, held: bad } }
+  }
+  if (input.kind === 'ask') return { ...input, args: top ? bad : { ...input.args, held: bad } }
+  if (input.kind === 'start') return { ...input, given: top ? bad : { n: 1, held: [bad] } }
+  if (input.kind === 'progress') return { ...input, updates: [...input.updates, bad] }
+  if (input.kind === 'view') return { ...input, rows: top ? bad : { ...input.rows, held: bad } }
+  if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
+    return { ...input, outcome: top ? { ok: true, value: bad } : { ...input.outcome, held: bad } }
+  }
+  return input
+}
+
+/** What is no input: nothing a kernel could read, or an input that reads one of its own fields through a getter. */
+// holds: step.function
+const unreadable = (rng, input) => {
+  if (rng.chance(0.3)) {
+    // The last cannot even be looked at: asking what it is throws
+    const hidden = new Proxy({}, { getPrototypeOf: () => void raise('it was not to be looked at') })
+    return rng.pick([null, 5, 'stop', [input], new Map(), Object.assign(new Box(), input), () => input, hidden])
+  }
+  const field = rng.pick(['kind', 'at', 'event', 'outcome', 'more'])
+  return Object.defineProperty({ ...input }, field, { get: () => 'stop', enumerable: rng.chance(0.8) })
+}
+const raise = (message) => {
+  throw new Error(message)
+}
+
+// How something ended, said badly: not at all, not whether it went well, or that it failed and not how
+const ENDED = [
+  undefined,
+  null,
+  7,
+  {},
+  { ok: 'yes' },
+  { ok: 1, value: 2 },
+  { ok: false },
+  { ok: false, failure: null },
+  { ok: false, failure: { kind: 'failed' } },
+  { ok: false, failure: { kind: 1, message: 'it broke' } },
+  { ok: false, failure: new Map() },
+  { ok: true },
+  [true],
+  // What is no table says nothing, whatever fields it has
+  Object.assign([], { ok: true, value: 1 }),
+  Object.assign(new Box(), { ok: false, failure: { kind: 'failed', message: 'it broke' } }),
+  // A failure that is no table, though it has the fields one would; and one of a kind work does not fail with
+  { ok: false, failure: Object.assign(new Box(), { kind: 'failed', message: 'it broke' }) },
+  { ok: false, failure: Object.assign(['x'], { kind: 'failed', message: 'it broke' }) },
+  { ok: false, failure: { kind: 'timeout', message: 'late' } },
+]
+// What a field that must be text or a number may hold instead
+const WRONG = [undefined, null, 7, 'x', {}, [], true]
+
+/** An input of no kind, or one that does not say what its kind must. */
+const malformed = (rng, input) => {
+  const roll = rng.next()
+  if (roll < 0.2) return { ...input, kind: rng.pick(['nope', 7, undefined, 'toString', 'constructor', null]) }
+  if (roll < 0.5 && 'outcome' in input) return { ...input, outcome: rng.pick(ENDED) }
+  const fields = Object.keys(input).filter((field) => field !== 'at' && field !== 'kind')
+  if (fields.length === 0) return { ...input, ref: rng.pick(WRONG) }
+  const field = rng.pick(fields)
+  const other = { ...input, [field]: rng.pick(WRONG) }
+  if (rng.chance(0.3)) delete other[field]
+  return other
+}
+
+// holds: step.runaway-halts
+// holds: postpone.bounded
+// holds: answer.depth-bounded
+// holds: host.step-limit
+// holds: drain.stop-is-never-refused
+const drawLimits = (rng) => {
+  const roll = rng.next()
+  if (roll < 0.45) return {}
+  if (roll < 0.6) return { limits: { asks: 1 + rng.below(3) } }
+  if (roll < 0.76) return { limits: { budget: 1 + rng.below(6), asks: 1 + rng.below(4) } }
+  if (roll < 0.9) return { limits: { keep: rng.below(3) } }
+  if (roll < 0.93) return { limits: { steps: 8 + rng.below(30) } }
+  // Few steps, so that much of a sequence comes past the limit
+  if (roll < 0.96) return { limits: { steps: 3 + rng.below(8) } }
+  return { limits: { budget: 2 + rng.below(4), keep: 1, steps: 12 + rng.below(30) } }
+}
+
+// ---- Stepping two kernels side by side ----
+
+/** Whether a value is a plain object or a list, without asking anything that could throw or tell a lie. */
+const plainish = (value) => {
+  try {
+    if (typeof value !== 'object' || value === null) return false
+    const proto = Object.getPrototypeOf(value)
+    return Array.isArray(value) || proto === Object.prototype || proto === null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A copy of what an input carries, for one kernel: its plain objects and lists made anew, and anything else as it is.
+ * A definition is not copied, since a kernel knows one `define` built by which it is. Nor is what is frozen already,
+ * nor what reads a key through a getter: those are what a kernel must leave as they are, and the copy would read the
+ * getter.
+ */
+const copy = (value, made = new Map()) => {
+  if (!plainish(value) || Object.isFrozen(value) || defined(value)) return value
+  if (made.has(value)) return made.get(value)
+  const keys = Reflect.ownKeys(value)
+  const held = keys.map((key) => [key, Object.getOwnPropertyDescriptor(value, key)])
+  if (held.some(([, descriptor]) => !('value' in descriptor))) return value
+  const into = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value))
+  made.set(value, into)
+  for (const [key, descriptor] of held) {
+    if (Array.isArray(value) && key === 'length') continue
+    Object.defineProperty(into, key, { ...descriptor, value: copy(descriptor.value, made) })
+  }
+  if (Array.isArray(value)) into.length = value.length
+  return into
+}
+
+/** Whether each plain object and list a value holds is frozen, in the order a walk into each field meets them. */
+const frozenness = (value) => {
+  const said = []
+  const seen = new Set()
+  const walk = (at) => {
+    if (!plainish(at) || seen.has(at)) return
+    seen.add(at)
+    said.push(Object.isFrozen(at))
+    for (const key of Reflect.ownKeys(at)) {
+      const descriptor = Object.getOwnPropertyDescriptor(at, key)
+      if (descriptor !== undefined && 'value' in descriptor) walk(descriptor.value)
+    }
+  }
+  walk(value)
+  return said
+}
+
+// What a step may not touch: the clock, a timer, chance. Each is taken over while a kernel steps, and what touched
+// one is named
+// holds: step.nothing-outside
+// holds: step.takes-only-its-input
+const TOUCHED = [
+  [globalThis, 'setTimeout'],
+  [globalThis, 'setInterval'],
+  [globalThis, 'setImmediate'],
+  [globalThis, 'queueMicrotask'],
+  [Date, 'now'],
+  [Math, 'random'],
+  [performance, 'now'],
+]
+const untouched = (body) => {
+  const touched = []
+  const kept = TOUCHED.map(([owner, name]) => owner[name])
+  TOUCHED.forEach(([owner, name], at) => {
+    owner[name] = function (...given) {
+      touched.push(name)
+      return Reflect.apply(kept[at], this, given)
+    }
+  })
+  const before = called
+  try {
+    return body()
+  } finally {
+    TOUCHED.forEach(([owner, name], at) => (owner[name] = kept[at]))
+    if (called !== before) touched.push('work')
+    called = before
+    ok(touched.length === 0, `a step touched ${touched.join(', ')}`)
+  }
+}
+
+const note = (flight, outputs) => {
+  for (const output of outputs) {
+    if (output.kind === 'launch') flight.work.push(output.work)
+    else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
+    else if (output.kind === 'release') flight.releasing.push(output.hold)
+    else if (output.kind === 'timer') flight.timers.push(output.timer)
+    else if (output.kind === 'untimer') {
+      flight.timers = flight.timers.filter((timer) => timer !== output.timer)
+      flight.untimed.push(output.timer)
+    } else if (output.kind === 'follow') flight.follows.push(output.follow)
+    else if (output.kind === 'unfollow') flight.follows = flight.follows.filter((follow) => follow !== output.follow)
+    else if (output.kind === 'log') {
+      // The states that states started, which run for as long as the log says they are somewhere
+      for (const [ref, changed] of Object.entries(output.step.changed)) {
+        const running = ref.includes('/') ? flight.under : flight.tops
+        if (changed.at === undefined) running.delete(ref)
+        else running.add(ref)
+      }
+    }
+  }
+}
+
+/** An input as text, for a failure to name. A definition is not written out: one may start its own kind. */
+const show = (input) =>
+  JSON.stringify(input, (key, value) =>
+    key === 'state'
+      ? '[definition]'
+      : typeof value === 'function'
+        ? '[function]'
+        : typeof value === 'symbol'
+          ? String(value)
+          : typeof value === 'bigint'
+            ? `${value}n`
+            : value,
+  )
+
+/** Counts what the sequences reached, for `STATS=1`: each kind of output, each handler by how it ended. */
+const tally = (seen, outputs, began) => {
+  const count = (key) => seen.set(key, (seen.get(key) ?? 0) + 1)
+  for (const output of outputs) {
+    if (output.kind === 'drained' && began !== 'drain') count('drained, once what it waited for had settled')
+    if (output.kind === 'stopped' && began !== 'stop') count('stopped, later than the step that stopped it')
+    if (output.kind === 'ended') {
+      const log = outputs.find((other) => other.kind === 'log')
+      const now = log?.step.handled.some((handled) => handled.kind === 'stop' && handled.ref === output.ref)
+      count(now ? 'ended, in the step that stopped it' : 'ended, later than the step that stopped it')
+    }
+    count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
+    if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
+    if (output.kind === 'trace' && output.about === 'ignored') {
+      const why = ['nothing runs there', 'does not handle', 'reported to nobody'].find((why) =>
+        output.line.includes(why),
+      )
+      count(`trace ignored: ${why}`)
+    }
+    if (output.kind === 'trace' && output.line.includes('said was dropped')) count('trace dropped: the rest of a batch')
+    if (output.kind === 'answer' && !output.outcome.ok && output.outcome.failure.message.includes('has ended'))
+      count('answer abandoned: the work that asked ended')
+    if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
+    if (output.kind === 'stopped' || output.kind === 'drained' || output.kind === 'ended')
+      count(`${output.kind}, gave up ${Math.min(output.gaveUp.length, 3)}`)
+    if (output.kind === 'answer' && output.outcome.ok && JSON.stringify(output.outcome.value)?.includes(`"${THEN}"`))
+      count('answer ok, with a field named then')
+    if (output.kind === 'launch' && JSON.stringify(output.input)?.includes(`"${THEN}"`))
+      count('launch, with a field named then')
+    if (output.kind === 'defect')
+      count(
+        `defect: ${output.message
+          .replace(/^\S+: /, '')
+          .split(' ')
+          .slice(0, 5)
+          .join(' ')}`,
+      )
+    // And why a handler failed, which is where a refusal says what it refused
+    if (output.kind === 'defect' && output.message.includes('was kept: '))
+      count(`why: ${output.message.split('was kept: ')[1].slice(0, 56)}`)
+    if (output.kind !== 'log') continue
+    count(`step ${output.step.status}`)
+    for (const { kind, outcome } of output.step.handled) count(`handled ${kind} ${outcome}`)
+  }
+}
+
+/**
+ * The unit a side's handlers run in. A kernel sees for itself whether a handler threw, so one that takes back its
+ * rows and says nothing, and one that throws by itself after a handler that did not, are units like any other.
+ */
+const unitOf = (side, mode, every) => {
+  if (mode === 'none') return undefined
+  if (mode === 'rows') return side.rows.unit
+  if (mode === 'swallows') {
+    return (run) => {
+      try {
+        return side.rows.unit(run)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return (run) =>
+    side.rows.unit(() => {
+      const got = run()
+      if (++side.calls % every === 0) throw new Error('the unit threw by itself')
+      return got
+    })
+}
+const UNITS = ['none', 'rows', 'rows', 'rows', 'rows', 'rows', 'swallows', 'swallows', 'throws']
+
+const sequence = (seed, seen) => {
+  const rng = seeded(seed)
+  const setup = drawLimits(rng)
+  const mode = rng.pick(UNITS)
+  const every = 2 + rng.below(6)
+  const sides = [reference, core].map((kernel) => ({
+    kernel,
+    config: kernel.create(setup),
+    rows: store(),
+    calls: 0,
+    stashed: undefined,
+  }))
+  const flight = {
+    work: [],
+    acquiring: [],
+    held: [],
+    releasing: [],
+    timers: [],
+    untimed: [],
+    follows: [],
+    under: new Set(),
+    tops: new Set(),
+    used: [],
+    shapes: new Map(),
+  }
+  let now = 0
+  let steps = 0
+
+  for (let index = 0; index < LENGTH; index++) {
+    now += rng.chance(0.1) ? -rng.below(4) : rng.below(3)
+    // holds: host.time-never-goes-back
+    // Now and then a time that is no time, which gives the step the time of the one before
+    const at = rng.chance(0.03) ? rng.pick([Number.NaN, undefined, '5', Number.POSITIVE_INFINITY, -1 / 0]) : now
+    const drawn = { ...drawInput(rng, flight, index), at }
+    unsound = []
+    const odd = rng.next()
+    const top = rng.chance(0.5)
+    // A value made to lie is used up by the first look at it, so each kernel is handed one of its own
+    const lies = odd >= 0.02 && odd < 0.028 ? () => spoil(drawn, top, liar()) : undefined
+    const input =
+      odd < 0.02
+        ? spoil(drawn, top, reads(rng.chance(0.5)))
+        : lies !== undefined
+          ? lies()
+          : odd < 0.038
+            ? unreadable(rng, drawn)
+            : odd < 0.06
+              ? malformed(rng, drawn)
+              : drawn
+    const where = `seed ${seed}, input ${index}: ${show(input)}`
+    // holds: step.input-frozen
+    // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
+    const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? copy(input))
+    const [ours, theirs] = [
+      [sides[1], forOurs],
+      [sides[0], forTheirs],
+    ].map(([side, given]) => {
+      rows = side.rows
+      stashed = side.stashed
+      made = []
+      const before = side.config
+      const [calls, kept] = [side.calls, side.stashed]
+      try {
+        const stepped = untouched(() => side.kernel.step(before, given, unitOf(side, mode, every)))
+        side.config = stepped.config
+        return { ...stepped, before, calls, kept, made }
+      } catch (error) {
+        return { threw: String(error) }
+      } finally {
+        side.stashed = stashed
+        // What was not taken is left as it was, whichever kernel did not take it
+        ok(!unsound.some(Object.isFrozen), `what was not taken was frozen: ${where}`)
+      }
+    })
+    // A step throws for nothing it is handed
+    ok(ours.threw === undefined, `the kernel threw out of a step (${ours.threw}): ${where}`)
+    ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
+
+    // holds: log.one-for-each-step
+    deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
+    const states = [core.snapshot(ours.config), reference.snapshot(theirs.config)]
+    deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
+    // What each handed out, and what each was handed, is as frozen as the other's
+    const same = (one, other, what) => deepStrictEqual(frozenness(one), frozenness(other), `${what}: ${where}`)
+    same(ours.outputs, theirs.outputs, 'what the outputs hold is not as frozen')
+    same(states[0], states[1], 'the states are not as frozen')
+    if (lies === undefined) same(forOurs, forTheirs, 'what each was handed is not left as frozen')
+    same(ours.made, theirs.made, 'what handlers made is not as frozen')
+    for (const ref of [...REFS, ...UNDER.map(([at]) => at)]) {
+      const [one, other] = [core.read(ours.config, ref), reference.read(theirs.config, ref)]
+      deepStrictEqual(one, other, `${ref} differs: ${where}`)
+      same(one, other, `${ref} is not as frozen`)
+    }
+    ok(core.idle(ours.config) === reference.idle(theirs.config), `whether anything is in flight differs: ${where}`)
+    deepStrictEqual(sides[1].rows.all(), sides[0].rows.all(), `the rows differ: ${where}`)
+    // An input that changes nothing gives back the configuration it was given, and no other does
+    ok(
+      (theirs.config === theirs.before) === (ours.config === ours.before),
+      `one gave back the configuration it was given and the other did not: ${where}`,
+    )
+
+    // holds: publish.coherent
+    // The configuration a step was given is as it was: the same input on it gives the same again
+    if (rng.chance(0.12)) {
+      const replay = { rows: store(), calls: ours.calls }
+      rows = replay.rows
+      stashed = ours.kept
+      const again = core.step(ours.before, forAgain, unitOf(replay, mode, every))
+      deepStrictEqual(again.outputs, ours.outputs, `a configuration was written to: ${where}`)
+      deepStrictEqual(
+        core.snapshot(again.config),
+        core.snapshot(ours.config),
+        `a configuration was written to: ${where}`,
+      )
+    }
+
+    note(flight, theirs.outputs)
+    if (theirs.outputs.some((output) => output.kind === 'log')) steps++
+    if (seen !== undefined) tally(seen, theirs.outputs, drawn.kind)
+  }
+  return steps
+}
+
+test(`the kernel and the reference agree over ${SEQUENCES} sequences drawn from a seed`, () => {
+  ok(SEQUENCES >= 1)
+  let steps = 0
+  const seen = process.env.STATS === undefined ? undefined : new Map()
+  for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) steps += sequence(seed, seen)
+  if (seen !== undefined)
+    console.log(
+      [...seen]
+        .sort()
+        .map(([key, count]) => `${count}\t${key}`)
+        .join('\n'),
+    )
+  // A sequence that takes no step compares nothing: most inputs here must be steps
+  ok(steps > SEQUENCES * (LENGTH / 3), `only ${steps} steps were taken in ${SEQUENCES * LENGTH} inputs`)
+})
+
+// ---- Sequences written by hand, for what a seed rarely draws ----
+
+/**
+ * Steps both kernels through the same inputs, each with a copy of its own, and holds every output and every state to
+ * be the same and as frozen. An input may be a function of the reference's outputs so far. Gives the reference's.
+ */
+const both = (name, inputs, setup) => {
+  const sides = [reference, core].map((kernel) => ({ kernel, config: kernel.create(setup) }))
+  const all = []
+  for (const [index, given] of inputs.entries()) {
+    const input = { at: index, ...(typeof given === 'function' ? given(all) : given) }
+    const where = `${name}, input ${index}: ${show(input)}`
+    const [theirs, ours] = sides.map((side) => {
+      const stepped = untouched(() => side.kernel.step(side.config, copy(input)))
+      side.config = stepped.config
+      return stepped.outputs
+    })
+    deepStrictEqual(ours, theirs, `the outputs differ: ${where}`)
+    deepStrictEqual(frozenness(ours), frozenness(theirs), `what the outputs hold is not as frozen: ${where}`)
+    const states = [core.snapshot(sides[1].config), reference.snapshot(sides[0].config)]
+    deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
+    deepStrictEqual(frozenness(states[0]), frozenness(states[1]), `the states are not as frozen: ${where}`)
+    all.push(theirs)
+  }
+  return all
+}
+/** The work the last launch of these outputs launched. */
+const launched = (outputs) => outputs.findLast((output) => output.kind === 'launch')?.work
+const kinds = (outputs, kind) => outputs.filter((output) => output.kind === kind)
+
+test('the kernel and the reference agree on sequences written for what a seed rarely draws', () => {
+  const read = (input) => input
+  const nothing = () => {}
+
+  // What one step launched again, and then no longer asks for, is ended in the order it was launched. The state
+  // it starts anew reports as it is set up, which is the one way a handler runs after a step has launched again.
+  const reporter = define({
+    data: { v: 0 },
+    setup: (scope) => {
+      if (scope.data.v > 0) scope.report({ type: 'OFF' })
+    },
+  })
+  for (const keys of [
+    ['a', 'b'],
+    ['b', 'a'],
+    ['b', 'c', 'a'],
+  ]) {
+    const again = (scope) => {
+      for (const key of ['a', 'b', 'c']) scope.reload('rows', key)
+    }
+    const reader = define({
+      data: { keys, v: 0, off: false },
+      starts: { kid: { from: ['v'], args: (data) => ({ v: data.v }), state: reporter } },
+      loads: {
+        rows: {
+          from: ['keys'],
+          each: (data) => data.keys,
+          args: (data, key) => (data.off ? undefined : { key }),
+          work: read,
+          done: nothing,
+        },
+      },
+      on: {
+        AGAIN: (_event, scope) => (again(scope), { data: { v: 1 } }),
+        OFF: (_event, scope) => (again(scope), { data: { off: true } }),
+      },
+    })
+    const [, outputs] = both(`reloads of ${keys}`, [
+      { kind: 'start', ref: 'p', state: reader },
+      { kind: 'event', to: 'p', event: { type: 'AGAIN' } },
+    ])
+    // Each read is dropped, launched again in the order its keys are asked for, and dropped again
+    const launched = kinds(outputs, 'launch')
+    deepStrictEqual(
+      launched.map((output) => output.input.key),
+      keys,
+    )
+    deepStrictEqual(
+      kinds(outputs, 'abort')
+        .slice(keys.length)
+        .map((output) => output.id),
+      launched.map((output) => output.work),
+    )
+  }
+
+  // A reload of one key leaves what the same step no longer asks for under another key to be ended
+  const narrowed = define({
+    data: { keys: ['a', 'b'] },
+    loads: {
+      rows: { from: ['keys'], each: (data) => data.keys, args: (_data, key) => key, work: read, done: nothing },
+    },
+    on: { DROP: (_event, scope) => (scope.reload('rows', 'a'), { data: { keys: ['a'] } }) },
+  })
+  const [, dropped] = both('a reload of one key and a key dropped', [
+    { kind: 'start', ref: 'p', state: narrowed },
+    { kind: 'event', to: 'p', event: { type: 'DROP' } },
+  ])
+  ok(kinds(dropped, 'abort').length === 2 && kinds(dropped, 'launch').length === 1)
+
+  // A list and a table that holds what the list does under the same keys are not the same args
+  const shaped = define({
+    data: { shape: [1] },
+    loads: { rows: { from: ['shape'], args: (data) => data.shape, work: read, done: nothing } },
+    on: { TABLE: () => ({ data: { shape: { 0: 1, length: 1 } } }) },
+  })
+  const [, reshaped] = both('args that are a list, then a table', [
+    { kind: 'start', ref: 'p', state: shaped },
+    { kind: 'event', to: 'p', event: { type: 'TABLE' } },
+  ])
+  ok(kinds(reshaped, 'abort').length === 1 && kinds(reshaped, 'launch').length === 1)
+
+  // A read that cannot be asked again is one defect however many reloads name it, and goes on as it was
+  const failing = define({
+    data: { keys: ['a', 'b'], bad: false },
+    loads: {
+      rows: {
+        from: ['keys'],
+        each: (data) => data.keys,
+        args: (data, key) => {
+          if (data.bad) throw new Error('the args were asked to throw')
+          return key
+        },
+        work: read,
+        done: nothing,
+      },
+    },
+    on: {
+      BAD: () => ({ data: { bad: true } }),
+      ALL: (_event, scope) => (scope.reload('rows'), scope.reload('rows', 'a')),
+      ONE: (_event, scope) => (scope.reload('rows', 'a'), scope.reload('rows', 'b'), scope.reload('rows', 'a')),
+    },
+  })
+  const [, , all, one] = both('reloads of a read whose args throw', [
+    { kind: 'start', ref: 'p', state: failing },
+    { kind: 'event', to: 'p', event: { type: 'BAD' } },
+    { kind: 'event', to: 'p', event: { type: 'ALL' } },
+    { kind: 'event', to: 'p', event: { type: 'ONE' } },
+  ])
+  ok(kinds(all, 'defect').length === 1 && kinds(all, 'abort').length === 0)
+  ok(kinds(one, 'defect').length === 2 && kinds(one, 'abort').length === 0)
+
+  // A move a prepare makes out of the state that answers is refused, and the stop of what that state started is
+  // taken back with it, its line in the log too
+  const child = { data: { id: given } }
+  const moving = define({
+    initial: 'open',
+    states: {
+      open: {
+        starts: { kid: { args: () => ({ id: 'k' }), state: child } },
+        answers: { SAVE: { prepare: () => prepared(1, { at: 'shut' }), work: read, done: () => 1 } },
+      },
+      shut: {},
+    },
+  })
+  const [, taken] = both('a move taken back with what it stopped', [
+    { kind: 'start', ref: 's', state: moving },
+    { kind: 'ask', to: 's', name: 'SAVE', from: 'me' },
+  ])
+  ok(kinds(taken, 'answer').length === 1 && kinds(taken, 'stopped').length === 0)
+
+  // An answer's done is the one its own state declares, though a state above answers by that name
+  const nested = define({
+    answers: { SLOW: { work: read, done: () => 'outer' } },
+    initial: 'in',
+    states: { in: { answers: { SLOW: { work: read, done: () => 'inner' } } } },
+  })
+  const [, , answered] = both("an answer's own done", [
+    { kind: 'start', ref: 's', state: nested },
+    { kind: 'ask', to: 's', name: 'SLOW', from: 'me' },
+    (all) => ({ kind: 'settled', work: launched(all[1]), outcome: { ok: true, value: 1 } }),
+  ])
+  deepStrictEqual(kinds(answered, 'answer')[0]?.outcome, { ok: true, value: 'inner' })
+
+  // A reload a halted step did not get to is done by the next step, and only by a step
+  const loading = define({
+    loads: { r: { work: read, done: nothing } },
+    on: {
+      R: (_event, { reload, raise }) => {
+        reload('r')
+        for (let times = 0; times < 3; times++) raise({ type: 'X' })
+      },
+      X: nothing,
+      NOTHING: nothing,
+    },
+  })
+  const [, , halted, none, next, after] = both(
+    'a reload kept across a halted step',
+    [
+      { kind: 'start', ref: 's', state: loading },
+      (all) => ({ kind: 'settled', work: launched(all[0]), outcome: { ok: true, value: 1 } }),
+      { kind: 'event', to: 's', event: { type: 'R' } },
+      { kind: 'expired', timer: 999 },
+      { kind: 'event', to: 's', event: { type: 'NOTHING' } },
+      { kind: 'event', to: 's', event: { type: 'NOTHING' } },
+    ],
+    { limits: { budget: 3 } },
+  )
+  deepStrictEqual(
+    [halted, none, next, after].map((outputs) => kinds(outputs, 'launch').length),
+    [0, 0, 1, 0],
+  )
+
+  // Past the limit on steps, a stop is taken and begins nothing that a halted step left to start
+  const owing = define({
+    data: { keys: ['a', 'b'] },
+    starts: { kid: { from: ['keys'], each: (data) => data.keys, args: (_data, id) => ({ id }), state: child } },
+  })
+  const [, , stopped] = both(
+    'a stop past the limit',
+    [
+      { kind: 'start', ref: 'z', state: define({}) },
+      { kind: 'start', ref: 's', state: owing },
+      { kind: 'stop', ref: 'z' },
+    ],
+    { limits: { budget: 2, steps: 2 } },
+  )
+  ok(kinds(stopped, 'stopped').length === 1 && kinds(stopped, 'log')[0]?.step.handled.length === 1)
+
+  // Past the limit on steps, work that answers an ask still settles, and its asker is told the answer is unavailable
+  const saving = define({ answers: { SAVE: { work: read, done: () => 'saved' } } })
+  const [, , late] = both(
+    'an answer settled past the limit',
+    [
+      { kind: 'start', ref: 's', state: saving },
+      { kind: 'ask', to: 's', name: 'SAVE', from: 'asker' },
+      (all) => ({ kind: 'settled', work: launched(all[1]), outcome: { ok: true, value: 1 } }),
+    ],
+    { limits: { steps: 2 } },
+  )
+  deepStrictEqual(kinds(late, 'answer')[0]?.outcome.failure?.kind, 'unavailable')
+
+  // A delivery that sets the field its declaration is asked from, and leaves the state that declares it, is no
+  // circle: nothing is asked again
+  const paging = define({
+    data: { page: 1 },
+    initial: 'a',
+    states: {
+      a: {
+        follows: {
+          rows: { from: ['page'], feature: 'f', view: 'v', updated: () => ({ at: 'b', data: { page: 2 } }) },
+        },
+      },
+      b: {},
+    },
+  })
+  const [, left] = both('a delivery that leaves its state', [
+    { kind: 'start', ref: 'm', state: paging },
+    (all) => ({ kind: 'view', follow: kinds(all[0], 'follow')[0]?.follow, rows: [] }),
+  ])
+  deepStrictEqual(
+    kinds(left, 'log')[0]?.step.handled.map((handled) => handled.outcome),
+    ['ok'],
+  )
+})
+
+// holds: host.limits-are-counts
+test('a limit that is no count is refused by both, in the same words', () => {
+  const said = (kernel, limits) => {
+    try {
+      kernel.create({ limits })
+      return 'made'
+    } catch (error) {
+      return `${error.constructor.name}: ${error.message}`
+    }
+  }
+  const odd = [0, 1, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3', null, undefined, 2 ** 53]
+  let refused = 0
+  for (const name of ['budget', 'keep', 'steps', 'asks']) {
+    for (const limit of odd) {
+      const ours = said(core, { [name]: limit })
+      ok(ours === said(reference, { [name]: limit }), `${name}: ${String(limit)} is ${ours} to the kernel`)
+      if (ours !== 'made') refused++
+    }
+  }
+  // Some of these are counts and some are not: a list that refused none, or all, would compare nothing
+  ok(refused > 8 && refused < 4 * odd.length - 8, `${refused} were refused`)
+})
