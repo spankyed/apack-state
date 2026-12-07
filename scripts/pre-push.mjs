@@ -1,5 +1,5 @@
 // What is run before a push: lint, the mutants allowlist check, the typecheck, the API reports, the specs, and mutation testing of the files under
-// src/ this push changes, against where the branch left master. Each runs as its own process, in turn, and the first
+// src/ this push changes, against where the branch left legacy. Each runs as its own process, in turn, and the first
 // that fails stops the push with its output.
 //
 //   npm run pre-push [-- --no-mutants] [-- --dry]   by hand
@@ -54,9 +54,9 @@ if (elsewhere.length) {
   process.exit(0)
 }
 
-/** Where this branch left master: what a push is measured against. */
+/** Where this branch left legacy: what a push is measured against. */
 const base = (() => {
-  for (const ref of ['origin/master', 'master']) {
+  for (const ref of ['origin/legacy', 'legacy']) {
     try {
       return git('merge-base', 'HEAD', ref)
     } catch {
@@ -65,7 +65,7 @@ const base = (() => {
   }
   return undefined
 })()
-/** The files under src/ that differ from where the branch left master, and are still there. */
+/** The files under src/ that differ from where the branch left legacy, and are still there. */
 const changed = base
   ? git('diff', '--name-only', base, 'HEAD', '--', 'src/')
       .split('\n')
@@ -94,7 +94,7 @@ const report = join(root, 'reports', 'mutation', 'mutation.json')
 const surviving = mutants && changed.length
 if (mutants && !changed.length)
   console.log(
-    base ? 'No file under src/ changed: no mutants to run' : 'No master to measure against: no mutants to run',
+    base ? 'No file under src/ changed: no mutants to run' : 'No legacy to measure against: no mutants to run',
   )
 // A report from an earlier run is not this run's.
 if (!dry && surviving) rmSync(report, { force: true })

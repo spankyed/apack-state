@@ -1,12 +1,12 @@
 name: CI
 
-# Every push to master and every pull request runs OS-independent static checks once on Linux and runs the test suite
+# Every push to legacy and every pull request runs OS-independent static checks once on Linux and runs the test suite
 # and consumer smoke test in parallel on Linux, macOS and Windows (plus Chromium browser checks): a state runs in a
 # window and in Node on all three. A newer push to the same branch or pull request cancels the run before it. A run on
-# master that fails opens an issue (the last job).
+# legacy that fails opens an issue (the last job).
 on:
   push:
-    branches: [master]
+    branches: [legacy]
   pull_request:
   workflow_dispatch:
 
@@ -96,9 +96,9 @@ jobs:
     steps:
       - run: test "${{ needs.checks.result }}" = "success" && test "${{ needs.suite.result }}" = "success" && test "${{ needs.browser.result }}" = "success"
 
-  # Master's result, said where it is seen (.github/scripts/master-status.sh)
-  master:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  # The branch's result, said where it is seen (.github/scripts/master-status.sh)
+  branch-status:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/legacy' }}
     needs: [ci-pass]
     runs-on: ubuntu-24.04
     permissions:
@@ -110,6 +110,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BRANCH: legacy
           WORKFLOW: ${{ github.workflow }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}

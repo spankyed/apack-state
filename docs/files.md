@@ -16,7 +16,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `src/index.ts` | The door: every export of the package, by name |
 | `etc/*.api.md` | What each entry offers, as API Extractor reads it: `npm run api:check` holds the source to them, `npm run api:update` writes them |
 | `.github/pull_request_template.md` | What a pull request says: what holds, how it is known, the mutants, and what is the owner's to decide |
-| `.github/workflows/packages.yml` | Packs each `master` commit whose CI passed and publishes it as the prerelease `pkg-<commit>` |
+| `.github/workflows/packages.yml` | Packs each `legacy` commit whose CI passed and publishes it as the prerelease `pkg-<commit>` |
 | `scripts/package-smoke.mjs` | Installs the packed package into a project of its own, imports each entry and runs a state from it |
 | `scripts/workflows-check.mjs` | Fails a workflow or package script that could publish to npm or hold a token for it |
 | `scripts/deps.mjs` | The siblings' packages this repository installs, and where each comes from: `deps:pin`, `deps:local`, `deps:released`, `deps:check` |
@@ -114,7 +114,7 @@ ported to it; `measure/` prints what things cost; `surveys/` read an apack check
 | `checks/graphs/*.mts` | Small state fixtures for `checks/graph*-check.mts` (`entered.mts`, `custom-alias.mts`, `written-short.mts`, `keyed-from.mts`, `soundness.mts`), and for `checks/inspect-graph-check.mts` (`moved.mts`, `soundness.mts`, `birth-step.mts`), which move for each reason a state can |
 | `checks/mutants-check.mts` | Holds `scripts/mutants.mjs`, `scripts/mutants-list.mjs`, and `scripts/mutants-merge.mjs` to range pruning, allowlist updating, and entry-level merging |
 | `checks/mutants-graph-check.mts` | Holds `scripts/mutants-changed.mjs` to the lines a change adds or rewrites, dealt whole to shards, and to which mutation runs a change needs; and `scripts/mutants.mjs --all` and `scripts/mutants-list.mjs` to judging an entry by what a run's reports mutated: the analyser's by line, the rest where the reports are of the parts |
-| `checks/master-status-check.mts` | Holds the CI master-status issue-management logic to opening, updating, and closing failure issues cleanly |
+| `checks/master-status-check.mts` | Holds the CI branch-status issue-management logic to opening, updating, and closing failure issues cleanly |
 | `vitest.config.mts`, `vitest.mutants.mts` | Vitest configurations for the Node and Chromium browser projects and for Stryker mutation runs: the graph analyser is held to the graph checks, read on the check's own thread, and the rest of `src/` to every other check |
 | `stryker.config.mjs` | Stryker mutation testing configuration (`MUTATE` sharding, `perTest` coverage analysis, timeouts) |
 | `checks/link-check.mts` | A backend and a window joined directly by `@apackdev/link` on their ports with no adapter and one hold owned by the link, held to what a window is promised: answered and told after its view shows the step, under a seed's worth of orderings of the two packages; a link that goes ends what was asked as disconnected, and the backend goes on |

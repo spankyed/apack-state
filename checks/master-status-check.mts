@@ -1,4 +1,4 @@
-// Master failure reporting (`.github/scripts/master-status.sh`): validates its argument, skips superseded commits,
+// A branch's failure reporting (`.github/scripts/master-status.sh`, given `BRANCH`): validates its argument, skips superseded commits,
 // opens or comments on a single bot-authored issue on failure, and closes all matching open bot issues on pass.
 //
 //   npx vitest run master-status
@@ -58,6 +58,7 @@ const invoke = (
         MOCK_ISSUES: issuesFile,
         GH_TOKEN: 'dummy',
         GH_REPO: 'spankyed/apack-state',
+        BRANCH: 'master',
         WORKFLOW: fixture.workflow ?? 'CI',
         RUN_URL: 'https://example/run/1',
         SHA: fixture.sha ?? 'aaa111',

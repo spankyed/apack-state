@@ -1,24 +1,24 @@
 name: packages
 
 # **The package as apack consumes it: packed once per commit and published on a GitHub prerelease, never on npm.**
-# Each `master` commit whose CI passed gets a prerelease, `pkg-<commit>`, holding `apackdev-state-<version>.tgz` as
+# Each `legacy` commit whose CI passed gets a prerelease, `pkg-<commit>`, holding `apackdev-state-<version>.tgz` as
 # `npm pack` writes it (`prepack` builds dist/ afresh) and a `SHA256SUMS` of it. apack installs the package by the
 # asset's URL and pins it by commit, and its lockfile keeps the bytes' integrity, so it needs no checkout of this
 # repository and no build.
 #
-# It runs when CI ends on a push to `master`, and packs that commit if CI's `ci-pass` passed there. A dispatch packs
-# a commit on `master` that has none, such as one whose CI a later push cancelled; it too needs a passed `ci-pass`.
+# It runs when CI ends on a push to `legacy`, and packs that commit if CI's `ci-pass` passed there. A dispatch packs
+# a commit on `legacy` that has none, such as one whose CI a later push cancelled; it too needs a passed `ci-pass`.
 # Before publishing, the tarball is installed into an empty project and each entry imported from it. Only the
 # publish job may write the repository's contents, and only through the run's own GITHUB_TOKEN.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [master]
+    branches: [legacy]
   workflow_dispatch:
     inputs:
       commit:
-        description: The full hash of the commit on master to pack and publish
+        description: The full hash of the commit on legacy to pack and publish
         required: true
 
 permissions:
@@ -33,7 +33,7 @@ env:
 
 jobs:
   publish:
-    # A push to this repository's `master`, not a pull request from a branch someone else named `master`; a run a
+    # A push to this repository's `legacy`, not a pull request from a branch someone else named `legacy`; a run a
     # later push cancelled leaves its commit to a dispatch
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -55,8 +55,8 @@ jobs:
         with:
           ref: ${{ env.COMMIT }}
           fetch-depth: 0
-      - name: The commit is on master
-        run: git merge-base --is-ancestor "$COMMIT" origin/master
+      - name: The commit is on legacy
+        run: git merge-base --is-ancestor "$COMMIT" origin/legacy
       # Any of the commit's runs will do: a run that a later push cancelled has no `ci-pass` that passed, and a
       # re-run of it, or a dispatched CI, may have one
       - name: CI passed at the commit

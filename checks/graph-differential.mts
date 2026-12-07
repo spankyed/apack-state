@@ -4,7 +4,7 @@
 //
 //   npx tsx checks/graph-differential.mts [first seed] [seeds] [reference]
 //
-// The reference is a git revision (by default `origin/master`), whose `src/` is taken from git into a directory of its
+// The reference is a git revision (by default `origin/legacy`), whose `src/` is taken from git into a directory of its
 // own and loaded from there, or a directory holding a `src/graph.ts` of its own (a checkout or a copy), loaded as it is.
 // It exits 1 where the reader here is less precise than the reference on a program the reference reads as the kernel
 // runs it.
@@ -18,7 +18,7 @@ import { deniedIn, encode, examine, generate, type Analyser, type Program, type 
 
 const first = Number(process.argv[2] ?? 1)
 const seeds = Number(process.argv[3] ?? 200)
-const reference = process.argv[4] ?? 'origin/master'
+const reference = process.argv[4] ?? 'origin/legacy'
 const root = join(import.meta.dirname, '..')
 
 /** What a graph says the program's name may reach: the states `g` may start at or move to, or the timers it may arm. */
