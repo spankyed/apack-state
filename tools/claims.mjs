@@ -18,7 +18,8 @@ export const STAGES = [
 /**
  * Each kind of evidence: what it is, and the one directory a mark of that kind may sit in. A kind with a `suite` is run
  * from one module, `index`, which exports as `list` the cases that are run, each with a `name`: a mark of that kind
- * counts only over a case that list holds (tools/ledger.mjs).
+ * counts only over an entry written in that list or in an array it spreads. A kind with a `project` is compiled, and
+ * `project` is its tsconfig.json: a mark of that kind counts only in a file that project names (tools/ledger.mjs).
  */
 export const KINDS = {
   conformance: {
@@ -26,7 +27,7 @@ export const KINDS = {
     dir: 'conformance',
     suite: { index: 'conformance/index.ts', list: 'cases' },
   },
-  types: { is: 'A program that must not compile, or must', dir: 'type-tests' },
+  types: { is: 'A program that must not compile, or must', dir: 'type-tests', project: 'type-tests/tsconfig.json' },
   exemplar: {
     is: 'Something apack needs, written the way apack would write it',
     dir: 'exemplars',
