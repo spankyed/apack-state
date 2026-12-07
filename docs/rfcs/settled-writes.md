@@ -559,7 +559,7 @@ flow system: `pendingEvents` and its replay, with `paused` a state.
 - **The flow system's `pendingNextSteps`.** A step's report is handled in full while the flow is paused: its run node
   is finished, its track counted, and the flow completed if that was its last. Only starting the next step is put
   off, and the list holds the starts that are owed. Postponing the report would put off all of it. As the code
-  stands the list is data that a `paused` state owns. Section 11 has two ways it goes: the kernel holds the start,
+  stands the list is data that a `paused` state owns. Section 11 has two ways it goes: the kernel holds the launch,
   or the start becomes an event of its own that `paused` postpones.
 - **The shell's `awaitingSurface`.** It keeps an open or a send for a surface whose pack has not loaded, and raises
   it again when that surface arrives. Each entry waits for a surface of its own, a later open replaces one that is
@@ -1194,7 +1194,7 @@ acquisition are not", and cancellation that is "weaker than that join guarantee"
 3. **The step is a function.** With the first two in, nothing in a step acts outside. What is left is whatever a step
    still takes from outside besides its input, which is to be listed then and given to it as its time is.
 
-**One more, which waits for none of those three: a state that holds what is below it.** It comes from reading the
+**One more, which waits for none of those three: a state that holds the work below it.** It comes from reading the
 brain (section 2.7), where a pause is built by hand and kept in three kinds of place:
 
 - the brain's own path, `running.paused`;
@@ -1204,32 +1204,78 @@ brain (section 2.7), where a pause is built by hand and kept in three kinds of p
 Beside them are three lists: the brain's `eventQueue`, and each flow's `pendingEvents` and `pendingNextSteps`.
 
 What the brain means by a pause is one thing. Steps that are running finish and their reports are handled, no new
-step is started, and what arrives waits. So `running.paused` would say it once:
+step is started, and nothing that arrives is lost. So `running.paused` would say it once:
 
 ```ts
 paused: {
-  holds: true, // nothing under `running` is started or launched while this state is active
-  postpones: ['TRIGGER_BRAIN_EVENT', 'HANDLE_BRAIN_EVENT'],
+  holds: true, // no work under `running` is launched while this state is active
 },
 ```
 
-- While a state that holds is active, no child state is started and no declared work is launched under its parent.
-  A handler still runs and still writes: a flow's handler for a step's report adds the next step to `steps`, as it
-  does today, and the kernel does not start that child.
+- While a state that holds is active, no declared work is launched under its parent: no `call`, no `load`, no `work`
+  of a two-phase answer. Nothing else changes. A handler runs and writes, a state that the data asks for is started,
+  a timer is armed and expires, and what a step says leaves with its commit. A flow's handler for a step's report
+  adds the next step to `steps`, as it does today, and that step is a state whose work has not been launched.
 - What was in flight when the hold began goes on, and its `done` runs as a step.
-- When the state is left for a sibling, the kernel reconciles: what the configuration asks for and is not running is
-  started, in the order it was asked for. When the parent is left, there is nothing to start.
+- When the state is left for a sibling, the work that the configuration asks for and that has not been launched is
+  launched, in the order it was asked for. When the parent is left, there is nothing to launch.
 - A drain of something held waits only for what was in flight.
 
-Then a flow does not know it is paused. The flag, `startPaused`, `SET_PAUSED` and its fan-out go, and so do
-`pendingNextSteps` and `pendingEvents`: the first because the start is held, the second because a flow can take an
-event while paused once nothing it starts will run. The brain's `eventQueue` goes to section 2.7.
+**Work is held, and states are not.** What runs is matched to the data in the step that changes the data, and the
+kernel has one place where what is asked for and what is happening may differ: the launch of work, which already
+waits for `D` (section 4). A hold that kept a state from starting would make a second such place, and would have to
+say what becomes of an event sent to a state that is asked for and is not running. Kept at the launch, a hold adds no
+new kind of waiting and raises no such question. A subflow spawned during a pause is a running state that takes
+events, and no step of it has had its work launched.
+
+Then a flow does not know it is paused. The flag, `startPaused`, `SET_PAUSED` and its fan-out go, and so do all three
+lists: `pendingNextSteps` because the launch is held, and `pendingEvents` and the brain's `eventQueue` because an
+event is taken while paused as it is while active, and only the work it leads to waits. Section 2.7 then has one
+caller in apack, the terminal. It has three for as long as this is not built.
 
 **Short of that**, and with nothing beyond section 2.7: `paused` is a state of the flow that postpones `TRACK_EVENT`,
 and the report of a step is two events, the bookkeeping and an internal "start the next step" that `paused` postpones
-as well. The three lists go. The flag's copies and the fan-out stay.
+as well. The brain's `paused` postpones its two events. The three lists go. The flag's copies and the fan-out stay,
+and an event that arrives during a pause is recorded when the brain resumes, as it is today.
 
-Not designed, and none of it prototyped. Open: whether a timer armed under a hold is held; what `idle()` says of a
-system that is only holding; how a hold and the gate share the one door when both are shut; and whether an event
-taken while paused should be recorded in the run history when it arrives, which this would do, or when the brain
-resumes, which is what happens today.
+A hold raises four questions. What is decided for each:
+
+1. **A hold changes no timer.** One armed before the hold runs on, one armed under it is armed, and an expiry is a
+   step like any other: its handler runs, and the work it asks for is held with the rest. Time is input, and a hold
+   stops output. A deadline then keeps the meaning it was armed with. That includes the deadline of work that was in
+   flight when the hold began, which goes on and must still be able to time out. And what is launched at the end of
+   a hold is what the configuration asks for then, which need not be one launch for every expiry. Kubernetes'
+   `CronJob` has these three parts: while one is suspended its executions "remain scheduled", jobs it has already
+   started are not affected, and when it is resumed a job is started for the most recent missed schedule and for
+   none of the earlier ones. How many a flow's schedule owes falls to the key that the flow writes a scheduled step
+   under, as it does without a pause when the last run has not ended. That key is the flow's and is not designed
+   here. As the code stands the schedule's timer is not held either: each expiry tells the brain, the brain queues
+   it, and every one of them runs at resume.
+2. **`idle()` is `true` for a system that is only holding.** Idle means that nothing more happens without input. It
+   does not mean that nothing is owed. That is what it says already: an armed timer does not block it, and nor does
+   something postponed (section 2.7). A caller that waits for idle and then reads, as a spec does, must not hang on
+   a paused brain. What is owed is said in another place: the snapshot and the inspector list each launch that is
+   held, beside what is postponed. Whoever asked for an answer whose work is held is not idle, as with any ask.
+3. **The gate is not changed.** A launch that is held is not among what leaves with the commit of the step that
+   asked for it. It leaves with the commit of the step that lifts the hold, and waits for `D` to pass that commit as
+   everything that step says does. That commit is later than every commit that asked, so one wait covers both.
+   Whether a launch is held is read when it is about to be made, and not when it was asked for. That covers a launch
+   still waiting for `D` when a pause commits: it is kept and not made. A resume that is lost launches nothing, and
+   what a start then finds is paused.
+4. **An event is recorded when it arrives.** A flow takes it while paused as it does while active, so its run node
+   is written then, and the work of its steps follows at resume. Nothing that was accepted is invisible. A stop or a
+   quit during a pause leaves a run node that the run history marks stopped, where today the event is in a list in
+   memory and leaves no record. No status is added for it. "Waiting" is a run node with no work launched under it
+   while the brain's path is `paused`, which a reader works out. A status written for it would be a fourth place
+   that keeps the pause.
+
+As properties, for the change that would build it:
+
+- no work is launched under the parent of a state that holds while that state is active, and every timer armed
+  there expires when it would have without the hold;
+- work that a hold kept is launched by the step that leaves the holding state for a sibling, after `D` has passed
+  that step's commit, and by no other step;
+- a system whose only unfinished business is held is idle, and its snapshot lists what is held.
+
+None of it is prototyped, and the spelling is a sketch. Not decided: whether `setup` is held, which follows whether
+the gate holds it.
