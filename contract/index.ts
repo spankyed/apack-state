@@ -349,7 +349,14 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
   if (typeof value !== 'object' || value === null || seen.has(value) || !isPlain(value)) return
   seen.add(value)
   Object.freeze(value)
-  for (const key of Reflect.ownKeys(value)) freezeThrough(Object.getOwnPropertyDescriptor(value, key)?.value, seen)
+  for (const key of Reflect.ownKeys(value)) {
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held === undefined) continue
+    // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+    if (!('value' in held))
+      throw new TypeError(`a definition reads ${String(key)} through a getter, so it could change after it was defined`)
+    freezeThrough(held.value, seen)
+  }
 }
 
 /** The tables of a definition whose entries are tables themselves. */

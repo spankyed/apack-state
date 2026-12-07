@@ -289,12 +289,16 @@ Settled in it, each a claim in [claims.md](claims.md):
   nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
   holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
   so it is settled as `failed` and never left in flight. An acquire or a release gives the kernel nothing but whether
-  it went well, so one that says it did is taken to have, whatever else it says: what was acquired is held and will be
-  released, and the rest is a defect. A value is read whole before any of it is frozen, so what is not taken is left
-  as it was. An input's own fields are read once each, through no getter; an input that reads one through a getter is
-  a defect and nothing else. Any other value, a class instance, a `Map`, a date, bytes, an error, is opaque: not
-  frozen, not read, and its owner's to keep unchanged. A failure carries an error and work gives bytes, so such values
-  cannot be refused; a step is a function of its input for as long as they are left alone.
+  it went well, so one that does not say it failed is taken to have gone well, whatever else it says or fails to say:
+  that is the reading that leaks nothing, since what may be held is then released when its state is left. What it
+  could not read is a defect. A value is read whole before any of it is frozen, so what is not taken is left as it
+  was. An input's own fields are read once each, through no getter; an input that reads one through a getter is a
+  defect and nothing else. A value can be made to say a key is a field once and read it through a getter after; once
+  frozen it cannot, so each key is looked at again as its value is frozen, and a getter found then is refused. That
+  value is left partly frozen, which only a value made to lie is. Any other value, a class instance, a `Map`, a date,
+  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and
+  work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they are left
+  alone.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.
@@ -307,6 +311,9 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field through a
   getter, in its tables or anywhere in its data. A kernel starts only what `define` built, which `defined` tells; a
   definition frozen by hand is refused.
+- **What is no input is a defect.** One that is not a plain object, is of no kind, or does not say what its kind must
+  (where an event goes, which work settled) takes no step and gives back the configuration it was given. `step` does
+  not throw for it. Work that ended without saying how has failed.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
