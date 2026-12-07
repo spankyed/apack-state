@@ -529,7 +529,7 @@ unsynced commits exist; that loop is not in the door. So a gate keeps a wait out
 elmdb v3's decisions name `admin.durable(seq)` and `admin.waitDurable(seq)` for JavaScript
 (elmdb's `docs/v3/api-decisions.md`, read at `de4fdc36`). Its node binding has neither yet, and what it has, the
 `waitDurable` option of `transact`, waits inside the commit call on the JavaScript thread. Three requirements, agreed
-with the session working on hardwood:
+with the sessions working on hardwood and on elmdb:
 
 1. **Every `waitDurable(seq)` settles, and no caller drives the sync.** It settles as durable, as lost, or as refused
    with the outcome unknown. The third cannot be left out: recovery itself syncs, and on a device that has failed
@@ -541,11 +541,29 @@ with the session working on hardwood:
    attach again after an expiry, and it does not recover a poisoned session, since recovery syncs. On poison it
    answers `not_yet`. The gate does not use `transact`'s `waitDurable` option.
 
-The shape agreed is one worker for each open database, off the JavaScript thread, in elmdb and not in hardwood, whose
-door starts no thread. `waitDurable` adds a waiter; the worker syncs back to back while any waiter is ahead of the
+The shape agreed is one worker for each open database, off the JavaScript thread, in elmdb's `elmdb-hardwood` crate
+and not in hardwood, whose door starts no thread. It is started by the first `waitDurable`, so a short-lived open
+starts no thread. `waitDurable` adds a waiter; the worker syncs back to back while any waiter is ahead of the
 durable number, and each sync answers every waiter it covers. A worker with a handle of its own works on hardwood
 today. One thing stalls it until a fix in progress lands: a sync notes the committed number under the writer lock,
 so it waits behind a unit held open, and every waiter with it.
+
+**The receipt says what was read.** elmdb's session proposed, and this accepts, a receipt of
+`{ value, seq: number | null, readSeq: number, durable }`. `seq` is the commit's number, and `null` when the unit
+wrote nothing. `readSeq` is the number of the snapshot the unit read: the stamp of the root it read, and not the
+number its reader slot holds. `durable` is answered for `seq ?? readSeq`, where elmdb's decisions had it `true`
+whenever the unit wrote nothing. The gate's barrier is then `seq ?? readSeq` for every step, with no rule of its own
+for a step that wrote nothing.
+
+Four things are open between the two repositories:
+
+- whether the number JavaScript is given is ordered across hardwood's epochs. #186 keeps a watermark of its own and
+  compares with `<=`, and hardwood never compares a number of an earlier epoch with the durable number. If it is not
+  ordered, the gate asks `durable(seq)` for each entry and compares nothing itself;
+- what `close()` does with waits that are pending: reject them, which the gate reads as unknown, or answer those the
+  closing sync covers;
+- whether the middle answer is spelled `not_yet`, as #186 types it, or `notYet`, as elmdb's owed spec has it;
+- whether `transact`'s `waitDurable` option stays in the node binding.
 
 ### Three defects in #186 as it stands
 
@@ -560,8 +578,8 @@ All three are from reading the change at `3f858a2`, with hardwood's code for wha
 2. **A step that wrote nothing can let out what is not durable.** It is let out at once when nothing is held. That is
    sound only if every commit it could have read went through this system's own queue, and apack's store has another
    writer: `apack db exec` commits from its own process beside the running app. The barrier that holds is the number
-   of the snapshot the step read. hardwood has it (`Db::read_tracked` returns it with what was read), and elmdb v3
-   does not yet give it to JavaScript.
+   of the snapshot the step read. hardwood has it (`Db::read_tracked` returns it with what was read), and elmdb's
+   receipt is to carry it as `readSeq` (above).
 3. **A wait the store refuses is reported as a loss.** `waitDurable`'s promise rejecting is settled as `'lost'`, and
    the first entry not yet durable is then taken as the first lost, so its asker and every later one are told the
    commit "was lost before reaching disk". A refused wait says the outcome is unknown, and the commit may be kept.
@@ -745,7 +763,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
   list that is held in a registry object, outside any state, where no view can follow it.
 - #186's checks were not run, and no defect in section 4 was reproduced. All three are from reading its kernel beside
   hardwood's door and `Hold::durable` and `Hold::sync` at `3c7f9ff`.
-- Section 4's worker is agreed and not built, and elmdb's node binding was searched for `waitDurable` and `durable`
+- Section 4's worker and `readSeq` are agreed and not built, and elmdb's node binding was searched for `waitDurable` and `durable`
   and not read through. That a worker's own handle works on hardwood today is the hardwood session's reading of its
   door tests, not checked here.
 - Whether any state in apack reconciles when it starts in the sense section 4's table needs. The packs runtime reads
