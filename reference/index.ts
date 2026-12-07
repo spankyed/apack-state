@@ -81,6 +81,8 @@ interface WorkEntry {
   /** Whoever its state belongs to, which a drain waits by. */
   readonly owner: string | undefined
   readonly flying: boolean
+  /** Whether it was told to stop. It is told once, whatever gives it up and however often. */
+  readonly aborted: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
   readonly args: unknown
@@ -453,32 +455,45 @@ const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
 const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
-const single = (value: unknown, seen = new Set<object>()): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
+/** Whether a value is walked into: a plain object or an array that this walk has not been into. */
+const walked = (value: unknown, seen: Set<object>): value is object =>
+  typeof value === 'object' && value !== null && !seen.has(value) && plain(value)
+
+/**
+ * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
+ * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is walked, whatever
+ * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. What is still to walk
+ * is kept here and not on the stack, so how deep a value goes is no limit on it.
+ */
+const walk = (value: unknown, enter: (value: object) => void): void => {
+  const seen = new Set<object>()
+  if (!walked(value, seen)) return
   seen.add(value)
-  // Every own key, whatever it is and whether or not it is listed, and no getter is called to look
-  for (const key of Reflect.ownKeys(value)) {
-    const held = Object.getOwnPropertyDescriptor(value, key)
+  enter(value)
+  const todo: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
+    { value, keys: Reflect.ownKeys(value), next: 0 },
+  ]
+  for (let top = todo.at(-1); top !== undefined; top = todo.at(-1)) {
+    if (top.next === top.keys.length) {
+      todo.pop()
+      continue
+    }
+    const key = top.keys[top.next] as PropertyKey
+    top.next += 1
+    const held = Object.getOwnPropertyDescriptor(top.value, key)
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
     if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-    single(held.value, seen)
+    const under: unknown = held.value
+    if (!walked(under, seen)) continue
+    seen.add(under)
+    enter(under)
+    todo.push({ value: under, keys: Reflect.ownKeys(under), next: 0 })
   }
 }
 
-const frozen = (value: unknown, seen: Set<object>): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
-  seen.add(value)
-  Object.freeze(value)
-  for (const key of Reflect.ownKeys(value)) {
-    const held = Object.getOwnPropertyDescriptor(value, key)
-    if (held === undefined) continue
-    // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
-    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-    frozen(held.value, seen)
-  }
-}
+/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
+const single = (value: unknown): void => walk(value, () => {})
 
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not one value and
@@ -487,7 +502,8 @@ const frozen = (value: unknown, seen: Set<object>): void => {
  */
 const freeze = (value: unknown): void => {
   single(value)
-  frozen(value, new Set())
+  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+  walk(value, Object.freeze)
 }
 
 /**
@@ -533,6 +549,14 @@ const endKept = (w: Working, kept: Kept, why: string): void => {
   else w.out.push({ kind: 'trace', about: 'dropped', line: `${kept.ref}: ${kept.item.event.type} was kept and ${why}` })
 }
 
+/** Tells a piece of work to stop, where nothing has yet. */
+const abort = (w: Working, id: number): void => {
+  const work = w.cfg.work.find((work) => work.id === id)
+  if (work === undefined || work.aborted) return
+  w.out.push({ kind: 'abort', id })
+  w.cfg = { ...w.cfg, work: w.cfg.work.map((other) => (other === work ? { ...work, aborted: true } : other)) }
+}
+
 /**
  * Takes down what the entries in `leaving` own, innermost first: timers are taken back, standing work is dropped,
  * what is held is released, and what was kept for the states under them ends. Returns the writes given up.
@@ -558,7 +582,7 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
     w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => timer.entry !== entry) }
 
     for (const work of w.cfg.work.filter((work) => work.entry === entry && work.flying)) {
-      w.out.push({ kind: 'abort', id: work.id })
+      abort(w, work.id)
       gone(w, (_from, by) => by === work.id, workEnded)
       if (work.kind === 'answer') {
         const what = `${work.where}'s answer ${work.name}`
@@ -689,6 +713,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
           line: r.line,
           owner: r.owner,
           flying: true,
+          aborted: false,
           from: undefined,
           args: undefined,
           by: undefined,
@@ -949,6 +974,8 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     reload: held((name, key) => {
       alive()
+      if (key !== undefined && typeof key !== 'string')
+        throw new Refused(`a key of ${name} is text, and it reloads none`)
       w.reloads.push({ entry: declares('loads', name), name, key })
     }),
   }
@@ -1190,6 +1217,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
                 line: r.line,
                 owner: r.owner,
                 flying: true,
+                aborted: false,
                 from: item.from,
                 args: item.args,
                 by: item.by,
@@ -1554,9 +1582,13 @@ const stop = (w: Working, ref: string | undefined): void => {
 
 /** Stops every state an owner's starts began. Until all of it is settled, a start for that owner is refused. */
 const drainOwner = (w: Working, owner: string): void => {
-  const gaveUp = tops(w)
-    .filter((r) => r.owner === owner)
-    .flatMap((r) => stopState(w, r))
+  const theirs = tops(w).filter((r) => r.owner === owner)
+  const owed = (one: { readonly owner: string | undefined }): boolean => one.owner === owner
+  // A drain of nothing has finished, and leaves the configuration the one it was given
+  if (theirs.length === 0 && !w.cfg.work.some(owed) && !w.cfg.holds.some(owed)) {
+    return void w.out.push({ kind: 'drained', owner, gaveUp: [] })
+  }
+  const gaveUp = theirs.flatMap((r) => stopState(w, r))
   w.cfg = { ...w.cfg, stopping: [...w.cfg.stopping, { ref: undefined, owner, runs: [], gaveUp }] }
   joined(w)
 }
@@ -1580,19 +1612,27 @@ const setDecl = (w: Working, d: Decl, patch: Partial<Decl>): Decl => {
 }
 
 /** Whether two values a declaration was given are the same: plain values by what they hold, any other by which it is. */
-const same = (a: unknown, b: unknown, seen = new Map<object, object>()): boolean => {
-  if (Object.is(a, b)) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (!plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return false
-  if (seen.get(a) === b) return true
-  seen.set(a, b)
-  const keys = Reflect.ownKeys(a)
-  if (keys.length !== Reflect.ownKeys(b).length) return false
-  return keys.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(b, key) &&
-      same((a as Record<PropertyKey, unknown>)[key], (b as Record<PropertyKey, unknown>)[key], seen),
-  )
+const same = (a: unknown, b: unknown): boolean => {
+  // Each pair is compared once: an object is met with as many others as there are, where values hold themselves
+  const seen = new Map<object, Set<object>>()
+  // The pairs still to compare are kept here and not on the stack, so how deep a value goes is no limit on it
+  const todo: [unknown, unknown][] = [[a, b]]
+  for (let pair = todo.pop(); pair !== undefined; pair = todo.pop()) {
+    const [one, other] = pair
+    if (Object.is(one, other)) continue
+    if (typeof one !== 'object' || typeof other !== 'object' || one === null || other === null) return false
+    if (!plain(one) || !plain(other) || Array.isArray(one) !== Array.isArray(other)) return false
+    const paired = seen.get(one) ?? new Set<object>()
+    if (paired.has(other)) continue
+    seen.set(one, paired.add(other))
+    const keys = Reflect.ownKeys(one)
+    if (keys.length !== Reflect.ownKeys(other).length) return false
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(other, key)) return false
+      todo.push([(one as Record<PropertyKey, unknown>)[key], (other as Record<PropertyKey, unknown>)[key]])
+    }
+  }
+  return true
 }
 
 /** What a declaration's state declared it as, and the data it reads. */
@@ -1666,10 +1706,12 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
   const r = current(w, d.ref)
   if (d.kind === 'starts') {
     const ref = childRef(d.ref, d.name, item.key)
+    const there = w.cfg.running[ref]?.run
     start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner })
     const child = w.cfg.running[ref]
     // One that could not be started is not asked for again until what it is asked from changes
-    if (child === undefined || child.starter !== d.ref)
+    // One that ran there already is another's: what another declaration of this state started, or an input
+    if (child === undefined || child.run === there)
       return void setDecl(w, d, { wanted: declaredAt(w, d.entry, d.kind, d.name).wanted.filter((one) => one !== item) })
     const now = declaredAt(w, d.entry, d.kind, d.name)
     return void setDecl(w, d, { live: [...now.live, { ...item, id: child.run, ref }] })
@@ -1690,6 +1732,7 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
       line: r.line,
       owner: r.owner,
       flying: true,
+      aborted: false,
       from: undefined,
       args: undefined,
       by: undefined,
@@ -1708,9 +1751,12 @@ const end = (w: Working, d: Decl, live: Live): void => {
   else {
     const work = w.cfg.work.find((work) => work.id === live.id && work.flying)
     if (work !== undefined) {
-      w.out.push({ kind: 'abort', id: work.id })
+      abort(w, work.id)
       gone(w, (_from, by) => by === work.id, workEnded)
-      w.cfg = { ...w.cfg, work: w.cfg.work.map((other) => (other === work ? { ...work, flying: false } : other)) }
+      w.cfg = {
+        ...w.cfg,
+        work: w.cfg.work.map((other) => (other.id === work.id ? { ...other, flying: false } : other)),
+      }
     }
   }
   setDecl(w, d, { live: declaredAt(w, d.entry, d.kind, d.name).live.filter((other) => other.id !== live.id) })
@@ -1837,7 +1883,7 @@ const gone = (
   const asked = (work: WorkEntry): boolean => work.from !== undefined && theirs(work.from, work.by)
   for (const work of w.cfg.work) {
     if (!asked(work)) continue
-    if (work.flying) w.out.push({ kind: 'abort', id: work.id })
+    if (work.flying) abort(w, work.id)
     if (told !== undefined) answer(w, must(work.from), told(work.name))
   }
   if (w.cfg.work.some(asked)) {

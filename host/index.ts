@@ -146,6 +146,7 @@ export interface Host {
     name: string,
     args?: unknown,
     asker?: {
+      /** What the asker is called. It names one open ask: a second under it is refused. */
       readonly from?: string
       readonly progress?: (updates: readonly unknown[]) => void
       /** The step of another system that caused it. */
@@ -235,6 +236,8 @@ export const host = (ports: Ports): Host => {
   const rests: (() => void)[] = []
   /** The step of another system that caused an input, kept until the step it begins is logged. */
   const ties = new Map<Body, Tie>()
+  /** The same, by the number of the step it began, until that step leaves. */
+  const caused = new Map<number, Tie>()
 
   /** Calls out, and holds what it throws: a callback that throws is a fault and stops nothing. */
   const safe = <T>(what: string, run: () => T): T | undefined => {
@@ -326,6 +329,7 @@ export const host = (ports: Ports): Host => {
     timers.clear()
     for (const stop of views.values()) safe('view', stop)
     views.clear()
+    caused.clear()
     for (const [hold, holding] of holdings) giveBack(hold, holding)
     for (const to of open.keys()) end(to, { ok: false, failure: { kind, message: why } })
     for (const table of [stops, drains]) {
@@ -431,12 +435,16 @@ export const host = (ports: Ports): Host => {
       }
       case 'follow': {
         const follow = output.follow
+        // Rows a view hands as it is followed are rows of it too
+        views.set(follow, () => {})
         const stop = safe('view', () =>
           outside.view?.(output.feature, output.view, output.args, (rows) => {
             if (views.has(follow)) send({ kind: 'view', follow, rows })
           }),
         )
-        views.set(follow, stop ?? (() => {}))
+        // One that was given rows as it was followed may have been ended by them
+        if (views.has(follow)) views.set(follow, stop ?? (() => {}))
+        else if (stop !== undefined) safe('view', stop)
         break
       }
       case 'unfollow': {
@@ -496,7 +504,7 @@ export const host = (ports: Ports): Host => {
     }
   }
 
-  const into = (input: GateInput, from?: Tie): void => {
+  const into = (input: GateInput): void => {
     const stepped = kernel.gate.step(gate, input)
     gate = stepped.gate
     for (const output of stepped.outputs) {
@@ -505,7 +513,11 @@ export const host = (ports: Ports): Host => {
           shown = output.config
           const log = output.outputs.find((one) => one.kind === 'log')
           const step = log?.kind === 'log' ? log.step : undefined
-          if (step !== undefined) safe('log', () => outside.log?.(step, from))
+          if (step !== undefined) {
+            const tie = caused.get(step.number)
+            caused.delete(step.number)
+            safe('log', () => outside.log?.(step, tie))
+          }
           for (const one of output.outputs) {
             watch.leaves?.(one, output.commit)
             act(one, step?.number ?? 0)
@@ -542,16 +554,15 @@ export const host = (ports: Ports): Host => {
       return
     }
     config = stepped.config
-    into(
-      {
-        kind: 'committed',
-        commit,
-        config,
-        outputs: stepped.outputs,
-        ...(input.kind === 'ask' ? { asked: input.from } : {}),
-      },
-      from,
-    )
+    const logged = stepped.outputs.find((one) => one.kind === 'log')
+    if (from !== undefined && logged?.kind === 'log') caused.set(logged.step.number, from)
+    into({
+      kind: 'committed',
+      commit,
+      config,
+      outputs: stepped.outputs,
+      ...(input.kind === 'ask' ? { asked: input.from } : {}),
+    })
   }
 
   // A store is durable up to what it holds when it is opened, and says so as that moves
@@ -593,6 +604,7 @@ export const host = (ports: Ports): Host => {
     },
     ask: (to, ask, args, asker) => {
       const from = asker?.from ?? `ask ${++asks}`
+      if (open.has(from)) throw new Error(`${from} has an ask open, and a name is one open ask's`)
       let gone = (): void => {}
       const outcome = new Promise<Outcome>((resolve) => {
         open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })

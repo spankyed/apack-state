@@ -527,6 +527,15 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state its starter stopped says `ended`**, a stop naming it is a defect that has finished, and `idle` does not
   count what a halted step left to begin. Each is above, under what the contract has so far.
 - **An event is a plain object, and what a scope refuses fails its handler** though the handler catches it.
+- **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
+- **Two values are the same as `Object.is` says, through their plain objects and arrays**: `NaN` is the same as
+  `NaN`, and `0` is not `-0`. A field named in `from` has changed by the same rule.
+- **Work is told to stop once.** An asker that left aborts the work of its ask, and leaving its state later says
+  nothing more to it, though it is still waited for.
+- **A reload names a key by its text**, and one given a key that is no text is refused, which fails its handler.
+- **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
+  same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
+  it is asked from changes, and not when the address is free.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`. The owner lifted the clean room on 2026-12-07: anyone may read anything, and what stays is that whoever
   writes a part does not review it.
@@ -537,6 +546,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   held by it, and no second generator of programs is written.
 - **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
+- **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host
+  refuses a second ask under a name that has one open, by throwing. An ask given no name is given one of its own.
+- **Rows a view hands as it is followed are rows of it**, and a view those rows end is stopped as soon as it has
+  said how.
 - **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
