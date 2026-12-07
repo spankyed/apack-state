@@ -568,6 +568,27 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 
+  test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {
+    const store = {
+      watermark: false,
+      unit: (run) => run(),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const h = host({ kernel, store, clock: { now: () => 0, after: () => () => {} } })
+    h.start('s', define({ answers: { NOW: () => 'now' } }))
+    h.close('closed')
+    h.input({ kind: 'ask', to: 's', name: 'NOW', args: undefined, from: 'x' })
+    h.input({ kind: 'ask', to: 's', name: 'NOW', args: undefined, from: 'x' })
+    const late = await h.ask('s', 'NOW', undefined, { from: 'x' }).outcome
+    equal(
+      [late.ok, late.failure?.kind, late.failure?.message],
+      [false, 'unconfirmed', 'the system has stopped'],
+      'an ask under that name ends as any does of a host that has stopped',
+    )
+  })
+
   test(`${name}: a name the host makes for an ask is one no open ask has`, async (t) => {
     const orders = await everyOrder((schedule) => {
       const s = sim(schedule)
