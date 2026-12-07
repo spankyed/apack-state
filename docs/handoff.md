@@ -27,7 +27,8 @@ Each was merged with CI green and no finding from clean-room left open, with thr
 - 195 and 198 were not merged on their own. 203 carried their commits, and when it merged at f92cce6, with CI green,
   GitHub marked both merged. 195's last review, at 1d528bf, listed 17 defects: 16 shared with the reference, settled
   in 197, and one of core's alone, which 197's rule closed once core followed it in 203. 198's last review, at
-  11b3078, listed one shared defect, how deep an input may be nested, settled in 204 and in 203 (d2d8c76).
+  11b3078, listed one shared defect, how deep an input may be nested, settled in 204 and in `core/` by f0ef1bf and
+  d2d8c76, which landed through 203.
 - 203 has no review or comment on GitHub.
 
 `master` publishes `pkg-<commit>` for each commit from 51a2439 (209), which brought the packages workflow; the merges
