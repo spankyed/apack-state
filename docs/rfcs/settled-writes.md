@@ -608,8 +608,19 @@ Five things were settled after that:
   `crates/kernel/src/commit.rs`, held by `crates/kernel/tests/epochs.rs`). It is there at `3c7f9ff` and at `82f2845`,
   the commit elmdb's `store.rs` names.
 
-One thing is open between the two repositories: what elmdb does at epoch 2^21, past which the number is not exact in
-JavaScript. What is asked is a refusal, and never a rounded number.
+**What elmdb has built, and what it has not** ([elmdb#324](https://github.com/spankyed/elmdb/pull/324), read at
+`6269904e`, its checks still running). In `crates/elmdb-hardwood`: the worker (`DurabilityWorker`, started on the
+first wait, one sync target for a batch, one last sync on close and `Closed` for what is left), a `durable` that
+answers `NotYet` for a poisoned session without recovering it, and the refusal at epoch 2^21
+(`SequenceRangeExceeded`, on open and before a write commits). That closes what was open between the repositories.
+
+None of it reaches JavaScript yet. `crates/elmdb` and `crates/elmdb-node` do not depend on `elmdb-hardwood` at that
+commit, and neither the binding nor `packages/ears/src` has `admin.durable` or `admin.waitDurable`: the contract
+spec asks for them through `requireMethod` in a case marked `owed`. The receipt JavaScript gets is the engine's over
+LMDB, and its `readSeq` is `commit_seq - 1` on the engine's own counter (`crates/elmdb/src/db.rs`), which is the
+root read only while that counter has no gaps. Over hardwood it has to be `Tx::reads_from()`, as
+`docs/v3/api-decisions.md` already says it is: one less than a commit's number is no commit's number at the first
+commit of an epoch.
 
 ### Four defects in #186 as it stands
 
@@ -844,9 +855,9 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   not run on either.
 - Section 4's defects are reproduced against a store made by hand, which answers as hardwood's `Hold::durable`
   reads. No recovery was run on hardwood or on elmdb.
-- Section 4's worker and `readSeq` are agreed and not built, and elmdb's node binding was searched for `waitDurable`
-  and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's
-  reading of its door tests, not checked here.
+- Section 4's worker, refusal and non-syncing `durable` are built in elmdb's hardwood crate (elmdb#324), read in its
+  diff and not run here. `admin.durable` and `admin.waitDurable` are not in JavaScript, and the receipt's `readSeq`
+  is taken from the LMDB engine's counter.
 - Section 3's account of apack's installs was read through at `1b6afd4107`, `replaceDir`, `preparePack` and
   `recoverStagingDirs` included, with `recordIsStale` and what a failed start leaves.
 - The windows' 63 uses of `cancel` were found by searching for `cancel(` and classified by the backend handler each
