@@ -1389,6 +1389,42 @@ fires every missed tick as fast as it can until it has caught up (`Burst`), whic
 resume. `Skip` is taken over `BufferOne` because it needs no second slot: with nothing running at the pause the two
 launch the same single run.
 
+**A schedule names a time of day, and nothing here keeps one.** Found on 2026-12-07 by reading `@apackdev/clock`
+at `5ead3a1` for what these decisions ask of it. They ask nothing: a system takes a clock of `now()` and
+`after(ms, run)` and no more, and no section of this document adds to that. The schedule is another matter, and it
+is so with no pause at all.
+
+- **What the brain does.** A cron expression gives the next time of day. The flow arms the difference between that
+  and the time it is, `arm('schedule', nodeId, armDelayFor(targetAt, now))`, at three places in `flow-system.ts`
+  (lines 586, 600 and 675 at `monorepo@1b6afd4107`), and the kernel passes the duration to `clock.after`.
+- **What two deferred notes say of that.** This library's [wall-deadlines.md](../deferred/wall-deadlines.md) says
+  that subtracting the time it is from a time of day and arming the difference "mixes wall-clock timestamps onto a
+  monotonic timer", which is wrong across a sleep and a step of the wall clock. It and the clock's own
+  `docs/deferred/wall-deadlines-and-sleep.md` both put off `until(wallTime)` for want of a caller. The clock's has
+  "Today the app has one delayed transition", a wait of 30 seconds. The brain's schedule is that caller, and it is
+  in the app today.
+- **What it costs.** [settled-writes-schedule-sleep.mjs](settled-writes-schedule-sleep.mjs) runs it on the clock's
+  own `TestClock`: a schedule due at 09:00 and armed at 22:00, the machine asleep from 23:00 to 08:00 and the host
+  saying so with `suspend()` and `resume()`. At 09:00 it has not fired. It fires at 18:00, late by the length of
+  the sleep, because a duration does not count the time asleep.
+- **What the app does today is not that, and was not measured.** `createAppBus` hands the bus no clock, so every
+  backend system runs on the bus's default, a bare `setTimeout` and `Date.now()` (`apack-host/src/bus/bus.ts`).
+  The power events that `packages/server` wires to `suspend()` and `resume()` reach a `ClockController` that drives
+  the two databases and nothing else. What a bare timer does across a sleep is the platform's: the clock's note
+  has it paused on macOS and Linux, which gives the same lateness.
+
+What closes it is in three repositories, and none of it is in this document's sequence:
+
+1. `@apackdev/clock` builds `until(wallTime, run)` as its deferred note has it: wall entries in a heap of their
+   own, checked against the same clamped time that `now()` says, and run by `resume()` when their time has passed.
+2. This library lets a timer be armed at a time, which its deferred note calls `scope.until`.
+3. apack hands its bus the clock it already makes, and arms a schedule at its time.
+
+Then a schedule whose time passed while the machine slept fires once on waking. The rule above needs nothing more
+to cover a sleep as it covers a pause: the flow arms only its next time, and works out the one after from the later
+of that time and the time it is, so a night asleep owes one run and not one for each hour. Not designed: how a step
+forward of the wall clock, with no sleep, is noticed before the next timer wakes.
+
 Nothing is prototyped in the kernel, and the spelling is a sketch. Nothing about the hold is left undecided here.
 
 ## 12. Sources
