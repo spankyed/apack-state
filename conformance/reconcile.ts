@@ -753,13 +753,16 @@ export const reconcile: readonly Case[] = [
         if (id === 'number') return 5
         return { id }
       }
+      // A list of keys with a `then`, which a caller that awaited it would be handed something else for
+      const later: string[] = ['c']
+      Object.defineProperty(later, ['th', 'en'].join(''), { value: () => {} })
       const parent = define({
         data: { id: 'x', keys: ['a'] as unknown, n: 0 },
         starts: {
           kid: { from: ['id'], args: (data) => bad(data['id']) as Data, state: kid },
           each: {
             from: ['keys'],
-            each: (data) => data['keys'] as string[],
+            each: (data) => (data['keys'] === 'later' ? later : (data['keys'] as string[])),
             args: (_data, key) => ({ id: key }),
             state: kid,
           },
@@ -809,12 +812,13 @@ export const reconcile: readonly Case[] = [
       )
       ok(launchOf(started, 's/kid') > 0, 'the first launch was the state’s own work')
 
-      for (const keys of ['a', [1], ['b', 'b']]) {
+      for (const keys of ['a', [1], ['b', 'b'], 'later']) {
         const out = b.event('s', { type: 'KEYS', keys } as AnyEvent)
+        const gave = keys === 'later' ? 'a list of keys that could be awaited' : JSON.stringify(keys)
         equal(
           [of(out, 'defect').length, running(b)],
           [1, ['s', 's/each/a', 's/kid']],
-          `an each that gives ${JSON.stringify(keys)} is a defect, and what runs goes on`,
+          `an each that gives ${gave} is a defect, and what runs goes on`,
         )
       }
     },

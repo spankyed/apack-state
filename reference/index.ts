@@ -1620,6 +1620,7 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
   if (!again && d.values !== undefined && values.every((value, at) => Object.is(value, d.values?.[at]))) return d
   try {
     const keys: readonly (string | undefined)[] = declared.each === undefined ? [undefined] : declared.each(data)
+    if (thenable(keys)) throw new Error('its each is synchronous, and gives what could be awaited')
     if (!Array.isArray(keys) || (declared.each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
