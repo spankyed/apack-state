@@ -13,6 +13,7 @@ import {
   type Prepared,
   prepared as preparedPlain,
   type Refusal,
+  type StepScope,
   type Time,
   type Value,
   type HoldScope,
@@ -68,8 +69,14 @@ type In<S, N extends Net> = S & { readonly [NET]?: N }
 type NetOf<R> = R extends { readonly [NET]?: infer N extends Net } ? N : never
 
 declare const STARTED: unique symbol
-/** The address of a state another started, as `child` gives it. */
-export type Started = string & { readonly [STARTED]: true }
+/**
+ * A state another started, as `child` gives it in a net: its address, held apart from a name. Text is always a
+ * name, whoever is handed it, and this is always an address.
+ */
+export interface Started {
+  readonly started: string
+  readonly [STARTED]: true
+}
 
 /**
  * `K` where it is one name. One of several is refused: the event would be held to what any of them takes, and the
@@ -616,15 +623,14 @@ type Table = Readonly<Record<string, unknown>>
 
 /**
  * The same definition, with every name a handler tells, every name its work asks and every feature it follows
- * handed through `resolve` first. Text that begins with the handler's own address and a `/` is the address of a state
- * it started, and is left as it is.
+ * handed through `resolve` first. What `child` gives is an address and no text, and is told as it is.
  */
 const naming = (def: Def, resolve: (name: string) => string): Def => {
   /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
   const step = (fn: unknown, at: number): unknown => {
     if (typeof fn !== 'function') return fn
     return (...given: unknown[]): unknown => {
-      const scope = given[at] as { ref: string; tell: (to: string | Peer, event: AnyEvent) => void }
+      const scope = given[at] as Pick<StepScope, 'tell' | 'child'>
       // A name that is refused has failed the handler, whether or not the handler caught it
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
@@ -635,14 +641,11 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
           throw error
         }
       }
-      const under = `${scope.ref}/`
       given[at] = {
         ...scope,
-        tell: (to: string | Peer, event: AnyEvent) =>
-          scope.tell(
-            typeof to === 'string' ? (to.startsWith(under) ? to : named(to)) : { peer: named(to.peer) },
-            event,
-          ),
+        tell: (to: string | Peer | Pick<Started, 'started'>, event: AnyEvent) =>
+          scope.tell(typeof to === 'string' ? named(to) : 'peer' in to ? { peer: named(to.peer) } : to.started, event),
+        child: (name: string, key?: string) => Object.freeze({ started: scope.child(name, key) }),
       }
       const gave = (fn as Fn)(...given)
       if (refused !== undefined) throw refused.error
@@ -652,11 +655,27 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
   /** Work, given a way to ask that resolves whom it asks. */
   const work = (fn: unknown): unknown => {
     if (typeof fn !== 'function') return fn
-    return (input: unknown, scope: WorkScope): unknown =>
-      (fn as Fn)(input, {
-        ...scope,
-        ask: (to: string, name: string, args: unknown) => scope.ask(resolve(to), name, args),
-      })
+    return (input: unknown, scope: WorkScope): unknown => {
+      // A name that is refused has failed the work, whether or not the work caught it, as it fails a handler
+      let refused: { readonly error: unknown } | undefined
+      const ask = (to: string, name: string, args: unknown): PromiseLike<unknown> => {
+        let ref: string
+        try {
+          ref = resolve(to)
+        } catch (error) {
+          refused ??= { error }
+          throw error
+        }
+        return scope.ask(ref, name, args)
+      }
+      const failing = <T>(gave: T): T => {
+        if (refused !== undefined) throw refused.error
+        return gave
+      }
+      const gave = failing((fn as Fn)(input, { ...scope, ask }))
+      const later = gave !== null && typeof gave === 'object' && typeof (gave as Table)['then'] === 'function'
+      return later ? (gave as PromiseLike<unknown>).then(failing) : gave
+    }
   }
   /** Each entry of a table, with the handlers under `steps` given their scope at the place each names. */
   const each = (table: unknown, steps: Readonly<Record<string, number>>, more?: (entry: Table) => Table): unknown => {
@@ -713,5 +732,5 @@ export const stateIn =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   (def: Typed<In<S, N>, '', In<S, N>, E, A, I>): State<S, E, A> => {
     const made = plain(def as Readonly<Record<string, unknown>>)
-    return define(resolve === undefined ? made : naming(made, resolve)) as State<S, E, A>
+    return define(naming(made, resolve ?? ((name) => name))) as State<S, E, A>
   }
