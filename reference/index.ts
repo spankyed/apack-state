@@ -12,8 +12,10 @@ import {
   type Changed,
   type Config,
   type Data,
+  type Declared,
   type Def,
   defined,
+  type Follows,
   given,
   type Handled,
   type Hold,
@@ -22,13 +24,16 @@ import {
   isPrepared,
   isRefusal,
   type Kernel,
+  type KeyedScope,
   type Limits,
+  type Loads,
   type Next,
   type Outcome,
   type Output,
   type Peer,
   Refusal,
   type Setup,
+  type Starts,
   type Stepped,
   type StepScope,
   type Time,
@@ -52,6 +57,12 @@ interface Running {
   readonly data: Data
   /** How many times its path has changed. */
   readonly moves: number
+  /** The address of the state that started it, where a state did. */
+  readonly starter: string | undefined
+  /** Its run and the runs of the states it was started under, the outermost first. */
+  readonly line: readonly number[]
+  /** Whoever the state an input started belongs to, and so everything started under it. */
+  readonly owner: string | undefined
 }
 
 /** Work that was launched and has not settled. Not `flying`, it was dropped and is only waited for. */
@@ -62,8 +73,12 @@ interface WorkEntry {
   /** The entry of the state that declares it. */
   readonly entry: number
   readonly where: string
-  readonly kind: 'answer' | 'write' | 'run'
+  readonly kind: 'answer' | 'write' | 'run' | 'load'
   readonly name: string
+  /** A load's key, where it is declared once for each. */
+  readonly key: string | undefined
+  /** The runs it is owed under: its state's, and those that state was started under. */
+  readonly line: readonly number[]
   readonly flying: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
@@ -84,6 +99,7 @@ interface HoldEntry {
   /** `leaving`: its state was left while it was being acquired, so it is released when that ends. */
   readonly status: 'acquiring' | 'held' | 'leaving' | 'releasing'
   readonly release: Hold['release']
+  readonly line: readonly number[]
 }
 
 interface TimerEntry {
@@ -123,11 +139,37 @@ interface Kept {
   readonly item: Item
 }
 
-/** A stop that waits for what it dropped to settle and what was held to be released. */
+/** A stop that waits for what it dropped to settle and what was held to be released. With an owner, a drain. */
 interface Stopping {
   readonly ref: string | undefined
+  readonly owner: string | undefined
   readonly runs: readonly number[]
   readonly gaveUp: readonly string[]
+}
+
+/** One thing a declaration has live: a state it started, a view it follows or a read it launched. */
+interface Live {
+  readonly key: string | undefined
+  readonly args: unknown
+  /** The run of the state, the follow, or the work. */
+  readonly id: number
+  /** The address of a state it started. */
+  readonly ref: string | undefined
+}
+
+/** Something a state declares under `starts`, `follows` or `loads`, for as long as that state is active. */
+interface Decl {
+  readonly run: number
+  readonly ref: string
+  /** The entry of the state that declares it. */
+  readonly entry: number
+  readonly kind: 'starts' | 'follows' | 'loads'
+  readonly name: string
+  /** What the fields it is asked from held when it was last asked, or `undefined` before it has been. */
+  readonly values: readonly unknown[] | undefined
+  readonly live: readonly Live[]
+  /** Its own delivery set a field it is asked from, so it asks nothing more. */
+  readonly circle: boolean
 }
 
 interface Cfg {
@@ -144,6 +186,7 @@ interface Cfg {
   readonly timers: readonly TimerEntry[]
   readonly kept: readonly Kept[]
   readonly stopping: readonly Stopping[]
+  readonly decls: readonly Decl[]
 }
 
 const open = (config: Config): Cfg => config as unknown as Cfg
@@ -179,7 +222,17 @@ interface Working {
   /** How many handlers have run. */
   count: number
   halted: boolean
+  /** The reads handlers asked to launch again, until the step has handled everything. */
+  reloads: { readonly entry: number; readonly name: string; readonly key: string | undefined }[]
+  /** What each declaration asked for when it was last asked in this step, and the data it was asked from. */
+  readonly asked: Map<string, { readonly data: Data; readonly wanted: Wanted | undefined }>
+  /** What this step began, which a reload in it has no need to begin again. */
+  readonly begun: Set<number>
+  /** What this step could not begin, which it does not try twice. */
+  readonly failed: Set<string>
 }
+
+type Wanted = readonly { readonly key: string | undefined; readonly args: unknown }[]
 
 /** A change a handler returned that cannot be made. */
 class Refused extends Error {}
