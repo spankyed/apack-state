@@ -443,47 +443,48 @@ export type Outcome =
 export type Input = {
   /** Time never goes back: a step's time is the latest any input gave. An `at` that is no finite number gives none. */
   readonly at: Time
-} & (
+} &
   /** Starts a state at an address. `owner` is whoever it belongs to, which a drain names. */
-  | {
-      readonly kind: 'start'
-      readonly ref: string
-      readonly state: Def
-      readonly given?: Data
-      readonly owner?: string
-    }
-  /** Stops one state that an input started, with everything it started, or all of them. */
-  | { readonly kind: 'stop'; readonly ref?: string }
-  /**
-   * Stops every state an owner's starts began, and takes no start for that owner until everything they launched
-   * has settled and everything they held is released, which a `drained` output says.
-   */
-  | { readonly kind: 'drain'; readonly owner: string }
-  /** The rows of a view a `follow` named. */
-  | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
-  | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
-  | {
-      readonly kind: 'ask'
-      readonly to: string
-      readonly name: string
-      readonly args: unknown
-      readonly from: string
-      /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
-      readonly by?: number
-    }
-  | { readonly kind: 'asker-gone'; readonly from: string }
-  /** Work a `launch` named reported these updates, in this order. */
-  | { readonly kind: 'progress'; readonly work: number; readonly updates: readonly unknown[] }
-  /** Work a `launch` named has ended. */
-  | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
-  | { readonly kind: 'expired'; readonly timer: number }
-  /** An `acquire` has ended. */
-  | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
-  /** What is being acquired, or is held, reported an event. */
-  | { readonly kind: 'reported'; readonly hold: number; readonly event: AnyEvent }
-  /** A `release` has ended. */
-  | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
-)
+  (
+    | {
+        readonly kind: 'start'
+        readonly ref: string
+        readonly state: Def
+        readonly given?: Data
+        readonly owner?: string
+      }
+    /** Stops one state that an input started, with everything it started, or all of them. */
+    | { readonly kind: 'stop'; readonly ref?: string }
+    /**
+     * Stops every state an owner's starts began, and takes no start for that owner until everything they launched
+     * has settled and everything they held is released, which a `drained` output says.
+     */
+    | { readonly kind: 'drain'; readonly owner: string }
+    /** The rows of a view a `follow` named. */
+    | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
+    | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
+    | {
+        readonly kind: 'ask'
+        readonly to: string
+        readonly name: string
+        readonly args: unknown
+        readonly from: string
+        /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
+        readonly by?: number
+      }
+    | { readonly kind: 'asker-gone'; readonly from: string }
+    /** Work a `launch` named reported these updates, in this order. */
+    | { readonly kind: 'progress'; readonly work: number; readonly updates: readonly unknown[] }
+    /** Work a `launch` named has ended. */
+    | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
+    | { readonly kind: 'expired'; readonly timer: number }
+    /** An `acquire` has ended. */
+    | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
+    /** What is being acquired, or is held, reported an event. */
+    | { readonly kind: 'reported'; readonly hold: number; readonly event: AnyEvent }
+    /** A `release` has ended. */
+    | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
+  )
 
 // ---- What a kernel gives back ----
 
@@ -568,7 +569,10 @@ export type Output =
       readonly error?: unknown
     }
   | { readonly kind: 'trace'; readonly about: 'ignored' | 'kept' | 'dropped' | 'gone'; readonly line: string }
-  /** A stop has finished: every piece of work it dropped has settled and everything held is released. */
+  /**
+   * A stop has finished: every piece of work it dropped has settled and everything held is released. It is said
+   * too for a state stopped by the state that started it, where that state goes on.
+   */
   | { readonly kind: 'stopped'; readonly ref: string | undefined; readonly gaveUp: readonly string[] }
   /** A drain has finished: everything the owner's states launched has settled and everything held is released. */
   | { readonly kind: 'drained'; readonly owner: string; readonly gaveUp: readonly string[] }

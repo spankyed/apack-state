@@ -1,0 +1,798 @@
+// What a state declares under `starts`, `follows` and `loads` follows from its data: asked when the state is
+// entered and when a field it is asked from is set to another value, begun and ended by the kernel.
+import { define, given, type AnyEvent, type Data, type Def, type Output } from '../contract/index.ts'
+import { bench, logOf, of, only, type Bench, type Case } from './bench.ts'
+import { equal, ok } from './expect.ts'
+
+const work = (): void => {}
+const DONE = { ok: true, value: 'rows' } as const
+
+/** The field of an event's payload. */
+const said = (event: AnyEvent, field: string): unknown => (event as unknown as Data)[field]
+const set = (field: string) => (event: AnyEvent) => ({ data: { [field]: said(event, field) } })
+const keysOf = (data: Data): string[] => data['keys'] as string[]
+const running = (b: Bench): string[] => Object.keys(b.kernel.snapshot(b.config)).sort()
+const launchOf = (outputs: readonly Output[], ref: string): number =>
+  (of(outputs, 'launch').find((launch) => launch.ref === ref) as { work: number }).work
+const handledOf = (outputs: readonly Output[]): string[] =>
+  (logOf(outputs)?.handled ?? []).map((handled) => `${handled.kind} ${handled.ref} ${handled.name} ${handled.outcome}`)
+
+/** A state started once for each key, which counts what it is told and has work standing. */
+const kid: Def = {
+  data: { id: given, n: 0 },
+  run: { work },
+  on: { BUMP: (_event, { data }) => ({ data: { n: (data['n'] as number) + 1 } }) },
+}
+
+export const reconcile: readonly Case[] = [
+  // holds: reconcile.follows-data
+  {
+    name: 'the states a state starts are the ones its data asks for: started with it, and as its data changes',
+    run: (kernel) => {
+      const parent = define({
+        data: { keys: ['a', 'b'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+        on: { SET: set('keys') },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      equal(running(b), ['s', 's/kid/a', 's/kid/b'], 'each key is a state at an address under its starter’s')
+      equal(
+        [b.read('s/kid/a')?.data, b.read('s/kid/b')?.data],
+        [
+          { id: 'a', n: 0 },
+          { id: 'b', n: 0 },
+        ],
+        'given what args made for its key',
+      )
+      equal(
+        handledOf(started),
+        ['start s start ok', 'start s/kid/a start ok', 'start s/kid/b start ok'],
+        'in the step that started the state, each a start of its own',
+      )
+      equal(only(started, 'publish').changed, ['s', 's/kid/a', 's/kid/b'], 'and readers are shown all of them')
+
+      b.event('s/kid/b', 'BUMP')
+      const changed = b.event('s', { type: 'SET', keys: ['b', 'c'] } as AnyEvent)
+      equal(running(b), ['s', 's/kid/b', 's/kid/c'], 'a key that is gone is stopped and a new one started')
+      equal(b.read('s/kid/b')?.data, { id: 'b', n: 1 }, 'and one asked for still goes on as it is')
+      equal(
+        handledOf(changed),
+        ['event s SET ok', 'start s/kid/c start ok', 'stop s/kid/a stop ok'],
+        'what is new is started before what is gone is stopped',
+      )
+      equal(
+        [of(changed, 'abort').map((abort) => abort.id), of(changed, 'launch').length, of(changed, 'stopped')],
+        [[launchOf(started, 's/kid/a')], 1, []],
+        'the work of the one stopped is aborted, and its stop waits for it',
+      )
+      equal(
+        of(b.settle(launchOf(started, 's/kid/a')), 'stopped'),
+        [{ kind: 'stopped', ref: 's/kid/a', gaveUp: [] }],
+        'and says it has finished once that has settled',
+      )
+
+      const same = b.event('s', { type: 'SET', keys: ['b', 'c'] } as AnyEvent)
+      equal(handledOf(same), ['event s SET ok'], 'the same keys in another list start and stop nothing')
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a state is given again what its args make of other data: stopped, and started anew',
+    run: (kernel) => {
+      const parent = define({
+        data: { id: 'x', other: 0 },
+        starts: { kid: { from: ['id'], args: (data) => ({ id: data['id'] }), state: kid } },
+        on: { SET: set('id'), OTHER: set('other') },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      equal(running(b), ['s', 's/kid'], 'without each there is one, at the name it is declared under')
+      b.event('s/kid', 'BUMP')
+      equal(handledOf(b.event('s', { type: 'OTHER', other: 1 } as AnyEvent)), ['event s OTHER ok'], 'a field aside')
+      const changed = b.event('s', { type: 'SET', id: 'y' } as AnyEvent)
+      equal(
+        handledOf(changed),
+        ['event s SET ok', 'stop s/kid stop ok', 'start s/kid start ok'],
+        'other args stop the one that ran and start one in its place',
+      )
+      equal(b.read('s/kid')?.data, { id: 'y', n: 0 }, 'which begins as it is declared')
+      equal(
+        [of(changed, 'abort').map((abort) => abort.id), of(changed, 'launch').length],
+        [[launchOf(started, 's/kid')], 1],
+        'the old one’s work aborted and the new one’s launched',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'what is declared without from is asked once, as its state is entered, and ends as its state is left',
+    run: (kernel) => {
+      let asked = 0
+      const parent = define({
+        data: { n: 0 },
+        initial: 'off',
+        on: { N: set('n') },
+        states: {
+          off: { on: { ON: () => ({ at: 'on' }) } },
+          on: {
+            starts: { kid: { args: (data) => (asked++, { id: String(data['n']) }), state: kid } },
+            follows: { rows: { feature: 'notes', view: 'all', updated: () => {} } },
+            loads: { page: { work, done: () => {} } },
+            on: { OFF: () => ({ at: 'off' }) },
+          },
+        },
+      })
+      const b = bench(kernel)
+      equal(
+        [of(b.start('s', parent), 'launch').length, running(b)],
+        [0, ['s']],
+        'nothing is asked for a state not active',
+      )
+      const entered = b.event('s', 'ON')
+      equal(running(b), ['s', 's/kid'], 'entering the state that declares it starts it')
+      equal(
+        of(entered, 'follow').map(({ ref, feature, view, args }) => ({ ref, feature, view, args })),
+        [{ ref: 's', feature: 'notes', view: 'all', args: undefined }],
+        'follows its view, given nothing where it declares no args',
+      )
+      equal(
+        of(entered, 'launch').map((launch) => [launch.ref, launch.input]),
+        [
+          ['s', undefined],
+          ['s/kid', undefined],
+        ],
+        'and launches its read',
+      )
+      b.event('s', { type: 'N', n: 5 } as AnyEvent)
+      equal([asked, b.read('s/kid')?.data], [1, { id: '0', n: 0 }], 'a change to data asks it nothing again')
+
+      const left = b.event('s', 'OFF')
+      equal(running(b), ['s'], 'leaving the state stops what it started')
+      equal(
+        [
+          of(left, 'unfollow').map((unfollow) => unfollow.follow),
+          of(left, 'abort')
+            .map((abort) => abort.id)
+            .sort(),
+        ],
+        [
+          [only(entered, 'follow').follow],
+          of(entered, 'launch')
+            .map((launch) => launch.work)
+            .sort(),
+        ],
+        'stops following its view, and drops its read with the work of the state it started',
+      )
+      equal(handledOf(left), ['event s OFF ok', 'stop s/kid stop ok'], 'in the step that left it')
+      const again = b.event('s', 'ON')
+      equal(
+        [asked, of(again, 'follow').length, of(again, 'launch').length, running(b)],
+        [2, 1, 2, ['s', 's/kid']],
+        'and entering it again asks again',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a view is followed for each key with its args, and its rows reach updated for as long as it is followed',
+    run: (kernel) => {
+      const seen: unknown[] = []
+      const state = define({
+        data: { keys: ['a'], page: 1, got: 0 },
+        follows: {
+          rows: {
+            from: ['keys', 'page'],
+            each: keysOf,
+            args: (data, key) => (key === 'none' ? null : { key, page: data['page'] }),
+            feature: 'notes',
+            view: 'byKey',
+            updated: (rows, { key, data }) => {
+              seen.push([key, rows])
+              return { data: { got: (data['got'] as number) + 1 } }
+            },
+          },
+        },
+        on: { SET: set('keys'), PAGE: set('page') },
+      })
+      const b = bench(kernel)
+      const a = only(b.start('s', state), 'follow')
+      equal(
+        [a.ref, a.feature, a.view, a.args],
+        ['s', 'notes', 'byKey', { key: 'a', page: 1 }],
+        'a follow names the state, the view and what args made',
+      )
+      const rows = [{ id: 1 }]
+      const updated = b.step({ kind: 'view', follow: a.follow, rows })
+      equal(
+        [seen, handledOf(updated), b.read('s')?.data['got']],
+        [[['a', [{ id: 1 }]]], ['updated s rows ok'], 1],
+        'rows are handed to updated in a step, with the key they are for',
+      )
+      ok(Object.isFrozen(rows) && Object.isFrozen(rows[0]), 'frozen through, as any input is')
+
+      const more = b.event('s', { type: 'SET', keys: ['a', 'b', 'none'] } as AnyEvent)
+      equal(
+        [of(more, 'follow').map((follow) => follow.args), of(more, 'unfollow')],
+        [[{ key: 'b', page: 1 }], []],
+        'a new key is followed, one whose args is null is not, and one that stays is left alone',
+      )
+      const paged = b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)
+      equal(
+        [
+          of(paged, 'unfollow')
+            .map((unfollow) => unfollow.follow)
+            .sort(),
+          of(paged, 'follow').map((follow) => follow.args),
+        ],
+        [
+          [a.follow, only(more, 'follow').follow].sort(),
+          [
+            { key: 'a', page: 2 },
+            { key: 'b', page: 2 },
+          ],
+        ],
+        'other args end each follow and begin one in its place',
+      )
+      const late = b.step({ kind: 'view', follow: a.follow, rows: [] })
+      equal([late, seen.length], [[], 1], 'rows for a follow that has ended are too late: no step, and no handler')
+      const gone = b.event('s', { type: 'SET', keys: [] } as AnyEvent)
+      equal(of(gone, 'unfollow').length, 2, 'and keys that are gone are followed no more')
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a read is launched as it is asked for, again with other args or when a handler reloads it, and its done is a step',
+    run: (kernel) => {
+      const seen: unknown[] = []
+      const state = define({
+        data: { id: 'x', n: 0 },
+        loads: {
+          page: {
+            from: ['id'],
+            args: (data) => ({ id: data['id'] }),
+            work,
+            done: (outcome, { key }) => {
+              seen.push([key, outcome])
+              return { data: { n: 1 } }
+            },
+            progress: (update) => void seen.push(update),
+          },
+        },
+        on: {
+          SET: set('id'),
+          AGAIN: (_event, { reload }) => reload('page'),
+          BOTH: (event, { reload }) => (reload('page'), set('id')(event)),
+          TWICE: (_event, { reload }) => (reload('page'), reload('page')),
+          MISSING: (_event, { reload }) => reload('nope'),
+        },
+      })
+      const b = bench(kernel)
+      const first = only(b.start('s', state), 'launch')
+      equal([first.ref, first.input], ['s', { id: 'x' }], 'its work is launched with what args made')
+      b.step({ kind: 'progress', work: first.work, updates: ['half'] })
+      const done = b.settle(first.work, DONE)
+      equal(
+        [seen, handledOf(done), b.read('s')?.data['n']],
+        [['half', [undefined, DONE]], ['done s page ok'], 1],
+        'what it said reaches progress, and how it ended reaches done, whose change is made',
+      )
+      equal(b.event('s', { type: 'SET', id: 'x' } as AnyEvent).length, 2, 'the same args launch nothing')
+
+      const again = b.event('s', 'AGAIN')
+      const second = only(again, 'launch')
+      equal(
+        [of(again, 'abort'), second.input],
+        [[], { id: 'x' }],
+        'a reload launches it again, with nothing to abort once it has settled',
+      )
+      const twice = b.event('s', 'TWICE')
+      equal(
+        [of(twice, 'abort').map((abort) => abort.id), of(twice, 'launch').length],
+        [[second.work], 1],
+        'a reload of one in flight aborts it, and two reloads in one step are one',
+      )
+      equal(b.settle(second.work, DONE), [], 'what was aborted settles to no handler')
+
+      const third = only(twice, 'launch')
+      const moved = b.event('s', { type: 'SET', id: 'y' } as AnyEvent)
+      equal(
+        [of(moved, 'abort').map((abort) => abort.id), only(moved, 'launch').input],
+        [[third.work], { id: 'y' }],
+        'other args abort the read and launch it again',
+      )
+      const both = b.event('s', { type: 'BOTH', id: 'z' } as AnyEvent)
+      equal(
+        [of(both, 'abort').map((abort) => abort.id), of(both, 'launch').map((launch) => launch.input)],
+        [[only(moved, 'launch').work], [{ id: 'z' }]],
+        'a reload beside other args launches it once',
+      )
+      const missing = b.event('s', 'MISSING')
+      equal(
+        [logOf(missing)?.handled[0]?.outcome, of(missing, 'defect').length],
+        ['threw', 1],
+        'and a reload of a read no state on the path declares throws',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a state started reports to the one that started it, which tells it by the address child gives',
+    run: (kernel) => {
+      const heard: unknown[] = []
+      const worker: Def = {
+        data: { id: given },
+        setup: ({ report, data }) => report({ type: 'READY', id: data['id'] } as AnyEvent),
+        on: { PING: (_event, { report, ref }) => report({ type: 'PONG', from: ref } as AnyEvent) },
+      }
+      const parent = define({
+        data: { keys: ['a'] },
+        starts: { w: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: worker } },
+        internal: {
+          READY: (event) => void heard.push(['ready', said(event, 'id')]),
+          PONG: (event) => void heard.push(['pong', said(event, 'from')]),
+        },
+        on: {
+          PING: (_event, { tell, child }) => tell(child('w', 'a'), { type: 'PING' }),
+          WHERE: (_event, { child }) => void heard.push([child('w'), child('w', 'zz')]),
+          NONE: (_event, { child }) => void child('nope'),
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      equal(heard, [['ready', 'a']], 'what its setup reports is handled by its starter in the step that started it')
+      equal(
+        handledOf(started),
+        ['start s start ok', 'start s/w/a start ok', 'event s READY ok'],
+        'as an event the starter raised',
+      )
+      b.event('s', 'PING')
+      equal(heard[1], ['pong', 's/w/a'], 'and the starter reaches it at the address child gives')
+      b.event('s', 'WHERE')
+      equal(heard[2], ['s/w', 's/w/zz'], 'which is an address whether or not anything runs there')
+      equal(logOf(b.event('s', 'NONE'))?.handled[0]?.outcome, 'threw', 'but not for a name it does not start')
+
+      const outside = b.event('s', { type: 'READY', id: 'forged' } as AnyEvent)
+      equal([heard.length, logOf(outside)], [3, undefined], 'a report is internal: the same event from outside is not')
+      const alone = bench(kernel)
+      const top = alone.start('t', define(worker), { id: 'x' })
+      equal(
+        of(top, 'trace').map((trace) => trace.about),
+        ['ignored'],
+        'and a state no state started reports to nobody',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'what a started state declares is asked in the step that starts it, and ends with the state that started it',
+    run: (kernel) => {
+      const leaf: Def = { data: { id: given }, holds: { h: { acquire: work, release: work } } }
+      const branch: Def = {
+        data: { id: given },
+        starts: { leaf: { args: (data) => ({ id: `${String(data['id'])}.leaf` }), state: leaf } },
+        follows: { rows: { feature: 'f', view: 'v', updated: () => {} } },
+      }
+      const root = define({
+        initial: 'open',
+        states: {
+          open: {
+            starts: { branch: { args: () => ({ id: 'b' }), state: branch } },
+            on: { SHUT: () => ({ at: 'shut' }) },
+          },
+          shut: {},
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', root)
+      equal(running(b), ['s', 's/branch', 's/branch/leaf'], 'a state started starts its own')
+      equal(b.read('s/branch/leaf')?.data, { id: 'b.leaf' }, 'from its own data')
+      equal([of(started, 'follow').length, of(started, 'acquire').length], [1, 1], 'and follows and holds its own')
+      const hold = only(started, 'acquire').hold
+      b.step({ kind: 'acquired', hold, outcome: { ok: true } })
+
+      const shut = b.event('s', 'SHUT')
+      equal(running(b), ['s'], 'leaving the state that started it stops it and everything under it')
+      equal(
+        handledOf(shut),
+        ['event s SHUT ok', 'stop s/branch/leaf stop ok', 'stop s/branch stop ok'],
+        'innermost first',
+      )
+      equal(
+        [of(shut, 'unfollow').length, of(shut, 'release').map((release) => release.hold), of(shut, 'stopped')],
+        [1, [hold], []],
+        'what they followed and held is ended, and the stop waits for the release',
+      )
+      equal(
+        of(b.step({ kind: 'released', hold, outcome: { ok: true } }), 'stopped'),
+        [{ kind: 'stopped', ref: 's/branch', gaveUp: [] }],
+        'and is said once, for the state the starter stopped',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a step that runs out of budget starting states is halted, and a later step starts what is still asked for',
+    run: (kernel) => {
+      const parent = define({
+        data: { keys: ['a', 'b', 'c'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+        on: { NOTHING: () => {} },
+      })
+      const b = bench(kernel, { limits: { budget: 2 } })
+      const started = b.start('s', parent)
+      equal(
+        [logOf(started)?.status, running(b), of(started, 'defect').length],
+        ['halted', ['s', 's/kid/a'], 1],
+        'each start is a handler run, so the budget halts the step that starts too many',
+      )
+      b.event('s', 'NOTHING')
+      equal(running(b), ['s', 's/kid/a', 's/kid/b'], 'and the next step starts what its budget allows')
+      b.event('s', 'NOTHING')
+      equal(running(b), ['s', 's/kid/a', 's/kid/b', 's/kid/c'], 'until all that is asked for runs')
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a state that cannot be started is a defect, and is not tried again until what it is asked from changes',
+    run: (kernel) => {
+      let asked = 0
+      const parent = define({
+        data: { id: undefined as string | undefined, n: 0 },
+        starts: {
+          kid: {
+            from: ['id'],
+            args: (data) => (asked++, data['id'] === undefined ? {} : { id: data['id'] }),
+            state: kid,
+          },
+        },
+        on: { SET: set('id'), N: set('n') },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      equal(
+        [running(b), handledOf(started), of(started, 'defect').length],
+        [['s'], ['start s start ok', 'start s/kid start refused'], 1],
+        'a start that leaves a given field ungiven is refused, as a defect',
+      )
+      const aside = b.event('s', { type: 'N', n: 1 } as AnyEvent)
+      equal([handledOf(aside), asked], [['event s N ok'], 1], 'and a later step does not try it again')
+      b.event('s', { type: 'SET', id: 'x' } as AnyEvent)
+      equal([running(b), asked], [['s', 's/kid'], 2], 'until the field it is asked from is set')
+
+      const taken = bench(kernel)
+      taken.start('s/kid', define({}))
+      const clash = taken.start('s', define({ starts: { kid: { args: () => ({ id: 'x' }), state: kid } } }))
+      equal(
+        [handledOf(clash)[1], taken.read('s/kid')?.data],
+        ['start s/kid start refused', {}],
+        'nor is one started at an address where a state runs already',
+      )
+    },
+  },
+
+  // holds: data.definition-checked
+  {
+    name: 'a definition whose starts, follows or loads is not one is refused as it is started',
+    run: (kernel) => {
+      const updated = (): void => {}
+      const bad: Record<string, unknown> = {
+        'a starts that is no table': { starts: [] },
+        'a state started that is no definition': { starts: { k: { state: 1 } } },
+        'a state started that is wrong inside': { starts: { k: { state: { initial: 'nope', states: { a: {} } } } } },
+        'a from that is no list of fields': { data: { n: 0 }, starts: { k: { from: 'n', state: {} } } },
+        'a from of a field nothing declares': { starts: { k: { from: ['n'], state: {} } } },
+        'an each that is no function': { starts: { k: { each: ['a'], state: {} } } },
+        'an args that is no function': { loads: { p: { args: 1, work, done: updated } } },
+        'a follow with no view': { follows: { r: { feature: 'f', updated } } },
+        'a follow with no updated': { follows: { r: { feature: 'f', view: 'v' } } },
+        'a load with no work': { loads: { p: { done: updated } } },
+        'a load with no done': { loads: { p: { work } } },
+        'a load whose progress is no function': { loads: { p: { work, done: updated, progress: 1 } } },
+      }
+      for (const [what, def] of Object.entries(bad)) {
+        const b = bench(kernel)
+        const out = b.start('s', define(def as Def))
+        equal(
+          [b.read('s'), of(out, 'defect').length, handledOf(out)],
+          [undefined, 1, ['start s start refused']],
+          `${what} is refused`,
+        )
+      }
+      const below: Def = {
+        data: { n: 0 },
+        initial: 'a',
+        states: { a: { loads: { p: { from: ['n'], work, done: updated } } } },
+      }
+      const b = bench(kernel)
+      b.start('s', define(below))
+      equal(b.read('s')?.at, 'a', 'and from may name a field of a state above the one that declares it')
+
+      const self: { starts?: unknown; data: Data } = { data: { depth: given } }
+      self.starts = {
+        next: {
+          args: (data: Data) => ((data['depth'] as number) < 2 ? { depth: (data['depth'] as number) + 1 } : null),
+          state: self,
+        },
+      }
+      const c = bench(kernel)
+      c.start('t', define(self as Def), { depth: 0 })
+      equal(running(c), ['t', 't/next', 't/next/next'], 'a state may start one of its own kind')
+    },
+  },
+
+  // holds: reconcile.kept-identity
+  {
+    name: 'a key taken away and put back within one step is not stopped and started again',
+    run: (kernel) => {
+      const eager: Def = {
+        data: { id: given, n: 0 },
+        run: { work },
+        setup: ({ report, data }) => report({ type: 'UP', id: data['id'] } as AnyEvent),
+        on: { BUMP: (_event, { data }) => ({ data: { n: (data['n'] as number) + 1 } }) },
+      }
+      const parent = define({
+        data: { keys: ['k'], back: false },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: eager } },
+        follows: { rows: { from: ['keys'], each: keysOf, feature: 'f', view: 'v', updated: () => {} } },
+        internal: {
+          RESTORE: () => ({ data: { keys: ['k'] } }),
+          UP: (event, { data }) =>
+            said(event, 'id') === 'j' && data['back'] ? { data: { keys: ['j', 'k'] } } : undefined,
+        },
+        on: {
+          BLINK: (_event, { raise }) => (raise({ type: 'RESTORE' }), { data: { keys: [] } }),
+          SWAP: () => ({ data: { keys: ['j'], back: true } }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', parent)
+      b.event('s/kid/k', 'BUMP')
+      const blink = b.event('s', 'BLINK')
+      equal(
+        [handledOf(blink), b.read('s/kid/k')?.data, blink.filter((output) => output.kind !== 'publish').length],
+        [['event s BLINK ok', 'event s RESTORE ok'], { id: 'k', n: 1 }, 1],
+        'taken away by one handler and put back by the next, it goes on: nothing is stopped, started, or followed anew',
+      )
+      const swap = b.event('s', 'SWAP')
+      equal(
+        handledOf(swap),
+        ['event s SWAP ok', 'start s/kid/j start ok', 'event s UP ok'],
+        'nor where it is put back by a handler that what the step started brought about',
+      )
+      equal(
+        [b.read('s/kid/k')?.data, running(b), of(swap, 'abort'), of(swap, 'unfollow'), of(swap, 'follow').length],
+        [{ id: 'k', n: 1 }, ['s', 's/kid/j', 's/kid/k'], [], [], 1],
+        'what is no longer asked for is ended only once the step has nothing more to handle',
+      )
+    },
+  },
+
+  // holds: reconcile.args-that-throw
+  {
+    name: 'args that throws is one defect, leaves what is live as it was, and is not asked again for the same values',
+    run: (kernel) => {
+      let asked = 0
+      const bad = (id: unknown): unknown => {
+        asked++
+        if (id === 'throws') throw new Error('no args')
+        if (id === 'later') return { [['th', 'en'].join('')]: () => {} }
+        return { id }
+      }
+      const parent = define({
+        data: { id: 'x', keys: ['a'] as unknown, n: 0 },
+        starts: {
+          kid: { from: ['id'], args: (data) => bad(data['id']) as Data, state: kid },
+          each: {
+            from: ['keys'],
+            each: (data) => data['keys'] as string[],
+            args: (_data, key) => ({ id: key }),
+            state: kid,
+          },
+        },
+        loads: { page: { from: ['id'], args: (data) => bad(data['id']), work, done: () => {} } },
+        on: { SET: set('id'), KEYS: set('keys'), N: set('n') },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      b.event('s/kid', 'BUMP')
+      asked = 0
+      const threw = b.event('s', { type: 'SET', id: 'throws' } as AnyEvent)
+      equal(
+        [of(threw, 'defect').length, handledOf(threw), asked],
+        [2, ['event s SET ok'], 2],
+        'each declaration whose args throws is one defect, and the handler’s change is kept',
+      )
+      equal(
+        [b.read('s/kid')?.data, of(threw, 'abort'), of(threw, 'launch'), of(threw, 'stopped')],
+        [{ id: 'x', n: 1 }, [], [], []],
+        'the state it started and the read it launched go on as they were',
+      )
+      const aside = b.event('s', { type: 'N', n: 1 } as AnyEvent)
+      const again = b.event('s', { type: 'SET', id: 'throws' } as AnyEvent)
+      equal(
+        [of(aside, 'defect').length + of(again, 'defect').length, asked],
+        [0, 2],
+        'and args is not called again while the field it is asked from holds that value',
+      )
+      const awaited = b.event('s', { type: 'SET', id: 'later' } as AnyEvent)
+      equal(
+        [of(awaited, 'defect').length, b.read('s/kid')?.data, of(awaited, 'launch')],
+        [2, { id: 'x', n: 1 }, []],
+        'args that gives what could be awaited is the same',
+      )
+      const good = b.event('s', { type: 'SET', id: 'y' } as AnyEvent)
+      equal(
+        [b.read('s/kid')?.data, of(good, 'abort').length, of(good, 'launch').map((launch) => launch.input)],
+        [{ id: 'y', n: 0 }, 2, [{ id: 'y' }, undefined]],
+        'and another value asks again, and is what it now wants',
+      )
+      ok(launchOf(started, 's/kid') > 0, 'the first launch was the state’s own work')
+
+      for (const keys of ['a', [1], ['b', 'b']]) {
+        const out = b.event('s', { type: 'KEYS', keys } as AnyEvent)
+        equal(
+          [of(out, 'defect').length, running(b)],
+          [1, ['s', 's/each/a', 's/kid']],
+          `an each that gives ${JSON.stringify(keys)} is a defect, and what runs goes on`,
+        )
+      }
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a declaration whose own delivery sets a field it is asked from is refused as a circle, and asks nothing more',
+    run: (kernel) => {
+      const state = define({
+        data: { page: 1, seen: 0, other: 0 },
+        follows: {
+          rows: {
+            from: ['page'],
+            args: (data) => ({ page: data['page'] }),
+            feature: 'f',
+            view: 'v',
+            updated: (rows, { data }) =>
+              rows === 'aside' ? { data: { other: 1 } } : { data: { page: (data['page'] as number) + 1, seen: 1 } },
+          },
+        },
+        loads: {
+          read: {
+            from: ['page'],
+            args: (data) => ({ page: data['page'] }),
+            work,
+            done: (_outcome, { data }) => ({ data: { page: (data['page'] as number) + 1 } }),
+          },
+        },
+        on: { PAGE: set('page') },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      const follow = only(started, 'follow').follow
+      const aside = b.step({ kind: 'view', follow, rows: 'aside' })
+      equal(
+        [handledOf(aside), b.read('s')?.data['other']],
+        [['updated s rows ok'], 1],
+        'a delivery that sets another field is kept',
+      )
+      const circle = b.step({ kind: 'view', follow, rows: 'more' })
+      equal(
+        [handledOf(circle), of(circle, 'defect').length, b.read('s')?.data],
+        [['updated s rows refused'], 1, { page: 1, seen: 0, other: 1 }],
+        'one that sets the field it is asked from is refused with one defect, and nothing it did is kept',
+      )
+      equal(
+        of(circle, 'unfollow').map((unfollow) => unfollow.follow),
+        [follow],
+        'what it had live is ended',
+      )
+      const done = b.settle(only(started, 'launch').work, DONE)
+      equal(
+        [handledOf(done), of(done, 'defect').length, b.read('s')?.data['page']],
+        [['done s read refused'], 1, 1],
+        'a read whose done sets it is the same',
+      )
+      const paged = b.event('s', { type: 'PAGE', page: 7 } as AnyEvent)
+      equal(
+        [of(paged, 'follow'), of(paged, 'launch'), b.read('s')?.data['page']],
+        [[], [], 7],
+        'and neither asks for anything again while its state is active',
+      )
+    },
+  },
+
+  // holds: work.standing-or-settled
+  {
+    name: 'standing work is dropped when its state is left, and settled work has its done run while its state is active',
+    run: (kernel) => {
+      const ran: string[] = []
+      const note = (what: string) => (): void => void ran.push(what)
+      const state = define({
+        initial: 'a',
+        answers: { SAVE: { work, done: () => (ran.push('answer'), 'saved') } },
+        states: {
+          a: {
+            run: { work, done: note('run') },
+            loads: { page: { work, done: note('load'), progress: note('load said') } },
+            on: { GO: () => ({ at: 'b' }) },
+          },
+          b: { write: { work, done: () => (ran.push('write'), { at: 'c' }) } },
+          c: {},
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      const [run, load] = of(started, 'launch').map((launch) => launch.work) as [number, number]
+      const save = only(b.ask('s', 'SAVE', 'me'), 'launch').work
+      const moved = b.event('s', 'GO')
+      equal(
+        of(moved, 'abort')
+          .map((abort) => abort.id)
+          .sort(),
+        [run, load].sort(),
+        'a state’s run and its reads are aborted as it is left, and an answer above it is not',
+      )
+      b.step({ kind: 'progress', work: load, updates: ['late'] })
+      equal(
+        [b.settle(run, DONE), b.settle(load, DONE), ran],
+        [[], [], []],
+        'and what they settle to or say afterwards runs no handler',
+      )
+      const write = only(moved, 'launch').work
+      const answered = b.settle(save, DONE)
+      equal(
+        [ran, of(answered, 'answer').map((answer) => answer.outcome)],
+        [['answer'], [{ ok: true, value: 'saved' }]],
+        'an answer’s done runs though the path moved, since the state that answers is still active',
+      )
+      b.settle(write, DONE)
+      equal([ran, b.read('s')?.at], [['answer', 'write'], 'c'], 'and a write’s done runs, and makes its move')
+    },
+  },
+
+  // holds: publish.rows-before-messages
+  {
+    name: 'a step’s outputs show readers what it changed before anything it sends, answers or begins',
+    run: (kernel) => {
+      const state = define({
+        data: { n: 0, keys: [] as string[] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+        follows: { rows: { from: ['n'], args: (data) => data['n'], feature: 'f', view: 'v', updated: () => {} } },
+        answers: { GET: (_args, { tell }) => (tell({ peer: 'window' }, { type: 'TOLD' }), 1) },
+        on: {
+          SAY: (_event, { tell }) => {
+            tell({ peer: 'window' }, { type: 'CHANGED' })
+            return { data: { n: 1, keys: ['a'] } }
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const out = b.event('s', 'SAY')
+      equal(
+        [out[0], out.findIndex((output) => output.kind === 'send') > 0],
+        [{ kind: 'publish', changed: ['s', 's/kid/a'] }, true],
+        'what changed, the states it started among it, comes first, and the message after',
+      )
+      equal(
+        out.map((output) => output.kind),
+        ['publish', 'send', 'launch', 'unfollow', 'follow', 'log'],
+        'then what the step began and ended, and its log last',
+      )
+      const asked = b.ask('s', 'GET', 'me')
+      equal(
+        asked.map((output) => output.kind),
+        ['send', 'answer', 'log'],
+        'and a step that changed nothing shows nothing',
+      )
+    },
+  },
+]
