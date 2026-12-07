@@ -278,7 +278,8 @@ for (const [name, kernel] of kernels) {
       const ties = []
       const answers = []
       const one = sim(schedule)
-      const two = sim(schedule)
+      // b's steps write, and leave only once its store is durable past them
+      const two = sim(schedule, { watermark: true })
       const b = host({
         kernel,
         name: 'b',
@@ -306,7 +307,7 @@ for (const [name, kernel] of kernels) {
         't',
         define({
           data: { got: null },
-          on: { TOLD: (event) => ({ data: { got: event.secret } }) },
+          on: { TOLD: (event) => (two.store.put('got', event.secret), { data: { got: event.secret } }) },
           answers: { GET: () => ({ secret: 'answered' }) },
         }),
       )
@@ -470,4 +471,150 @@ for (const [name, kernel] of kernels) {
       t.diagnostic(`${orders} orders`)
     })
   }
+
+  // holds: gate.closed-gives-back
+  test(`${name}: a system closed while a stop is under way ends the stop, and gives back what it held once`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule, { watermark: true })
+      const did = []
+      let out = 0
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        // What is called and has not yet landed
+        calls: (what, id, job, landed) => ((out += 1), s.calls(what, id, job, (how) => ((out -= 1), landed(how)))),
+      })
+      h.start(
+        's',
+        define({
+          holds: { h: { acquire: () => (did.push('acquire'), 'held'), release: () => void did.push('release') } },
+          run: { work: () => 'ran' },
+        }),
+      )
+      let stopped
+      let atRest
+      schedule.does(
+        'user',
+        ['stops the state', () => void h.stop('s').then((gaveUp) => (stopped = gaveUp))],
+        ['closes', () => h.close('closed')],
+        ['waits', () => void h.settled().then(() => (atRest = out))],
+      )
+      return async () => {
+        await h.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+        ok(stopped !== undefined, 'the stop has ended, though the system closed under it')
+        equal(atRest, 0, 'the system was settled only once nothing it called was still to land')
+        const acquired = did.filter((what) => what === 'acquire').length
+        equal(did.filter((what) => what === 'release').length, acquired, 'what was acquired is released, once')
+      }
+    })
+    ok(orders > 1, `it ran ${orders} order`)
+    t.diagnostic(`${orders} orders`)
+  })
+
+  // holds: gate.closed-ends-asks
+  test(`${name}: an asker that has gone aborts its work, and what work asks of a closed system ends at once`, async (t) => {
+    let gone = 0
+    let asked = 0
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const h = host({ kernel, store: s.store, clock: s.clock, calls: s.calls })
+      const signals = []
+      let asks
+      h.start(
+        's',
+        define({
+          answers: {
+            SLOW: {
+              work: (_input, { signal, ask }) => (signals.push(signal), (asks = ask), 'done'),
+              done: () => 'done',
+            },
+            NOW: () => 'now',
+          },
+        }),
+      )
+      const asking = h.ask('s', 'SLOW', undefined, { from: 'me' })
+      let twice
+      try {
+        h.ask('s', 'NOW', undefined, { from: 'me' })
+      } catch (error) {
+        twice = error.message
+      }
+      schedule.does('asker', ['goes', () => asking.gone()])
+      schedule.does('system', ['closes', () => h.close('closed')])
+      return async () => {
+        const outcome = await asking.outcome
+        await h.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+        equal(twice, "me has an ask open, and a name is one open ask's", 'a second ask under a name is refused')
+        // In some orders its work has landed and answered before the asker goes or the system closes
+        if (!outcome.ok) {
+          ok(
+            signals.every((signal) => signal.aborted),
+            'the work of an ask whose asker went, or whose system closed, is told to stop',
+          )
+        }
+        if (asks !== undefined) {
+          asked += 1
+          const late = await asks('s', 'NOW', undefined)
+          equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'what work asks after the close ends as it was')
+        }
+        if (outcome.failure?.kind === 'gone') gone += 1
+      }
+    })
+    ok(gone > 0 && asked > 0, `in ${gone} orders the asker went first, and in ${asked} its work asked after the close`)
+    ok(orders > 1, `it ran ${orders} order`)
+    t.diagnostic(`${orders} orders`)
+  })
+
+  // holds: reconcile.follows-data
+  test(`${name}: rows a view hands as it is followed reach the state, and one they end is stopped`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const got = []
+      const stops = []
+      let later
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: {
+          view: (feature, _view, _args, rows) => {
+            rows([`${feature} now`])
+            later = () => rows([`${feature} later`])
+            return () => void stops.push(feature)
+          },
+        },
+      })
+      const follows = (feature, updated) => define({ follows: { rows: { feature, view: 'v', updated } } })
+      h.start(
+        'e',
+        define({
+          initial: 'in',
+          states: {
+            in: { follows: { rows: { feature: 'ended', view: 'v', updated: () => ({ at: 'out' }) } } },
+            out: {},
+          },
+        }),
+      )
+      equal(stops, ['ended'], 'a view whose first rows end it is stopped, though it had not yet said how')
+      stops.length = 0
+      h.start(
+        's',
+        follows('kept', (rows) => void got.push(...rows)),
+      )
+      schedule.does('view', ['has more', () => later()])
+      return async () => {
+        await h.settled()
+        equal(got, ['kept now', 'kept later'], 'what it was handed as it followed, and what it was handed after')
+        equal(stops, [], 'and it is followed still')
+        await h.stop()
+        equal(stops, ['kept'], 'until its state stops, when it is stopped once')
+      }
+    })
+    ok(orders >= 1, `it ran ${orders} order`)
+    t.diagnostic(`${orders} orders`)
+  })
 }
