@@ -81,6 +81,8 @@ interface WorkEntry {
   /** Whoever its state belongs to, which a drain waits by. */
   readonly owner: string | undefined
   readonly flying: boolean
+  /** Whether it was told to stop. It is told once, whatever gives it up and however often. */
+  readonly aborted: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
   readonly args: unknown
@@ -533,6 +535,14 @@ const endKept = (w: Working, kept: Kept, why: string): void => {
   else w.out.push({ kind: 'trace', about: 'dropped', line: `${kept.ref}: ${kept.item.event.type} was kept and ${why}` })
 }
 
+/** Tells a piece of work to stop, where nothing has yet. */
+const abort = (w: Working, id: number): void => {
+  const work = w.cfg.work.find((work) => work.id === id)
+  if (work === undefined || work.aborted) return
+  w.out.push({ kind: 'abort', id })
+  w.cfg = { ...w.cfg, work: w.cfg.work.map((other) => (other === work ? { ...work, aborted: true } : other)) }
+}
+
 /**
  * Takes down what the entries in `leaving` own, innermost first: timers are taken back, standing work is dropped,
  * what is held is released, and what was kept for the states under them ends. Returns the writes given up.
@@ -558,7 +568,7 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
     w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => timer.entry !== entry) }
 
     for (const work of w.cfg.work.filter((work) => work.entry === entry && work.flying)) {
-      w.out.push({ kind: 'abort', id: work.id })
+      abort(w, work.id)
       gone(w, (_from, by) => by === work.id, workEnded)
       if (work.kind === 'answer') {
         const what = `${work.where}'s answer ${work.name}`
@@ -689,6 +699,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
           line: r.line,
           owner: r.owner,
           flying: true,
+          aborted: false,
           from: undefined,
           args: undefined,
           by: undefined,
@@ -949,6 +960,8 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     reload: held((name, key) => {
       alive()
+      if (key !== undefined && typeof key !== 'string')
+        throw new Refused(`a key of ${name} is text, and it reloads none`)
       w.reloads.push({ entry: declares('loads', name), name, key })
     }),
   }
@@ -1190,6 +1203,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
                 line: r.line,
                 owner: r.owner,
                 flying: true,
+                aborted: false,
                 from: item.from,
                 args: item.args,
                 by: item.by,
@@ -1554,9 +1568,13 @@ const stop = (w: Working, ref: string | undefined): void => {
 
 /** Stops every state an owner's starts began. Until all of it is settled, a start for that owner is refused. */
 const drainOwner = (w: Working, owner: string): void => {
-  const gaveUp = tops(w)
-    .filter((r) => r.owner === owner)
-    .flatMap((r) => stopState(w, r))
+  const theirs = tops(w).filter((r) => r.owner === owner)
+  const owed = (one: { readonly owner: string | undefined }): boolean => one.owner === owner
+  // A drain of nothing has finished, and leaves the configuration the one it was given
+  if (theirs.length === 0 && !w.cfg.work.some(owed) && !w.cfg.holds.some(owed)) {
+    return void w.out.push({ kind: 'drained', owner, gaveUp: [] })
+  }
+  const gaveUp = theirs.flatMap((r) => stopState(w, r))
   w.cfg = { ...w.cfg, stopping: [...w.cfg.stopping, { ref: undefined, owner, runs: [], gaveUp }] }
   joined(w)
 }
@@ -1666,10 +1684,12 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
   const r = current(w, d.ref)
   if (d.kind === 'starts') {
     const ref = childRef(d.ref, d.name, item.key)
+    const there = w.cfg.running[ref]?.run
     start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner })
     const child = w.cfg.running[ref]
     // One that could not be started is not asked for again until what it is asked from changes
-    if (child === undefined || child.starter !== d.ref)
+    // One that ran there already is another's: what another declaration of this state started, or an input
+    if (child === undefined || child.run === there)
       return void setDecl(w, d, { wanted: declaredAt(w, d.entry, d.kind, d.name).wanted.filter((one) => one !== item) })
     const now = declaredAt(w, d.entry, d.kind, d.name)
     return void setDecl(w, d, { live: [...now.live, { ...item, id: child.run, ref }] })
@@ -1690,6 +1710,7 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
       line: r.line,
       owner: r.owner,
       flying: true,
+      aborted: false,
       from: undefined,
       args: undefined,
       by: undefined,
@@ -1708,9 +1729,12 @@ const end = (w: Working, d: Decl, live: Live): void => {
   else {
     const work = w.cfg.work.find((work) => work.id === live.id && work.flying)
     if (work !== undefined) {
-      w.out.push({ kind: 'abort', id: work.id })
+      abort(w, work.id)
       gone(w, (_from, by) => by === work.id, workEnded)
-      w.cfg = { ...w.cfg, work: w.cfg.work.map((other) => (other === work ? { ...work, flying: false } : other)) }
+      w.cfg = {
+        ...w.cfg,
+        work: w.cfg.work.map((other) => (other.id === work.id ? { ...other, flying: false } : other)),
+      }
     }
   }
   setDecl(w, d, { live: declaredAt(w, d.entry, d.kind, d.name).live.filter((other) => other.id !== live.id) })
@@ -1837,7 +1861,7 @@ const gone = (
   const asked = (work: WorkEntry): boolean => work.from !== undefined && theirs(work.from, work.by)
   for (const work of w.cfg.work) {
     if (!asked(work)) continue
-    if (work.flying) w.out.push({ kind: 'abort', id: work.id })
+    if (work.flying) abort(w, work.id)
     if (told !== undefined) answer(w, must(work.from), told(work.name))
   }
   if (w.cfg.work.some(asked)) {

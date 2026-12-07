@@ -1219,4 +1219,106 @@ export const reconcile: readonly Case[] = [
       )
     },
   },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'two declarations that give one address: the second is a defect, and the state is the first one’s alone',
+    run: (kernel) => {
+      const plain: Def = { data: {} }
+      const twice = define({
+        starts: { kid: { state: plain } },
+        initial: 'in',
+        states: { in: { starts: { kid: { state: plain } }, on: { OUT: () => ({ at: 'out' }) } }, out: {} },
+      })
+      const b = bench(kernel)
+      const started = b.start('p', twice)
+      equal(
+        [running(b), of(started, 'defect').length],
+        [['p', 'p/kid'], 1],
+        'one state runs there, and the declaration that found it there is a defect',
+      )
+      const out = b.event('p', 'OUT')
+      equal(
+        [running(b), of(out, 'ended'), of(out, 'defect')],
+        [['p', 'p/kid'], [], []],
+        'leaving the state whose declaration started nothing stops nothing',
+      )
+      equal(
+        [of(b.stop('p'), 'stopped').length, running(b)],
+        [1, []],
+        'and a stop of its starter stops it, with the one that started it',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a reload names a key by its text: one that is no text fails its handler, and reloads nothing',
+    run: (kernel) => {
+      const keys: readonly unknown[] = [10n, 7, Symbol('k'), { toJSON: () => 'a' }, null, ['a']]
+      for (const key of keys) {
+        const state = define({
+          data: { keys: ['a'] },
+          loads: { rows: { from: ['keys'], each: keysOf, args: (_data, one) => one, work, done: () => {} } },
+          on: {
+            BAD: (_event, { reload }) => {
+              reload('rows', key as string)
+              reload('rows', 'a')
+            },
+            GOOD: (_event, { reload }) => reload('rows', 'a'),
+          },
+        })
+        const b = bench(kernel)
+        b.start('p', state)
+        const bad = b.event('p', 'BAD')
+        equal(
+          [of(bad, 'defect').length, of(bad, 'launch'), of(bad, 'abort'), handledOf(bad)],
+          [1, [], [], ['event p BAD refused']],
+          `${String(typeof key)}: the handler fails, and what it reloaded beside it is undone with it`,
+        )
+        const good = b.event('p', 'GOOD')
+        equal(
+          [of(good, 'abort').length, of(good, 'launch').length],
+          [1, 1],
+          'and a reload of the key by its text launches it again',
+        )
+      }
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a declaration that found its address taken is asked again when its values change, not when the address is free',
+    run: (kernel) => {
+      const plain: Def = { data: {} }
+      const late = define({
+        data: { on: false },
+        starts: { kid: { state: plain, from: ['on'], args: (data) => (data['on'] ? {} : undefined) } },
+        initial: 'in',
+        states: { in: { starts: { kid: { state: plain } }, on: { OUT: () => ({ at: 'out' }) } }, out: {} },
+        on: { ON: () => ({ data: { on: true } }), OFF: () => ({ data: { on: false } }) },
+      })
+      const b = bench(kernel)
+      b.start('p', late)
+      equal(
+        [of(b.event('p', 'ON'), 'defect').length, running(b)],
+        [1, ['p', 'p/kid']],
+        'the one that asks second is a defect, and the state there goes on',
+      )
+      const out = b.event('p', 'OUT')
+      equal(
+        [of(out, 'ended').length, of(out, 'defect'), running(b)],
+        [1, [], ['p']],
+        'the state is stopped with the one that started it, and the one refused does not start it',
+      )
+      const again = b.event('p', 'ON')
+      equal([of(again, 'defect'), running(b)], [[], ['p']], 'nor while its values are what they were')
+      b.event('p', 'OFF')
+      equal(
+        [of(b.event('p', 'ON'), 'defect'), running(b)],
+        [[], ['p', 'p/kid']],
+        'it starts once they change to ask for it again',
+      )
+    },
+  },
 ]

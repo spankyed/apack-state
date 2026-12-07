@@ -507,6 +507,12 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state its starter stopped says `ended`**, a stop naming it is a defect that has finished, and `idle` does not
   count what a halted step left to begin. Each is above, under what the contract has so far.
 - **An event is a plain object, and what a scope refuses fails its handler** though the handler catches it.
+- **Work is told to stop once.** An asker that left aborts the work of its ask, and leaving its state later says
+  nothing more to it, though it is still waited for.
+- **A reload names a key by its text**, and one given a key that is no text is refused, which fails its handler.
+- **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
+  same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
+  it is asked from changes, and not when the address is free.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`.
 
