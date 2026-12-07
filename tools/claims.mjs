@@ -435,6 +435,12 @@ export const CLAIMS = [
     from: `${RFC} §2.6, §11.1`,
     needs: PROTOCOL,
   },
+  {
+    id: 'held.reports-while-held',
+    says: 'What a state holds reports events to it from when its acquire begins until the state is left. Each is handled as an event the state raised, and is judged when its turn comes: one reported after the state was left takes no step, and one that was kept is dropped if the state has been left by the time it is handled.',
+    from: 'docs/design.md, What the contract has so far',
+    needs: BEHAVIOUR,
+  },
 
   // ---- Timers ----
   {

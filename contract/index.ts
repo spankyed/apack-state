@@ -135,6 +135,14 @@ export interface WorkScope {
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */
 export type Work = (input: unknown, scope: WorkScope) => unknown
 
+/** What an `acquire` is given beside its signal: a way for what it holds to say what happens to it. */
+export interface HoldScope extends WorkScope {
+  /** Hands the state an event, for as long as the state holds this. It is handled as one the state raised. */
+  readonly report: (event: AnyEvent) => void
+}
+
+export type Acquire = (input: unknown, scope: HoldScope) => unknown
+
 export interface WorkFailure {
   readonly kind: 'failed'
   readonly message: string
@@ -181,10 +189,11 @@ export interface Run extends OwnWork {
 /**
  * Something a state holds outside the kernel. It is acquired after the step that enters the state, and released
  * when the state is left. What `acquire` gave stays with the runtime: the kernel is told only that it is held.
+ * What is held reaches its state by reporting events, from when its acquire begins until its state is left.
  */
 export interface Hold {
   readonly args?: (data: Data) => unknown
-  readonly acquire: Work
+  readonly acquire: Acquire
   readonly release: (held: unknown) => unknown
   readonly acquired?: (scope: StepScope) => Next | void
   /** Without it, an acquire that fails is a defect. */
@@ -295,6 +304,8 @@ export type Input = { readonly at: Time } & (
   | { readonly kind: 'expired'; readonly timer: number }
   /** An `acquire` has ended. */
   | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
+  /** What is being acquired, or is held, reported an event. */
+  | { readonly kind: 'reported'; readonly hold: number; readonly event: AnyEvent }
   /** A `release` has ended. */
   | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
 )
@@ -341,12 +352,15 @@ export type Output =
       readonly fn: Work
       readonly input: unknown
     }
-  /** Call `fn(input, { signal })`, keep what it gives under `hold`, and say how it ended as `acquired`. */
+  /**
+   * Call `fn(input, { signal, report })`, keep what it gives under `hold`, and say how it ended as `acquired`.
+   * Each event it reports is a `reported` input.
+   */
   | {
       readonly kind: 'acquire'
       readonly hold: number
       readonly ref: string
-      readonly fn: Work
+      readonly fn: Acquire
       readonly input: unknown
     }
   /** Abort the signal of the work or the acquire with this id. It is still owed its `settled` or `acquired`. */

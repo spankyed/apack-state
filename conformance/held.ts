@@ -1,5 +1,5 @@
 // What a state holds outside the kernel: acquired after it is entered, released when it is left, and waited for.
-import { define } from '../contract/index.ts'
+import { define, type AnyEvent } from '../contract/index.ts'
 import { bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
@@ -111,6 +111,84 @@ export const held: readonly Case[] = [
         [0, 1],
         'an acquire that fails after its state has gone releases nothing, and the stop finishes',
       )
+    },
+  },
+
+  // holds: held.reports-while-held
+  {
+    name: 'what is held reports events to its state while it is acquired or held, and none after the state is left',
+    run: (kernel) => {
+      const took: string[] = []
+      const state = define({
+        initial: 'open',
+        states: {
+          open: {
+            holds: { watcher: { acquire: () => {}, release: () => {} } },
+            internal: { CHANGED: () => void took.push('inside') },
+            on: { CHANGED: () => void took.push('outside'), CLOSE: () => ({ at: 'closed' }) },
+          },
+          closed: { internal: { CHANGED: () => void took.push('closed') } },
+        },
+      })
+      const b = bench(kernel)
+      const hold = only(b.start('s', state), 'acquire').hold
+      const report = (): ReturnType<typeof b.step> => b.step({ kind: 'reported', hold, event: { type: 'CHANGED' } })
+
+      equal(
+        logOf(report())?.handled,
+        [{ ref: 's', kind: 'event', name: 'CHANGED', outcome: 'ok' }],
+        'an event reported while it is being acquired is handled, in a step',
+      )
+      b.step({ kind: 'acquired', hold, outcome: OK })
+      report()
+      equal(took, ['inside', 'inside'], 'and while it is held, each as an event the state raised')
+      equal(logOf(b.step({ kind: 'reported', hold: 9999, event: { type: 'CHANGED' } })), undefined, 'none for no hold')
+
+      b.event('s', 'CLOSE')
+      equal(logOf(report()), undefined, 'one reported after its state was left takes no step')
+      b.step({ kind: 'released', hold, outcome: OK })
+      equal(logOf(report()), undefined, 'nor one after it is released')
+      equal(took, ['inside', 'inside'], 'and no handler runs')
+
+      const kept: unknown[] = []
+      let frozen = false
+      const internal = {
+        FS: (event: AnyEvent): void => {
+          frozen = Object.isFrozen(event)
+          kept.push((event as AnyEvent & { path: string }).path)
+        },
+      }
+      const holds = { watcher: { acquire: () => {}, release: () => {} } }
+      const busy = define({
+        initial: 'busy',
+        internal,
+        states: { busy: { postpones: ['FS'], holds, on: { DONE: () => ({ at: 'idle' }) } }, idle: {} },
+      })
+      const flips = define({
+        internal,
+        holds,
+        initial: 'on',
+        states: { on: { postpones: ['FS'], on: { FLIP: () => ({ at: 'off' }) } }, off: {} },
+      })
+      const k = bench(kernel)
+      const watcher = only(k.start('k', busy), 'acquire').hold
+      const fs = (path: string): ReturnType<typeof k.step> =>
+        k.step({ kind: 'reported', hold: watcher, event: { type: 'FS', path } as AnyEvent })
+      k.step({ kind: 'acquired', hold: watcher, outcome: OK })
+      fs('a.ts')
+      const left = k.event('k', 'DONE')
+      equal(of(left, 'release').length, 1, 'a report that was kept, whose state is then left')
+      equal(kept, [], 'is not handled after it')
+      ok(
+        of(left, 'trace').some((trace) => trace.about === 'dropped'),
+        'and is dropped, with a trace',
+      )
+
+      const l = bench(kernel)
+      const second = only(l.start('l', flips), 'acquire').hold
+      l.step({ kind: 'reported', hold: second, event: { type: 'FS', path: 'b.ts' } as AnyEvent })
+      l.event('l', 'FLIP')
+      equal([kept, frozen], [['b.ts'], true], 'one kept while its state stays is handled when the path moves, frozen')
     },
   },
 ]

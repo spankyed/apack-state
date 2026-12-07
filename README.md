@@ -50,7 +50,10 @@ it.
 | `contract/` | What a definition is, what a kernel is given and what it gives back |
 | `reference/` | The contract as the simplest program that meets it |
 | `conformance/` | The contract as cases, run against every kernel |
-| `checks/` | What runs the cases: `checks/reference/` against the reference |
+| `door/` | What a state is written through: the contract, typed by the state's shape, events and asks |
+| `type-tests/` | Programs that must not compile through the door, each beside one that must |
+| `exemplars/` | What apack does today, written on the door and run by a small host |
+| `checks/` | What runs them: `checks/reference/` the cases and `checks/exemplars/` the exemplars, on the reference |
 | `tools/` | The ledger of claims, and the checks on the tree |
 
 ```bash

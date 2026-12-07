@@ -1,12 +1,18 @@
 {
   "overrides": [
     {
-      "files": ["contract/**", "reference/**"],
+      "files": ["contract/**", "reference/**", "door/**"],
       "rules": {
         "no-restricted-globals": [
           "error",
-          { "name": "Promise", "message": "A step is a function: nothing in this layer awaits." },
-          { "name": "Date", "message": "A step is given its time by its input and reads no clock." }
+          {
+            "name": "Promise",
+            "message": "A step is a function: nothing in this layer awaits."
+          },
+          {
+            "name": "Date",
+            "message": "A step is given its time by its input and reads no clock."
+          }
         ],
         "no-restricted-properties": [
           "error",

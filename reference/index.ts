@@ -88,7 +88,13 @@ interface TimerEntry {
 }
 
 type Item =
-  | { readonly kind: 'event'; readonly event: AnyEvent; readonly origin: 'outside' | 'inside' }
+  | {
+      readonly kind: 'event'
+      readonly event: AnyEvent
+      readonly origin: 'outside' | 'inside'
+      /** What reported it, where something held did. */
+      readonly hold?: number
+    }
   | { readonly kind: 'ask'; readonly name: string; readonly args: unknown; readonly from: string }
 
 /**
@@ -742,11 +748,23 @@ const keep = (w: Working, r: Running, depth: number, queued: Queued): void => {
   w.out.push({ kind: 'trace', about: 'kept', line: `${where} postpones ${name}` })
 }
 
+/** What is held under `id` while it may report: from when its acquire begins until its state is left. */
+const reporting = (w: Working, id: number): HoldEntry | undefined =>
+  w.cfg.holds.find((hold) => hold.id === id && (hold.status === 'acquiring' || hold.status === 'held'))
+
 const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): void => {
   const r = w.cfg.running[queued.ref]
   const type: unknown = item.event?.type
   if (r === undefined || typeof type !== 'string') {
     w.out.push({ kind: 'trace', about: 'ignored', line: `${queued.ref}: nothing runs there to take ${String(type)}` })
+    return
+  }
+  if (item.hold !== undefined && !reporting(w, item.hold)) {
+    w.out.push({
+      kind: 'trace',
+      about: 'dropped',
+      line: `${whereOf(r.ref, r.path)}: ${type} was reported by what it no longer holds`,
+    })
     return
   }
   const defs = defsOn(r.def, r.path)
@@ -978,6 +996,13 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
   handle(w, record, () => within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(failed, scope))))
 }
 
+/** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
+const reported = (w: Working, id: number, event: AnyEvent): void => {
+  const hold = reporting(w, id)
+  if (hold === undefined || w.refusing) return
+  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, origin: 'inside', hold: id } })
+}
+
 const released = (w: Working, id: number, failed: WorkFailure | undefined): void => {
   const hold = w.cfg.holds.find((hold) => hold.id === id)
   if (hold === undefined || hold.status !== 'releasing') return
@@ -1144,6 +1169,7 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
   if (input.kind === 'event') freeze(input.event)
   if (input.kind === 'ask') freeze(input.args)
   if (input.kind === 'settled') freeze(input.outcome)
+  if (input.kind === 'reported') freeze(input.event)
 
   switch (input.kind) {
     case 'start':
@@ -1169,6 +1195,9 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
       break
     case 'acquired':
       acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      break
+    case 'reported':
+      reported(w, input.hold, input.event)
       break
     case 'released':
       released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
