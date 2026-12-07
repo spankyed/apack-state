@@ -1,5 +1,5 @@
 // What a program imports: the door it writes states through, and the system that runs them.
-import { reference } from '../reference/index.ts'
+import { core } from '../core/index.ts'
 import { runtime } from '../runtime/index.ts'
 
 export { given, type AnyEvent, type AskFailure, type Data, type Limits, type StepLog } from '../contract/index.ts'
@@ -38,4 +38,4 @@ export {
 } from '../runtime/index.ts'
 
 /** Makes a system: the states a program starts, on the store, the clock and the views it is given. */
-export const system = runtime(reference)
+export const system = runtime(core)

@@ -7,10 +7,14 @@ import { test } from 'node:test'
 import { everyOrder } from '@apackdev/orderings'
 import { answered, define } from '../../contract/index.ts'
 import { host } from '../../host/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { sim } from '../../sim/index.ts'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 
 /** A clock that counts what it was asked for: every timer set, and each one that ran or was taken back. */
 const counting = (clock) => {

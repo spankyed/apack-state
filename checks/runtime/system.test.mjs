@@ -5,10 +5,14 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { state } from '../../door/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 const clock = { now: () => Date.now(), after: (ms, run) => ((run = setTimeout(run, ms)), () => clearTimeout(run)) }
 
 const make = (t, kernel, options = {}) => {

@@ -19,7 +19,7 @@
       "path": "../runtime"
     },
     {
-      "path": "../reference"
+      "path": "../core"
     }
   ]
 }

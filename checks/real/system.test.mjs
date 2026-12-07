@@ -7,11 +7,15 @@ import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { state } from '../../door/index.ts'
+import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
 import { clock, sqliteStore } from './sqlite-store.mjs'
 
-const kernels = [['the reference', reference]]
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
 
 /** A system on a store of its own, closed with the test. */
 const on = (t, kernel, options = {}) => {
