@@ -83,7 +83,7 @@ export const CLAIMS = [
   // ---- A step ----
   {
     id: 'step.input-frozen',
-    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
+    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. A plain value that reads a key through a getter, at any depth, is not one value and is taken nowhere: a definition holding one is not defined, a change holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
     from: 'review of pull request 192',
     needs: BEHAVIOUR,
   },
@@ -222,7 +222,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-frozen',
-    says: 'A definition is frozen through as it is built, and a write to it afterwards throws. A table that freezing does not settle is not defined: one that is not a plain object, and one that reads a field through a getter. A kernel starts only what `define` built.',
+    says: 'A definition is frozen through as it is built, and a write to it afterwards throws. A table that freezing does not settle is not defined: one that is not a plain object, and one that reads a field through a getter, in its tables or anywhere in its data. A kernel starts only what `define` built.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
@@ -582,7 +582,7 @@ export const CLAIMS = [
   },
   {
     id: 'host.time-never-goes-back',
-    says: 'The time a step is given is never earlier than the time the step before it was given. An input whose time is no number is given the time of the step before it.',
+    says: 'The time a step is given is never earlier than the time the step before it was given. An input whose time is no finite number is given the time of the step before it.',
     from: `${GUARANTEES}, Trusted-host boundary`,
     needs: BEHAVIOUR,
   },

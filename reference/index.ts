@@ -346,7 +346,10 @@ const freeze = (value: unknown, seen = new Set<object>()): void => {
   // Every own key, whatever it is and whether or not it is listed, and no getter is called to look
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
-    if (held !== undefined && 'value' in held) freeze(held.value, seen)
+    if (held === undefined) continue
+    // A getter may answer differently each time it is read, which freezing does not end
+    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+    freeze(held.value, seen)
   }
 }
 
@@ -1367,8 +1370,8 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
     cfg,
     input,
     unit,
-    // Time does not go back, and an `at` that is no number gives no time
-    now: typeof input.at === 'number' && input.at > cfg.now ? input.at : cfg.now,
+    // Time does not go back, and an `at` that is no time, no number or none that ends, gives none
+    now: Number.isFinite(input.at) && input.at > cfg.now ? input.at : cfg.now,
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
@@ -1391,45 +1394,59 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
   }
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
-  if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
-  if (input.kind === 'ask') freeze(input.args)
-  if (input.kind === 'start') freeze(input.given)
-  if (input.kind === 'progress') freeze(input.updates)
-  if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
+  let taken = input
+  try {
+    if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
+    if (input.kind === 'ask') freeze(input.args)
+    if (input.kind === 'start') freeze(input.given)
+    if (input.kind === 'progress') freeze(input.updates)
+    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
+  } catch (error) {
+    // An input that is not one value is not taken as it is: no handler sees it
+    const why = textOf(error)
+    defect(w, `an input was not taken: ${why}`)
+    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
+      // What work ended with is still that it ended: it failed
+      taken = { ...input, outcome: { ok: false, failure: { kind: 'failed', message: why } } }
+    } else {
+      if (input.kind === 'ask') answer(w, input.from, failure('failed', `${input.name} was not taken: ${why}`))
+      return finish(w, config)
+    }
+  }
 
-  switch (input.kind) {
+  switch (taken.kind) {
     case 'start':
-      start(w, input.ref, input.state, input.given === undefined ? {} : input.given)
+      start(w, taken.ref, taken.state, taken.given === undefined ? {} : taken.given)
       break
     case 'stop':
-      stop(w, input.ref)
+      stop(w, taken.ref)
       break
     case 'event':
-      w.queue.push({ ref: input.to, item: { kind: 'event', event: input.event, origin: 'outside' } })
+      w.queue.push({ ref: taken.to, item: { kind: 'event', event: taken.event, origin: 'outside' } })
       break
     case 'ask':
-      ask(w, input)
+      ask(w, taken)
       break
     case 'progress':
-      progress(w, input.work, input.updates)
+      progress(w, taken.work, taken.updates)
       break
     case 'asker-gone':
-      gone(w, (from) => from === input.from)
+      gone(w, (from) => from === taken.from)
       break
     case 'settled':
-      settled(w, input.work, input.outcome)
+      settled(w, taken.work, taken.outcome)
       break
     case 'expired':
-      expired(w, input.timer)
+      expired(w, taken.timer)
       break
     case 'acquired':
-      acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      acquired(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
       break
     case 'reported':
-      reported(w, input.hold, input.event)
+      reported(w, taken.hold, taken.event)
       break
     case 'released':
-      released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      released(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
       break
   }
   drain(w)
