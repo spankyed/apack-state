@@ -1261,7 +1261,7 @@ and an event that arrives during a pause is recorded when the brain resumes, as 
 before its restore has not read its stored rows, and a handler that ran then would act on a list that is not there
 yet, whatever became of its work. A state holds when the handler is right now and only the work must wait. The test is
 one question: would the handler be correct if it ran now and its work were kept? If so the state holds, and if not it
-postpones. A pause is the first kind, which is why this replaces the brain's use of section 2.7 and not the
+postpones. A pause is the second kind, which is why this replaces the brain's use of section 2.7 and not the
 terminal's.
 
 **Precedent, read 2026-12-07.** Pausing has two families, and a library that offers one of them for the other's
