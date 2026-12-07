@@ -89,12 +89,6 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
           const loses = options.loses
           if (loses !== undefined && loses <= reach) {
             const kept = Math.max(durable, loses - 1)
-            if (mine < loses) {
-              if (kept === durable) return
-              durable = kept
-              told?.durable(durable)
-              return
-            }
             durable = kept
             lost = true
             told?.lost(durable, `the store lost commit ${loses}`)

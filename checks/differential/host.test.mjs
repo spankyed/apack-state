@@ -94,8 +94,11 @@ const outside =
     const ask = (name, from) => void asks.push({ from, asking: h.ask('s', name, from, { from }) })
     const puts = ['puts', () => h.send('s', { type: 'PUT' })]
     if (has === 'timer') schedule.does('user', ['arms', () => h.send('s', { type: 'ARM' })], puts)
-    else if (has === 'work') schedule.does('asker', ['saves', () => ask('SAVE', 'one')])
-    else schedule.does('user', puts)
+    else if (has === 'work') {
+      schedule.does('asker', ['saves', () => ask('SAVE', 'one')])
+      // With a loss, a put is what is lost, so that the ask is one no step that was dropped had answered
+      if (loses !== undefined) schedule.does('user', puts)
+    } else schedule.does('user', puts)
     if (loses === undefined) schedule.does('system', ['stops', () => h.close('it was stopped')])
     return async () => {
       const settled = new Map()
@@ -126,7 +129,7 @@ const outside =
         // One that no answer that left had ended is ended by the host, as the kind the close was
         if (!outcome.ok) {
           equal(outcome.failure.kind, kind, `${from} ends as ${kind}: ${outcome.failure.message}`)
-          byHost += 1
+          if (outcome.failure.message.startsWith('the system')) byHost += 1
         }
       }
       return { held: acquired, timer: timers.back, view: views.followed, work: byHost }

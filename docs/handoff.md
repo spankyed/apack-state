@@ -16,10 +16,10 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 
 | | Holds | State |
 |---|---|---|
-| 191 to 194, 196, 197, 199, 200 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling | Merged into `master` |
-| 201 | Sixteen models, run under every order | Two passes; the second's one finding fixed. Awaiting a third |
+| 191 to 194, 196, 197, 199 to 201 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models | Merged into `master` |
+
 | 204 | The reference walks a value without the stack | From the review of 198. Awaiting a first pass |
-| feat/sim | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | On 201 |
+| feat/sim | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | Open on `master` |
 | 195, 198, 203 | `core/`, in three slices, by core-kernel | 198: one finding, shared with the reference (204) |
 
 Each merges into `master` once review has no open finding and CI is green: retarget it to `master`, merge `master`
