@@ -10,7 +10,9 @@ export interface Exemplar {
 }
 
 export const exemplars: readonly Exemplar[] = [
+  // holds: held.declared
   { name: 'a watcher held for as long as its state runs, reporting what changes', run: openFiles },
+  // holds: write.is-a-state
   { name: 'a write of a state’s own, with the next one postponed and none cancelled', run: transaction },
   { name: 'a read that a newer one replaces, with no handler cancelling it', run: listing },
 ]

@@ -193,7 +193,8 @@ Settled in it, each a claim in [claims.md](claims.md):
   acquire aborted and what it gives released. The value held stays with the runtime: the kernel knows it by a number.
 - **What is held reports through the `report` its `acquire` is given.** Each event reported arrives as an input,
   `reported`, and is taken as an event its state raised, so `internal` handles it. One reported after the state was
-  left, or past the limit on steps, takes no step.
+  left, or past the limit on steps, takes no step. One that was kept is judged again when it is handled, and
+  is dropped if its state has been left by then.
 - **A state with a write is left only by the write's `done`.** Until the write settles, any other move out of the
   state is refused, entering it again included. A stop is not refused: it gives the write up, and says so when it
   has finished.
@@ -227,6 +228,11 @@ contract's definition back, having checked it. The shape says the fields of each
   `holds: (hold) => ...`, `write: (write) => write({...})`, `run: (run) => run({...})`. That is what lets the value
   `args` gives reach `work`, and the value `work` gives reach `done`, with neither written twice.
 - **Work is given its input and a signal, and nothing of its state.**
+- **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
+  what its builder returned, and `{}` in its place does not compile.
+- **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has.
+- **A move gives the given fields of every state under its target**, since entering a state enters the state it
+  starts in, and the shape does not say which that is.
 
 `type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
 
