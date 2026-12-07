@@ -1462,19 +1462,29 @@ type Starter =
   | { readonly owner: string | undefined }
   | { readonly starter: string; readonly line: readonly number[]; readonly owner: string | undefined }
 
+/**
+ * A running state that `ref` is under, or that is under `ref`: the two would share addresses. Every state runs
+ * under the one an input started, so it is enough to look at any.
+ */
+const shares = (w: Working, ref: string): string | undefined =>
+  Object.keys(w.cfg.running).find((other) => ref.startsWith(`${other}/`) || other.startsWith(`${ref}/`))
+
 const start = (w: Working, ref: string, state: Def, give: Data, by: Starter): void => {
   const draining = w.cfg.stopping.some((stopping) => stopping.owner !== undefined && stopping.owner === by.owner)
+  const shared = 'starter' in by ? undefined : shares(w, ref)
   const problem =
     w.cfg.running[ref] !== undefined
       ? `${ref}: a state runs there already`
-      : draining
-        ? `${ref} belongs to ${String(by.owner)}, which is draining`
-        : // What a state starts was settled with it, as part of what define built
-          !('starter' in by) && !defined(state)
-          ? `${ref} was not built by define`
-          : !table(give)
-            ? `${ref} is given what is not its fields`
-            : wrong(state, [], ref)
+      : shared !== undefined
+        ? `${ref} and ${shared} would share the addresses under one of them, which are for what that one starts`
+        : draining
+          ? `${ref} belongs to ${String(by.owner)}, which is draining`
+          : // What a state starts was settled with it, as part of what define built
+            !('starter' in by) && !defined(state)
+            ? `${ref} was not built by define`
+            : !table(give)
+              ? `${ref} is given what is not its fields`
+              : wrong(state, [], ref)
   if (problem !== undefined) {
     w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
     return defect(w, `${problem}, so nothing was started`, { ref, inStep: true })
