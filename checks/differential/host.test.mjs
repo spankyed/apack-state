@@ -768,6 +768,27 @@ for (const [name, kernel] of kernels) {
       'a system closed as an asker went ends an ask under its name as it ends any',
     )
 
+    // Inputs handed in while outputs leave wait their turn, and are held to the names from when they are handed in
+    let turn
+    g.subscribe(() => turn?.())
+    const got = {}
+    turn = () => {
+      turn = undefined
+      // An asker said to have gone under a name nothing asked under gives up no ask made after it
+      g.input({ kind: 'asker-gone', from: 'm' })
+      got.mine = g.ask('s', 'NOW', 'mine', { from: 'm' })
+      g.input({ kind: 'ask', to: 's', name: 'NOW', args: 'raw', from: 'r' })
+      got.second = refusal(() => g.input({ kind: 'ask', to: 's', name: 'NOW', args: 'again', from: 'r' }))
+      got.asked = refusal(() => g.ask('s', 'NOW', 'asked', { from: 'r' }))
+    }
+    await value(g.ask('s', 'NOW', 'turn'))
+    const taken = 'r has an ask, and a name is one ask’s until its answer can no longer leave'.replace('’', "'")
+    equal(
+      [await value(got.mine), got.second, got.asked],
+      ['mine', taken, 'r has an ask open, and a name is one open ask’s'.replace('’', "'")],
+      'an ask ends with its own answer, and a name an input claimed is refused to a second input and to an ask',
+    )
+
     // A system closed while a name is kept ends the ask that is open
     h.ask('s', 'WAIT', undefined, { from: 'y' }).gone()
     const open = h.ask('s', 'NOW', 'open', { from: 'z' })
