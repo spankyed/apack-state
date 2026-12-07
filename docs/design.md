@@ -316,6 +316,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   and gives back the configuration it was given. `step` does not throw for it. Work that ended without saying how has
   failed. How something ended is frozen as it is read, so a value that hides a getter from the first look is found
   while the kernel can still say the work ended: it failed.
+- **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
+  its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
+  failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back

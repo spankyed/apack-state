@@ -543,6 +543,62 @@ export const edges: readonly Case[] = [
     },
   },
 
+  // holds: handler.said-in-order
+  {
+    name: 'what a handler says is an event, and a handler that says what is none has failed',
+    run: (kernel) => {
+      let read = 0
+      const typed = (): object => Object.defineProperty({}, 'type', { get: () => (read++, 'SEE'), enumerable: true })
+      /** A value that says its type is text for as long as it can, and holds a number. */
+      const lying = (): object =>
+        new Proxy(
+          { type: 5 },
+          {
+            getOwnPropertyDescriptor: (inner, key) => {
+              const held = Reflect.getOwnPropertyDescriptor(inner, key)
+              return key === 'type' && held?.configurable ? { ...held, value: 'SEE' } : held
+            },
+          },
+        )
+      /** Each made anew, since a value that was looked at once is no longer what it was. */
+      const none = (): readonly unknown[] => [undefined, null, 5, 'SEE', {}, { type: 5 }, [], typed(), lying()]
+      const seen: unknown[] = []
+      let say: unknown
+      const state = define({
+        data: { n: 0 },
+        on: {
+          SEE: (event) => void seen.push(event),
+          RAISE: (_event, { raise }) => (raise(say as never), { data: { n: 1 } }),
+          TELL: (_event, { tell }) => (tell('s', say as never), { data: { n: 1 } }),
+          SEND: (_event, { tell }) => (tell({ peer: 'p' }, say as never), { data: { n: 1 } }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const type of ['RAISE', 'TELL', 'SEND']) {
+        for (const [at, one] of none().entries()) {
+          say = one
+          const out = b.event('s', type)
+          equal(
+            [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'trace')],
+            [['threw'], 1, []],
+            `${type} of what is no event, the ${at + 1}th of them, fails the handler: a defect, and no trace`,
+          )
+          equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
+        }
+      }
+      for (const event of [typed(), lying()]) {
+        const out = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)
+        equal(
+          [out.config === b.config, out.outputs.map((output) => output.kind)],
+          [true, ['defect']],
+          'an input whose event says its type is text and holds none is a defect and nothing else',
+        )
+      }
+      equal([seen, read], [[], 0], 'no handler is given any of them, and no getter is called')
+    },
+  },
+
   // holds: timer.belongs-to-its-state
   {
     name: 'a timer belongs to the state that declares it, whichever handler under that state set it',

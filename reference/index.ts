@@ -373,6 +373,17 @@ const freeze = (value: unknown): void => {
   frozen(value, new Set())
 }
 
+/**
+ * Freezes what is handed over as an event, and throws for what is none: a table whose `type` is a field that
+ * holds text. It is looked at once frozen, when it can no longer say of its type what is not so.
+ */
+const eventOf = (value: unknown): AnyEvent => {
+  freeze(value)
+  if (!table(value) || typeof value['type'] !== 'string')
+    throw new Refused('it is not an event, which is a table whose type is text')
+  return value as unknown as AnyEvent
+}
+
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
 const thenable = (value: unknown): boolean =>
   ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
@@ -692,6 +703,14 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     w.out.push({ kind: 'untimer', timer: set.id })
     return true
   }
+  /** What a handler says is an event, or the handler has failed. */
+  const said = (event: unknown): void => {
+    try {
+      eventOf(event)
+    } catch (error) {
+      throw new Error(`${where}: what it said was not taken: ${textOf(error)}`)
+    }
+  }
   const scope: StepScope = {
     ref,
     at: r.path.join('.'),
@@ -699,12 +718,12 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     now: w.now,
     raise: (event) => {
       alive()
-      freeze(event)
+      said(event)
       w.queue.push({ ref, item: { kind: 'event', event, origin: 'inside' } })
     },
     tell: (to: string | Peer, event) => {
       alive()
-      freeze(event)
+      said(event)
       if (typeof to === 'string') w.queue.push({ ref: to, item: { kind: 'event', event, origin: 'outside' } })
       else w.out.push({ kind: 'send', peer: to.peer, event })
     },
@@ -1386,21 +1405,19 @@ const create = (setup: Setup = {}): Config =>
 
 const text = (value: unknown): boolean => typeof value === 'string'
 const count = (value: unknown): boolean => typeof value === 'number'
-/** An event: a table whose `type` is a field that holds text. */
-const event = (value: unknown): boolean => table(value) && text(Object.getOwnPropertyDescriptor(value, 'type')?.value)
 
 /** What each kind of input must say for a step to be taken on it. What it carries is looked at where it is used. */
 const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = {
   start: { ref: text },
   stop: { ref: (value) => value === undefined || text(value) },
-  event: { to: text, event },
+  event: { to: text },
   ask: { to: text, name: text, from: text },
   progress: { work: count, updates: Array.isArray },
   'asker-gone': { from: text },
   settled: { work: count },
   expired: { timer: count },
   acquired: { hold: count },
-  reported: { hold: count, event },
+  reported: { hold: count },
   released: { hold: count },
 }
 
@@ -1507,7 +1524,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
   try {
-    if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
+    if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
     if (input.kind === 'ask') freeze(input.args)
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
