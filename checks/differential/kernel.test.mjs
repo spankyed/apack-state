@@ -4,9 +4,9 @@
 // of what it was given the other does not see frozen. How frozen each value is, what each kernel was handed among
 // them, is compared as well. A step touches no clock or timer and calls no work, which is held of each kernel.
 //
-//   node --test 'checks/core/differential.test.mjs'
+//   node --test 'checks/differential/kernel.test.mjs'
 //
-// A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/core/differential.test.mjs` runs that one again.
+// A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/kernel.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
 import { answered, define, defined, given, prepared } from '../../contract/index.ts'
@@ -156,6 +156,8 @@ const on = (event, scope) => run(event.program, scope)
 const inside = (event, scope) => (rows.put('handled inside', `${scope.ref} ${event?.type}`), on(event, scope))
 
 /** Ends an ask the way `how` says, with `next` the change the program carried. */
+// holds: answer.kept-refusal
+// holds: answer.kept-refusal-with-refused-change
 const end = (how, value, next, scope, extra) => {
   if (how === 'answered') return answered(value, next)
   if (how === 'declined') return answered(scope.refuse('declined', 'kept', { value }), next)
@@ -170,6 +172,9 @@ const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program,
 /** How often work, an acquire or a release was called. A kernel only says to call them, so this stays 0. */
 let called = 0
 const work = (input) => (called++, input)
+// holds: answer.prepare-is-a-step
+// holds: answer.unsettled-exit-is-a-defect
+// holds: work.standing-or-settled
 const twoPhase = {
   prepare: (args, scope) => {
     const next = run(args?.program, scope)
@@ -216,6 +221,21 @@ const invariant = (value) => {
   return value.data.inv
 }
 
+// holds: handler.innermost-first
+// holds: handler.internal-is-inside-only
+// holds: path.leaves-then-enters
+// holds: path.enters-in-order
+// holds: data.goes-with-its-state
+// holds: data.given-is-given
+// holds: write.is-a-state
+// holds: held.declared
+// holds: held.released-in-order
+// holds: timer.belongs-to-its-state
+// holds: postpone.keeps
+// holds: postpone.is-not-a-step
+// holds: postpone.handled-in-order
+// holds: postpone.ends-with-the-parent
+// holds: host.invariants-only-observe
 const tree = define({
   data: { n: 0, first: 'a', plan: null, inv: true, bad: false },
   initial: (data) => {
@@ -358,6 +378,10 @@ const kid = define({
   follows: { 'a/b': { feature: 'f', view: 'slash', updated } },
 })
 
+// holds: work.declared
+// holds: reconcile.kept-identity
+// holds: reconcile.args-that-throw
+// holds: reconcile.circle-refused
 const host = define({
   data: { n: 0, plan: null, want: null, bad: false },
   initial: 'out',
@@ -408,6 +432,7 @@ again.starts.me.state = again
 define(again)
 
 // A declaration that is no enumerable key of its definition is none: nothing answers by it
+// holds: data.own-keys-only
 const hidden = define(
   Object.defineProperty({ data: { n: 0, plan: null, inv: true, bad: false }, on: { GO: on } }, 'answers', {
     value: { GET: answerer },
@@ -434,6 +459,8 @@ const built = (def) => {
 }
 
 // Definitions that must not start, each for a reason of its own
+// holds: data.definition-checked
+// holds: data.definition-frozen
 const broken = [
   { on: { GO: on } },
   Object.freeze({ on: Object.freeze({ GO: on }) }),
@@ -733,6 +760,8 @@ const drawValue = (rng, field, depth, shape) => {
 }
 
 /** A change: mostly one the definition at hand could take, now and then one no definition could. */
+// holds: handler.returns-a-change
+// holds: data.frozen
 const drawNext = (rng, depth, shape) => {
   const roll = rng.next()
   if (roll < 0.3) return undefined
@@ -797,6 +826,12 @@ const drawReloads = (rng) => {
   return { ops: rng.chance(0.7) ? ops : ops.reverse(), next: { data: { want: { rows } } }, bag: { n: 0 } }
 }
 
+// holds: handler.said-in-order
+// holds: step.whole-or-none
+// holds: handler.later-failure-keeps-earlier
+// holds: handler.scope-ends-with-it
+// holds: timer.declared
+// holds: timer.taken-back-with-its-handler
 function drawProgram(rng, depth, shape) {
   if (depth <= 0 || rng.chance(0.15)) return undefined
   if (shape?.wants === true && rng.chance(0.02)) return drawReloads(rng)
@@ -922,7 +957,12 @@ const drawInput = (rng, flight, index) => {
     const follow = flight.follows.length > 0 && rng.chance(0.9) ? rng.pick(flight.follows) : rng.below(60)
     return { kind: 'view', follow, rows: rng.chance(0.1) ? rng.pick([null, 7, [1]]) : drawTold(rng, either()) }
   }
+  // holds: drain.waits-for-everything
+  // holds: drain.launches-nothing
   if (roll < 0.3) return { kind: 'drain', owner: rng.pick(['o1', 'o1', 'o2', 'nobody']) }
+  // holds: work.ask-ends-with-it
+  // holds: answer.ends-once
+  // holds: handle.is-an-address
   if (roll < 0.44) {
     const to = ref()
     const ask = {
@@ -942,17 +982,21 @@ const drawInput = (rng, flight, index) => {
     }
     return ask
   }
+  // holds: work.progress-in-order
   if (roll < 0.5) {
     const work = flight.work.length > 0 && rng.chance(0.9) ? rng.pick(flight.work) : rng.below(60)
     const updates = []
     for (let count = rng.below(5); count > 0; count--) updates.push(drawTold(rng, either()))
     return { kind: 'progress', work, updates: rng.chance(0.2) ? Object.freeze(updates) : updates }
   }
+  // holds: work.unhandled-failure-is-a-defect
+  // holds: work.dropped-is-awaited
   if (roll < 0.62) {
     if (nothing(flight.work)) return event()
     const outcome = rng.chance(0.75) ? { ok: true, value: drawTold(rng, either()) } : failed(rng, either())
     return { kind: 'settled', work: some(flight.work, flight.used), outcome }
   }
+  // holds: step.stale-takes-none
   if (roll < 0.68) {
     // Now and then a timer that was taken back, which expires into nothing
     if (flight.untimed.length > 0 && rng.chance(0.2)) return { kind: 'expired', timer: rng.pick(flight.untimed) }
@@ -965,17 +1009,21 @@ const drawInput = (rng, flight, index) => {
     if (outcome.ok) flight.held.push(hold)
     return { kind: 'acquired', hold, outcome }
   }
+  // holds: held.reports-while-held
   if (roll < 0.8) {
     const from = rng.chance(0.5) ? flight.held : flight.acquiring
     const hold = from.length > 0 && rng.chance(0.9) ? rng.pick(from) : rng.below(60)
     return { kind: 'reported', hold, event: drawEvent(rng, 2, either()) }
   }
+  // holds: held.release-is-awaited
   if (roll < 0.86) {
     if (nothing(flight.releasing)) return event()
     const outcome = rng.chance(0.8) ? { ok: true } : failed(rng, undefined)
     return { kind: 'released', hold: some(flight.releasing, flight.used), outcome }
   }
   if (roll < 0.92) return starting()
+  // holds: handle.stop-is-its-own
+  // holds: handle.stop-leaves-in-order
   if (roll < 0.96) {
     if (rng.chance(0.25)) {
       flight.shapes.clear()
@@ -986,6 +1034,7 @@ const drawInput = (rng, flight, index) => {
     flight.shapes.delete(to)
     return { kind: 'stop', ref: to }
   }
+  // holds: answer.done-while-active
   return { kind: 'asker-gone', from: rng.pick(ASKERS) }
 }
 
@@ -1009,6 +1058,7 @@ const spoil = (input, top, bad) => {
 }
 
 /** What is no input: nothing a kernel could read, or an input that reads one of its own fields through a getter. */
+// holds: step.function
 const unreadable = (rng, input) => {
   if (rng.chance(0.3)) {
     // The last cannot even be looked at: asking what it is throws
@@ -1061,6 +1111,11 @@ const malformed = (rng, input) => {
   return other
 }
 
+// holds: step.runaway-halts
+// holds: postpone.bounded
+// holds: answer.depth-bounded
+// holds: host.step-limit
+// holds: drain.stop-is-never-refused
 const drawLimits = (rng) => {
   const roll = rng.next()
   if (roll < 0.45) return {}
@@ -1127,6 +1182,8 @@ const frozenness = (value) => {
 
 // What a step may not touch: the clock, a timer, chance. Each is taken over while a kernel steps, and what touched
 // one is named
+// holds: step.nothing-outside
+// holds: step.takes-only-its-input
 const TOUCHED = [
   [globalThis, 'setTimeout'],
   [globalThis, 'setInterval'],
@@ -1293,6 +1350,7 @@ const sequence = (seed, seen) => {
 
   for (let index = 0; index < LENGTH; index++) {
     now += rng.chance(0.1) ? -rng.below(4) : rng.below(3)
+    // holds: host.time-never-goes-back
     // Now and then a time that is no time, which gives the step the time of the one before
     const at = rng.chance(0.03) ? rng.pick([Number.NaN, undefined, '5', Number.POSITIVE_INFINITY, -1 / 0]) : now
     const drawn = { ...drawInput(rng, flight, index), at }
@@ -1312,6 +1370,7 @@ const sequence = (seed, seen) => {
               ? malformed(rng, drawn)
               : drawn
     const where = `seed ${seed}, input ${index}: ${show(input)}`
+    // holds: step.input-frozen
     // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
     const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? copy(input))
     const [ours, theirs] = [
@@ -1339,6 +1398,7 @@ const sequence = (seed, seen) => {
     ok(ours.threw === undefined, `the kernel threw out of a step (${ours.threw}): ${where}`)
     ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
 
+    // holds: log.one-for-each-step
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
     const states = [core.snapshot(ours.config), reference.snapshot(theirs.config)]
     deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
@@ -1361,6 +1421,7 @@ const sequence = (seed, seen) => {
       `one gave back the configuration it was given and the other did not: ${where}`,
     )
 
+    // holds: publish.coherent
     // The configuration a step was given is as it was: the same input on it gives the same again
     if (rng.chance(0.12)) {
       const replay = { rows: store(), calls: ours.calls }
@@ -1653,6 +1714,7 @@ test('the kernel and the reference agree on sequences written for what a seed ra
   )
 })
 
+// holds: host.limits-are-counts
 test('a limit that is no count is refused by both, in the same words', () => {
   const said = (kernel, limits) => {
     try {

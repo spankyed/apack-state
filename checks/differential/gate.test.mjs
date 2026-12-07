@@ -2,9 +2,9 @@
 // whether it holds a step, and whether it gave back the gate it was given compared after each one. A step's
 // configuration and outputs are compared by identity, since a gate hands on what it was given.
 //
-//   node --test 'checks/core/gate.test.mjs'
+//   node --test 'checks/differential/gate.test.mjs'
 //
-// A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/core/gate.test.mjs` runs that one again.
+// A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/gate.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
 import { core } from '../../core/index.ts'
@@ -31,6 +31,7 @@ const ASKERS = ['q1', 'q2', 'q3', 'q4']
 const answer = (to) => ({ kind: 'answer', to, outcome: { ok: true, value: to } })
 
 /** A step that committed: a configuration that is nobody else's, and outputs that answer some askers. */
+// holds: gate.in-commit-order
 const committed = (rng, commit) => {
   const outputs = []
   for (let count = rng.below(4); count > 0; count--) {
@@ -52,6 +53,8 @@ const tally = (seen, outputs) => {
 
 const sequence = (seed, seen) => {
   const rng = seeded(seed)
+  // holds: gate.nothing-leaves-above-the-watermark
+  // holds: gate.absent-without-a-watermark
   const setup = { watermark: rng.chance(0.85) }
   const sides = [reference.gate, core.gate].map((gate) => ({ gate, config: gate.create(setup) }))
   let commit = 0
@@ -63,13 +66,17 @@ const sequence = (seed, seen) => {
     const near = () => commit - 6 + rng.below(8)
     let input
     if (roll < 0.6) {
+      // holds: gate.read-only-step-waits-for-what-it-read
       // A step that wrote nothing has the number its snapshot was read at, which a step before it may have too
       if (rng.chance(0.8)) commit++
       // And now and then a number below the last, which a host does not give and the contract does not exclude: a
       // step waits for every step committed before it to leave, whatever number it has
       input = committed(rng, rng.chance(0.1) ? commit - 1 - rng.below(3) : commit)
     } else if (roll < 0.94) input = { kind: 'durable', upTo: near() }
+    // holds: gate.loss-is-reported
+    // holds: answer.lost-commit-says-so
     else if (roll < 0.97) input = { kind: 'lost', durable: near(), why: 'the disk was pulled' }
+    // holds: gate.stop-keeps-what-is-durable
     else input = { kind: 'stop', durable: near(), why: 'the app is closing' }
     const where = `seed ${seed}, input ${index}: ${JSON.stringify(input)}`
 

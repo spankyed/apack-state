@@ -130,9 +130,9 @@ that changes no field a declaration is asked from, and enters no state, reconcil
 ## What holds it
 
 `checks/core/conformance.test.mjs` runs every case of `conformance/` and every exemplar on it.
-`checks/core/differential.test.mjs` steps it beside the reference over sequences drawn from a seed, and compares
+`checks/differential/kernel.test.mjs` steps it beside the reference over sequences drawn from a seed, and compares
 every output, every readable state, the rows, whether anything is in flight, and whether the configuration was
 given back, after each input. It holds a few sequences written by hand too, for what a seed rarely draws: the
 order reads are launched again and ended in, and a read that cannot be asked again.
-`checks/core/gate.test.mjs` steps the gate beside the reference's in the same way, and
+`checks/differential/gate.test.mjs` steps the gate beside the reference's in the same way, and
 `checks/core/map.test.mjs` holds the map to the language's own.
