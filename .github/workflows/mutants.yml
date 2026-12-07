@@ -3,20 +3,20 @@ name: mutants
 # Mutation testing of src/ on CI's runners: each job changes one part of it a mutant at a time and runs the specs,
 # and fails on a mutant that survived and is not listed in mutants.allowed.json with why; one more job, given every
 # report, fails on a listed mutant that survived in none. It runs on a pull request that touches what is mutated or
-# what holds it, on master, nightly on a schedule, and by hand.
+# what holds it, on legacy, and by hand. The nightly schedule runs only from the default branch, so not here.
 #
-# Pull requests and pushes to master restore the latest cache matching their part and a hash of what the specs are run
+# Pull requests and pushes to legacy restore the latest cache matching their part and a hash of what the specs are run
 # with or written with (which Stryker cannot see) and run again only what their diff can have changed
 # (stryker.config.mjs says which); any change to those support files misses the cache and runs everything. Nightly
 # scheduled runs and manual dispatches run everything afresh (`--force`) as clean-room verification and refresh the
-# cache. A failing push or nightly run on master opens an issue (the last job).
+# cache. A failing push on legacy opens an issue (the last job).
 #
 # The graph analyser (src/graph.ts and src/graph/) is mutated on a pull request, over the lines it adds or rewrites
 # there and against the graph checks (vitest.mutants.mts), in `graph` shards that each fail as a part above does, and
 # on a listed mutant of their lines that no longer survives. `scope` says which of the two a pull request needs.
 on:
   push:
-    branches: [master]
+    branches: [legacy]
   pull_request:
     paths:
       - 'src/**'
@@ -250,9 +250,9 @@ jobs:
           path: reports/mutation/mutation.json
           if-no-files-found: ignore
 
-  # Master's result, said where it is seen (.github/scripts/master-status.sh)
-  master:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/master' }}
+  # The branch's result, said where it is seen (.github/scripts/master-status.sh)
+  branch-status:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/legacy' }}
     needs: [mutate, listed]
     runs-on: ubuntu-24.04
     permissions:
@@ -264,6 +264,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BRANCH: legacy
           WORKFLOW: ${{ github.workflow }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}

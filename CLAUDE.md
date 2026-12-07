@@ -1,5 +1,8 @@
 # apack-state
 
+**This is the `legacy` branch.** It takes fixes for defects and nothing else. A pull request here targets `legacy`,
+never `master`, which holds another kernel and shares no source with this one.
+
 The state primitive apack is to be built on. `README.md` says what it is; this is what to know before changing it.
 
 ## Layout
@@ -69,7 +72,7 @@ offers fails `api:check` until `npm run api:update` has written it, so it shows 
 signature uses and no entry exports is listed there as a forgotten export.
 
 `npm run pre-push` runs lint, the typecheck, the API reports, the specs, and Stryker over the files under `src/` the
-branch changed since it left `master` (`--no-mutants` leaves that out, `--dry` says what it would run). `npm run
+branch changed since it left `legacy` (`--no-mutants` leaves that out, `--dry` says what it would run). `npm run
 hooks:install` has git run it before each push; it is opt-in, and nothing installs it otherwise.
 
 A mutant that survives is killed by a spec or listed in `mutants.allowed.json` with why, and the mutants workflow
@@ -88,7 +91,7 @@ check in it a case with its own name (`checks/checks.mts` makes them). No case i
 recorded in `bench/<measurement>.json` with the conditions it was read under; `npm run bench:record` writes them.
 Neither refuses anything: a reading moves with the machine. A check that starts a process stops it and waits for it to exit.
 
-Each `master` commit whose CI passed is packed and published as the prerelease `pkg-<commit>`
+Each `legacy` commit whose CI passed is packed and published as the prerelease `pkg-<commit>`
 (`.github/workflows/packages.yml`), which apack installs by URL and pins by commit. Nothing publishes to npm, and
 `npm run workflows:check` fails a workflow or script that could. `npm run package:smoke` installs the packed
 package into a project of its own and imports each entry, as CI does on every push.

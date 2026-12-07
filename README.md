@@ -1,5 +1,9 @@
 # apack-state
 
+**This is the `legacy` branch: the kernel apack installs today.** It takes fixes for defects and nothing else, and
+its commits are what `pkg-<commit>` releases are packed from. `master` holds the kernel that replaces it, built
+without this branch's source.
+
 The state primitive [apack](https://github.com/spankyed/apack) is to be built on, in place of XState. As a
 package, `@apackdev/state`.
 
@@ -130,7 +134,7 @@ const result = await exploreState({
 
 ## Installing it
 
-Each commit on `master` whose CI passed is a prerelease, `pkg-<commit>`, holding the package as `npm pack` packs it
+Each commit on `legacy` whose CI passed is a prerelease, `pkg-<commit>`, holding the package as `npm pack` packs it
 and its `SHA256SUMS`. It is installed by the tarball's URL, and never from npm:
 
 ```bash
