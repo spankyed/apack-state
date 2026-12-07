@@ -4,6 +4,7 @@
 // `transact` is the engine's: it runs a function as one unit, a throw undoes what it wrote, one inside another joins
 // it and is undone alone when it throws, and the writer is taken at the first write. The rest is what a check reads
 // rows with, and the rule a pack's engine holds: a write is made inside a unit.
+import type { Transact } from '../src/index.ts'
 import { nextTurn } from '../src/turn.ts'
 
 export type Row = Readonly<Record<string, unknown>>
@@ -105,11 +106,40 @@ export interface Rows {
   close(): void
 }
 
+export type DurabilityState = 'durable' | 'not_yet' | 'lost'
+
+export type DurabilityHost = Exclude<Transact, (...args: never[]) => unknown>
+
 export interface MemoryRows extends Rows {
   /** Reads rows whose ids fall in `[from, to]` (inclusive; omitted bounds are open) and records that range as read. */
   scan(table: Table, from?: string, to?: string): ReadonlyArray<readonly [string, Row]>
   /** Commits changes made by another process, recording the ranges it changed against any open read snapshot. */
   otherProcess(run: (writer: Pick<Rows, 'put' | 'remove'>) => void): void
+  /** Indivisible receipt + durability frontier passed to `system({ side: 'backend', transact: store.durability })`. */
+  readonly durability: DurabilityHost
+  /** Holds subsequent commits at `'not_yet'` until `advanceDurable()` or `loseFrom()` settles them. */
+  holdDurability(): void
+  /** Advances the durability watermark `D` to `upToSeq` (default: latest commit) and resolves matching waiters. */
+  advanceDurable(upToSeq?: number): void
+  /** Marks commits `>= fromSeq` as `'lost'` and settles matching waiters without promoting `< fromSeq` to durable. */
+  loseFrom(fromSeq: number): void
+  /**
+   * Simulates recovery opening a new epoch `(epoch << 32) | place`: every unsettled commit in the prior epoch becomes
+   * `'lost'`, future commits allocate sequences in the new epoch, and durable rows match the last durable snapshot.
+   */
+  recoverNewEpoch(): void
+  /** Fails pending (or the next) `waitDurable` call with `error`, simulating a refused/unknown-outcome sync wait. */
+  failWait(error: unknown): void
+  /** Current durability watermark `D` (latest confirmed durable sequence). */
+  readonly durableWatermark: number
+  /** Current latest committed sequence (including `otherProcess` commits). */
+  readonly currentSeq: number
+  /** Next commit sequence number that the next write will receive in the active epoch. */
+  readonly nextSeq: number
+  /** How many times the kernel called `waitDurable(...)` (used to verify one-wait-per-group-sync coalescing). */
+  readonly waitDurableCalls: number
+  /** Reads a row from the durable prefix (what a restarted process recovers after a lost suffix). */
+  durableGet(table: Table, id: string): Row | undefined
 }
 
 const EMPTY_TABLE: ReadonlyMap<string, Row> = new Map()
@@ -147,6 +177,54 @@ export function memory(
   let seq = 0
   let opened = 0
   let commits = 0
+  // Schedule-controlled durability frontier for prototyping `elmdb` v3's `hardwood` durability gate.
+  const EPOCH_STRIDE = 2 ** 32
+  let epoch = 0
+  let place = 0
+  const nextSeq = (): number => {
+    place++
+    seq = epoch * EPOCH_STRIDE + place
+    return seq
+  }
+  let holdingDurability = false
+  let durableWatermark = 0
+  let waitDurableCalls = 0
+  let pendingWaitFailure: { readonly error: unknown } | undefined
+  const commitStates = new Map<number, DurabilityState>([[0, 'durable']])
+  const lostFromByEpoch = new Map<number, number>()
+  const epochOf = (target: number): number => Math.floor(target / EPOCH_STRIDE)
+  const commitOrder: number[] = [0]
+  const commitSnapshots = new Map<number, Map<string, Map<string, Row>>>([[0, cloneTables(tables)]])
+  const durabilityWaiters: Array<{
+    readonly seq: number
+    readonly resolve: (state: 'durable' | 'lost') => void
+    readonly reject: (error: unknown) => void
+  }> = []
+  const durabilityStateOf = (target: number): DurabilityState => commitStates.get(target) ?? 'not_yet'
+  const recordCommit = (): void => {
+    const committedSeq = nextSeq()
+    commitOrder.push(committedSeq)
+    commitSnapshots.set(committedSeq, cloneTables(tables))
+    const lostFloor = lostFromByEpoch.get(epoch)
+    if (lostFloor !== undefined && committedSeq >= lostFloor) {
+      commitStates.set(committedSeq, 'lost')
+    } else if (!holdingDurability) {
+      commitStates.set(committedSeq, 'durable')
+      durableWatermark = committedSeq
+    } else {
+      commitStates.set(committedSeq, 'not_yet')
+    }
+  }
+  const settleWaiters = (): void => {
+    for (let i = durabilityWaiters.length - 1; i >= 0; i--) {
+      const waiter = durabilityWaiters[i]!
+      const state = durabilityStateOf(waiter.seq)
+      if (state !== 'not_yet') {
+        durabilityWaiters.splice(i, 1)
+        waiter.resolve(state)
+      }
+    }
+  }
   const resetUnit = (): void => {
     undo = undefined
     snapshot = undefined
@@ -220,13 +298,35 @@ export function memory(
     const wrote = undo.length > 0
     resetUnit()
     if (wrote) {
-      seq++
       commits++
+      recordCommit()
       for (const watch of watches) later(watch.again)
     }
     return value
   }
   const fault = injectTransactFault(rawTransact, () => (undo?.length ?? 0) > 0)
+  const durability: DurabilityHost = {
+    transactWithReceipt: <T,>(run: () => T) => {
+      const outer = depth === 0
+      const before = seq
+      const value = fault.transact(run)
+      return { value, seq: outer && seq > before ? seq : null, readSeq: before }
+    },
+    durable: (target) => durabilityStateOf(target),
+    waitDurable: (target) => {
+      waitDurableCalls++
+      if (pendingWaitFailure) {
+        const { error } = pendingWaitFailure
+        pendingWaitFailure = undefined
+        return Promise.reject(error)
+      }
+      const state = durabilityStateOf(target)
+      if (state !== 'not_yet') return Promise.resolve(state)
+      return new Promise<'durable' | 'lost'>((resolve, reject) => {
+        durabilityWaiters.push({ seq: target, resolve, reject })
+      })
+    },
+  }
   return {
     transact: fault.transact,
     put: (name, id, row) => {
@@ -287,7 +387,7 @@ export function memory(
         },
       })
       if (ranges.length === 0) return
-      seq++
+      recordCommit()
       externalCommits.push({ seq, ranges })
       for (const watch of watches) later(watch.again)
     },
@@ -327,6 +427,62 @@ export function memory(
     settled: (then) => later(then),
     close: () => {
       watches.clear()
+    },
+    durability,
+    holdDurability: () => {
+      holdingDurability = true
+    },
+    advanceDurable: (upToSeq = seq) => {
+      const targetEpoch = epochOf(upToSeq)
+      for (const s of commitOrder) {
+        if (epochOf(s) === targetEpoch && s <= upToSeq && commitStates.get(s) === 'not_yet') {
+          commitStates.set(s, 'durable')
+          if (s > durableWatermark) durableWatermark = s
+        }
+      }
+      settleWaiters()
+    },
+    loseFrom: (fromSeq) => {
+      const targetEpoch = epochOf(fromSeq)
+      const prev = lostFromByEpoch.get(targetEpoch)
+      lostFromByEpoch.set(targetEpoch, prev === undefined ? fromSeq : Math.min(prev, fromSeq))
+      for (const s of commitOrder) {
+        if (epochOf(s) === targetEpoch && s >= fromSeq && commitStates.get(s) === 'not_yet') {
+          commitStates.set(s, 'lost')
+        }
+      }
+      settleWaiters()
+    },
+    recoverNewEpoch: () => {
+      for (const s of commitOrder) {
+        if (commitStates.get(s) === 'not_yet') commitStates.set(s, 'lost')
+      }
+      epoch++
+      place = 0
+      settleWaiters()
+    },
+    failWait: (error) => {
+      if (durabilityWaiters.length === 0) {
+        pendingWaitFailure = { error }
+        return
+      }
+      for (const waiter of durabilityWaiters.splice(0)) waiter.reject(error)
+    },
+    get durableWatermark() {
+      return durableWatermark
+    },
+    get currentSeq() {
+      return seq
+    },
+    get nextSeq() {
+      return epoch * EPOCH_STRIDE + place + 1
+    },
+    get waitDurableCalls() {
+      return waitDurableCalls
+    },
+    durableGet: (name, id) => {
+      const durableTables = commitSnapshots.get(durableWatermark)
+      return durableTables?.get(name)?.get(id)
     },
   }
 }

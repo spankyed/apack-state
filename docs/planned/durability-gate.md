@@ -1,32 +1,33 @@
 # Durability Output Gate
 
-Status: approved design, not built (2026-12-06). Waits on `elmdb` v3 (`spankyed/elmdb#299`, `hardwood` storage cutover)
-exposing `transactWithReceipt` and `durable(seq)` / `waitDurable(seq)` to JavaScript.
+Status: kernel prototype implemented (`src/kernel.ts`, `checks/store.mts`, `checks/durability-gate-check.mts`). Remaining
+work waits on `elmdb` v3 (`spankyed/elmdb#299`, `hardwood` storage cutover) exposing `transactWithReceipt` and
+`durable(seq)` / `waitDurable(seq)` to JavaScript for `checks/store-elmdb.mts` and `apack`.
 
-When built, move this document's design into [design.md](../design.md) and [plan.md](../plan.md) in the same PR.
+Once wired to real `elmdb` v3, fold this document into [design.md](../design.md) and [plan.md](../plan.md) and remove
+this file.
 
 ## Problem
 
 Under `elmdb` v2, a synchronous commit that fails its post-commit sync throws `NOT_DURABLE` **after** the commit has
 been applied and its change set delivered to watches (`elmdb/docs/architecture/engine.md`, durability). Because the
 kernel only sees an exception thrown out of `host.transact`, it cannot tell whether the database rolled back before
-commit or committed and then failed durability. Today's `lost` path therefore has to tell callers that the database
-outcome is unknown and warns them not to retry as though refused (`src/kernel.ts`, [plan.md](../plan.md) Rows rule 8).
+commit or committed and then failed durability. Under plain sync `transact`, the `lost` path therefore has to tell
+callers that the database outcome is unknown (`lostReason: 'unknown'`) and warns them not to retry as though refused
+(`src/kernel.ts`, [plan.md](../plan.md) Rows rule 8).
 
 ## Upstream Primitive (`elmdb` v3 on `hardwood`)
 
 Under `elmdb` v3 on `hardwood` (`elmdb/docs/v3/api-decisions.md` §2 & §11, `elmdb/docs/v3/seam.md` §2):
 
-- Every commit returns its monotonic commit sequence `seq` (or `null` when a unit wrote nothing or rolled back all
-  writes) via `engine.transactWithReceipt(fn, opts)` → `{ value, seq, durable }`.
-- `admin.durable(seq)` / `admin.waitDurable(seq)` answers one of three settled/pending states backed by `hardwood`'s
-  `Db::durable(seq)` and `Db::wait_durable(seq)`: **`durable`**, **`lost`**, or **`not yet`** (with `waitDurable(seq)`
-  always resolving to a settled `'durable' | 'lost'`).
-- Durability is strictly prefix-monotonic: recovery always opens to the durable prefix, so a `lost` commit takes every
-  later commit with it.
-
-Therefore durability across the whole database collapses to **one watermark `D`** that moves monotonically forward, or a
-single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gone).
+- Every commit returns `{ value, seq, readSeq }` via `transactWithReceipt(fn)`: `seq` is the commit's sequence number
+  (`null` when a unit wrote nothing or rolled back all writes) and `readSeq` is the snapshot sequence observed when the
+  outer unit opened (so a zero-write step reading another process's un-synced commit still waits on `readSeq`).
+- `durable(seq)` / `waitDurable(seq)` answers `'durable'`, `'lost'`, or `'not_yet'` (with `waitDurable(seq)` resolving
+  to `'durable' | 'lost'`, or rejecting when the sync wait itself fails).
+- Recovery may open a new epoch `(epoch << 32) | place` where a later-epoch commit becomes `'durable'` while an
+  earlier-epoch commit is `'lost'`. Therefore the kernel does **not** collapse durability into one scalar watermark
+  cache; it checks `probeDurable(entry.commitSeq ?? entry.readSeq)` directly for each entry.
 
 ## Design
 
@@ -34,32 +35,49 @@ single **`lost` from sequence `L`** (meaning every commit with `seq >= L` is gon
 
 - **`transact` never waits for disk sync and never throws after a commit:** the host wires `transactWithReceipt`
   **without** `waitDurable: true`.
-- **Ordered leaving queue (`src/kernel.ts`):** each step's answers, outgoing sends (windows, peers), progress, and
-  subscriber notifications go into an in-memory leaving queue ordered by the step's commit `seq`.
-  - **Zero-write causal barrier:** a read-only step (`seq === null`) may have read state or rows produced by an earlier
-    un-synced commit still in the queue. When the leaving queue is non-empty, a zero-write step inherits the tail
-    entry's `seq` (riding behind the same sync at zero extra sync cost, preventing speculative reads from leaking
-    before `D`); when the queue is empty, `D` already covers everything it could have read, so it releases immediately.
-  - When `D` advances, every queued entry with `seq <= D` is released in FIFO order — **O(1) amortized** per step.
-  - When durability reports `lost` from `L`, every queued entry with `seq >= L` is dropped (and in-step asks failed as
-    `lost`), nothing above `D` ever left, and the system stops.
-- **One wait per group sync, not per step:** while queued entries exist, the kernel awaits durability once on the newest
-  pending `seq` (or listens to the frontier signal), coalescing arbitrarily many steps into one wait per group sync.
+- **Separate execution plane vs external observation plane (`latest` vs `committed`):** `latest` tracks the committed
+  head for pipelined execution, `diffRestarted`, and `host.invariants`, while `committed` (backing `sys.read()` and
+  `sys.snapshot()`), subscribers, answers, outgoing sends, own-work launches (`calls`, `loads`, timers), and `StepLog`
+  advance strictly in FIFO order inside `entry.release()` — so a caller, `afterTransact`, or subscriber (including
+  `src/mirror.ts`) never observes speculative state from an un-synced or lost step.
+- **2-variant FIFO queue (`step` + `lost-tail`) with explicit `{ commitSeq, readSeq }`:**
+  - Every `'step'` entry keeps its own `commitSeq: number | null` and `readSeq: number` with no cross-epoch arithmetic
+    or watermark cache. Release waits until every earlier entry has released and `probeDurable(commitSeq ?? readSeq)` is
+    `'durable'` (with `0` treated as `'durable'` and any throw from `durable()` caught cleanly as an unknown failure).
+  - Backward-scan target selection (`pickWaitTarget`) coalesces single-epoch queues onto the tail in O(1) while skipping
+    already-settled tail entries across epochs with zero wasted `waitDurable` calls.
+  - When a later step throws pre-commit (`WRITE_CONFLICT`) while earlier commits are held in `gated`, its own refused
+    answers, `turnAway`s, stop flush, and `StepLog` append as a `'lost-tail'` entry behind them so answers, subscribers,
+    and `StepLog.number` stay strictly in step order (`1, 2, ...`).
+  - Whole-system `sys.stop()` acts as an immediate kill-switch (`flushStopAllGate`): it releases any already-durable
+    prefix, reports a defect and marks the system broken if any probe observes `'lost'` or throws, drops remaining
+    unsettled entries with truthful stop-vs-failure wording (`'stopped-unconfirmed'` / `'stopped-read'` when nothing
+    failed), clears `committed`, notifies subscribers of all removed refs, and returns to rest immediately.
+- **One wait per group sync, not per step:** while queued entries exist, the kernel awaits durability once on the target
+  returned by `pickWaitTarget()`, coalescing arbitrarily many steps into one wait per group sync.
 - **Pipelined execution (Cloudflare Durable Objects output gate):** subsequent steps keep running while syncs are
-  pending, reading and writing against the database's latest committed head. States run ahead of `D`, **never** ahead of
-  the rows, and nothing externally observable leaves until `D` passes the step's `seq`.
+  pending, reading and writing against the database's latest committed head. States run ahead of durability, **never**
+  ahead of the rows, and nothing externally observable leaves until the step's sync confirms `'durable'`.
 
-### 2. Definite `lost` semantics (Rule 8 becomes literally true)
+### 2. Explicit `StepLog.lostReason` outcomes
 
-With the gate in place, `status: 'lost'` splits cleanly into two definite causes — no "unknown outcome" ambiguity:
+Under the durability gate, `status: 'lost'` distinguishes each concrete outcome via `StepLog.lostReason` and matching
+ask refusal wording:
 
-1. **Refused before commit (`transact` threw pre-commit):** e.g., `WRITE_CONFLICT`, `DATA_REPLACED`, or a disk/write
-   error before commit. Nothing changed in the database; `src/kernel.ts`'s ask refusal can accurately state that nothing
-   was changed again.
-2. **`durable(seq)` answered `lost` from `L`:** the commit was made in memory/journal and is now definitively gone
-   (along with every commit `>= L`); nothing for `seq >= L` had left the kernel; the system stops.
+1. **`'pre-commit'`** — outer `transact` threw before commit (e.g., `WRITE_CONFLICT`); nothing in the database changed.
+2. **`'durability-lost'`** — `durable(commitSeq)` answered `'lost'`; nothing from this step had left.
+3. **`'kept-stopped'`** — `durable(commitSeq)` answered `'durable'`, so its rows were kept, while an earlier entry did
+   not release before shutdown (must not be retried as though refused).
+4. **`'read-stopped'`** — zero-write step (`commitSeq === null`) dropped because an earlier commit failed durability;
+   nothing left and nothing in the database changed.
+5. **`'stopped-unconfirmed'`** — writing step dropped by plain `sys.stop()` while still `'not_yet'` durable; nothing
+   failed, and whether its rows were kept is unknown (must not be retried as though refused).
+6. **`'stopped-read'`** — zero-write step dropped by plain `sys.stop()` while an earlier commit was still `'not_yet'`
+   durable; nothing failed, nothing left, and nothing in the database changed.
+7. **`'unknown'`** — outer plain sync `transact` threw, `waitDurable` rejected/threw, `durable()` threw, or a writing
+   commit was still `'not_yet'` when a durability failure stopped the system; whether its rows were kept is unknown.
 
-Rule 8 ("Nothing has left yet") becomes literally true for kernel outputs.
+Rule 8 ("Nothing has left yet") holds for all kernel outputs: nothing leaves ahead of durability confirmation.
 
 ### 3. Host integration (zero-export bias, indivisible seam)
 
@@ -108,23 +126,24 @@ subscriber word) waits for the durability watermark `D`:
 - **Write-conflict replay ([../deferred/step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md)):**
   unchanged — `WRITE_CONFLICT` remains a pre-commit refusal that stops the system as `lost` without replaying.
 
-## Call Sites Affected When Built
+## Status & Remaining Call Sites
 
 ### `@apackdev/state`
-- `src/kernel.ts`: `system(host)` host option (durability signal alongside `transact`), `seq`-keyed leaving queue
-  released at `D` (O(1) amortized, one wait per sync), and definite pre-commit vs. durability-`lost` refusal/defect
-  wording.
-- `checks/store.mts`: add a schedule-controlled durability frontier (`D` / `L`) to `memory()` so checks run without
-  `elmdb`.
-- `checks/store-elmdb.mts`: switch from `engine.transact` to `engine.transactWithReceipt` + `admin.waitDurable` /
-  `admin.durable`; remove any v2 `NOT_DURABLE` test workaround once v3 replaces it.
-- `checks/rows-check.mts`: the commit-then-throw case becomes commit-then-lost with the same assertions, plus new
-  ordering checks below.
-- `docs/design.md` & `docs/plan.md` (Rows rules 6, 7, 8): fold this doc in and delete `docs/planned/durability-gate.md`.
+- **Done (`src/kernel.ts`):** `Transact` durability frontier seam, `latest` vs `committed` snapshot isolation, 2-variant
+  FIFO `gated` queue (`step` + `lost-tail`), `probeDurable`, `pickWaitTarget`, `flushStopAllGate`, and explicit
+  `StepLog.lostReason` + matching refusal wording.
+- **Done (`checks/store.mts`, `checks/durability-gate-check.mts`):** epoch-aware schedule-controlled `memory()`
+  durability frontier (`holdDurability`, `advanceDurable`, `loseFrom`, `recoverNewEpoch`, `failWait`) and unit +
+  7-mode `@apackdev/orderings` verification suite.
+- **Remaining once `spankyed/elmdb#299` lands:**
+  - `checks/store-elmdb.mts`: switch from `engine.transact` to `engine.transactWithReceipt` + `admin.waitDurable` /
+    `admin.durable`; remove the v2 `NOT_DURABLE` test workaround once v3 replaces it.
+  - `checks/rows-check.mts`: convert the commit-then-throw case to commit-then-lost.
+  - `docs/design.md` & `docs/plan.md` (Rows rules 6, 7, 8): fold this doc in and delete `docs/planned/durability-gate.md`.
 
 ### `elmdb` (`spankyed/elmdb`)
 - `packages/ears/src/engine.ts` (`transactWithReceipt`, `admin.durable`, `admin.waitDurable`) and
-  `packages/ears/src/database.ts` (`transactWithReceipt`, `durable`, `waitDurable`): expose receipt `{ value, seq, durable }`
+  `packages/ears/src/database.ts` (`transactWithReceipt`, `durable`, `waitDurable`): expose receipt `{ value, seq, readSeq }`
   and settled durability frontier backed by `hardwood`'s `Db::durable(seq)` / `Db::wait_durable(seq)`.
 - `packages/ears/src/watch.ts` (`Watching.caughtUp`): **no change needed** (views stay on committed head under the
   Option B decision above).
@@ -137,13 +156,16 @@ subscriber word) waits for the durability watermark `D`:
 - `packages/apack-host/src/views/index.ts` (`createViewHost`, `caughtUp`): **no change needed** (views stay on
   committed head).
 
-## Verification Plan (When Built)
+## Verification (`checks/durability-gate-check.mts`)
 
-Run under `@apackdev/orderings` across all interleavings of `D` advancing by any amount at any point, `lost` occurring
-at any `L`, and a sync failing mid-step (exhaustive where feasible, seeded otherwise, with failures naming their seed).
-Hold two properties:
+Verified under `@apackdev/orderings` across 7 exhaustive modes (`all-durable`, `lose-at-1`, `lose-at-2`, `fail-wait`,
+`cross-epoch`, `pre-commit-conflict`, `kill-stop`) holding 6 invariants per interleaving:
 
-1. **Output gate:** nothing belonging to a step with `seq > D` ever left (no answer, send, progress, or subscriber
-   notification).
-2. **Restart consistency:** after a lost commit at `L`, a system started again has states equal to what the database
-   rows hold (the durable prefix `< L`).
+1. **Output & launch gate:** no peer send, own-work launch, or read answer ever leaves ahead of `durable(barrier) === 'durable'`.
+2. **Snapshot isolation:** `sys.read()` and `sys.subscribe()` never expose non-durable pipelined state.
+3. **Strictly monotonic `StepLog.number`:** step logs emit in exact `1, 2, 3, ...` order (including pre-commit `lost-tail`).
+4. **No phantom subscriber updates:** once a stop notification (`undefined`) is delivered, no subscriber fires again.
+5. **Truthful per-mode settlement & restart consistency:** durable rows match the released prefix; lost suffixes never
+   leave or launch; `all-durable` finishes synced with all answers ok and `sys.idle() === true`; `kill-stop` reports
+   zero defects and stop-specific wording (`stopped-unconfirmed` / `stopped-read`).
+6. **Clean final shutdown:** `sys.stop()` clears `committed` snapshots synchronously.
