@@ -55,17 +55,47 @@ const go = (step: Held): GateOutput => ({
 const ending = (cfg: Cfg, durable: number, kind: string, because: string): [Cfg, GateOutput[]] => {
   const [leaving, rest] = split(cfg.held, durable)
   return [
-    { ...cfg, held: [], closed: { kind, because } },
+    { ...cfg, durable, held: [], closed: { kind, because } },
     [...leaving.map(go), ...rest.map((step) => drop(step, kind, because))],
   ]
+}
+
+/** Why a store that kept up to `durable` is a loss, and of what: more than it held, where it had said more. */
+const loss = (cfg: Cfg, durable: number, why: string): string => {
+  const said =
+    durable < cfg.durable
+      ? `, though it had said it was durable up to ${cfg.durable}, so what the steps between asked for has left`
+      : ''
+  return `the store lost what was committed after ${durable}${said}: ${why}`
+}
+
+/** The gate closes on a loss: what the store kept leaves, the rest is dropped, and it is a defect and a halt. */
+const lose = (cfg: Cfg, durable: number, why: string): { gate: GateConfig; outputs: readonly GateOutput[] } => {
+  const because = loss(cfg, durable, why)
+  const [next, outputs] = ending(cfg, durable, 'lost', because)
+  return { gate: close(next), outputs: [...outputs, { kind: 'defect', message: because }, { kind: 'halt' }] }
 }
 
 const step = (gate: GateConfig, input: GateInput): { gate: GateConfig; outputs: readonly GateOutput[] } => {
   const cfg = open(gate)
   if (cfg.closed !== undefined) {
-    if (input.kind !== 'committed') return { gate, outputs: [] }
-    const step: Held = { commit: input.commit, config: input.config, outputs: input.outputs, asked: input.asked }
-    return { gate, outputs: [drop(step, cfg.closed.kind, cfg.closed.because)] }
+    if (input.kind === 'committed') {
+      const step: Held = { commit: input.commit, config: input.config, outputs: input.outputs, asked: input.asked }
+      return { gate, outputs: [drop(step, cfg.closed.kind, cfg.closed.because)] }
+    }
+    if (input.kind === 'durable') {
+      return input.upTo > cfg.durable
+        ? { gate: close({ ...cfg, durable: input.upTo }), outputs: [] }
+        : { gate, outputs: [] }
+    }
+    // A closed gate holds nothing to drop, but a store that kept less than it had said has lost what left
+    if (!(input.durable < cfg.durable)) return { gate, outputs: [] }
+    const because = loss(cfg, input.durable, input.why)
+    const halted = cfg.closed.kind === 'lost'
+    return {
+      gate: close({ ...cfg, durable: input.durable, closed: { kind: 'lost', because } }),
+      outputs: [{ kind: 'defect', message: because }, ...(halted ? [] : [{ kind: 'halt' } as const])],
+    }
   }
   switch (input.kind) {
     case 'committed': {
@@ -80,16 +110,11 @@ const step = (gate: GateConfig, input: GateInput): { gate: GateConfig; outputs: 
       const [leaving, held] = split(cfg.held, input.upTo)
       return { gate: close({ ...cfg, durable: input.upTo, held }), outputs: leaving.map(go) }
     }
-    case 'lost': {
-      const said =
-        input.durable < cfg.durable
-          ? `, though it had said it was durable up to ${cfg.durable}, so what the steps between asked for has left`
-          : ''
-      const because = `the store lost what was committed after ${input.durable}${said}: ${input.why}`
-      const [next, outputs] = ending(cfg, input.durable, 'lost', because)
-      return { gate: close(next), outputs: [...outputs, { kind: 'defect', message: because }, { kind: 'halt' }] }
-    }
+    case 'lost':
+      return lose(cfg, input.durable, input.why)
     case 'stop': {
+      // A stop that finds the store durable below what it had said is a loss, and is told as one
+      if (input.durable < cfg.durable) return lose(cfg, input.durable, input.why)
       const because = `the system stopped before the store was durable past ${input.durable}: ${input.why}`
       const [next, outputs] = ending(cfg, input.durable, 'unconfirmed', because)
       return { gate: close(next), outputs }

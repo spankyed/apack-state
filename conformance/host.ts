@@ -149,8 +149,11 @@ export const host: readonly Case[] = [
         outcome !== undefined && !outcome.ok && outcome.failure.kind === 'unavailable',
         'an ask past the limit ends as unavailable',
       )
-      b.start('other', state)
-      equal(b.read('other'), undefined, 'and nothing is started')
+      equal(
+        [logOf(b.start('other', state)), b.read('other')],
+        [undefined, undefined],
+        'a start past the limit is no step either, and nothing is started',
+      )
 
       const stopped = b.stop()
       equal(

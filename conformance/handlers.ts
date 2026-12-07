@@ -1,6 +1,6 @@
 // Which handler takes an event or an ask, and what one handler's failure leaves of another's.
-import { define, type AnyEvent, type Next, type StepScope } from '../contract/index.ts'
-import { answersTo, bench, logOf, of, type Case } from './bench.ts'
+import { answered, define, prepared, type AnyEvent, type Next, type StepScope } from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
 export const handlers: readonly Case[] = [
@@ -202,6 +202,10 @@ export const handlers: readonly Case[] = [
         answers: {
           LATER: () => Promise.resolve(1),
           SAVE: { prepare: () => Promise.resolve(1), work: () => {}, done: () => {} },
+          NOW: () => answered(Promise.resolve(1), { at: 'a' }),
+          EARLY: { prepare: () => answered(Promise.resolve(1), { at: 'a' }), work: () => {}, done: () => {} },
+          GIVEN: { prepare: () => prepared(Promise.resolve(1), { data: { n: 2 } }), work: () => {}, done: () => {} },
+          DONE: { work: () => {}, done: () => answered(Promise.resolve(1), { at: 'a' }) },
         },
         states: { a: {}, b: {} },
       })
@@ -234,7 +238,7 @@ export const handlers: readonly Case[] = [
       equal([b.read('s'), ran], [{ at: 'b', data: { n: 1 } }, ['SAID']], 'and a change is made')
       equal(logOf(made)?.handled.length, 2, 'with what its handler raised')
 
-      for (const name of ['LATER', 'SAVE']) {
+      for (const name of ['LATER', 'SAVE', 'NOW', 'EARLY', 'GIVEN']) {
         const out = b.ask('s', name, name)
         const [outcome] = answersTo(out, name)
         ok(outcome !== undefined && !outcome.ok && outcome.failure.kind === 'failed', `${name}: the ask ends as failed`)
@@ -243,7 +247,19 @@ export const handlers: readonly Case[] = [
           [[], 1],
           `${name}: nothing is launched, and it is a defect`,
         )
+        equal(
+          b.read('s'),
+          { at: 'b', data: { n: 1 } },
+          `${name}: a promise is no answer and no input, and no change is made`,
+        )
       }
+      const done = b.settle(only(b.ask('s', 'DONE', 'DONE'), 'launch').work)
+      const [late] = answersTo(done, 'DONE')
+      ok(
+        late !== undefined && !late.ok && late.failure.kind === 'failed',
+        'a done that answers with a promise fails too',
+      )
+      equal([of(done, 'defect').length, b.read('s')?.at], [1, 'b'], 'as a defect, with its change not made')
     },
   },
 ]

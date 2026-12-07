@@ -126,7 +126,16 @@ It is `Kernel.gate` in the contract, with a configuration of its own:
 - **A closed gate takes no step to clean up.** A dropped step may have asked to release what an earlier, durable
   step acquired, and the kernel's configuration is by then ahead of what left. So after a halt, or after it tells
   the gate to stop, the runtime gives back what it has outside by itself: it aborts every signal, releases what it
-  holds, takes back every timer. For that an `acquire` output carries its `release`.
+  holds that no release that left has given back, takes back every timer. For that an `acquire` output carries its
+  `release`.
+- **A closed gate's runtime ends the asks still open.** An ask a durable step took may be waiting on work in flight
+  or be kept by `postpones`, and no step is left to answer it. The runtime knows every ask it delivered and every
+  answer that left or was dropped, so it ends the rest: `lost` after a halt, `unconfirmed` after a stop. The gate
+  does not name them, since it never learns that an asker has gone.
+- **A stop of the gate need not follow a stop of the kernel.** Where the kernel was stopped first and that step
+  left, its asks were answered by it.
+- **A store that kept less than it had said is a loss whenever it says so.** A stop that finds it so is told as a
+  loss is. After the gate has closed it is still a defect, and halts a gate that had only stopped.
 - **A loss of what the store had said was durable is said in the defect.** The steps between have left already.
 - **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
   work has no output that names the asker.
@@ -226,7 +235,14 @@ Settled in it, each a claim in [claims.md](claims.md):
   answerer may.
 - **A path has at most one write.** A definition with a write under a state that declares one is not started.
 - **A write whose `done` fails is over.** The failure is reported, and the state is then left as any other is.
-- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for.
+- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for. Past
+  the limit on steps nothing is a step, a start included: it is refused with the limit's one defect and no log.
+- **A state with a write in flight answers nothing that needs work.** A definition with an answer written
+  `{ work, done }` on a state that declares a write, or under one, is not started: whichever settled first would fail
+  the other. An answer with work on a state above the write is held to the rules every move is.
+- **A promise is no value a handler gives.** `answered(promise)` and `prepared(promise)` are refused as an `async`
+  handler is.
+- **What is frozen at its top is frozen through all the same**, data and inputs alike.
 - **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
   `release`, a handler that is no function.
@@ -251,9 +267,13 @@ contract's definition back, having checked it. The shape says the fields of each
 - **Work is given its input and a signal, and nothing of its state.**
 - **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
   what its builder returned, and `{}` in its place does not compile.
-- **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has.
-- **A move gives the given fields of every state under its target**, since entering a state enters the state it
-  starts in, and the shape does not say which that is.
+- **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has. So is what
+  `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
+- **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
+  of the state it starts in, and its definition starts there and nowhere a function picks.
+- **Where a shape does not say, a move gives the given fields of every state under its target**, since any of them
+  may be the one entered. Children that mark one field with two types then leave nothing to give: the move names
+  the child, or the shape says where the state starts.
 
 `type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
 

@@ -200,13 +200,13 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-checked',
-    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, declares an answer with work on a state that declares a write or under one, postpones what is not a list of names, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
   },
   {
     id: 'data.frozen',
-    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen.',
+    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it, whether or not its top was frozen already. A change that is refused is never made, and what it was handed stays unfrozen.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
@@ -500,9 +500,21 @@ export const CLAIMS = [
   },
   {
     id: 'gate.closed-gives-back',
-    says: 'When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it.',
+    says: 'When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired that no release that left has given back is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it.',
     from: 'review of pull request 194',
     needs: { differential: 4, real: 5 },
+  },
+  {
+    id: 'gate.closed-ends-asks',
+    says: 'When the gate halts or is stopped, the runtime ends every ask it delivered that neither an answer that left nor a dropped step has ended: as `lost` after a halt, and as `unconfirmed` after a stop. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept.',
+    from: 'review of pull request 194',
+    needs: { differential: 4, real: 5 },
+  },
+  {
+    id: 'gate.loss-after-close',
+    says: 'A store that says it kept less than it had said it was durable up to has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped.',
+    from: 'review of pull request 194',
+    needs: { conformance: 1 },
   },
   {
     id: 'gate.absent-without-a-watermark',
@@ -566,7 +578,7 @@ export const CLAIMS = [
   },
   {
     id: 'host.step-limit',
-    says: 'Past the limit on steps no handler runs. A start, an event and an ask are refused, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
+    says: 'Past the limit on steps no handler runs and nothing is a step. A start, an event and an ask are refused with no log, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
     from: 'docs/design.md, What a step takes from outside',
     needs: BEHAVIOUR,
   },

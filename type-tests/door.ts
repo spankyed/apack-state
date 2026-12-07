@@ -1,7 +1,7 @@
 // Programs the door must refuse, each under the `@ts-expect-error` that fails the build if it compiles, beside ones
 // it must take. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state } from '../door/index.ts'
+import { answered, prepared, state } from '../door/index.ts'
 
 type S = {
   data: { n: number }
@@ -67,6 +67,22 @@ export const synchronous = [
         work: async () => 1,
         // @ts-expect-error nor is what done gives
         done: async () => 1,
+      }),
+    }),
+  }),
+  loose({
+    ...base,
+    // @ts-expect-error nor is a promise an answer given at once, whatever the answer is declared as
+    answers: { GET: () => answered(Promise.resolve(1)) },
+  }),
+  loose({
+    ...base,
+    answers: (answer) => ({
+      GET: answer('GET', {
+        // @ts-expect-error nor is one what prepare hands its work
+        prepare: () => prepared(Promise.resolve(1)),
+        work: (input) => input,
+        done: () => 1,
       }),
     }),
   }),
@@ -222,6 +238,59 @@ export const followsThePath = [
       // A state above the one entered is not entered, so its field is not given again
       b: { ...b, on: { INC: () => ({ at: 'b.x', data: { tag: 't' } }) } },
       a: { ...a, on: { INC: (_event, { data }) => ({ data: { c: data.c + data.n } }) } },
+    },
+  }),
+]
+
+// Children that mark one field with two types: which of them a move into their parent enters is what its type says
+type Two = { states: { idle: {}; p: { states: { a: { given: { id: string } }; b: { given: { id: number } } } } } }
+type First = { states: { idle: {}; p: { initial: 'a'; states: Two['states']['p']['states'] } } }
+const p = { initial: 'a', states: { a: { data: { id: given } }, b: { data: { id: given } } } } as const
+export const startsIn = [
+  state<Two, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error a shape that does not say where p starts leaves no value both of its states take
+      idle: { on: { INC: () => ({ at: 'p', data: { id: 'x' } }) } },
+      p,
+    },
+  }),
+  state<Two, E>()({
+    initial: 'idle',
+    states: {
+      idle: { on: { INC: () => ({ at: 'p.a', data: { id: 'x' } }), GO: () => ({ at: 'p.b', data: { id: 1 } }) } },
+      p,
+    },
+  }),
+  state<First, E>()({
+    initial: 'idle',
+    states: {
+      idle: { on: { INC: () => ({ at: 'p', data: { id: 'x' } }), GO: () => ({ at: 'p.b', data: { id: 1 } }) } },
+      p,
+    },
+  }),
+  state<First, E>()({
+    initial: 'idle',
+    states: {
+      // @ts-expect-error a shape that says where p starts asks for what that state is given
+      idle: { on: { INC: () => ({ at: 'p', data: { id: 1 } }) } },
+      p,
+    },
+  }),
+  state<First, E>()({
+    initial: 'idle',
+    states: {
+      idle: {},
+      // @ts-expect-error and its definition starts where its shape says
+      p: { ...p, initial: 'b' },
+    },
+  }),
+  state<First, E>()({
+    initial: 'idle',
+    states: {
+      idle: {},
+      // @ts-expect-error and not wherever a function picks
+      p: { ...p, initial: () => 'a' as const },
     },
   }),
 ]
