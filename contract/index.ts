@@ -1,0 +1,399 @@
+// The contract: what a definition is, what a kernel is given, and what it gives back. Every kernel, the reference
+// first, is this interface and nothing else; the conformance suite sees a kernel only through it.
+//
+// A kernel is a function over plain values. `step` takes a configuration and one input and gives a new configuration
+// and a list of outputs; it starts nothing, sends nothing and reads no clock. Whatever happens outside is an output
+// for the runtime to do, and what that brings back is an input.
+//
+// This is the untyped door. The typed one, where a state's events, asks and data are checked, is built over it.
+
+// ---- Values ----
+
+export type Time = number
+export type AnyEvent = { readonly type: string }
+export type Data = Readonly<Record<string, unknown>>
+
+/** What a reader sees of one running state: where it is, as a path from its root (`''` at the root), and its data. */
+export interface Value {
+  readonly at: string
+  readonly data: Data
+}
+
+/** Marks a field of `data` that whoever enters the state, or starts it, must give. */
+export const given: unique symbol = Symbol.for('@apackdev/state/given')
+
+/**
+ * What a handler returns to change its state: fields to set, a state to go to, or both. `at` is a path from the
+ * root, `'outer.inner'`. Naming a state the path is in or under leaves it and enters it again. The root is left
+ * only by a stop. `data` may set fields of any state on the path as it will be, and has to give every field a
+ * state it enters marks `given`.
+ */
+export interface Next {
+  readonly at?: string
+  readonly data?: Data
+}
+
+// ---- What a handler is given ----
+
+/** A peer of this system that is told and never answers. */
+export interface Peer {
+  readonly peer: string
+}
+
+/** What a step's handler may do. Every member is dead once the handler has returned. */
+export interface StepScope {
+  /** The running state's address. */
+  readonly ref: string
+  /** Its active path as the step found it. */
+  readonly at: string
+  /** The fields of this handler's state and of the states above it, frozen through. */
+  readonly data: Data
+  /** The time the step was given. */
+  readonly now: Time
+  /** Sends this running state an event, handled later in this step. */
+  readonly raise: (event: AnyEvent) => void
+  /** Tells a state of this system, handled later in this step, or a peer, which is sent it when the step leaves. */
+  readonly tell: (to: string | Peer, event: AnyEvent) => void
+  /** Sets a timer declared under `arms` on this state or one above it. `ms` is needed where it declares no `after`. */
+  readonly arm: (name: string, ms?: number) => void
+  /** Takes a timer back. */
+  readonly disarm: (name: string) => void
+}
+
+export type Handler = (event: AnyEvent, scope: StepScope) => Next | void
+
+const REFUSAL: unique symbol = Symbol.for('@apackdev/state/refusal')
+const ANSWERED: unique symbol = Symbol.for('@apackdev/state/answered')
+const PREPARED: unique symbol = Symbol.for('@apackdev/state/prepared')
+
+/** An answer of no, with the kind the ask declares. Thrown, it takes the step back; kept, it does not. */
+export class Refusal extends Error {
+  readonly [REFUSAL] = true
+  readonly kind: string
+  readonly data: Data | undefined
+  constructor(kind: string, message: string, data?: Data) {
+    super(message)
+    this.name = 'Refusal'
+    this.kind = kind
+    this.data = data
+  }
+}
+
+export const isRefusal = (value: unknown): value is Refusal =>
+  typeof value === 'object' && value !== null && REFUSAL in value
+
+/** An answer with the change to make beside it. */
+export interface Answered {
+  readonly [ANSWERED]: true
+  readonly answer: unknown
+  readonly next: Next | undefined
+}
+
+/**
+ * The answer and, beside it, a change. `answered(refuse(...), next)` is a refusal that keeps its step: the change,
+ * the rows and what was said stand, and the answer is no.
+ */
+export const answered = (answer: unknown, next?: Next): Answered => Object.freeze({ [ANSWERED]: true, answer, next })
+
+export const isAnswered = (value: unknown): value is Answered =>
+  typeof value === 'object' && value !== null && ANSWERED in value
+
+/** What `prepare` hands its work, with the change to make beside it. */
+export interface Prepared {
+  readonly [PREPARED]: true
+  readonly input: unknown
+  readonly next: Next | undefined
+}
+
+/** What work is given and, beside it, a change made in the step the ask arrived in. */
+export const prepared = (input: unknown, next?: Next): Prepared => Object.freeze({ [PREPARED]: true, input, next })
+
+export const isPrepared = (value: unknown): value is Prepared =>
+  typeof value === 'object' && value !== null && PREPARED in value
+
+export interface AnswerScope extends StepScope {
+  readonly refuse: (kind: string, message: string, data?: Data) => Refusal
+}
+
+/**
+ * An ask answered in the step it arrives in. What it returns is the answer; `answered(value, next)` answers and
+ * changes; a thrown refusal answers no and takes the step back.
+ */
+export type Answerer = (args: unknown, scope: AnswerScope) => unknown
+
+// ---- Work ----
+
+/** What work may watch to learn it was dropped. The runtime gives an `AbortSignal`. */
+export interface Signal {
+  readonly aborted: boolean
+}
+
+export interface WorkScope {
+  readonly signal: Signal
+}
+
+/** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */
+export type Work = (input: unknown, scope: WorkScope) => unknown
+
+export interface WorkFailure {
+  readonly kind: 'failed'
+  readonly message: string
+  readonly error?: unknown
+}
+
+export type WorkOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly failure: WorkFailure }
+
+export type Settled = { readonly ok: true } | { readonly ok: false; readonly failure: WorkFailure }
+
+/**
+ * An ask whose answer waits for work. `prepare` runs in the step the ask arrives in and returns what the work is
+ * given (the ask's `args` where there is no `prepare`), `prepared(input, next)` to change as well, or `answered(...)`
+ * to answer at once and launch nothing. `done` runs in a step of its own once the work has settled, for as long as
+ * the state that declares the answer is active, whether or not the asker is still there.
+ */
+export interface TwoPhase {
+  readonly prepare?: (args: unknown, scope: AnswerScope) => unknown
+  readonly work: Work
+  readonly done: (outcome: WorkOutcome, scope: AnswerScope & { readonly args: unknown }) => unknown
+}
+
+/** Work a state declares for itself, launched when the state is entered and given what `args` makes of its data. */
+export interface OwnWork {
+  readonly args?: (data: Data) => unknown
+  readonly work: Work
+}
+
+/**
+ * A write of the state's own. Until its `done` has run, a change that would leave the state is refused; a stop gives
+ * the write up and says so.
+ */
+export interface Write extends OwnWork {
+  readonly done: (outcome: WorkOutcome, scope: StepScope) => Next | void
+}
+
+/** Standing work: dropped when its state is left. Without a `done`, work that fails is a defect. */
+export interface Run extends OwnWork {
+  readonly done?: (outcome: WorkOutcome, scope: StepScope) => Next | void
+}
+
+/**
+ * Something a state holds outside the kernel. It is acquired after the step that enters the state, and released
+ * when the state is left. What `acquire` gave stays with the runtime: the kernel is told only that it is held.
+ */
+export interface Hold {
+  readonly args?: (data: Data) => unknown
+  readonly acquire: Work
+  readonly release: (held: unknown) => unknown
+  readonly acquired?: (scope: StepScope) => Next | void
+  /** Without it, an acquire that fails is a defect. */
+  readonly failed?: (failure: WorkFailure, scope: StepScope) => Next | void
+}
+
+/** A timer a handler sets by name. */
+export interface Arm {
+  readonly after?: number
+  /** What setting it does while it is set: start it again (the default), or nothing. */
+  readonly whenArmed?: 'restart' | 'ignore'
+  readonly expired: (scope: StepScope) => Next | void
+}
+
+// ---- A definition ----
+
+/** One state, and the states inside it. Only its own enumerable keys are declarations. */
+export interface Def {
+  /** The state's fields and what each starts as. `given` marks one that must be given on entry. */
+  readonly data?: Readonly<Record<string, unknown>>
+  /** With `states`: the one entered when a move names this state and no further. */
+  readonly initial?: string | ((data: Data) => string)
+  readonly states?: Readonly<Record<string, Def>>
+  /** Runs when the state is entered, in the step that enters it. It may raise, tell and arm, and changes nothing. */
+  readonly setup?: (scope: StepScope) => void
+  /** Events, by type. */
+  readonly on?: Readonly<Record<string, Handler>>
+  /** Events only this running state raises. One sent from outside is ignored. */
+  readonly internal?: Readonly<Record<string, Handler>>
+  /** Asks, by name. */
+  readonly answers?: Readonly<Record<string, Answerer | TwoPhase>>
+  /** Names of events and asks kept, unhandled, while this state is active. */
+  readonly postpones?: readonly string[]
+  readonly arms?: Readonly<Record<string, Arm>>
+  readonly holds?: Readonly<Record<string, Hold>>
+  readonly write?: Write
+  readonly run?: Run
+  /** Read from what a step committed. One that gives `false` or a string, or throws, is a defect. */
+  readonly invariants?: Readonly<Record<string, (value: Value) => boolean | string>>
+}
+
+const isPlain = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === null || proto === Object.prototype || Array.isArray(value)
+}
+
+const freezeThrough = (value: unknown, seen: Set<object>): void => {
+  if (typeof value !== 'object' || value === null || seen.has(value) || !isPlain(value)) return
+  seen.add(value)
+  Object.freeze(value)
+  for (const key of Object.keys(value)) freezeThrough((value as Record<string, unknown>)[key], seen)
+}
+
+/**
+ * A definition as a value: frozen, with every plain object and array reached from it through its own enumerable
+ * keys. A kernel starts nothing that was not built here.
+ */
+export const define = <D extends Def>(def: D): D => {
+  freezeThrough(def, new Set())
+  return def
+}
+
+// ---- What a kernel is given ----
+
+export interface Limits {
+  /** How many handlers one step may run before it is halted. */
+  readonly budget: number
+  /** How many events and asks may be kept under one parent. */
+  readonly keep: number
+  /** How many steps the system takes. Past it only a stop is taken. */
+  readonly steps: number
+}
+
+export interface Setup {
+  readonly limits?: Partial<Limits>
+}
+
+/** A failure an ask ends with: a refusal of the kind it declares, with its data, or one of the kernel's own. */
+export interface AskFailure {
+  readonly kind: string
+  readonly message: string
+  readonly [field: string]: unknown
+}
+
+export type Outcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly failure: AskFailure }
+
+/**
+ * One thing that happened, with the time it happened at. An ask names its asker by a token of the asker's own,
+ * which is all the kernel knows of it and what its answer is addressed to.
+ */
+export type Input = { readonly at: Time } & (
+  | { readonly kind: 'start'; readonly ref: string; readonly state: Def; readonly given?: Data }
+  /** Stops one running state, or all of them. */
+  | { readonly kind: 'stop'; readonly ref?: string }
+  | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
+  | {
+      readonly kind: 'ask'
+      readonly to: string
+      readonly name: string
+      readonly args: unknown
+      readonly from: string
+    }
+  | { readonly kind: 'asker-gone'; readonly from: string }
+  /** Work a `launch` named has ended. */
+  | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
+  | { readonly kind: 'expired'; readonly timer: number }
+  /** An `acquire` has ended. */
+  | { readonly kind: 'acquired'; readonly hold: number; readonly outcome: Settled }
+  /** A `release` has ended. */
+  | { readonly kind: 'released'; readonly hold: number; readonly outcome: Settled }
+)
+
+// ---- What a kernel gives back ----
+
+export interface Handled {
+  readonly ref: string
+  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'expired' | 'acquired'
+  /** The event's type, the ask's name, or what was declared: never a payload. */
+  readonly name: string
+  readonly outcome: 'ok' | 'refused' | 'threw'
+}
+
+export interface Changed {
+  readonly fields: readonly string[]
+  readonly moved: boolean
+  /** Where the state is now, or `undefined` once it has stopped. */
+  readonly at: string | undefined
+}
+
+/** One step, with nothing a handler was given or gave. */
+export interface StepLog {
+  readonly number: number
+  readonly now: Time
+  /** The kind of input that began it. */
+  readonly began: Input['kind']
+  readonly status: 'committed' | 'halted'
+  readonly handled: readonly Handled[]
+  readonly changed: Readonly<Record<string, Changed>>
+  /** How many outputs of each kind the step made. */
+  readonly left: Readonly<Record<string, number>>
+}
+
+/** One thing for the runtime to do, once the step that made it may leave. They are in the order to do them. */
+export type Output =
+  /** Readers and subscribers are shown the new configuration. */
+  | { readonly kind: 'publish'; readonly changed: readonly string[] }
+  /** Call `fn(input, { signal })`, and say how it ended as `settled`. */
+  | {
+      readonly kind: 'launch'
+      readonly work: number
+      readonly ref: string
+      readonly fn: Work
+      readonly input: unknown
+    }
+  /** Call `fn(input, { signal })`, keep what it gives under `hold`, and say how it ended as `acquired`. */
+  | {
+      readonly kind: 'acquire'
+      readonly hold: number
+      readonly ref: string
+      readonly fn: Work
+      readonly input: unknown
+    }
+  /** Abort the signal of the work or the acquire with this id. It is still owed its `settled` or `acquired`. */
+  | { readonly kind: 'abort'; readonly id: number }
+  /** Call `fn` with what is kept under `hold`, and say how it ended as `released`. */
+  | { readonly kind: 'release'; readonly hold: number; readonly fn: (held: unknown) => unknown }
+  | { readonly kind: 'timer'; readonly timer: number; readonly after: number }
+  | { readonly kind: 'untimer'; readonly timer: number }
+  | { readonly kind: 'send'; readonly peer: string; readonly event: AnyEvent }
+  | { readonly kind: 'answer'; readonly to: string; readonly outcome: Outcome }
+  | {
+      readonly kind: 'defect'
+      readonly message: string
+      readonly ref?: string
+      readonly step?: number
+      readonly error?: unknown
+    }
+  | { readonly kind: 'trace'; readonly about: 'ignored' | 'kept' | 'dropped' | 'gone'; readonly line: string }
+  /** A stop has finished: every piece of work it dropped has settled and everything held is released. */
+  | { readonly kind: 'stopped'; readonly ref: string | undefined; readonly gaveUp: readonly string[] }
+  /** The step's log. An input that makes none took no step. */
+  | { readonly kind: 'log'; readonly step: StepLog }
+
+declare const CONFIG: unique symbol
+/** All a kernel remembers, as a value only that kernel reads. A step never changes the one it was given. */
+export interface Config {
+  readonly [CONFIG]: never
+}
+
+export interface Stepped {
+  readonly config: Config
+  readonly outputs: readonly Output[]
+}
+
+/**
+ * The store's unit: runs `run`, and takes back the rows it wrote if it throws. A kernel runs each handler in one,
+ * so a handler that fails leaves no row. Without a store it is `(run) => run()`.
+ */
+export type Unit = <T>(run: () => T) => T
+
+export interface Kernel {
+  create(setup?: Setup): Config
+  step(config: Config, input: Input, unit?: Unit): Stepped
+  /** What a reader sees at an address, or `undefined` where nothing runs. */
+  read(config: Config, ref: string): Value | undefined
+  /** Every running state by its address, in a map with no prototype. */
+  snapshot(config: Config): Readonly<Record<string, Value>>
+  /** Whether nothing is in flight: no work, no acquire or release, no stop still waiting. */
+  idle(config: Config): boolean
+}

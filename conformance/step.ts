@@ -1,0 +1,445 @@
+// A step: a function of the configuration and one input, whole or not at all.
+import { answered, define, type Config, type Input, type Output, type StepScope } from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, rows, type Body, type Case } from './bench.ts'
+import { equal, ok } from './expect.ts'
+
+const num = (value: unknown): number => value as number
+
+export const step: readonly Case[] = [
+  // holds: step.function
+  {
+    name: 'a step given the same configuration and input gives the same configuration and outputs',
+    run: (kernel) => {
+      const state = define({
+        data: { n: 0 },
+        initial: 'idle',
+        answers: {
+          SAVE: {
+            work: () => {},
+            done: (outcome) => answered(outcome.ok ? outcome.value : null, { data: { n: 100 } }),
+          },
+        },
+        states: {
+          idle: {
+            on: {
+              INC: (_event, { data, raise }) => {
+                raise({ type: 'ECHO' })
+                return { data: { n: num(data.n) + 1 } }
+              },
+              ECHO: (_event, { tell }) => tell({ peer: 'out' }, { type: 'ECHOED' }),
+              BUSY: () => ({ at: 'busy' }),
+            },
+          },
+          busy: {
+            postpones: ['INC'],
+            setup: ({ arm }) => arm('tick'),
+            arms: { tick: { after: 5, expired: () => ({ at: 'idle' }) } },
+          },
+        },
+      })
+
+      // Played once to learn the identifiers its later inputs name
+      const inputs: Input[] = []
+      let config = kernel.create()
+      const play = (input: Input): readonly Output[] => {
+        inputs.push(input)
+        const stepped = kernel.step(config, input)
+        config = stepped.config
+        return stepped.outputs
+      }
+      play({ kind: 'start', at: 1, ref: 's', state })
+      play({ kind: 'event', at: 2, to: 's', event: { type: 'INC' } })
+      const { work } = only(play({ kind: 'ask', at: 3, to: 's', name: 'SAVE', args: 7, from: 'asker' }), 'launch')
+      play({ kind: 'settled', at: 4, work, outcome: { ok: true, value: 7 } })
+      const { timer } = only(play({ kind: 'event', at: 5, to: 's', event: { type: 'BUSY' } }), 'timer')
+      play({ kind: 'event', at: 6, to: 's', event: { type: 'INC' } })
+      play({ kind: 'expired', at: 7, timer })
+      play({ kind: 'stop', at: 8 })
+
+      const rest = (from: Config, index: number): unknown => {
+        const outputs: (readonly Output[])[] = []
+        let at = from
+        for (const input of inputs.slice(index)) {
+          const stepped = kernel.step(at, input)
+          outputs.push(stepped.outputs)
+          at = stepped.config
+        }
+        return { outputs, snapshot: kernel.snapshot(at) }
+      }
+
+      const given: Config[] = []
+      const first: (readonly Output[])[] = []
+      let at = kernel.create()
+      inputs.forEach((input, index) => {
+        const once = kernel.step(at, input)
+        const again = kernel.step(at, input)
+        equal(again.outputs, once.outputs, `input ${index + 1} gives the same outputs a second time`)
+        equal(
+          kernel.snapshot(again.config),
+          kernel.snapshot(once.config),
+          `input ${index + 1} gives the same states a second time`,
+        )
+        equal(
+          rest(again.config, index + 1),
+          rest(once.config, index + 1),
+          `what follows input ${index + 1} is the same from either configuration`,
+        )
+        given.push(at)
+        first.push(once.outputs)
+        at = once.config
+      })
+      ok(first.flat().length > 12, 'the program made outputs to compare')
+      inputs.forEach((input, index) => {
+        equal(
+          kernel.step(given[index] as Config, input).outputs,
+          first[index],
+          `the configuration input ${index + 1} was given is as it was`,
+        )
+      })
+    },
+  },
+
+  // holds: step.nothing-outside
+  {
+    name: 'a step launches, acquires, sets, sends and answers nothing itself: each is an output',
+    run: (kernel) => {
+      const called: string[] = []
+      const work = (): void => void called.push('work')
+      const acquire = (): void => void called.push('acquire')
+      const release = (): void => void called.push('release')
+      const run = (): void => void called.push('run')
+      const state = define({
+        holds: { thing: { acquire, release } },
+        run: { work: run },
+        setup: ({ arm, tell }) => {
+          arm('t')
+          tell({ peer: 'p' }, { type: 'HELLO' })
+        },
+        arms: { t: { after: 10, expired: () => {} } },
+        answers: { SAVE: { work, done: () => 'saved' }, GET: () => 1 },
+      })
+
+      const globals = globalThis as Record<string, unknown>
+      const names = ['setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask']
+      const real = names.map((name) => globals[name])
+      for (const name of names) globals[name] = () => void called.push(name)
+      try {
+        const b = bench(kernel)
+        const started = b.start('s', state)
+        const acquiring = only(started, 'acquire')
+        ok(acquiring.fn === acquire, 'what to acquire is named in an output')
+        ok(only(started, 'launch').fn === run, 'the run to launch is named in an output')
+        equal(only(started, 'timer').after, 10, 'the timer to set is an output')
+        equal(only(started, 'send'), { kind: 'send', peer: 'p', event: { type: 'HELLO' } }, 'what to send is an output')
+
+        const asked = only(b.ask('s', 'SAVE', 'a', { n: 1 }), 'launch')
+        ok(asked.fn === work, 'the work to launch is named in an output')
+        equal(asked.input, { n: 1 }, 'with what it is given')
+        equal(only(b.ask('s', 'GET', 'b'), 'answer').outcome, { ok: true, value: 1 }, 'an answer is an output')
+
+        b.step({ kind: 'acquired', hold: acquiring.hold, outcome: { ok: true } })
+        const stopped = b.stop()
+        ok(only(stopped, 'release').fn === release, 'what to release with is named in an output')
+        equal(of(stopped, 'abort').length, 2, 'the work in flight is aborted by an output for each')
+      } finally {
+        names.forEach((name, index) => {
+          globals[name] = real[index]
+        })
+      }
+      equal(called, [], 'nothing was called while the steps were worked out')
+    },
+  },
+
+  // holds: step.takes-only-its-input
+  {
+    name: 'a step reads no clock and draws no number: its time is its input’s and its identifiers follow',
+    run: (kernel) => {
+      const seen: number[] = []
+      const state = define({
+        setup: ({ arm, now }) => {
+          seen.push(now)
+          arm('t')
+        },
+        arms: { t: { after: 3, expired: () => {} } },
+        run: { work: () => {} },
+        on: { NOW: (_event, { now }) => void seen.push(now) },
+        answers: { SAVE: { work: () => {}, done: () => 1 } },
+      })
+      const play = (): unknown => {
+        const b = bench(kernel)
+        b.now = 40
+        return [b.start('s', state), b.event('s', 'NOW'), b.ask('s', 'SAVE', 'a'), b.stop()]
+      }
+
+      const globals = globalThis as Record<string, unknown>
+      const realDate = globals['Date']
+      const realRandom = Math.random
+      const refuse = (): never => {
+        throw new Error('a step read the clock or drew a random number')
+      }
+      globals['Date'] = class {
+        constructor() {
+          refuse()
+        }
+        static now = refuse
+      }
+      Math.random = refuse
+      let first: unknown
+      let second: unknown
+      try {
+        first = play()
+        second = play()
+      } finally {
+        globals['Date'] = realDate
+        Math.random = realRandom
+      }
+      equal(seen, [40, 41, 40, 41], 'a handler is given the time its input carried')
+      equal(second, first, 'the same inputs give the same outputs, identifiers and all')
+    },
+  },
+
+  // holds: step.whole-or-none
+  {
+    name: 'a handler that throws or whose change is refused leaves nothing, and the handlers before it keep theirs',
+    run: (kernel) => {
+      const store = rows()
+      const act = (name: string, scope: StepScope): void => {
+        store.put(name, 1)
+        scope.raise({ type: 'AFTER' })
+        scope.tell({ peer: 'p' }, { type: name })
+        scope.arm('t')
+      }
+      const state = define({
+        data: { n: 0 },
+        initial: 'fine',
+        states: {
+          fine: {},
+          broken: {
+            setup: (scope) => {
+              act('SETUP', scope)
+              throw new Error('no')
+            },
+          },
+        },
+        arms: { t: { after: 5, expired: () => {} } },
+        on: {
+          THROW: (_event, scope) => {
+            act('THROW', scope)
+            throw new Error('no')
+          },
+          REFUSED: (_event, scope) => {
+            act('REFUSED', scope)
+            return { data: { n: 1, nope: 1 } }
+          },
+          AFTER: () => void store.put('AFTER', 1),
+          ENTER: () => ({ at: 'broken', data: { n: 3 } }),
+          FIRST: (_event, { raise, tell }) => {
+            store.put('FIRST', 1)
+            tell({ peer: 'p' }, { type: 'FIRST' })
+            raise({ type: 'THROW' })
+            return { data: { n: 2 } }
+          },
+        },
+      })
+      const b = bench(kernel, { unit: store.unit })
+      b.start('s', state)
+
+      // ENTER moves to a state whose setup throws: the move is undone with it
+      for (const [type, outcome] of [
+        ['THROW', 'threw'],
+        ['REFUSED', 'refused'],
+        ['ENTER', 'threw'],
+      ] as const) {
+        const out = b.event('s', type)
+        equal(store.all(), {}, `${type} left no row`)
+        equal(of(out, 'send'), [], `${type} sent nothing`)
+        equal(of(out, 'timer'), [], `${type} set no timer`)
+        equal(b.read('s'), { at: 'fine', data: { n: 0 } }, `${type} changed no data and moved nowhere`)
+        equal([of(out, 'publish'), logOf(out)?.changed], [[], {}], `${type} shows readers nothing`)
+        equal(
+          logOf(out)?.handled,
+          [{ ref: 's', kind: 'event', name: type, outcome }],
+          `what ${type} raised was not handled`,
+        )
+        equal(of(out, 'defect').length, 1, `${type} is reported`)
+      }
+
+      const out = b.event('s', 'FIRST')
+      equal(store.all(), { FIRST: 1 }, 'the row the first handler wrote is kept, and the failed one’s is not')
+      equal(
+        of(out, 'send').map((send) => send.event.type),
+        ['FIRST'],
+        'what the first handler said is kept',
+      )
+      equal(b.read('s')?.data, { n: 2 }, 'the first handler’s change is kept')
+      equal(
+        logOf(out)?.handled.map((handled) => `${handled.name} ${handled.outcome}`),
+        ['FIRST ok', 'THROW threw'],
+        'both ran in the one step',
+      )
+    },
+  },
+
+  // holds: step.stale-takes-none
+  {
+    name: 'a delivery for what its state no longer holds takes no step',
+    run: (kernel) => {
+      const ran: string[] = []
+      const state = define({
+        initial: 'a',
+        states: {
+          a: {
+            run: { work: () => {}, done: () => void ran.push('run') },
+            arms: { t: { after: 5, expired: () => void ran.push('expired') } },
+            on: { ARM: (_event, { arm }) => arm('t'), LEAVE: () => ({ at: 'b' }), PING: () => {} },
+          },
+          b: { on: { PING: () => {} } },
+        },
+      })
+      const b = bench(kernel)
+      const run = only(b.start('s', state), 'launch').work
+      const first = only(b.event('s', 'ARM'), 'timer').timer
+      const armed = b.event('s', 'ARM')
+      const second = only(armed, 'timer').timer
+      const number = logOf(armed)?.number as number
+      const before = kernel.snapshot(b.config)
+
+      const none = [
+        b.step({ kind: 'expired', timer: first }),
+        b.step({ kind: 'expired', timer: 9999 }),
+        b.settle(9999),
+        b.step({ kind: 'acquired', hold: 9999, outcome: { ok: true } }),
+        b.step({ kind: 'released', hold: 9999, outcome: { ok: true } }),
+      ]
+      for (const out of none) equal(logOf(out), undefined, 'nothing is logged')
+      equal(ran, [], 'no handler ran')
+      equal(kernel.snapshot(b.config), before, 'nothing changed')
+      equal(logOf(b.event('s', 'PING'))?.number, number + 1, 'no step number was used')
+
+      b.step({ kind: 'expired', timer: second })
+      equal(ran, ['expired'], 'the timer that is still set is handled')
+
+      // Judged when its turn comes: the work settles after its state was left
+      b.event('s', 'LEAVE')
+      equal(logOf(b.settle(run)), undefined, 'work whose state was left takes no step when it settles')
+      equal(logOf(b.settle(run)), undefined, 'and none when it is delivered again')
+      equal(ran, ['expired'], 'its done never ran')
+      equal(logOf(b.event('s', 'PING'))?.number, number + 4, 'and no step number was used')
+    },
+  },
+
+  // holds: step.runaway-halts
+  {
+    name: 'a step that passes its budget is halted with what it had accepted, and the next input is taken',
+    run: (kernel) => {
+      const state = define({
+        data: { n: 0 },
+        on: {
+          LOOP: (_event, { data, raise }) => {
+            raise({ type: 'LOOP' })
+            return { data: { n: num(data.n) + 1 } }
+          },
+          SET: () => ({ data: { n: -1 } }),
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 5 } })
+      b.start('s', state)
+      const out = b.event('s', 'LOOP')
+      equal(logOf(out)?.status, 'halted', 'the step ends as halted')
+      equal(logOf(out)?.handled.length, 5, 'having run its budget of handlers')
+      equal(of(out, 'defect').length, 1, 'and is reported')
+      equal(b.read('s')?.data, { n: 5 }, 'what it had accepted is committed')
+
+      const next = b.event('s', 'SET')
+      equal(logOf(next)?.status, 'committed', 'a later input is taken')
+      equal(b.read('s')?.data, { n: -1 }, 'and handled')
+    },
+  },
+
+  // holds: step.whole-or-none
+  {
+    name: 'a handler that throws is reported with what it threw, and a refused change with no error',
+    run: (kernel) => {
+      const thrown = new Error('no')
+      const state = define({
+        on: {
+          THROW: () => {
+            throw thrown
+          },
+          REFUSED: () => ({ at: 'nowhere' }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const threw = b.event('s', 'THROW')
+      const reported = only(threw, 'defect')
+      ok(reported.error === thrown, 'a throw is reported with what was thrown')
+      equal([reported.ref, reported.step], ['s', logOf(threw)?.number], 'naming the state and the step')
+      ok(
+        !('error' in only(b.event('s', 'REFUSED'), 'defect')),
+        'and a change that is refused is reported with no error',
+      )
+    },
+  },
+
+  // holds: step.stale-takes-none
+  {
+    name: 'an input that does nothing gives back the configuration it was given, and what is held settles once',
+    run: (kernel) => {
+      const told: string[] = []
+      const state = define({
+        initial: 'holding',
+        states: {
+          holding: {
+            holds: { h: { acquire: () => {}, release: () => {}, acquired: () => void told.push('acquired') } },
+            on: { FREE: () => ({ at: 'free' }) },
+          },
+          free: {},
+        },
+      })
+      const b = bench(kernel)
+      const hold = only(b.start('s', state), 'acquire').hold
+      const nothing: Body[] = [
+        { kind: 'event', to: 'nowhere', event: { type: 'ANY' } },
+        { kind: 'event', to: 's', event: { type: 'UNHANDLED' } },
+        { kind: 'expired', timer: 9999 },
+        { kind: 'settled', work: 9999, outcome: { ok: true, value: undefined } },
+        { kind: 'acquired', hold: 9999, outcome: { ok: true } },
+        { kind: 'released', hold, outcome: { ok: true } },
+      ]
+      for (const input of nothing) {
+        const stepped = kernel.step(b.config, { ...input, at: 1000 } as Input)
+        ok(stepped.config === b.config, `${input.kind}: the configuration is the one given`)
+        equal(of(stepped.outputs, 'log'), [], `${input.kind}: and no step is logged`)
+      }
+
+      b.step({ kind: 'acquired', hold, outcome: { ok: true } })
+      equal(logOf(b.step({ kind: 'acquired', hold, outcome: { ok: true } })), undefined, 'acquired again takes no step')
+      equal(told, ['acquired'], 'and its state is told once')
+      b.step({ kind: 'released', hold, outcome: { ok: true } })
+      equal(of(b.event('s', 'FREE'), 'release').length, 1, 'and what was not being released is still held')
+    },
+  },
+
+  // holds: step.runaway-halts
+  {
+    name: 'an ask a halted step had not reached ends as failed',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        states: {
+          a: { postpones: ['GET'], on: { GO: () => ({ at: 'b' }) } },
+          b: { answers: { GET: () => 1 } },
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 1 } })
+      b.start('s', state)
+      b.ask('s', 'GET', 'asker')
+      const out = b.event('s', 'GO')
+      equal(logOf(out)?.status, 'halted', 'the step that moved had no budget left for what was kept')
+      const [outcome] = answersTo(out, 'asker')
+      ok(outcome !== undefined && !outcome.ok && outcome.failure.kind === 'failed', 'so the ask ends as failed')
+      equal(answersTo(b.ask('s', 'GET', 'next'), 'next'), [{ ok: true, value: 1 }], 'and the next is answered')
+    },
+  },
+]

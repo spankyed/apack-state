@@ -35,6 +35,7 @@ export const KINDS = {
 export const FAMILIES = {
   step: 'A step',
   handler: 'Handlers',
+  path: 'Moving',
   data: 'Data and definitions',
   publish: 'What is observed',
   work: 'Work',
@@ -63,6 +64,7 @@ const TYPES = { types: 2 }
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
 const GUARANTEES = 'legacy guarantees'
+const API = 'legacy docs/api.md'
 
 export const CLAIMS = [
   // ---- A step ----
@@ -129,7 +131,64 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
 
+  {
+    id: 'handler.said-in-order',
+    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said.',
+    from: `${PAPER} §5.2; ${API}, Handler & work scopes`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.internal-is-inside-only',
+    says: 'An event a state declares as internal is handled when that state raises it, and ignored when it comes from outside.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.scope-ends-with-it',
+    says: 'What a handler was given to raise, tell and set timers with throws once the handler has returned, and does nothing.',
+    from: 'docs/design.md, A step',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.returns-a-change',
+    says: 'What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not fields, a field no state on the path declares, and a promise.',
+    from: 'docs/design.md, A step',
+    needs: BEHAVIOUR,
+  },
+
+  // ---- Moving ----
+  {
+    id: 'path.leaves-then-enters',
+    says: 'A move leaves the states its new path does not share, innermost first, then enters the rest, outermost first, on to the state each one with states starts in. Naming a state the path is in or under leaves and enters it again, and a move to no state, or to the root, is refused.',
+    from: `${PAPER} §4.2; ${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'path.enters-in-order',
+    says: 'Entering a state acquires what it holds, launches its write and then its standing work, and runs its setup, in that order. Leaving it takes back its timers, drops its work, releases what it holds and ends what was kept under it.',
+    from: 'docs/design.md, A step',
+    needs: BEHAVIOUR,
+  },
+
   // ---- Data and definitions ----
+  {
+    id: 'data.goes-with-its-state',
+    says: 'A field belongs to the state that declares it: it starts as declared each time the state is entered, is gone when the state is left, and is read only by handlers of that state and of the states inside it.',
+    from: `${PAPER} §4.1`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.given-is-given',
+    says: 'A state is not entered, nor started, while a field it marks as given has not been given: the change is refused.',
+    from: `${API}, Defining states`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.definition-checked',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, or has a state whose name is empty or holds a dot.',
+    from: `${API}, Defining states`,
+    needs: BEHAVIOUR,
+  },
   {
     id: 'data.frozen',
     says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen.',
@@ -207,6 +266,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'work.unhandled-failure-is-a-defect',
+    says: 'A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails.',
+    from: 'docs/design.md, A step',
+    needs: BEHAVIOUR,
+  },
+  {
     id: 'work.progress-in-order',
     says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored.',
     from: `${GUARANTEES}, Atomicity and delivery`,
@@ -216,7 +281,7 @@ export const CLAIMS = [
   // ---- A write of a state's own ----
   {
     id: 'write.is-a-state',
-    says: 'A write a state makes of its own is work declared on a state: it is launched when that state is entered, and the state is left only by the write’s `done`.',
+    says: 'A write a state makes of its own is work declared on a state: it is launched when that state is entered, and until it has settled no move leaves the state but the one its `done` makes. A stop gives the write up, and says so when it has finished.',
     from: `${RFC} §11.2, what is left 2`,
     needs: { ...PROTOCOL, exemplar: 2 },
   },
@@ -368,6 +433,12 @@ export const CLAIMS = [
     from: `${GUARANTEES}, Cancellation`,
     needs: BEHAVIOUR,
   },
+  {
+    id: 'timer.declared',
+    says: 'A handler sets only a timer its state or a state above it declares, for the time it gives or else the time declared: a number of milliseconds, not negative and not infinite. Anything else fails the handler.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
 
   // ---- The durability gate ----
   {
@@ -440,6 +511,12 @@ export const CLAIMS = [
     from: `${GUARANTEES}, Handle semantics`,
     needs: BEHAVIOUR,
   },
+  {
+    id: 'handle.stop-leaves-in-order',
+    says: 'A stop leaves every state on a path, innermost first, as a move out of them would, and a stop of everything stops what was started last first. It says once that it has finished, when nothing it left is still owed, naming what it gave up.',
+    from: 'docs/design.md, A step',
+    needs: BEHAVIOUR,
+  },
 
   // ---- The host ----
   {
@@ -452,6 +529,12 @@ export const CLAIMS = [
     id: 'host.time-never-goes-back',
     says: 'The time a step is given is never earlier than the time the step before it was given.',
     from: `${GUARANTEES}, Trusted-host boundary`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'host.step-limit',
+    says: 'Past the limit on steps no handler runs. A start, an event and an ask are refused, the first of them as a defect, and an ask ends as unavailable. What was launched before still settles, with no handler and no step, and the asker of an answer it belonged to is told unavailable.',
+    from: 'docs/design.md, What a step takes from outside',
     needs: BEHAVIOUR,
   },
   {

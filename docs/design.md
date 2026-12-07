@@ -24,10 +24,15 @@ under [Open](#open).
 | The simulated host | A store that loses commits, a clock, a link that drops, work that settles when a seed says | The kernel's inputs and outputs |
 | The runtime | The kernel driven over a real store, clock and transport | The kernel, and the host |
 
-The kernel is compiled with no library but the language's own, so `setTimeout`, `process` and `fetch` are not there to
-call, and a lint rule refuses `Promise`, `async`, `Date` and `Math.random` there, which the language's library has.
 Each part is a TypeScript project of its own in one package, so an import that crosses a layer the wrong way does not
-compile.
+compile. Every project is compiled with no library but the language's own, so `setTimeout`, `process` and `fetch` are
+not there to call. In the layers a step runs in, the linter refuses `Promise`, `async`, `Date` and `Math.random`,
+which the language's library has. `tools/layers.mjs` is the table of layers, what each may import and which a step
+runs in.
+
+Three layers are here: the contract (`contract/`), the reference (`reference/`) and the contract as cases
+(`conformance/`), which `checks/reference/` runs against the reference. [What the contract has so
+far](#what-the-contract-has-so-far) is what they cover.
 
 ## The configuration
 
@@ -75,15 +80,24 @@ In the paper's words (section 5.2), with what this kernel adds:
 
 1. **A stale delivery takes no step.** Work that settled, progress, a view's update and a timer's expiry each belong
    to one entry of the configuration. If the entry is gone, or is another generation, nothing runs.
-2. **A postponed name is kept.** If an active state postpones the event or ask, it is added to what that state
-   keeps, and that is not a step either.
+2. **A postponed name is kept.** If an active state postpones the event or ask, it is added to what is kept under
+   that state's parent, and that is not a step either.
 3. **The handler runs**, the innermost on the active path. It is synchronous. It gives a change to its data, a move,
-   and what it says; one that throws or is refused leaves nothing of itself.
-4. **What it said to states of the same system is handled**, in order, until nothing is left or the budget is passed.
-5. **Declarations are reconciled** against the data as it now is. Starting a child can queue more, so 4 and 5
+   and what it says; one that throws or is refused leaves nothing of itself. What it was given to say with throws
+   once it has returned.
+4. **Where it changed the path, what was kept is handled next**, oldest first and before anything the handler said.
+5. **What it said to states of the same system is handled**, in order, until nothing is left or the budget is passed.
+6. **Declarations are reconciled** against the data as it now is. Starting a child can queue more, so 5 and 6
    alternate until both are quiet.
-6. **What was kept is handled again** where the active path changed.
 7. The new configuration and the outputs are the result.
+
+**An input is a step when a handler ran or a state was started or stopped**, and a step is what is numbered and
+logged. An input that is not one may still change what the kernel keeps count of and still gives outputs: an ask
+that finds nobody is answered `unavailable`, a kept event is traced, work that was dropped is crossed off when it
+settles. An input that does nothing gives back the configuration it was given.
+
+The outputs of a step are in a fixed order: what readers are shown, if anything changed, then everything else in the
+order it was made, then the step's log.
 
 ## The gate
 
@@ -113,14 +127,20 @@ something not on it is a finding**, to be added here before the kernel is writte
 | Taken | How a step gets it |
 |---|---|
 | What happened | Its input |
-| The time | Stamped on the input by the runtime, and never earlier than the input before it |
-| Identifiers: of an ask, a view, a piece of work, a run of a state | Made from the configuration's counters, so none is taken from outside |
+| The time | Stamped on the input by the runtime. A step is given the later of its input's time and the time of the step before it |
+| Identifiers: of a run of a state, an entry of one, a piece of work, a timer, what is held | Made from one counter in the configuration, so none is taken from outside |
+| Who asked | An ask names its asker by a token of the asker's own, and its answer is addressed to that token |
 | Which system this is, where another system has to tell | Given once, when the configuration is made |
 | The definitions, and how a name is resolved | Given once, when a state is started. Resolving a name must be pure |
 | Limits: steps allowed, the budget of one step, how many a state may keep, how deep asks may nest | Given once, when the configuration is made |
 | Rows | Read and written by handlers through the host's transaction. The kernel never sees them |
+| The unit of that transaction | Given with the input, as `step(config, input, unit)`. The kernel runs each handler inside it, so the rows a failed handler wrote are undone with everything else it did |
 
-Two things follow from the last row.
+The last row was not on this list when the reference was begun. It is the finding the list asks for: a step that
+keeps the handlers before a failed one, and undoes the failed one's rows, cannot do it without a way to mark where
+that handler began.
+
+Two things follow from the rows being the store's.
 
 - **A step is a function of the configuration, the input and the snapshot it reads.** Run again on the same three it
   gives the same result. That is what a replay after a write conflict would rest on.
@@ -141,16 +161,56 @@ Against the kernel on `legacy`:
 | **Changes** | `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
 | **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner |
 
+## What the contract has so far
+
+`contract/index.ts` is the contract, and the reference meets all of it. A kernel is five functions over a
+configuration that is never written to: `create`, `step`, `read`, `snapshot` and `idle`.
+
+A state declares:
+
+| Key | Is |
+|---|---|
+| `data`, with `given` | Its fields. Each belongs to the state that declares it: it starts as declared when that state is entered and is gone when it is left. A field marked `given` must be given |
+| `initial`, `states` | The states inside it and the one it starts in |
+| `on`, `internal` | Handlers of events. `internal` takes only what the state itself raised |
+| `answers` | A function, or `{ prepare?, work, done }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing |
+| `postpones` | Names kept while the state is active |
+| `arms` | Timers a handler may set |
+| `holds` | What it holds outside, each `{ args?, acquire, release, acquired?, failed? }` |
+| `write` | A write of its own, `{ args?, work, done }`, launched when it is entered |
+| `run` | Standing work, `{ args?, work, done? }`, dropped when it is left |
+| `setup` | What it raises, tells and arms as it is entered |
+| `invariants` | What is read from each step that changed it |
+
+Settled in it, each a claim in [claims.md](claims.md):
+
+- **What is kept** is kept under the parent of the state that postpones it, the run itself for the root, and ends
+  when that parent is left: an ask as `unavailable`, an event as a trace. How many one parent keeps is bounded.
+- **What is held** is `acquiring`, then `held`, then `releasing`. A state left while one is being acquired has the
+  acquire aborted and what it gives released. The value held stays with the runtime: the kernel knows it by a number.
+- **A state with a write is left only by the write's `done`.** Until the write settles, any other move out of the
+  state is refused, entering it again included. A stop is not refused: it gives the write up, and says so when it
+  has finished.
+- **An answering state left with its work unsettled** is a defect that names it, the work is aborted, and its asker
+  is told `abandoned`. A stop does the same with no defect.
+- **`prepare` may not leave the state that answers.** The change it returns is refused if it does.
+- **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
+
+Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain; the
+gate; peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
+a function of the data.
+
 ## Open
 
 Decided by nobody yet. The exemplars are where each is settled: an exemplar that is awkward to write is a finding
 about one of these.
 
-- **How what is held is spelled**, and whether it is one key or the existing `starts` and `follows` given a release.
-- **How a write of a state's own is spelled**, and what apack's 14 sites that cancel one write to start another do
-  instead: queue the second, refuse it, or fold it into the first.
-- **Whether `setup` and `onExit` remain** for what a step may do, an event raised or a timer set on entry, now that
-  neither is for anything outside.
+- **What is held, past the spelling above.** How a held value reaches the work that needs it, how something held
+  reports what happens to it, and whether a change to what its `args` reads releases it and acquires it again.
+- **What apack's 14 sites that cancel one write to start another do** with `write` as above: postpone the second,
+  refuse it, or fold it into the first.
+- **Whether `setup` remains** for what a step may do, an event raised or a timer set on entry, now that it is for
+  nothing outside. The contract has it and has no `onExit`.
 - **Whether the gate is a second function**, as above, or part of the step's configuration. This document's choice is
   the former and nothing else rests on it yet.
 - **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's

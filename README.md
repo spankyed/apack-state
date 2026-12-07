@@ -2,7 +2,8 @@
 
 The state primitive [apack](https://github.com/spankyed/apack) is built on, as the package `@apackdev/state`.
 
-**`master` holds the kernel that is being built, and nothing here runs yet.** The kernel apack installs today is on
+**`master` holds the kernel that is being built, and the kernel itself is not here yet.** What runs is the reference
+it will be held to. The kernel apack installs today is on
 the [`legacy`](https://github.com/spankyed/apack-state/tree/legacy) branch, which takes fixes for defects and is what
 each `pkg-<commit>` release is packed from.
 
@@ -38,6 +39,23 @@ dependency.
 | [docs/design.md](docs/design.md) | What the kernel is, what a step takes from outside, and what is still open |
 | [docs/claims.md](docs/claims.md) | Everything it claims, and what holds each so far |
 | [docs/paper/state-system-programming.md](docs/paper/state-system-programming.md) | The model it implements |
+
+## What is here
+
+Each layer is a TypeScript project in a folder of its own, and imports only the layers `tools/layers.mjs` lists for
+it.
+
+| Folder | Is |
+|---|---|
+| `contract/` | What a definition is, what a kernel is given and what it gives back |
+| `reference/` | The contract as the simplest program that meets it |
+| `conformance/` | The contract as cases, run against every kernel |
+| `checks/` | What runs the cases: `checks/reference/` against the reference |
+| `tools/` | The ledger of claims, and the checks on the tree |
+
+```bash
+npm ci
+```
 
 ```bash
 npm run check

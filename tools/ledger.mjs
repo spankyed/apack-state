@@ -31,7 +31,8 @@ export function ledgerProblems({ claims, kinds, stages, families }) {
     if (typeof claim.says !== 'string' || !/\S.*\.$/s.test(claim.says)) {
       problems.push(`${at}: says nothing, or what it says does not end in a full stop`)
     }
-    if (typeof claim.from !== 'string' || claim.from.trim() === '') problems.push(`${at}: does not say where it is from`)
+    if (typeof claim.from !== 'string' || claim.from.trim() === '')
+      problems.push(`${at}: does not say where it is from`)
     const reasons = ['withdrawn', 'proposed'].filter((key) => claim[key] !== undefined)
     if (reasons.length === 2) problems.push(`${at}: withdrawn and proposed at once`)
     for (const key of reasons) {

@@ -1,0 +1,267 @@
+// Moving: which states a move leaves and enters, and what becomes of their fields.
+import { define, given, type AnyEvent, type Def, type Output } from '../contract/index.ts'
+import { bench, logOf, of, only, type Case } from './bench.ts'
+import { equal, ok } from './expect.ts'
+
+const num = (value: unknown): number => value as number
+const carrying = (type: string, value: unknown): AnyEvent => Object.assign({ type }, { value })
+const carried = (event: AnyEvent): Record<string, unknown> =>
+  (event as AnyEvent & { value: Record<string, unknown> }).value
+
+export const path: readonly Case[] = [
+  // holds: path.leaves-then-enters
+  {
+    name: 'a move leaves what its new path does not share, innermost first, and enters the rest, outermost first',
+    run: (kernel) => {
+      const entered: string[] = []
+      // Each state sets a timer of its own as it is entered, so the timers taken back are the states left, in order
+      const marked = (name: string): Pick<Def, 'setup' | 'arms'> => ({
+        setup: ({ arm }) => {
+          entered.push(name)
+          arm('t')
+        },
+        arms: { t: { after: 1, expired: () => {} } },
+      })
+      const state = define({
+        ...marked('root'),
+        data: { pick: 'y' },
+        initial: 'a',
+        on: {
+          TO_DEEP: () => ({ at: 'a.x' }),
+          TO_A: () => ({ at: 'a' }),
+          TO_B: () => ({ at: 'b' }),
+          TO_ROOT: () => ({ at: '' }),
+          TO_NOWHERE: () => ({ at: 'a.z' }),
+        },
+        states: {
+          a: {
+            ...marked('a'),
+            initial: (data) => data['pick'] as string,
+            states: {
+              x: { ...marked('a.x'), initial: 'deep', states: { deep: marked('a.x.deep') } },
+              y: marked('a.y'),
+            },
+          },
+          b: marked('b'),
+        },
+      })
+      const b = bench(kernel)
+      const names = new Map<number, string>()
+      /** The states an input entered and left, each in order, and where the path is after. */
+      const move = (out: readonly Output[]): unknown => {
+        const came = entered.splice(0)
+        const order = out.map((output) => output.kind).filter((kind) => kind === 'timer' || kind === 'untimer')
+        const first = order.indexOf('timer')
+        ok(first === -1 || order.lastIndexOf('untimer') < first, 'every state left is left before any is entered')
+        of(out, 'timer').forEach((timer, index) => names.set(timer.timer, came[index] as string))
+        return {
+          entered: came,
+          left: of(out, 'untimer').map((untimer) => names.get(untimer.timer)),
+          at: b.read('s')?.at,
+        }
+      }
+
+      equal(
+        move(b.start('s', state)),
+        { entered: ['root', 'a', 'a.y'], left: [], at: 'a.y' },
+        'a start enters down to the state each starts in',
+      )
+      equal(
+        move(b.event('s', 'TO_DEEP')),
+        { entered: ['a.x', 'a.x.deep'], left: ['a.y'], at: 'a.x.deep' },
+        'a move leaves only what the new path does not share, and goes on to where its target starts',
+      )
+      equal(
+        move(b.event('s', 'TO_A')),
+        { entered: ['a', 'a.y'], left: ['a.x.deep', 'a.x', 'a'], at: 'a.y' },
+        'naming a state the path is under leaves it, innermost first, and enters it again, outermost first',
+      )
+      equal(
+        move(b.event('s', 'TO_B')),
+        { entered: ['b'], left: ['a.y', 'a'], at: 'b' },
+        'and a move across leaves one side and enters the other',
+      )
+
+      for (const type of ['TO_ROOT', 'TO_NOWHERE']) {
+        const out = b.event('s', type)
+        equal(move(out), { entered: [], left: [], at: 'b' }, `${type} moves nowhere`)
+        equal(logOf(out)?.handled, [{ ref: 's', kind: 'event', name: type, outcome: 'refused' }], `${type} is refused`)
+        equal(of(out, 'defect').length, 1, `${type} is reported`)
+      }
+    },
+  },
+
+  // holds: data.goes-with-its-state
+  {
+    name: 'a field starts as declared each time its state is entered, is gone when it is left, and is read from inside it',
+    run: (kernel) => {
+      const saw: Record<string, string[]> = {}
+      const state = define({
+        data: { root: 0 },
+        initial: 'a',
+        run: { args: (data) => Object.keys(data), work: () => {} },
+        on: {
+          WHERE: (_event, { ref, at }) => void (saw['where'] = [ref, at]),
+          A: () => ({ at: 'a' }),
+          B: () => ({ at: 'b' }),
+          BUMP: (_event, { data }) => ({ data: { root: num(data['root']) + 1 } }),
+          SEE: (_event, { data }) => void (saw['root'] = Object.keys(data)),
+        },
+        states: {
+          a: {
+            data: { count: 0 },
+            on: {
+              INC: (_event, { data }) => ({ data: { count: num(data['count']) + 1 } }),
+              SEE_A: (_event, { data }) => void (saw['a'] = Object.keys(data).sort()),
+            },
+          },
+          b: { data: { other: 'x' } },
+        },
+      })
+      const b = bench(kernel)
+      equal(
+        only(b.start('s', state), 'launch').input,
+        ['root'],
+        'the args of what a state declares are made of its fields',
+      )
+      b.event('s', 'WHERE')
+      equal(saw['where'], ['s', 'a'], 'a handler is told where it runs and where the path is')
+      delete saw['where']
+      b.event('s', 'INC')
+      b.event('s', 'INC')
+      b.event('s', 'BUMP')
+      equal(b.read('s')?.data, { root: 1, count: 2 }, 'the fields of every state on the path are its data')
+      b.event('s', 'SEE')
+      b.event('s', 'SEE_A')
+      equal(
+        saw,
+        { root: ['root'], a: ['count', 'root'] },
+        'a handler reads its own state’s fields and those above, and none below',
+      )
+
+      b.event('s', 'B')
+      equal(
+        b.read('s')?.data,
+        { root: 1, other: 'x' },
+        'a field is gone when its state is left, and the state entered brings its own',
+      )
+      b.event('s', 'A')
+      equal(b.read('s')?.data, { root: 1, count: 0 }, 'and starts as declared when its state is entered again')
+      b.event('s', 'INC')
+      b.event('s', 'A')
+      equal(b.read('s')?.data, { root: 1, count: 0 }, 'as it does when its state is left and entered in one move')
+    },
+  },
+
+  // holds: data.given-is-given
+  {
+    name: 'a state is not started or entered without the fields it marks as given',
+    run: (kernel) => {
+      const state = define({
+        data: { id: given },
+        initial: 'a',
+        on: { UNSET: () => ({ data: { id: given } }) },
+        states: {
+          a: { on: { IN: (event) => ({ at: 'b', data: carried(event) }) } },
+          b: { data: { name: given }, on: { OUT: () => ({ at: 'a' }) } },
+        },
+      })
+      const b = bench(kernel)
+      const ungiven = b.start('s', state)
+      equal(
+        [b.read('s'), of(ungiven, 'defect').length],
+        [undefined, 1],
+        'a start that does not give the field starts nothing',
+      )
+      b.start('s', state, { id: 7 })
+      equal(b.read('s'), { at: 'a', data: { id: 7 } }, 'and one that gives it starts')
+
+      const refused = b.event('s', carrying('IN', {}))
+      equal(
+        [b.read('s')?.at, of(refused, 'defect').length],
+        ['a', 1],
+        'a move that does not give the entered state’s field is refused',
+      )
+      b.event('s', carrying('IN', { name: 'n' }))
+      equal(b.read('s'), { at: 'b', data: { id: 7, name: 'n' } }, 'and one that gives it is made')
+
+      const unset = b.event('s', 'UNSET')
+      equal([b.read('s')?.data['id'], of(unset, 'defect').length], [7, 1], 'and a field is not set back to the mark')
+    },
+  },
+
+  // holds: data.definition-checked
+  {
+    name: 'a definition that shadows a field, has nowhere to start or misnames a state is not started',
+    run: (kernel) => {
+      const wrong: Record<string, Def> = {
+        'a field a state above declares': define({ data: { n: 0 }, initial: 'a', states: { a: { data: { n: 1 } } } }),
+        'states and no initial': define({ states: { a: {} } }),
+        'an initial and no states': define({ initial: 'a' }),
+        'an initial that is none of its states': define({ initial: 'b', states: { a: {} } }),
+        'the same, deeper': define({ initial: 'a', states: { a: { initial: 'c', states: { b: {} } } } }),
+        'a field a state two above declares': define({
+          data: { n: 0 },
+          initial: 'a',
+          states: { a: { initial: 'b', states: { b: { data: { n: 1 } } } } },
+        }),
+        'a field named __proto__': define({ data: { ['__proto__']: 0 } }),
+        'states with no state among them': define({ initial: () => 'a', states: {} }),
+        'a state whose name holds a dot': define({ initial: 'a.b', states: { 'a.b': {} } }),
+        'a state with no name': define({ initial: '', states: { '': {} } }),
+      }
+      const b = bench(kernel)
+      for (const [what, state] of Object.entries(wrong)) {
+        const out = b.start('s', state)
+        equal(b.read('s'), undefined, `${what}: nothing is started`)
+        equal(of(out, 'defect').length, 1, `${what}: it is a defect`)
+        equal(logOf(out), undefined, `${what}: in no step`)
+      }
+      b.start('s', define({ data: { n: 0 }, initial: 'a', states: { a: { data: { m: 1 } } } }))
+      equal(b.read('s'), { at: 'a', data: { n: 0, m: 1 } }, 'and one with nothing wrong is')
+    },
+  },
+
+  // holds: path.enters-in-order
+  {
+    name: 'entering a state acquires what it holds, launches its work and runs its setup, and leaving undoes each',
+    run: (kernel) => {
+      const write = (): void => {}
+      const standing = (): void => {}
+      const entry: Pick<Def, 'setup' | 'arms' | 'holds'> = {
+        setup: ({ arm, tell }) => {
+          arm('t')
+          tell({ peer: 'p' }, { type: 'UP' })
+        },
+        arms: { t: { after: 1, expired: () => {} } },
+        holds: { h: { acquire: () => {}, release: () => {} } },
+      }
+      const state = define({
+        initial: 'a',
+        on: { B: () => ({ at: 'b' }) },
+        states: {
+          a: { ...entry, run: { work: standing } },
+          b: { ...entry, run: { work: standing }, write: { work: write, done: () => {} } },
+        },
+      })
+      /** What a step made, without what every step makes. */
+      const made = (out: readonly Output[]): string[] =>
+        out.map((output) => output.kind).filter((kind) => kind !== 'publish' && kind !== 'log')
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      equal(made(started), ['acquire', 'launch', 'timer', 'send'], 'what is held, then the work, then its setup')
+      b.step({ kind: 'acquired', hold: only(started, 'acquire').hold, outcome: { ok: true } })
+
+      const moved = b.event('s', 'B')
+      equal(
+        made(moved),
+        ['untimer', 'abort', 'release', 'acquire', 'launch', 'launch', 'timer', 'send'],
+        'a move takes back the timers, drops the work and releases what was held, and then enters',
+      )
+      ok(
+        of(moved, 'launch').every((launch, index) => launch.fn === [write, standing][index]),
+        'and a write is launched before standing work',
+      )
+    },
+  },
+]

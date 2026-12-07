@@ -1,0 +1,31 @@
+// The conformance suite: the contract as cases. Each takes a kernel and throws where it does not do what the
+// contract says; `// holds:` above a case names the claim it is evidence for. The reference is run against it first,
+// and every kernel after.
+import { asks } from './asks.ts'
+import type { Case } from './bench.ts'
+import { data } from './data.ts'
+import { handlers } from './handlers.ts'
+import { held } from './held.ts'
+import { host } from './host.ts'
+import { observed } from './observed.ts'
+import { path } from './path.ts'
+import { postpone } from './postpone.ts'
+import { step } from './step.ts'
+import { timers } from './timers.ts'
+import { work } from './work.ts'
+
+export type { Case } from './bench.ts'
+
+export const cases: readonly Case[] = [
+  ...step,
+  ...handlers,
+  ...path,
+  ...data,
+  ...observed,
+  ...work,
+  ...asks,
+  ...postpone,
+  ...held,
+  ...timers,
+  ...host,
+]
