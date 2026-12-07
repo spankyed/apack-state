@@ -77,7 +77,10 @@ export interface StepScope {
    * nothing started has nobody to hand it to, and it is ignored.
    */
   readonly report: (event: AnyEvent) => void
-  /** The address of a state declared under `starts` on this state or one above it, running or not. */
+  /**
+   * The address of a state declared under `starts` on this state or one above it, running or not: `<ref>/<name>`,
+   * or `<ref>/<name>/<key>` with the key's `%` written `%25` and its `/` written `%2F`.
+   */
   readonly child: (name: string, key?: string) => string
   /**
    * Launches a read declared under `loads` on this state or one above it again, once this step has handled

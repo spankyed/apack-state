@@ -39,7 +39,7 @@ export const editor = (read: Read) =>
       tab: start({
         from: ['open'],
         each: (data) => data.open,
-        args: (_data, path) => ({ path: path ?? '' }),
+        args: (_data, path) => ({ path }),
         state: tab(read),
       }),
     }),
@@ -66,15 +66,15 @@ export const run = async (kernel: Kernel): Promise<void> => {
   const h = host(kernel)
   h.start('editor', editor(read))
   h.send('editor', { type: 'OPEN', path: 'a.ts' })
-  h.send('editor', { type: 'OPEN', path: 'b.ts' })
+  h.send('editor', { type: 'OPEN', path: 'src/b.ts' })
   await h.turn()
   equal(
-    [h.read('editor/tab/a.ts')?.data, h.read('editor/tab/b.ts')?.data],
+    [h.read('editor/tab/a.ts')?.data, h.read('editor/tab/src%2Fb.ts')?.data],
     [
       { path: 'a.ts', text: null },
-      { path: 'b.ts', text: null },
+      { path: 'src/b.ts', text: null },
     ],
-    'a tab runs for each open file, given its path',
+    'a tab runs for each open file, given its path, at an address its path is one part of',
   )
 
   h.send('editor', { type: 'CLOSE', path: 'a.ts' })
@@ -83,11 +83,11 @@ export const run = async (kernel: Kernel): Promise<void> => {
   equal(h.read('editor/tab/a.ts'), undefined, 'and stops it, with no handler doing either')
 
   finish.get('a.ts')?.('late')
-  finish.get('b.ts')?.('text of b')
+  finish.get('src/b.ts')?.('text of b')
   await h.settled()
   equal(
-    [h.read('editor')?.data, h.read('editor/tab/b.ts')?.data['text']],
-    [{ open: ['b.ts'], ready: ['b.ts'] }, 'text of b'],
+    [h.read('editor')?.data, h.read('editor/tab/src%2Fb.ts')?.data['text']],
+    [{ open: ['src/b.ts'], ready: ['src/b.ts'] }, 'text of b'],
     'the tab that is open tells the editor it has loaded, and the one that closed tells it nothing',
   )
   ok(h.idle() && h.defects().length === 0, 'with nothing owed and nothing reported')

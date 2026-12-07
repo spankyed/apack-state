@@ -1553,8 +1553,11 @@ const drainOwner = (w: Working, owner: string): void => {
 
 // ---- What a state declares follows from its data ----
 
+/** A key as one part of an address: its `%` and its `/` written so that no two keys share a part. */
+const part = (key: string): string => key.replaceAll('%', '%25').replaceAll('/', '%2F')
+
 const childRef = (ref: string, name: string, key: string | undefined): string =>
-  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key}`
+  key === undefined ? `${ref}/${name}` : `${ref}/${name}/${part(key)}`
 
 const declaredAt = (w: Working, entry: number, kind: Decl['kind'], name: string): Decl =>
   must(w.cfg.decls.find((d) => d.entry === entry && d.kind === kind && d.name === name))
@@ -1620,11 +1623,10 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
   if (!again && d.values !== undefined && values.every((value, at) => Object.is(value, d.values?.[at]))) return d
   try {
     const keys: readonly (string | undefined)[] = declared.each === undefined ? [undefined] : declared.each(data)
+    if (thenable(keys)) throw new Error('its each is synchronous, and gives what could be awaited')
     if (!Array.isArray(keys) || (declared.each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
-    if (d.kind === 'starts' && keys.some((key) => typeof key === 'string' && key.includes('/')))
-      throw new Error('its each gives a key that holds a /, which parts an address')
     const wanted = keys.flatMap((key) => askFor(d, declared, data, key) ?? [])
     return setDecl(w, d, { values, wanted })
   } catch (error) {
