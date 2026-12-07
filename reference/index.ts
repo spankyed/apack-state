@@ -410,14 +410,19 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
             },
           )
         }
-        if (work.from !== undefined) {
-          answer(w, work.from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
+        // Its asker as it is now: work dropped earlier in this leaving may have been it, and was told then
+        const from = w.cfg.work.find((other) => other.id === work.id)?.from
+        if (from !== undefined) {
+          answer(w, from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
         }
       } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
     }
     w.cfg = {
       ...w.cfg,
-      work: w.cfg.work.map((work) => (work.entry === entry && work.flying ? { ...work, flying: false } : work)),
+      // Dropped work answers nobody: its asker, if it had one, was told just now
+      work: w.cfg.work.map((work) =>
+        work.entry === entry && work.flying ? { ...work, flying: false, from: undefined } : work,
+      ),
     }
 
     w.cfg = {

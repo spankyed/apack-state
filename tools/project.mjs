@@ -12,7 +12,8 @@ import { codeOf } from './source.mjs'
 const COMPILED = /\.(?:[cm]?ts|tsx)$/
 const WILD = /[*?]/
 // A file with no program in it that could fail to compile
-const DECLARES = /\.d\.[cm]?ts$/
+// A declaration file: `.d.ts`, and since the compiler reads `a.d.json.ts` as one, any name that holds `.d.` before it
+const DECLARES = /\.d\.(?:[^/]+\.)?[cm]?ts$/
 // A wildcard does not stand for a name that begins with a dot, a file's or a directory's
 const SHOWN = '(?!\\.)'
 
@@ -108,6 +109,9 @@ export function projectIncludes(config) {
     ((file) => file.split(path.sep).includes('node_modules') || (built !== undefined && under(built, file)))
   const named = (file) => COMPILED.test(file) && (listed.has(file) || (included(file) && !excluded(file)))
   // A file that asks not to be checked is taken at its word wherever it says so: this errs towards not counting
-  const checked = (file) => !DECLARES.test(file) && !fs.readFileSync(file, 'utf8').includes('@ts-nocheck')
+  // A project that says `noCheck` compiles its files and checks none of them
+  const unchecked = configs.find((each) => each.config.compilerOptions?.noCheck !== undefined)
+  const checks = unchecked === undefined || unchecked.config.compilerOptions.noCheck === false
+  const checked = (file) => checks && !DECLARES.test(file) && !fs.readFileSync(file, 'utf8').includes('@ts-nocheck')
   return (file) => named(file) && checked(file)
 }
