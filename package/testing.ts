@@ -20,7 +20,7 @@ export const manualClock = (start = 0): ManualClock => {
     now: () => now,
     after: (ms, run) => {
       const id = made++
-      timers.set(id, { due: now + Math.max(0, ms), run })
+      timers.set(id, { due: now + ms, run })
       return () => void timers.delete(id)
     },
     advance: (ms) => {

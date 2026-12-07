@@ -68,12 +68,9 @@ const reading = (system: System, ref: string): { readonly box: ShallowRef<unknow
   all.at.set(ref, found)
   found.readers += 1
   const mine = all
-  let over = false
   return {
     box: found.box,
     done: () => {
-      if (over) return
-      over = true
       found.readers -= 1
       if (found.readers > 0) return
       mine.at.delete(ref)

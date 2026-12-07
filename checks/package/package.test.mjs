@@ -43,6 +43,8 @@ test('a component reads a state by name, is told when a step that changed it lea
     return bound
   })
   equal(seen, [0], 'it reads what the state shows, by the name it resolved')
+  // Another component reading the same, with nothing of its own watching
+  const quiet = setup(() => useState('counter')).got
   got.send({ type: 'INC' })
   await sys.settled()
   equal(seen, [0, 1], 'and again when a step that changed it has left')
@@ -51,7 +53,7 @@ test('a component reads a state by name, is told when a step that changed it lea
   equal(seen, [0, 1], 'a step of another state tells it nothing')
 
   await sys.stop(handle)
-  equal(got.state.value.data.n, 1, 'through a stop it keeps the last it read')
+  equal([got.state.value.data.n, quiet.state.value.data.n], [1, 1], 'through a stop it keeps the last it read')
   sys.start('pack/counter', counter)
   await sys.settled()
   equal(got.state.value.data.n, 0, 'until the state runs there again')
@@ -83,8 +85,7 @@ test('a component follows a state another started, by a handle that may change',
   equal(got.item.state.value?.data.n, 0, 'and as what it is once it runs, under a key written as an address is')
   equal(sys.read(sys.at('list/item/b%2Fc'))?.data.n, 0, 'which is where the kernel started it')
   key.value = 'a'
-  await nextTick()
-  equal(got.item.state.value?.data.n, 1, 'and the handle it is given next is the one it reads')
+  equal(got.item.state.value?.data.n, 1, 'and the handle it is given next is the one it reads, at once')
 })
 
 test('a component in an app given no system, or reading where no state has run, is told so', (t) => {
@@ -120,8 +121,28 @@ test('two components reading one state share one box, and the system is listened
   equal([one.bound.state.value.data.n, two.bound.state.value.data.n], [1, 1], 'and both read the change')
   one.scope.stop()
   equal(listening, ['on'], 'which goes on while one still reads')
+  // One that reads another state, and one that follows a handle that changes
+  watched.start('t', counter)
+  const key = ref('s')
+  const other = effectScope()
+  const followed = other.run(() =>
+    app.runWithContext(() => [binding.useState('t'), binding.useState(() => ({ ref: key.value }))]),
+  )
+  key.value = 't'
+  key.value = 's'
   two.scope.stop()
-  equal(listening, ['on', 'off'], 'and ends with the last')
+  equal(listening, ['on'], 'and while any state is read')
+  watched.send(watched.at('t'), { type: 'INC' })
+  await sys.settled()
+  equal(followed[0].state.value.data.n, 1, 'whose readers are still told')
+  other.stop()
+  equal(listening, ['on', 'off'], 'and ends with the last reader, whatever handles it had followed')
+  const again = mount()
+  equal(listening, ['on', 'off', 'on'], 'a component that reads after that is listened for anew')
+  again.bound.send({ type: 'INC' })
+  await sys.settled()
+  equal(again.bound.state.value.data.n, 2, 'and told')
+  again.scope.stop()
 })
 
 test('a clock moved by hand runs each timer as it falls due, in order', () => {
@@ -132,7 +153,10 @@ test('a clock moved by hand runs each timer as it falls due, in order', () => {
   clock.after(10, () => ran.push(['b', clock.now()]))
   const back = clock.after(20, () => ran.push(['taken back']))
   back()
-  equal(clock.pending(), 3, 'three are set')
+  clock.after(-5, () => ran.push(['past', clock.now()]))
+  equal(clock.pending(), 4, 'four are set')
+  clock.advance(0)
+  equal(ran.splice(0), [['past', 100]], 'one set for a time already past is due now')
   clock.advance(9)
   equal([ran, clock.now()], [[], 109], 'none is due before its time')
   clock.advance(11)
@@ -145,8 +169,10 @@ test('a clock moved by hand runs each timer as it falls due, in order', () => {
     ],
     'those due run in the order due, then the order set, at their time',
   )
-  clock.advance(100)
-  equal([ran.at(-1), clock.now(), clock.pending()], [['c', 130], 220, 0], 'and the clock is where it was moved to')
+  clock.advance(10)
+  equal([ran.at(-1), clock.now(), clock.pending()], [['c', 130], 130, 0], 'one due at the time moved to runs')
+  clock.advance(90)
+  equal(clock.now(), 220, 'and the clock is where it was moved to')
 })
 
 test('a wait settles when the state is so, and listens no longer', async () => {
@@ -182,7 +208,7 @@ test('a guard keeps the defects a system reports, and two systems are joined and
   const teller = state()({
     data: { got: 0 },
     on: {
-      TELL: (_e, { tell }) => tell({ peer: 'far' }, { type: 'GOT' }),
+      TELL: (event, { tell }) => tell({ peer: event.to }, { type: 'GOT' }),
       GOT: (_e, { data }) => ({ data: { got: data.got + 1 } }),
     },
   })
@@ -194,11 +220,14 @@ test('a guard keeps the defects a system reports, and two systems are joined and
   const far = backend.start('far', teller)
   guard.check()
   const part = connect(window, backend)
-  window.send(near, { type: 'TELL' })
+  window.send(near, { type: 'TELL', to: 'far' })
   await Promise.all([window.settled(), backend.settled()])
   equal(backend.read(far)?.data.got, 1, 'what the window tells a name it has no peer for reaches the backend')
+  backend.send(far, { type: 'TELL', to: 'near' })
+  await Promise.all([window.settled(), backend.settled()])
+  equal(window.read(near)?.data.got, 1, 'and what the backend tells reaches the window the same way')
   part()
-  window.send(near, { type: 'TELL' })
+  window.send(near, { type: 'TELL', to: 'far' })
   await window.settled()
   equal([backend.read(far)?.data.got, guard.defects.length], [1, 1], 'and parted, it is a defect that reaches nobody')
   throws(() => guard.check(), /1 defect\(s\): far was told GOT, and nothing has that name/)
