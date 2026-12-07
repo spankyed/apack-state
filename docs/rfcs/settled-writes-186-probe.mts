@@ -1,8 +1,6 @@
 // Probes for the durability gate of #186, beside docs/rfcs/settled-writes.md (section 4). Written against #186 at
-// `cf44e5b`. The first four cases assert what that head does about the four defects the RFC found at `3f858a2`, so
-// each passes where the defect is fixed. The fifth asserts the defect that head still has, so it passes where the
-// defect is reproduced, and fails once it is fixed. To run it, copy this file to `checks/rfc-probe-check.mts` in a
-// checkout of that change:
+// `d7a598f`. Each case asserts what that head does about one of the five defects the RFC lists, so each passes where
+// its defect is fixed. To run it, copy this file to `checks/rfc-probe-check.mts` in a checkout of that change:
 //
 //   npx vitest run --project node checks/rfc-probe-check.mts --reporter=verbose --disable-console-intercept
 //
@@ -178,13 +176,13 @@ run([
     },
   ],
   [
-    'defect: a commit that is durable is reported lost when one before it was',
+    'fixed 5: a commit that is durable is told its rows were kept when one before it was lost',
     async () => {
       const { store, outcomes, b } = await acrossEpochs()
       strictEqual(store.host.durable(b), 'durable')
-      console.log('outcome of the durable commit:', JSON.stringify(outcomes[2]))
       strictEqual(outcomes[2]!.ok, false)
-      ok(outcomes[2]!.failure!.message.includes(LOST), outcomes[2]!.failure!.message)
+      ok(outcomes[2]!.failure!.message.includes('rows were kept'), outcomes[2]!.failure!.message)
+      ok(!outcomes[2]!.failure!.message.includes(LOST), outcomes[2]!.failure!.message)
     },
   ],
 ])

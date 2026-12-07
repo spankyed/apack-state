@@ -6,7 +6,7 @@ Request for comments, December 6, 2026
 before it merges, a fifth to own-work of every kind that can follow it, a sixth that leaves one way to write work
 that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
-with one defect left in #186 of the five found there. Section 5 says what that contract asks of graceful drain
+with five defects found in #186, all fixed at its present head. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
 described so they can be scheduled, and section 7 answers the nine questions it asked. Nothing here adds a
 top-level export or a second kind of thing: it is a contract for work a state already declares.
@@ -28,7 +28,7 @@ Section 10 has the order.
 defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
 of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
-builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2` and again at `cf44e5b`, apack's `monorepo` at
+builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2`, at `cf44e5b` and at `d7a598f`, apack's `monorepo` at
 `1b6afd4107`
 (`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
 ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
@@ -648,11 +648,10 @@ commit of an epoch.
 ### The defects in #186
 
 Four were found by reading the change at `3f858a2` beside hardwood's code, and each was reproduced by a probe that
-asserted it. #186 at `cf44e5b` fixes all four and has one defect of its own, the fifth below.
-[settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against that head: four cases assert what
-each fix does and pass, and a fifth asserts the defect that is left and passes. Its store is made by hand, since a
-commit has to fail after its unit ran: a `transact` that throws before running it is taken as the kernel's own
-throw.
+asserted it. #186 at `cf44e5b` fixed all four and had one defect of its own, the fifth below, which `d7a598f` fixes.
+[settled-writes-186-probe.mts](settled-writes-186-probe.mts) is written against `d7a598f`: five cases, one for each
+defect, assert what its fix does, and all pass. Its store is made by hand, since a commit has to fail after its unit
+ran: a `transact` that throws before running it is taken as the kernel's own throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -683,7 +682,7 @@ throw.
    `lost` stops the system and drops what is behind it, as now. Fixed at `cf44e5b`: the watermark is gone, and the
    queue lets out its head only while `durable` answers for the head's own number. `gateCommit` still takes the
    larger of a step's number and the queue's last, which only picks the number to wait behind.
-5. **A commit that is durable is reported lost when one before it was.** This is in `cf44e5b` and not in
+5. **A commit that is durable is reported lost when one before it was.** This was in `cf44e5b` and not in
    `3f858a2`. When the head is answered `lost`, `resolveLost` stops the system and drops every entry behind it with
    the head's reason, so each asker is told its commit "was lost before reaching disk". Within an epoch that is
    true of all of them. Across a recovery it is not: an entry that committed in the next epoch can be durable, its
@@ -691,7 +690,8 @@ throw.
    dropped is asked `durable` for its own number and worded by the answer. `lost` keeps the words it has, `durable`
    says the rows were kept and the system stopped before the step's output left, and `not_yet` is the unknown
    outcome of the third defect. Posted on
-   [#186](https://github.com/spankyed/apack-state/pull/186#issuecomment-7474185527).
+   [#186](https://github.com/spankyed/apack-state/pull/186#issuecomment-7474185527), and fixed at `d7a598f`: the
+   asker of a durable commit is told "This step's rows were kept, but an earlier commit failed durability".
 
 All of this can be modelled now. The model runs against the contract (within an epoch a watermark that only moves
 forward, or `lost` from one commit on; a recovery that loses a tail and opens a new epoch) on `checks/store.mts`'s
@@ -892,7 +892,7 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 - #186's gate check (7 cases) and #182's owned-execution check (24) pass, each at its own head. The whole suite was
   not run on either.
 - Section 4's defects are probed against a store made by hand, which answers as hardwood's `Hold::durable`
-  reads. The probe was run on #186 at `cf44e5b`, and #186's own checks were not run again at that head. No recovery
+  reads. The probe was run on #186 at `d7a598f`, and #186's own checks were not run here at that head. No recovery
   was run on hardwood or on elmdb.
 - Section 4's worker, refusal and non-syncing `durable` are built in elmdb's hardwood crate (elmdb#324), read in its
   diff and not run here. `admin.durable` and `admin.waitDurable` are not in JavaScript, and the receipt's `readSeq`
@@ -950,10 +950,10 @@ properties hold, and not when its cases pass.
 5. **The gate, built again on the kernel of step 3**, as a draft pull request of this repository's own. It can start
    as soon as step 3 is in and does not wait for step 4. #186 is read for it and is not merged or rebased: it has
    neither #181 nor #182 under it, and each pair of the three conflicts in `src/kernel.ts` (section 9). What it takes
-   from #186 at `cf44e5b` is the queue that every launch leaves by, no watermark in the kernel, `readSeq` as the
-   barrier of a step that wrote nothing, and a refused wait answered as unknown. What it does that #186 does not is
-   the fifth defect of section 4 and point 4 of section 5.1. After step 3 everything that awaits is declared work, so
-   it holds all of it with no further change in apack.
+   from #186 at `d7a598f` is the queue that every launch leaves by, no watermark in the kernel, `readSeq` as the
+   barrier of a step that wrote nothing, a refused wait answered as unknown, and each entry dropped worded by its own
+   answer. What it does that #186 does not is point 4 of section 5.1. After step 3 everything that awaits is declared
+   work, so it holds all of it with no further change in apack.
 
    It is built against the store's contract of section 4 on `checks/store.mts`'s frontier, and stays a draft until
    elmdb v3 gives JavaScript that contract. At [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not:
