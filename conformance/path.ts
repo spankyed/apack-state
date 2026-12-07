@@ -214,15 +214,6 @@ export const path: readonly Case[] = [
           initial: 'a',
           states: { a: { initial: 'b', states: { b: { write: { work: () => {}, done: () => {} } } } } },
         }),
-        'an answer with work on a state that declares a write': define({
-          write: { work: () => {}, done: () => {} },
-          answers: { A: { work: () => {}, done: () => {} } },
-        }),
-        'an answer with work under a state that declares a write': define({
-          write: { work: () => {}, done: () => {} },
-          initial: 'a',
-          states: { a: { answers: { A: { work: () => {}, done: () => {} } } } },
-        }),
         'postpones that is not a list': define({ postpones: 'PING' as never, on: { IN: () => {} } }),
         'postpones that lists what is not a name': define({ postpones: ['A', 1] as never }),
         'a write with no work': define({ write: {} as never }),
@@ -261,14 +252,20 @@ export const path: readonly Case[] = [
       b.start('s', define({ data: { n: 0 }, initial: 'a', states: { a: { data: { m: 1 } } } }))
       equal(b.read('s'), { at: 'a', data: { n: 0, m: 1 } }, 'and one with nothing wrong is')
       const beside = define({
-        answers: { A: { work: () => {}, done: () => {} } },
         initial: 'w',
-        states: { w: { postpones: ['X'], write: { work: () => {}, done: () => {} }, answers: { B: () => 1 } }, x: {} },
+        states: {
+          w: {
+            postpones: ['X'],
+            write: { work: () => {}, done: () => {} },
+            answers: { B: { work: () => {}, done: () => 1 } },
+          },
+          x: {},
+        },
       })
       equal(
         [of(b.start('t', beside), 'defect'), b.read('t')?.at],
         [[], 'w'],
-        'as is one whose answer with work is above its write, and whose answer under it has none',
+        'as is one that postpones a list of names, and one that answers with work beside its write',
       )
       const again = b.start('s', define({ data: { other: 1 } }))
       equal(

@@ -1,6 +1,6 @@
 // Work: declared, launched by an output, applied in a step of its own, and awaited when it is dropped.
-import { define } from '../contract/index.ts'
-import { bench, logOf, of, only, type Case } from './bench.ts'
+import { answered, define, type Outcome } from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
 export const work: readonly Case[] = [
@@ -67,6 +67,42 @@ export const work: readonly Case[] = [
       equal(of(b.settle(second, { ok: true, value: 2 }), 'stopped').length, 1, 'the last piece settling does')
       ok(kernel.idle(b.config), 'and the system is idle')
       equal(dones, 0, 'what dropped work gave was ignored')
+    },
+  },
+
+  // holds: write.is-a-state
+  {
+    name: 'an answer’s done is a move like any other beside a write, so which settles first decides',
+    run: (kernel) => {
+      const state = define({
+        initial: 'w',
+        answers: { SLOW: { work: () => {}, done: () => answered('saved', { at: 'idle' }) } },
+        states: { w: { write: { work: () => {}, done: () => ({ at: 'idle' }) } }, idle: {} },
+      })
+      const kindOf = (outcome: Outcome | undefined): string =>
+        outcome === undefined ? 'none' : outcome.ok ? 'ok' : outcome.failure.kind
+
+      const first = bench(kernel)
+      const write = only(first.start('s', state), 'launch').work
+      const slow = only(first.ask('s', 'SLOW', 'asker'), 'launch').work
+      const early = first.settle(slow)
+      equal(
+        [kindOf(answersTo(early, 'asker')[0]), of(early, 'defect').length, first.read('s')?.at],
+        ['failed', 1, 'w'],
+        'a done that would leave a state whose write has not settled is refused, and its ask fails',
+      )
+      first.settle(write)
+      equal(first.read('s')?.at, 'idle', 'and the write’s done still makes its move')
+
+      const second = bench(kernel)
+      const before = only(second.start('s', state), 'launch').work
+      const after = only(second.ask('s', 'SLOW', 'asker'), 'launch').work
+      second.settle(before)
+      equal(
+        [answersTo(second.settle(after), 'asker'), second.read('s')?.at],
+        [[{ ok: true, value: 'saved' }], 'idle'],
+        'once the write has settled the same done is taken',
+      )
     },
   },
 
