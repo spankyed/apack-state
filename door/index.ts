@@ -274,10 +274,13 @@ type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I ext
   readonly states: infer T
 }
   ? {
+      /** Where the shape names one state, that one. A shape that names a state it does not have defines nothing. */
       readonly initial: S extends { readonly initial: infer First }
-        ? [One<First, Names<S>>] extends [never]
-          ? Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
-          : One<First, Names<S>>
+        ? [First] extends [Names<S>]
+          ? [One<First, Names<S>>] extends [never]
+            ? Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+            : One<First, Names<S>>
+          : never
         : Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
       readonly states: { readonly [K in keyof T & string]: Typed<R, Join<H, K>, T[K], E, A, I> }
     }
