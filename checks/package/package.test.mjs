@@ -84,6 +84,14 @@ test('a component follows a state another started, by a handle that may change',
   await sys.settled()
   equal(got.item.state.value?.data.n, 0, 'and as what it is once it runs, under a key written as an address is')
   equal(sys.read(sys.at('list/item/b%2Fc'))?.data.n, 0, 'which is where the kernel started it')
+  key.value = 'b/c'
+  got.item.send({ type: 'INC' })
+  await sys.settled()
+  equal(
+    [sys.read(sys.at('list/item/b%2Fc'))?.data.n, sys.read(sys.at('list/item/a'))?.data.n, got.item.child('x').ref],
+    [1, 1, 'list/item/b%2Fc/x'],
+    'what it sends, and the addresses it gives, are of the state it follows now',
+  )
   key.value = 'a'
   equal(got.item.state.value?.data.n, 1, 'and the handle it is given next is the one it reads, at once')
 })
@@ -173,6 +181,13 @@ test('a clock moved by hand runs each timer as it falls due, in order', () => {
   equal([ran.at(-1), clock.now(), clock.pending()], [['c', 130], 130, 0], 'one due at the time moved to runs')
   clock.advance(90)
   equal(clock.now(), 220, 'and the clock is where it was moved to')
+  for (const by of [-30, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    throws(() => clock.advance(by), /is not a time to move it by/, `it is not moved by ${by}`)
+  }
+  equal(clock.now(), 220, 'so it never goes back')
+  clock.after(10, () => clock.advance(100))
+  clock.advance(20)
+  equal(clock.now(), 330, 'and a timer that moves it further leaves it where it moved it to')
 })
 
 test('a wait settles when the state is so, and listens no longer', async () => {
@@ -230,6 +245,21 @@ test('a guard keeps the defects a system reports, and two systems are joined and
   window.send(near, { type: 'TELL', to: 'far' })
   await window.settled()
   equal([backend.read(far)?.data.got, guard.defects.length], [1, 1], 'and parted, it is a defect that reaches nobody')
+  const lost = []
+  const alone = system({ clock: manualClock(), onDefect: (defect) => void lost.push(defect.message) })
+  const apart = alone.start('far', teller)
+  const window2 = system({ clock: manualClock() })
+  const near2 = window2.start('near', teller)
+  connect(window2, alone)()
+  alone.send(apart, { type: 'TELL', to: 'near' })
+  await Promise.all([alone.settled(), window2.settled()])
+  equal(
+    [window2.read(near2)?.data.got, lost],
+    [0, ['near was told GOT, and nothing has that name']],
+    'as what the backend tells is, since both sides are parted',
+  )
+  alone.close()
+  window2.close()
   throws(() => guard.check(), /1 defect\(s\): far was told GOT, and nothing has that name/)
   ok(guard.defects[0].message.includes('far'))
   window.close()

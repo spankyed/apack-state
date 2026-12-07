@@ -5,7 +5,10 @@ import type { Shape } from '../door/index.ts'
 import type { Clock, Defect, Handle, Shown, System } from '../runtime/index.ts'
 
 export interface ManualClock extends Clock {
-  /** Moves the time on, running each timer that falls due, in the order they fall due and then the order set. */
+  /**
+   * Moves the time on, running each timer that falls due, in the order they fall due and then the order set. The
+   * time never goes back: an amount below nothing is refused, and a timer that moves the clock further leaves it there.
+   */
   readonly advance: (ms: number) => void
   /** How many timers are set and have neither run nor been taken back. */
   readonly pending: () => number
@@ -24,6 +27,8 @@ export const manualClock = (start = 0): ManualClock => {
       return () => void timers.delete(id)
     },
     advance: (ms) => {
+      if (!Number.isFinite(ms) || ms < 0)
+        throw new Error(`a clock is moved on, and ${String(ms)} is not a time to move it by`)
       const until = now + ms
       for (;;) {
         let next: number | undefined
@@ -38,7 +43,8 @@ export const manualClock = (start = 0): ManualClock => {
         now = Math.max(now, timer.due)
         timer.run()
       }
-      now = until
+      // A timer may have moved the clock on itself, and it does not go back
+      now = Math.max(now, until)
     },
     pending: () => timers.size,
   }
