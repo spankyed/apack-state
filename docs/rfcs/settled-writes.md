@@ -11,16 +11,16 @@ with five defects found in #186, all fixed at its present head. Section 5 says w
 described so they can be scheduled, and section 7 answers the nine questions it asked. Nothing here adds a
 top-level export or a second kind of thing: it is a contract for work a state already declares.
 
-**Decided, 2026-12-07.** The three that were open are accepted:
+**Decided, 2026-12-07.** The three that were open are accepted, and the order is set:
 
-- **Sections 2.5 and 2.6 are one change**, the next after #182. It adds `raise` to work and makes an `async` handler
+- **#181 and #186 merge**, in either order. The gate rule of section 4 stands as written: every launch waits for
+  `D`, and the declaration that lets a launch go ahead is not built.
+- **Sections 2.5 and 2.6 are one change**, the next after those. It adds `raise` to work and makes an `async` handler
   not compile, and apack-state's own checks and documents move in it.
-- **apack moves in one change**, which is its pin moving to that commit. It never pins a commit where both forms
-  compile, so its typecheck lists every site and proves the move finished.
-- **The gate rule of section 4**, as written: every launch waits for `D`. The declaration that lets a launch go ahead
-  is not built.
-- **The gate is built again, after those**, in a change of its own on the kernel as it then is. #186 is what it is
-  built from and may never merge. Nothing waits for #186.
+- **Drain is built after that change**, once, on the kernel as it then is. #182 is what it is built from and is
+  closed without merging.
+- **apack moves in one change**, which is its pin moving to the commit that has drain. It never pins a commit where
+  both forms compile, so its typecheck lists every site and proves the move finished.
 
 Section 10 has the order.
 
@@ -731,7 +731,8 @@ way a write can be left unsettled has an answer:
 
 `stop` stays the one way to give a write up on purpose.
 
-#182 is cut from `master` and #181 is not in it. Five things have to be decided where they meet:
+#182 is cut from `master` and #181 is not in it. Five things have to be decided where they meet, and by section 10
+they are built in the change that builds drain again, with #182 read for it and not merged:
 
 1. **A drain should wait for the work, not for the question.** #182 counts a state as busy while it has a call
    pending, a question open, a `run` body or a load in flight, or a handler's or a release's promise that has not
@@ -860,7 +861,7 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    - A read that may be dropped is written under `loads`. An answer that reads is settled as any answer is.
 4. **Does the bus answer asks?** No. It is not a state, and it takes three events sent to it and refuses the rest.
    What is asked of apack is one ask the bus answers itself, `STOP_PACK`, in the queue that already routes asks to
-   systems. Its stop is then an awaited `sys.drain` on that path once #182 is in (section 5.1).
+   systems. Its stop is then an awaited `sys.drain` on that path once drain is in (sections 5.1 and 10).
 5. **Sites 611 and 677.** Nothing moves. The second claim is `registry.claimPackOperation(manifest.id)`, an insert
    into a set, made in the installer's `beforePlace` callback (`system.ts:597` and `:665`). `installFromDirectory`
    calls that callback without awaiting it, just before it places the directory. It is not a step and waits for
@@ -927,38 +928,20 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 
 ## 10. Sequence and gates
 
-Five changes in a line. Each brings its own properties, under `@apackdev/orderings`, on the
-memory store, exhaustively where that is feasible and from a seed where it is not. A change is accepted when its
-properties hold, and not when its cases pass.
+Four changes in a line. Each brings its own properties, under `@apackdev/orderings`, on the memory store,
+exhaustively where that is feasible and from a seed where it is not. A change is accepted when its properties hold,
+and not when its cases pass.
 
-1. **#181, with sections 2.1 to 2.4.** Its properties:
+1. **#181 and #186 merge**, in either order. A trial merge of the two at earlier heads conflicted in one place in
+   `src/kernel.ts` (section 9), which the second to merge resolves. #186 at `d7a598f` has the five defects of
+   section 4 fixed, and does nothing for a store that is a plain `transact`, so it changes nothing in apack until
+   elmdb v3 gives JavaScript the store's contract. At
+   [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are
+   not in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. #181's properties:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - a thrown refusal leaves no row and no word of its step, and a returned one leaves both;
-2. **#182, rebuilt on #181.** Both change `src/kernel.ts` and five of the same other files, and a merge resolved by
-   hand type-checks and hangs one of #182's cases (section 9), so it is a rebuild and not a resolution. Points 1, 2
-   and 5 of section 5.1 are cases in `checks/owned-execution-check.mts`. Its property:
-   - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
-3. **Sections 2.5 and 2.6, in one change.** `raise` on work, the answer an `internal` event declares (section 7,
-   question 6), and the types that refuse an `async` handler and an `async run`. apack-state's own checks and
-   documents move in the same change, so no commit has the old form beside its replacement. Its property:
-   - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
-4. **apack moves, in one change.** Its pin goes from where it is to the commit of step 3, with every site moved: the
-   37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
-   question 2. What section 2 lists is deleted in it. The terminal's 12 sites are read for where they keep their
-   phase, which is what section 2.5 cannot hold. That is apack's change and not this repository's.
 
-5. **The gate, built again on the kernel of step 3**, as a draft pull request of this repository's own. It can start
-   as soon as step 3 is in and does not wait for step 4. #186 is read for it and is not merged or rebased: it has
-   neither #181 nor #182 under it, and each pair of the three conflicts in `src/kernel.ts` (section 9). What it takes
-   from #186 at `d7a598f` is the queue that every launch leaves by, no watermark in the kernel, `readSeq` as the
-   barrier of a step that wrote nothing, a refused wait answered as unknown, and each entry dropped worded by its own
-   answer. What it does that #186 does not is point 4 of section 5.1. After step 3 everything that awaits is declared
-   work, so it holds all of it with no further change in apack.
-
-   It is built against the store's contract of section 4 on `checks/store.mts`'s frontier, and stays a draft until
-   elmdb v3 gives JavaScript that contract. At [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not:
-   `admin.durable` and `admin.waitDurable` are not in the binding, and `readSeq` is not yet hardwood's
-   `Tx::reads_from()`. Its properties:
+   #186's:
    - with a frontier, no work is launched by a step whose commit `D` has not passed, and none by a step that is lost;
    - an entry held when a later step fails is let out or dropped by what the store answers for it, and is never
      reported lost while it is not;
@@ -967,7 +950,24 @@ properties hold, and not when its cases pass.
    - a wait the store refuses is answered as unknown, and never as lost;
    - a commit a recovery lost is never let out, whatever is durable in a later epoch;
    - a commit that is durable is never reported lost, whatever was lost before it;
+2. **Sections 2.5 and 2.6, in one change.** `raise` on work, the answer an `internal` event declares (section 7,
+   question 6), and the types that refuse an `async` handler and an `async run`. It also says what the scope given
+   to work keeps of `outside`, `defer` and `onExit`, which this document has not decided: each is a way for work to
+   start something a drain then has to find. apack-state's own checks and documents move in the same change, so no
+   commit has the old form beside its replacement. Its property:
+   - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
+3. **Drain, built on the kernel of step 2**, in a change of its own. #182 is read for it and is closed without
+   merging. It conflicts with `master`, with #181 and with #186, a merge with #181 resolved by hand hangs one of its
+   cases (section 9), and part of what it handles is an `async run`, which step 2 removes. After step 2 there is one
+   kind of thing that awaits, launched by the kernel, so a drain waits on the promise the kernel started and on
+   nothing wrapped around it. The five points of section 5.1 are built in it. Its properties:
+   - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
+   - a drain does not resolve while work it interrupted, or a cleanup of that work, is still running;
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
+4. **apack moves, in one change.** Its pin goes from where it is to the commit of step 3, with every site moved: the
+   37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
+   question 2. What section 2 lists is deleted in it. The terminal's 12 sites are read for where they keep their
+   phase, which is what section 2.5 cannot hold. That is apack's change and not this repository's.
 
 The follow-ups of section 6 come each when its trigger is met. The run combinators wait for theirs, and for
 section 2.1 to be in.
