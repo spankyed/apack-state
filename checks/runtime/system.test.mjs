@@ -309,7 +309,8 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: what work asks of a peer is asked of the first system joined, with the step that launched it`, async (t) => {
     const logs = []
-    const window = make(t, kernel, { name: 'window' })
+    const faults = []
+    const window = make(t, kernel, { name: 'window', onFault: (error) => void faults.push(error) })
     const backend = make(t, kernel, { log: (step, from) => void logs.push(from) })
     const second = make(t, kernel)
     const asked = []
@@ -380,7 +381,7 @@ for (const [name, kernel] of kernels) {
       const said = await got(`bad ${JSON.stringify(nobody)}`, page(nobody))
       ok(String(said).includes('neither a name nor a peer'), `work that asks ${JSON.stringify(nobody)} has failed`)
     }
-    equal([window.defects, backend.defects], [[], []], 'with no defect')
+    equal([window.defects, backend.defects, faults], [[], [], []], 'with no defect, and no fault')
   })
 
   test(`${name}: what work asked of a peer is given up when the work ends, is dropped, or its system closes`, async (t) => {

@@ -858,7 +858,11 @@ for (const [name, kernel] of kernels) {
             done: () => 'never',
           },
           CLOSED: {
-            work: async (_input, { ask }) => void ends.push(await ask({ peer: 'far' }, 'CLOSED', undefined)),
+            work: async (_input, { ask }) => {
+              // Once it has waited it asks outside any step, so what closes the system as it is asked closes it then
+              await Promise.resolve()
+              ends.push(await ask({ peer: 'far' }, 'CLOSED', undefined))
+            },
             done: () => 'never',
           },
         },
@@ -877,6 +881,19 @@ for (const [name, kernel] of kernels) {
     await tick()
     equal([asked, went], [['CLOSED'], ['CLOSED']], 'an ask given up while it was being made is given up, once')
     equal(ends[1]?.failure?.kind, 'unconfirmed', 'and ends as its system did')
+    // A host given no way to ask a peer
+    const alone = host({ kernel, store, clock })
+    const said = []
+    alone.start(
+      's',
+      define({
+        answers: {
+          FAR: { work: (_input, { ask }) => ask({ peer: 'far' }, 'GET', undefined), done: (outcome) => outcome.value },
+        },
+      }),
+    )
+    said.push(await alone.ask('s', 'FAR').outcome)
+    equal(said[0].value?.failure?.kind, 'unavailable', 'has no peer that answers: one that is asked is unavailable')
   })
 
   // holds: work.asks-a-peer
