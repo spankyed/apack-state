@@ -1,7 +1,2 @@
-# Keep LF across every checkout (matches oxfmt's default LF on Windows, macOS, and Linux).
+# Keep LF across every checkout, on Windows, macOS and Linux.
 * text=auto eol=lf
-etc/** text eol=lf
-docs/errors.md text eol=lf
-
-# Merged entry by entry where a checkout has the driver (npm run mutants:merge-install), and as text where not
-mutants.allowed.json merge=mutants-list

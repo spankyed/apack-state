@@ -1,10 +1,10 @@
-// Nothing this repository runs puts the package on npm. The package goes out as a `.tgz` on each `master` commit's
+// Nothing this repository runs puts the package on npm. The package goes out as a `.tgz` on each `legacy` commit's
 // prerelease (`.github/workflows/packages.yml`), and the registry is never written: no workflow, and no script of the
 // manifest a workflow can run, may call a command that writes to a registry, use a tool made to, or hold a token for
 // one. A workflow reads no secret but the `GITHUB_TOKEN`, so no npm token can reach one under any name. It fails
 // naming each line that breaks this, and CI runs it on every push.
 //
-//   npm run workflows:check
+//   node scripts/workflows-check.mjs
 //   node scripts/workflows-check.mjs <directory>   (a copy of the repository, to see it fail)
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -38,7 +38,9 @@ const files = fs
   .filter((name) => /\.ya?ml$/.test(name))
   .map((name) => path.join(WORKFLOWS, name))
 if (files.length === 0) throw new Error(`No workflows in ${WORKFLOWS}`)
-const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts ?? {}
+// A tree with no manifest has no script a workflow could run
+const MANIFEST = path.join(ROOT, 'package.json')
+const scripts = fs.existsSync(MANIFEST) ? (JSON.parse(fs.readFileSync(MANIFEST, 'utf8')).scripts ?? {}) : {}
 
 const broken = []
 for (const file of files) {
