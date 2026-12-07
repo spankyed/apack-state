@@ -199,7 +199,14 @@ Settled in it, each a claim in [claims.md](claims.md):
   answerer may.
 - **A path has at most one write.** A definition with a write under a state that declares one is not started.
 - **A write whose `done` fails is over.** The failure is reported, and the state is then left as any other is.
-- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for.
+- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for. Past
+  the limit on steps nothing is a step, a start included: it is refused with the limit's one defect and no log.
+- **A state with a write in flight answers nothing that needs work.** A definition with an answer written
+  `{ work, done }` on a state that declares a write, or under one, is not started: whichever settled first would fail
+  the other. An answer with work on a state above the write is held to the rules every move is.
+- **A promise is no value a handler gives.** `answered(promise)` and `prepared(promise)` are refused as an `async`
+  handler is.
+- **What is frozen at its top is frozen through all the same**, data and inputs alike.
 - **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
   `release`, a handler that is no function.

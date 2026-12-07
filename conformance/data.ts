@@ -25,6 +25,9 @@ export const data: readonly Case[] = [
         },
         on: {
           SET: (event) => ({ data: { extra: valueOf(event) } }),
+          MAKE: () => ({ data: { extra: { deep: [{ x: 1 }] } } }),
+          TOP: () => ({ data: { extra: Object.freeze({ deep: [{ x: 1 }] }) } }),
+          PUSH: (_event, { data }) => void (data['extra'] as { deep: unknown[] }).deep.push(1),
           BAD: () => ({ data: { extra: handed, nope: 1 } }),
         },
       })
@@ -49,9 +52,35 @@ export const data: readonly Case[] = [
         'so a write to it throws',
       )
 
+      const ring: { self?: unknown; inner: unknown[] } = { inner: [] }
+      ring.self = ring
+      b.event('s', carrying('SET', ring))
+      ok(Object.isFrozen(ring) && Object.isFrozen(ring.inner), 'a value that holds itself is frozen through too')
+
+      for (const made of ['MAKE', 'TOP']) {
+        b.event('s', made)
+        const built = b.read('s')?.data['extra'] as { deep: { x: number }[] }
+        ok(
+          Object.isFrozen(built) && Object.isFrozen(built.deep) && Object.isFrozen(built.deep[0]),
+          `${made}: a change a handler builds is frozen through, whether or not its top was frozen already`,
+        )
+        const before = b.config
+        equal(
+          logOf(b.event('s', 'PUSH'))?.handled[0]?.outcome,
+          'threw',
+          `${made}: so a handler that writes to it fails`,
+        )
+        equal(
+          kernel.read(before, 's')?.data['extra'],
+          { deep: [{ x: 1 }] },
+          `${made}: and what was read stays as it was`,
+        )
+      }
+      const kept = b.read('s')?.data['extra']
+
       const out = b.event('s', 'BAD')
       equal(of(out, 'defect').length, 1, 'a change to a field no state declares is refused')
-      ok(b.read('s')?.data['extra'] === extra, 'and is not made')
+      ok(b.read('s')?.data['extra'] === kept, 'and is not made')
       ok(!Object.isFrozen(handed) && !Object.isFrozen(handed.deep), 'and what it handed over stays unfrozen')
     },
   },
