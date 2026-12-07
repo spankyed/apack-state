@@ -345,25 +345,30 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
       commit += 1
       if (watermark) {
         const mine = commit
-        // A store confirms a group of commits at once: all it was given by the time it gets to it
-        schedule.later(lane('store'), () =>
+        // A store confirms a commit by itself, or a group at once: all it was given by the time it gets to it
+        const confirms = (upTo: () => number): void =>
           turn(() => {
-            if (lost || mine <= durable) return
+            const reach = upTo()
+            if (lost || reach <= durable) return
             const loses = options.loses
-            if (loses !== undefined && loses <= commit) {
-              durable = Math.max(durable, loses - 1)
+            if (loses !== undefined && loses <= reach) {
+              const kept = Math.max(durable, loses - 1)
               if (mine < loses) {
+                if (kept === durable) return
+                durable = kept
                 into({ kind: 'durable', upTo: durable })
                 return
               }
+              durable = kept
               lost = true
               into({ kind: 'lost', durable, why: `the store lost commit ${loses}` })
               return
             }
-            durable = commit
+            durable = reach
             into({ kind: 'durable', upTo: durable })
-          }),
-        )
+          })
+        schedule.later(lane('store'), () => confirms(() => mine))
+        schedule.later(lane('store group'), () => confirms(() => commit))
       }
     }
     if (input.kind === 'ask') asked.add(input.from)
