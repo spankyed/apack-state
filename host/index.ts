@@ -575,7 +575,7 @@ export const host = (ports: Ports): Host => {
     const commit = store.committed()
     if (input.kind === 'ask' && !open.has(input.from)) open.set(input.from, {})
     // The answer to an ask that was given up may be held still, and the name is that ask's until it has left
-    if (input.kind === 'asker-gone' && open.has(input.from)) {
+    if (input.kind === 'asker-gone' && open.get(input.from)?.going) {
       if (store.watermark && commit > durable) open.set(input.from, { goneBy: commit })
       else open.delete(input.from)
     }
@@ -665,6 +665,8 @@ export const host = (ports: Ports): Host => {
       if (input.kind === 'ask' && open.has(input.from)) {
         throw new Error(`${input.from} has an ask, and a name is one ask's until its answer can no longer leave`)
       }
+      // The name is this ask's from here, though it is taken only once it is its turn
+      if (input.kind === 'ask') open.set(input.from, {})
       send(input)
     },
     read: (ref) => kernel.read(shown, ref),
