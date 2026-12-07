@@ -547,7 +547,8 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A value is as deep as it is**: the contract has no limit on depth, and a kernel walks a value without the stack.
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
 - **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host
-  refuses a second ask under a name that has one open, by throwing. An ask given no name is given one of its own.
+  refuses a second ask under a name that has one open, by throwing. An ask given no name, and one work makes, is
+  given a name no open ask has.
 - **Rows a view hands as it is followed are rows of it.**
 - **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.

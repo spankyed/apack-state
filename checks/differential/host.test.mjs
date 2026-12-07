@@ -568,6 +568,50 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 
+  test(`${name}: a name the host makes for an ask is one no open ask has`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      let launched
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        watch: {
+          stepped: ({ outputs }) => void (launched ??= outputs.find((output) => output.kind === 'launch')?.work),
+        },
+      })
+      h.start(
+        's',
+        define({
+          answers: {
+            WAIT: { work: () => 'waited', done: (outcome) => outcome.ok && outcome.value },
+            INNER: {
+              work: async (_input, { ask }) => (await ask('s', 'NOW', undefined)).value,
+              done: (outcome) => outcome.ok && outcome.value,
+            },
+            NOW: () => 'now',
+          },
+        }),
+      )
+      // Askers that chose the names the host would make next, and hold them open
+      const first = h.ask('s', 'WAIT', undefined, { from: 'ask 1' })
+      const unnamed = h.ask('s', 'NOW')
+      const inner = h.ask('s', 'INNER', undefined, { from: 'inner' })
+      const held = h.ask('s', 'WAIT', undefined, { from: `work ${launched + 1} ask 1` })
+      return async () => {
+        const outcomes = await Promise.all([first, unnamed, inner, held].map((asking) => asking.outcome))
+        equal(
+          outcomes.map((outcome) => outcome.ok && outcome.value),
+          ['waited', 'now', 'now', 'waited'],
+          'each ask ends with its own answer: the one given no name, and the one its work made',
+        )
+      }
+    })
+    ok(orders > 1, `it ran ${orders} order`)
+    t.diagnostic(`${orders} orders`)
+  })
+
   test(`${name}: an asker that has gone, of a system that goes on, aborts the work of its ask`, async (t) => {
     let went = 0
     const orders = await everyOrder((schedule) => {

@@ -363,7 +363,9 @@ export const host = (ports: Ports): Host => {
               },
               ask: (to, ask, args) =>
                 new Promise((resolve) => {
-                  const from = `work ${work} ask ${++asked}`
+                  let from = `work ${work} ask ${++asked}`
+                  // A name the host makes is one no open ask has
+                  while (open.has(from)) from = `work ${work} ask ${++asked}`
                   if (closed !== undefined) {
                     resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
                     return
@@ -602,8 +604,9 @@ export const host = (ports: Ports): Host => {
       send(input)
     },
     ask: (to, ask, args, asker) => {
-      const from = asker?.from ?? `ask ${++asks}`
-      if (open.has(from)) throw new Error(`${from} has an ask open, and a name is one open ask's`)
+      let from = asker?.from ?? `ask ${++asks}`
+      if (asker?.from === undefined) while (open.has(from)) from = `ask ${++asks}`
+      else if (open.has(from)) throw new Error(`${from} has an ask open, and a name is one open ask's`)
       let gone = (): void => {}
       const outcome = new Promise<Outcome>((resolve) => {
         open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })
