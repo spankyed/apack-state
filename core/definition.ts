@@ -174,6 +174,8 @@ const uncallable = (def: Def, where: string): string | undefined => {
     for (const [name, declared] of entriesOf(def, kind)) {
       const what = `${where} ${kind} ${name}`
       if (!table(declared)) return `${what} with what is not a declaration`
+      // A name and a key are each one part of an address, so neither holds what parts it
+      if (kind === 'starts' && name.includes('/')) return `${what}, a name that holds a /, which parts an address`
       if (!maybe(declared['each']) || !maybe(declared['args']))
         return `${what} with an each or an args that is not a function`
       const from = declared['from']

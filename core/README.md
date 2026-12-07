@@ -14,7 +14,8 @@ It was written from the contract, the design, the claims, the cases and the refe
 
 ## What each structure costs
 
-`n` is how many states run, `d` how deep one state's path is, `f` how many fields are declared on that path. A map
+`n` is how many states run, `d` how deep one state's path is, `f` how many fields are declared on that path, and
+`s` how many states one was started under, each by the one before. A map
 lookup or change walks at most seven nodes of at most 32 slots, and then, where `c` keys have the same hash, a
 balanced tree of those `c` in the order of the keys, at most `1.45 log2(c + 2)` deep. That is `log n` below. An
 address and an asker's token are whatever a host passes, so they can be chosen to hash alike; what that costs is
@@ -22,7 +23,7 @@ the log of how many do, never their count.
 
 | Structure | Is | Costs |
 |---|---|---|
-| The configuration | Fifteen bindings, frozen | A step copies the bindings, not what they hold |
+| The configuration | Twenty-one bindings, frozen | A step copies the bindings, not what they hold |
 | `running` | A map from address to running state | `log n` to read or change one state |
 | A running state | Its path as levels, its data as one flat record, what a reader is given | `d` to change a level |
 | A level | One entry of a state: its timers, holds, work in flight, write, and what was kept under it | By what it owns |
@@ -30,9 +31,17 @@ the log of how many do, never their count.
 | `askers` | A map from an asker's token to its work in flight and what is kept for it | `log n`, then what it is owed |
 | `askedBy` | The same, from the id of work that asked: an ask made by work is under both | `log n`, then what it is owed |
 | A chain | The asks a piece of work answers at the end of, each link sharing the one above | One link for each launch |
-| `gone`, `stopping` | Runs that were stopped and are still owed, and the stops waiting for them | `log n` |
+| A line | A run and the runs it was started under, outermost first, held by what is owed under them | `s` a start |
+| `under` | For each run, how much is owed under it: its own work and holds, and one for each owing state it started | `log n` |
+| `waits`, `stopping` | The stop each stopped run is waited for by, and each stop with how many runs it waits for | `log n` |
+| `owners` | For each owner, the states its starts began, how much they are owed, and the drains that wait | `log n` |
+| `decls` | What states declare under `starts`, `follows` and `loads`, by the place each came to be at | `log n` |
+| A declaration | What it was last asked from, what it asked for by key, and what it has live by id and by key | `log` of its keys |
+| `dirty` | The declarations that may not be as their data asks, each whole or by the keys that may differ | `log n` |
+| `follows` | The declaration each view that is followed belongs to, by the follow's id | `log n` |
+| `reloads` | The reloads a halted step did not get to, for the next step | Their number |
 | `busy` | A count of work not settled and holds being acquired or released | Nothing: `idle` reads it |
-| A definition | A tree of nodes, each with tables chained to its parent's | Its size, once for each `start` |
+| A definition | A tree of nodes with tables chained to the parent's, and the states it starts read with it | Its size, once for each `start` input |
 | The gate | The steps held, as a map by their place in the order they committed | `log` of how many are held |
 
 ## What each input costs
@@ -53,7 +62,15 @@ the log of how many do, never their count.
 | What was kept becoming due | What is kept under that run, sorted |
 | `asker-gone` | What that asker is owed, sorted: no other asker is looked at |
 | Work ending or being dropped | What that work asked and is owed, sorted: no other work is looked at |
-| `stop` of one state | What it owns. A stop finishing is found by a count, not by looking |
+| `stop` of one state | What it and the states it started own. A stop finishing is found by a count, not by looking |
+| Work or a hold coming to be owed, or settling | One count, and `s` more only for the first or the last owed under a run |
+| `drain` | What that owner's states own. No other owner's state is looked at, and its end is found by a count |
+| A write to a field | A lookup for each field written, then one mark for each declaration that is asked from it |
+| Reconciling | The declarations marked, sorted by place. One whose fields hold what they held is not asked |
+| A declaration asked | Its `each`, and its `args` for each key, then `log` of its keys to begin or end each that differs |
+| A state starting another | What entering its path costs: its definition was read with its starter's |
+| `view` | `log n` to find the declaration by the follow's id, then its handler |
+| A reload | `log n` to find the read, its `args` for the key named, and the one piece of work under that key |
 | `stop` of all | `n log n`: every state is stopped, newest first |
 | A handler that fails | Nothing to undo the configuration: the bindings it began with are put back |
 | Ending a step | Its outputs and the fields it changed |
@@ -61,7 +78,8 @@ the log of how many do, never their count.
 | The gate: the store durable further | `log h` for each step that leaves. The first that must wait ends it |
 | The gate: a loss or a stop | `h`: every step held leaves or is dropped |
 
-Nothing costs by how much is running besides `snapshot` and a stop of everything, which touch everything.
+Nothing costs by how much is running besides `snapshot` and a stop of everything, which touch everything. A step
+that changes no field a declaration is asked from, and enters no state, reconciles nothing.
 
 ## Why it is shaped so
 
@@ -89,6 +107,18 @@ Nothing costs by how much is running besides `snapshot` and a stop of everything
   kept under a state on the same path, so the path is put together again only once everything left is taken down.
 - **An ask is under whoever is owed it.** Its work and where it is kept are noted under its asker and, where work
   made it, under that work. Either ending finds exactly its own, and strikes them from the other.
+- **What is owed is counted where it is waited for.** A stop waits for the runs it stopped, and a run for what it
+  and the states it started are owed. Each run holds one number, and a run owed anything counts as one under the
+  run that started it, so work settling crosses off one number, and walks up the line only when it was the last
+  owed under its run. A drain waits on one number for its owner. Neither looks at what else is in flight.
+- **A declaration is looked at only when it may differ.** Entering a state marks what it declares, a write marks
+  the declarations asked from the fields it wrote, found through a table chained like the others, a reload marks
+  its own under the key it names, and a circle marks its own whole. A step reconciles the marked ones in the
+  order they came to be, which is the order the reference finds them in by looking at all of them.
+- **What a declaration has live is under its key and under its id.** What comes back names an id and what the
+  data asks for names a key, so each finds its own without the declaration's other keys being looked at.
+- **A state a state starts was read with it.** A definition and every definition it starts are checked and read
+  once, at the `start` input, each once however often it is reached, so one that starts its own kind ends.
 - **Rows are not here.** A handler runs inside the unit it is given, and the kernel never sees a row.
 
 ## What holds it
@@ -96,5 +126,7 @@ Nothing costs by how much is running besides `snapshot` and a stop of everything
 `checks/core/conformance.test.mjs` runs every case of `conformance/` and every exemplar on it.
 `checks/core/differential.test.mjs` steps it beside the reference over sequences drawn from a seed, and compares
 every output, every readable state, the rows, whether anything is in flight, and whether the configuration was
-given back, after each input. `checks/core/gate.test.mjs` does the same for the gate, and `checks/core/map.test.mjs`
-holds the map to the language's own.
+given back, after each input. It holds a few sequences written by hand too, for what a seed rarely draws: the
+order reads are launched again and ended in, and a read that cannot be asked again.
+`checks/core/gate.test.mjs` steps the gate beside the reference's in the same way, and
+`checks/core/map.test.mjs` holds the map to the language's own.

@@ -3,7 +3,9 @@
 // Functions are compared by identity.
 //
 // Two things are not drawn, since the reference throws out of a step for them and nothing could be compared: two
-// declarations of one running state that give the same address, and a reload under a key that is a symbol.
+// declarations of one running state that give the same address, and a reload under a key that cannot be written
+// as JSON, a big integer say. Nor is a reload under an object that writes itself as a text key, which the
+// reference takes for that key.
 //
 //   node --test 'checks/core/differential.test.mjs'
 //
@@ -297,6 +299,8 @@ const kid = define({
   holds: { h1: hold },
   starts: { grand: { from: ['want'], args: argsOne('want', 'grand'), state: leaf } },
   loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done, progress } },
+  // Only a state's name is a part of an address: a view's may hold a /
+  follows: { 'a/b': { feature: 'f', view: 'slash', updated } },
 })
 
 const host = define({
@@ -381,6 +385,9 @@ const broken = [
     { initial: 'a', states: { a: { initial: 'b', states: { b: { internal: [] } } } } },
     { starts: [] },
     { starts: { a: null } },
+    { starts: { 'a/b': { state: {} } } },
+    { starts: { 'a/b': null } },
+    { starts: { a: { state: { starts: { 'b/': { state: {} } } } } } },
     { starts: { a: { state: 5 } } },
     { starts: { a: { state: { on: 5 } } } },
     { starts: { a: { state: { data: { n: 0 } }, each: 1 } } },
@@ -506,7 +513,7 @@ const under = (ref) => (/\/(grand|always|deep)$/.test(ref) ? leaf : ref.endsWith
 const KEYS = ['k1', 'k2', 'k3']
 // What is declared, and what is not; a key, none, and what is no key
 const DECLARED = ['kid', 'solo', 'always', 'rows', 'rows', 'once', 'inner', 'sub', 'deep', 'me', 'nope']
-const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 5]
+const KEYED = [undefined, undefined, 'k1', 'k2', 'k3', 'k4', 'k1', 'k2', 5, '5', null, 'k/2', Symbol('no key')]
 const OWNERS = [undefined, undefined, 'o1', 'o1', 'o2']
 const ASKERS = ['q1', 'q2', 'q3']
 const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', 'WHAT', 'toString']
@@ -566,6 +573,8 @@ const drawArgs = (rng) => {
   if (roll < 0.84) return { n: 1, want: { sub: { n: rng.below(2) }, grand: rng.chance(0.6) ? {} : null, me: {} } }
   if (roll < 0.88) return { n: { deep: [rng.below(2)] } }
   if (roll < 0.92) return { zzz: 1 }
+  // A list, and a table that holds what the list does under the same keys: they are not the same
+  if (roll < 0.97) return rng.pick([[1], { 0: 1, length: 1 }])
   return rng.pick([7, 'text', [1], 'throw', 'reads', 'awaits', { n: given }])
 }
 
@@ -574,7 +583,20 @@ const drawKeyed = (rng) => {
   const roll = rng.next()
   const keys =
     roll < 0.06
-      ? rng.pick(['throw', 'k1', 7, null, ['k1', 'k1'], [1], ['k1', undefined], [, 'k2']])
+      ? rng.pick([
+          'throw',
+          'k1',
+          7,
+          null,
+          ['k1', 'k1'],
+          [1],
+          ['k1', undefined],
+          // A list with a place that holds nothing, which no key is read from
+          Object.assign(Array(2), { 1: 'k2' }),
+          ['k1', 'k/2'],
+          ['/'],
+          ['/', '/'],
+        ])
       : KEYS.filter(() => rng.chance(0.5)).sort(() => rng.next() - 0.5)
   if (rng.chance(0.05)) return { keys, args: rng.pick(['throw', undefined, null, 7]) }
   const args = {}
@@ -657,8 +679,24 @@ const drawMisuse = (rng) => {
   ])
 }
 
+/**
+ * A handler that reloads all of a read and one key of it, and leaves that key with args that cannot be asked: the
+ * read is asked once, however many reloads name it, so it is one defect and not one for each.
+ */
+const drawReloads = (rng) => {
+  const key = rng.pick(KEYS)
+  const ops = [
+    ['reload', 'rows', undefined],
+    ['reload', 'rows', key],
+  ]
+  const rows = drawKeyed(rng)
+  if (typeof rows.args === 'object' && rows.args !== null) rows.args[key] = rng.pick(['throw', 'awaits', { n: 1 }])
+  return { ops: rng.chance(0.7) ? ops : ops.reverse(), next: { data: { want: { rows } } }, bag: { n: 0 } }
+}
+
 function drawProgram(rng, depth, shape) {
   if (depth <= 0 || rng.chance(0.15)) return undefined
+  if (shape?.wants === true && rng.chance(0.02)) return drawReloads(rng)
   const ops = []
   for (let count = rng.below(4); count > 0; count--) {
     const roll = rng.next()
@@ -676,7 +714,10 @@ function drawProgram(rng, depth, shape) {
       if (names === undefined && rng.chance(0.85)) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
       else {
         const name = names !== undefined && rng.chance(0.85) ? rng.pick(names) : rng.pick(DECLARED)
-        ops.push([roll < 0.935 ? 'reload' : 'child', name, rng.pick(KEYED)])
+        const key = rng.pick(KEYED)
+        ops.push([roll < 0.935 ? 'reload' : 'child', name, key])
+        // Now and then two keys of one read, which are launched again in the order they are asked for
+        if (roll < 0.935 && key !== undefined && rng.chance(0.4)) ops.push(['reload', name, rng.pick(KEYS)])
       }
     } else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
     else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
@@ -689,6 +730,9 @@ function drawProgram(rng, depth, shape) {
   }
   // Now and then frozen at its top and not below, as a careless caller would hand it over
   const program = { ops, next: drawNext(rng, depth, shape), bag: { n: 0 } }
+  // A handler that reloads one key often changes what is asked for under the others too
+  if (shape?.wants === true && ops.some((op) => op[0] === 'reload' && op[2] !== undefined) && rng.chance(0.6))
+    program.next = { data: { want: drawWant(rng) } }
   return rng.chance(0.1) ? Object.freeze(program) : program
 }
 
@@ -737,14 +781,24 @@ const drawInput = (rng, flight, index) => {
   // Mostly the two addresses a sequence starts something at, and now and then where what they start runs
   const ref = () => {
     const roll = rng.next()
-    if (roll < 0.7) return REFS[rng.below(2)]
+    // Of the two, mostly one where something runs, so that most of what is sent finds a state to handle it
+    if (roll < 0.7) return flight.tops.size > 0 && rng.chance(0.8) ? rng.pick([...flight.tops]) : REFS[rng.below(2)]
     if (roll < 0.9 && flight.under.size > 0) return rng.pick([...flight.under])
     return roll < 0.95 ? rng.pick(UNDER)[0] : rng.pick(REFS)
   }
   const shapeAt = (to) => flight.shapes.get(to) ?? (to.includes('/') ? SHAPES.get(under(to)) : undefined)
   // What comes back belongs to one address or the other, and which is not known here
   const either = () => flight.shapes.get(REFS[rng.below(2)])
+  const starting = () => {
+    // Now and then at an address a state would start one at, which is then taken
+    const under = rng.chance(0.1) ? rng.pick(UNDER) : undefined
+    const to = under?.[0] ?? rng.pick(REFS)
+    flight.shapes.delete(to)
+    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(DEFS)))
+  }
   const event = () => {
+    // Where nothing runs at all, mostly something is started, so that a sequence does not end at its first stop
+    if (flight.tops.size === 0 && rng.chance(0.6)) return starting()
     const to = ref()
     return { kind: 'event', to, event: drawEvent(rng, 3, shapeAt(to)) }
   }
@@ -808,13 +862,7 @@ const drawInput = (rng, flight, index) => {
     const outcome = rng.chance(0.8) ? { ok: true } : failed(rng, undefined)
     return { kind: 'released', hold: some(flight.releasing, flight.used), outcome }
   }
-  if (roll < 0.92) {
-    // Now and then at an address a state would start one at, which is then taken
-    const under = rng.chance(0.1) ? rng.pick(UNDER) : undefined
-    const to = under?.[0] ?? rng.pick(REFS)
-    flight.shapes.delete(to)
-    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(DEFS)))
-  }
+  if (roll < 0.92) return starting()
   if (roll < 0.96) {
     if (rng.chance(0.25)) {
       flight.shapes.clear()
@@ -920,9 +968,9 @@ const note = (flight, outputs) => {
     else if (output.kind === 'log') {
       // The states that states started, which run for as long as the log says they are somewhere
       for (const [ref, changed] of Object.entries(output.step.changed)) {
-        if (!ref.includes('/')) continue
-        if (changed.at === undefined) flight.under.delete(ref)
-        else flight.under.add(ref)
+        const running = ref.includes('/') ? flight.under : flight.tops
+        if (changed.at === undefined) running.delete(ref)
+        else running.add(ref)
       }
     }
   }
@@ -946,6 +994,11 @@ const tally = (seen, outputs, began) => {
   for (const output of outputs) {
     if (output.kind === 'drained' && began !== 'drain') count('drained, once what it waited for had settled')
     if (output.kind === 'stopped' && began !== 'stop') count('stopped, later than the step that stopped it')
+    if (output.kind === 'ended') {
+      const log = outputs.find((other) => other.kind === 'log')
+      const now = log?.step.handled.some((handled) => handled.kind === 'stop' && handled.ref === output.ref)
+      count(now ? 'ended, in the step that stopped it' : 'ended, later than the step that stopped it')
+    }
     count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
     if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
     if (output.kind === 'trace' && output.about === 'ignored') {
@@ -958,10 +1011,8 @@ const tally = (seen, outputs, began) => {
     if (output.kind === 'answer' && !output.outcome.ok && output.outcome.failure.message.includes('has ended'))
       count('answer abandoned: the work that asked ended')
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
-    if (output.kind === 'stopped' || output.kind === 'drained')
-      count(
-        `${output.kind}, ${output.ref?.includes('/') ? 'a state a state started, ' : ''}gave up ${Math.min(output.gaveUp.length, 3)}`,
-      )
+    if (output.kind === 'stopped' || output.kind === 'drained' || output.kind === 'ended')
+      count(`${output.kind}, gave up ${Math.min(output.gaveUp.length, 3)}`)
     if (output.kind === 'answer' && output.outcome.ok && JSON.stringify(output.outcome.value)?.includes(`"${THEN}"`))
       count('answer ok, with a field named then')
     if (output.kind === 'launch' && JSON.stringify(output.input)?.includes(`"${THEN}"`))
@@ -1028,6 +1079,7 @@ const sequence = (seed, seen) => {
     timers: [],
     follows: [],
     under: new Set(),
+    tops: new Set(),
     used: [],
     shapes: new Map(),
   }
@@ -1124,6 +1176,138 @@ test(`the kernel and the reference agree over ${SEQUENCES} sequences drawn from 
     )
   // A sequence that takes no step compares nothing: most inputs here must be steps
   ok(steps > SEQUENCES * (LENGTH / 3), `only ${steps} steps were taken in ${SEQUENCES * LENGTH} inputs`)
+})
+
+// ---- Sequences written by hand, for what a seed rarely draws ----
+
+/** Steps both kernels through the same inputs and holds every output to be the same. Gives the reference's. */
+const both = (name, inputs) => {
+  const sides = [reference, core].map((kernel) => ({ kernel, config: kernel.create() }))
+  const all = []
+  for (const [index, given] of inputs.entries()) {
+    const input = { at: index, ...given }
+    const [theirs, ours] = sides.map((side) => {
+      const stepped = side.kernel.step(side.config, input)
+      side.config = stepped.config
+      return stepped.outputs
+    })
+    deepStrictEqual(ours, theirs, `${name}: the outputs differ at input ${index}, ${show(input)}`)
+    all.push(theirs)
+  }
+  return all
+}
+const kinds = (outputs, kind) => outputs.filter((output) => output.kind === kind)
+
+test('the kernel and the reference agree on sequences written for what a seed rarely draws', () => {
+  const read = (input) => input
+  const nothing = () => {}
+
+  // What one step launched again, and then no longer asks for, is ended in the order it was launched. The state
+  // it starts anew reports as it is set up, which is the one way a handler runs after a step has launched again.
+  const reporter = define({
+    data: { v: 0 },
+    setup: (scope) => {
+      if (scope.data.v > 0) scope.report({ type: 'OFF' })
+    },
+  })
+  for (const keys of [
+    ['a', 'b'],
+    ['b', 'a'],
+    ['b', 'c', 'a'],
+  ]) {
+    const again = (scope) => {
+      for (const key of ['a', 'b', 'c']) scope.reload('rows', key)
+    }
+    const reader = define({
+      data: { keys, v: 0, off: false },
+      starts: { kid: { from: ['v'], args: (data) => ({ v: data.v }), state: reporter } },
+      loads: {
+        rows: {
+          from: ['keys'],
+          each: (data) => data.keys,
+          args: (data, key) => (data.off ? undefined : { key }),
+          work: read,
+          done: nothing,
+        },
+      },
+      on: {
+        AGAIN: (_event, scope) => (again(scope), { data: { v: 1 } }),
+        OFF: (_event, scope) => (again(scope), { data: { off: true } }),
+      },
+    })
+    const [, outputs] = both(`reloads of ${keys}`, [
+      { kind: 'start', ref: 'p', state: reader },
+      { kind: 'event', to: 'p', event: { type: 'AGAIN' } },
+    ])
+    // Each read is dropped, launched again in the order its keys are asked for, and dropped again
+    const launched = kinds(outputs, 'launch')
+    deepStrictEqual(
+      launched.map((output) => output.input.key),
+      keys,
+    )
+    deepStrictEqual(
+      kinds(outputs, 'abort')
+        .slice(keys.length)
+        .map((output) => output.id),
+      launched.map((output) => output.work),
+    )
+  }
+
+  // A reload of one key leaves what the same step no longer asks for under another key to be ended
+  const narrowed = define({
+    data: { keys: ['a', 'b'] },
+    loads: {
+      rows: { from: ['keys'], each: (data) => data.keys, args: (_data, key) => key, work: read, done: nothing },
+    },
+    on: { DROP: (_event, scope) => (scope.reload('rows', 'a'), { data: { keys: ['a'] } }) },
+  })
+  const [, dropped] = both('a reload of one key and a key dropped', [
+    { kind: 'start', ref: 'p', state: narrowed },
+    { kind: 'event', to: 'p', event: { type: 'DROP' } },
+  ])
+  ok(kinds(dropped, 'abort').length === 2 && kinds(dropped, 'launch').length === 1)
+
+  // A list and a table that holds what the list does under the same keys are not the same args
+  const shaped = define({
+    data: { shape: [1] },
+    loads: { rows: { from: ['shape'], args: (data) => data.shape, work: read, done: nothing } },
+    on: { TABLE: () => ({ data: { shape: { 0: 1, length: 1 } } }) },
+  })
+  const [, reshaped] = both('args that are a list, then a table', [
+    { kind: 'start', ref: 'p', state: shaped },
+    { kind: 'event', to: 'p', event: { type: 'TABLE' } },
+  ])
+  ok(kinds(reshaped, 'abort').length === 1 && kinds(reshaped, 'launch').length === 1)
+
+  // A read that cannot be asked again is one defect however many reloads name it, and goes on as it was
+  const failing = define({
+    data: { keys: ['a', 'b'], bad: false },
+    loads: {
+      rows: {
+        from: ['keys'],
+        each: (data) => data.keys,
+        args: (data, key) => {
+          if (data.bad) throw new Error('the args were asked to throw')
+          return key
+        },
+        work: read,
+        done: nothing,
+      },
+    },
+    on: {
+      BAD: () => ({ data: { bad: true } }),
+      ALL: (_event, scope) => (scope.reload('rows'), scope.reload('rows', 'a')),
+      ONE: (_event, scope) => (scope.reload('rows', 'a'), scope.reload('rows', 'b'), scope.reload('rows', 'a')),
+    },
+  })
+  const [, , all, one] = both('reloads of a read whose args throw', [
+    { kind: 'start', ref: 'p', state: failing },
+    { kind: 'event', to: 'p', event: { type: 'BAD' } },
+    { kind: 'event', to: 'p', event: { type: 'ALL' } },
+    { kind: 'event', to: 'p', event: { type: 'ONE' } },
+  ])
+  ok(kinds(all, 'defect').length === 1 && kinds(all, 'abort').length === 0)
+  ok(kinds(one, 'defect').length === 2 && kinds(one, 'abort').length === 0)
 })
 
 test('a limit that is no count is refused by both, in the same words', () => {

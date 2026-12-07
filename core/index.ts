@@ -201,6 +201,14 @@ interface Stopping {
   readonly gaveUp: readonly string[]
   /** How many of the runs it stopped are still owed something. A drain waits by its owner instead. */
   readonly runs: number
+  /** Whether it is a state its starter stopped, which no input asked for. */
+  readonly child: boolean
+}
+
+/** A read a handler asked to launch again: the place of what declares it, and the key where it named one. */
+interface Reload {
+  readonly place: number
+  readonly key: string | undefined
 }
 
 /** What belongs to one owner, so that a drain finds it without looking at anyone else's. */
@@ -291,6 +299,8 @@ interface Cfg {
   readonly follows: PMap<number>
   /** The declarations that may not be as their data asks, by place. Nothing else is looked at to reconcile. */
   readonly dirty: PMap<Todo>
+  /** Reloads a halted step was asked for and did not get to. The next step does them. */
+  readonly reloads: readonly Reload[]
 }
 
 const open = (config: Config): Cfg => config as unknown as Cfg
@@ -328,7 +338,7 @@ interface Working {
   /** Whether the handler now running changed its path. */
   moved: boolean
   /** The reads handlers asked to launch again, until the step has handled everything. */
-  readonly reloads: { readonly place: number; readonly key: string | undefined }[]
+  readonly reloads: Reload[]
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
   readonly since: number
   /** The stops and drains owed nothing more, until the step next says what has finished. */
@@ -507,14 +517,17 @@ const crossOff = (w: Working, line: readonly number[], owner: string | undefined
     theirs.tops.size === 0 ? drop(w.s.owners, owner) : put(w.s.owners, owner, { ...theirs, owed: 0, drains: [] })
 }
 
-/** Says each stop and each drain that has finished, in the order they were begun. */
+/**
+ * Says each stop and each drain that has finished. They are in the order they were begun, which is the order they
+ * are said in: a state's stop began before the stop of the state that started it, a drain began after every stop
+ * under its owner, and what a step begins itself comes after what its input crossed off.
+ */
 const join = (w: Working): void => {
-  if (w.finished.length === 0) return
-  w.finished.sort((a, b) => a - b)
   for (const id of w.finished) {
-    const { ref, owner, gaveUp } = must(get(w.s.stopping, id))
+    const { ref, owner, gaveUp, child } = must(get(w.s.stopping, id))
     w.s.stopping = drop(w.s.stopping, id)
-    w.out.push(owner === undefined ? { kind: 'stopped', ref, gaveUp } : { kind: 'drained', owner, gaveUp })
+    if (child) w.out.push({ kind: 'ended', ref: must(ref), gaveUp })
+    else w.out.push(owner === undefined ? { kind: 'stopped', ref, gaveUp } : { kind: 'drained', owner, gaveUp })
   }
   w.finished.length = 0
 }
@@ -1319,8 +1332,8 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   w.s.work = drop(w.s.work, id)
   w.s.busy--
   crossOff(w, work.line, work.owner)
-  // Work that was dropped is only what a stop or a drain waited for
-  if (!work.flying) return join(w)
+  // Work that was dropped is only what a stop or a drain waited for, which is said as the step ends
+  if (!work.flying) return
 
   // What this work asked is given up with it
   gone(w, get(w.s.askedBy, id), workEnded)
@@ -1422,6 +1435,8 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
     if (work.kind === 'load') {
       const { progress } = declarationOf(w, must(get(w.s.decls, work.decl))).declaration.declared as Loads
       if (progress === undefined) return
+      // A read found to be a circle asks for nothing more, the rest of what it said included
+      if (must(get(w.s.decls, work.decl)).circle) return
       deliver(w, work.decl, id, 'progress', (scope) => progress(update, scope))
       continue
     }
@@ -1470,7 +1485,6 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
       w.s.holds = drop(w.s.holds, id)
       w.s.busy--
       crossOff(w, hold.line, hold.owner)
-      join(w)
     }
     return
   }
@@ -1534,7 +1548,6 @@ const released = (w: Working, id: number, failed: WorkFailure | undefined): void
   if (failed !== undefined)
     defect(w, `${hold.where}: releasing ${hold.name} failed: ${failed.message}`, { ref: hold.ref })
   crossOff(w, hold.line, hold.owner)
-  join(w)
 }
 
 // ---- Starting and stopping ----
@@ -1626,7 +1639,13 @@ function stopState(w: Working, r: Running, gaveUp: string[]): void {
  * A stop of the runs just stopped has begun: it waits for each that is owed something, and has finished where
  * none is. It is said when the step next says what has finished.
  */
-const stopping = (w: Working, ref: string | undefined, stopped: readonly Running[], gaveUp: string[]): void => {
+const stopping = (
+  w: Working,
+  ref: string | undefined,
+  stopped: readonly Running[],
+  gaveUp: string[],
+  child = false,
+): void => {
   const id = ++w.s.order
   let runs = 0
   for (const r of stopped) {
@@ -1634,7 +1653,7 @@ const stopping = (w: Working, ref: string | undefined, stopped: readonly Running
     w.s.waits = put(w.s.waits, r.run, id)
     runs++
   }
-  w.s.stopping = put(w.s.stopping, id, { ref, owner: undefined, gaveUp, runs })
+  w.s.stopping = put(w.s.stopping, id, { ref, owner: undefined, gaveUp, runs, child })
   if (runs === 0) w.finished.push(id)
 }
 
@@ -1642,7 +1661,7 @@ const stopping = (w: Working, ref: string | undefined, stopped: readonly Running
 function stopAlone(w: Working, r: Running): void {
   const gaveUp: string[] = []
   stopState(w, r, gaveUp)
-  stopping(w, r.ref, [r], gaveUp)
+  stopping(w, r.ref, [r], gaveUp, true)
 }
 
 const stop = (w: Working, ref: string | undefined): void => {
@@ -1683,7 +1702,7 @@ const drainOwner = (w: Working, owner: string): void => {
   const theirs = get(w.s.owners, owner)
   if (theirs === undefined) return void w.out.push({ kind: 'drained', owner, gaveUp })
   const id = ++w.s.order
-  w.s.stopping = put(w.s.stopping, id, { ref: undefined, owner, gaveUp, runs: 0 })
+  w.s.stopping = put(w.s.stopping, id, { ref: undefined, owner, gaveUp, runs: 0, child: false })
   w.s.owners = put(w.s.owners, owner, { ...theirs, drains: [...theirs.drains, id] })
 }
 
@@ -1776,6 +1795,8 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
     if (!Array.isArray(keys) || (each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
+    if (declaration.kind === 'starts' && keys.some((key) => key?.includes('/')))
+      throw new Error('its each gives a key that holds a /, which parts an address')
     const asked: (string | undefined)[] = []
     let wanted = empty<Wanted>()
     keys.forEach((key: string | undefined) => {
@@ -1903,30 +1924,25 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     const asked = new Map<number, Set<string>>()
     for (const { place, key } of w.reloads.splice(0)) {
       const found = get(w.s.decls, place)
-      const once = key === undefined ? '' : `/${String(key)}`
+      // A key that is no text is one nothing is asked under, so nothing is launched again for it
+      if (found === undefined || (key !== undefined && typeof key !== 'string')) continue
+      const once = keyOf(key)
       let so = asked.get(place)
-      if (found === undefined || so?.has(once) || so?.has('')) continue
+      if (so?.has(once) || so?.has('')) continue
       if (so === undefined) asked.set(place, (so = new Set()))
       so.add(once)
       let went = true
       const threw = (): void => void (went = false)
-      // A key that is no text is one nothing is asked under
-      const d =
-        key === undefined
-          ? evaluate(w, found, true, threw)
-          : typeof key === 'string'
-            ? askAgain(w, found, key, threw)
-            : found
+      const d = key === undefined ? evaluate(w, found, true, threw) : askAgain(w, found, key, threw)
       // One that could not be asked goes on as it was, which is not launched again
       if (!went) continue
-      const ids = key === undefined ? ascending(d.live) : typeof key === 'string' ? [get(d.keys, keyOf(key))] : []
-      for (const id of ids) {
+      for (const id of key === undefined ? ascending(d.live) : [get(d.keys, keyOf(key))]) {
         // What this step launched has not begun to run, so it reads what a reload would
         if (id === undefined || id > w.since) continue
         end(w, d, must(get(d.live, id)))
         did = true
       }
-      if (typeof key === 'string') todo(w, place, key)
+      if (key !== undefined) todo(w, place, key)
     }
   }
   // By place, since beginning a state adds what it declares after all there is, and it is asked in this same pass
@@ -2110,6 +2126,7 @@ const KEYS = Object.freeze([
   'decls',
   'follows',
   'dirty',
+  'reloads',
 ] as const satisfies readonly (keyof Cfg)[])
 
 /** What a configuration holds that names nothing a step gives or takes: a step that moved only these moved nothing. */
@@ -2194,6 +2211,7 @@ const create = (setup: Setup = {}): Config =>
       decls: empty<Decl>(),
       follows: empty<number>(),
       dirty: empty<Todo>(),
+      reloads: Object.freeze([]),
     }),
   )
 
@@ -2303,7 +2321,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     moved: false,
-    reloads: [],
+    reloads: [...cfg.reloads],
     since: cfg.ids,
     finished: [],
   }
@@ -2383,12 +2401,18 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   // it no longer asks for ended, so that nothing a later handler of this step restores is ended and begun again.
   for (;;) {
     drain(w)
-    if (w.halted || w.refusing) break
+    // What follows from data is begun and ended by a step. An input that took none begins nothing, what a halted
+    // step left owed included: that waits for the next step.
+    if (w.halted || w.refusing || w.handled.length === 0) break
     if (reconcile(w, 'begin') || reconcile(w, 'again') || reconcile(w, 'end')) continue
     // Every declaration that was looked at is as its data asks
     w.s.dirty = empty()
     break
   }
+  // What a halted step did not get to reload is kept for the step after it
+  const kept = w.s.reloads
+  if (w.reloads.length !== kept.length || w.reloads.some((reload, at) => reload !== kept[at]))
+    w.s.reloads = Object.freeze([...w.reloads])
   join(w)
   return finish(w, config)
 }
