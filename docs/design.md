@@ -312,8 +312,10 @@ Settled in it, each a claim in [claims.md](claims.md):
   getter, in its tables or anywhere in its data. A kernel starts only what `define` built, which `defined` tells; a
   definition frozen by hand is refused.
 - **What is no input is a defect.** One that is not a plain object, is of no kind, or does not say what its kind must
-  (where an event goes, which work settled) takes no step and gives back the configuration it was given. `step` does
-  not throw for it. Work that ended without saying how has failed.
+  (where an event goes and the event itself, a table whose `type` is text; which work settled; who asks) takes no step
+  and gives back the configuration it was given. `step` does not throw for it. Work that ended without saying how has
+  failed. How something ended is frozen as it is read, so a value that hides a getter from the first look is found
+  while the kernel can still say the work ended: it failed.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back

@@ -1560,7 +1560,7 @@ const unasked = (w: Working, d: Decl, where: string, error: unknown): void =>
  * throws, or gives what cannot be asked for, is a defect: what it has live goes on, and it is not asked again
  * for the same values.
  */
-const evaluate = (w: Working, d: Decl, again = false): Decl => {
+const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl => {
   if (d.circle) return d
   const { declared, data, where } = declarationOf(w, d)
   const values = (declared.from ?? []).map((field) => data[field])
@@ -1574,12 +1574,13 @@ const evaluate = (w: Working, d: Decl, again = false): Decl => {
     return setDecl(w, d, { values, wanted })
   } catch (error) {
     unasked(w, d, where, error)
+    threw?.()
     return setDecl(w, d, { values })
   }
 }
 
 /** Asks a declaration again what it gives one key it asks for, and nothing of its other keys. */
-const askAgain = (w: Working, d: Decl, key: string): Decl => {
+const askAgain = (w: Working, d: Decl, key: string, threw: () => void): Decl => {
   if (d.circle || !d.wanted.some((item) => item.key === key)) return d
   const { declared, data, where } = declarationOf(w, d)
   try {
@@ -1587,6 +1588,7 @@ const askAgain = (w: Working, d: Decl, key: string): Decl => {
     return setDecl(w, d, { wanted: d.wanted.flatMap((one) => (one.key === key ? (item ?? []) : one)) })
   } catch (error) {
     unasked(w, d, where, error)
+    threw()
     return d
   }
 }
@@ -1663,7 +1665,11 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
       const once = `${entry} ${name} ${key === undefined ? '' : `/${key}`}`
       if (found === undefined || asked.has(once) || asked.has(`${entry} ${name} `)) continue
       asked.add(once)
-      const d = key === undefined ? evaluate(w, found, true) : askAgain(w, found, key)
+      let went = true
+      const threw = (): void => void (went = false)
+      const d = key === undefined ? evaluate(w, found, true, threw) : askAgain(w, found, key, threw)
+      // One that could not be asked goes on as it was, which is not launched again
+      if (!went) continue
       for (const live of d.live) {
         // What this step launched has not begun to run, so it reads what a reload would
         if ((key !== undefined && live.key !== key) || live.id > w.since) continue
@@ -1904,6 +1910,8 @@ const create = (setup: Setup = {}): Config =>
 
 const text = (value: unknown): boolean => typeof value === 'string'
 const count = (value: unknown): boolean => typeof value === 'number'
+/** An event: a table whose `type` is a field that holds text. */
+const event = (value: unknown): boolean => table(value) && text(Object.getOwnPropertyDescriptor(value, 'type')?.value)
 
 /** What each kind of input must say for a step to be taken on it. What it carries is looked at where it is used. */
 const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = {
@@ -1911,14 +1919,14 @@ const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => 
   stop: { ref: (value) => value === undefined || text(value) },
   drain: { owner: text },
   view: { follow: count },
-  event: { to: text },
+  event: { to: text, event },
   ask: { to: text, name: text, from: text },
   progress: { work: count, updates: Array.isArray },
   'asker-gone': { from: text },
   settled: { work: count },
   expired: { timer: count },
   acquired: { hold: count },
-  reported: { hold: count },
+  reported: { hold: count, event },
   released: { hold: count },
 }
 
@@ -1935,7 +1943,8 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   }
   let wrong: string | undefined
   try {
-    single(outcome)
+    // Frozen here, so that what hides a getter from one look is found now, while how it ended can still be said
+    freeze(outcome)
   } catch (error) {
     wrong = textOf(error)
   }
@@ -2031,7 +2040,6 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
     if (input.kind === 'view') freeze(input.rows)
-    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)

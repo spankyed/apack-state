@@ -333,7 +333,11 @@ export const reconcile: readonly Case[] = [
           page: {
             from: ['keys'],
             each: keysOf,
-            args: (data, key) => (asked++, { key, n: data['n'] }),
+            args: (data, key) => {
+              asked++
+              if (data['n'] === 'throws') throw new Error('no args')
+              return { key, n: data['n'] }
+            },
             work,
             done: () => {},
           },
@@ -346,6 +350,8 @@ export const reconcile: readonly Case[] = [
             reload('page')
             throw new Error('after asking')
           },
+          GONE: (_event, { reload }) => reload('page', 'zz'),
+          BAD: (_event, { reload }) => (reload('page', 'a'), { data: { n: 'throws' } }),
         },
         internal: { READY: (_event, { reload }) => reload('page') },
         states: { idle: { on: { GO: () => ({ at: 'busy' }) } }, busy: { starts: { kid: { state: ready } } } },
@@ -371,6 +377,19 @@ export const reconcile: readonly Case[] = [
         [of(failed, 'abort'), of(failed, 'launch'), logOf(failed)?.handled[0]?.outcome],
         [[], [], 'threw'],
         'a handler that throws takes its reload with it',
+      )
+      asked = 0
+      const gone = b.event('s', 'GONE')
+      equal(
+        [gone.filter((output) => output.kind !== 'log').length, asked],
+        [0, 0],
+        'a reload of a key it does not ask for asks nothing and launches nothing',
+      )
+      const bad = b.event('s', 'BAD')
+      equal(
+        [of(bad, 'defect').length, of(bad, 'abort'), of(bad, 'launch'), asked],
+        [1, [], [], 1],
+        'and one whose args throws is one defect, and the read it had goes on',
       )
 
       const fresh = bench(kernel)

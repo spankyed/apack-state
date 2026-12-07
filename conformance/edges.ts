@@ -351,6 +351,61 @@ export const edges: readonly Case[] = [
           `${JSON.stringify(input) ?? String(input)} is no input: a defect, and the configuration it was given`,
         )
       }
+      // Each kind, whole, and what it must say: without any one of them, or with it of the wrong sort, it is none
+      const ended = { ok: true, value: 1 }
+      const kinds: Readonly<Record<string, readonly [object, readonly string[]]>> = {
+        start: [{ ref: 'new', state }, ['ref']],
+        event: [{ to: 's', event: { type: 'SEE' } }, ['to', 'event']],
+        ask: [{ to: 's', name: 'GET', from: 'me' }, ['to', 'name', 'from']],
+        progress: [{ work: 1, updates: [] }, ['work', 'updates']],
+        'asker-gone': [{ from: 'me' }, ['from']],
+        settled: [{ work: 1, outcome: ended }, ['work']],
+        expired: [{ timer: 1 }, ['timer']],
+        acquired: [{ hold: 1, outcome: { ok: true } }, ['hold']],
+        reported: [{ hold: 1, event: { type: 'SEE' } }, ['hold', 'event']],
+        released: [{ hold: 1, outcome: { ok: true } }, ['hold']],
+        drain: [{ owner: 'pack' }, ['owner']],
+        view: [{ follow: 1, rows: [] }, ['follow']],
+      }
+      for (const [kind, [fields, must]] of Object.entries(kinds)) {
+        for (const field of must) {
+          for (const wrong of [undefined, null, {}, true]) {
+            const input = { at: 1, kind, ...fields, [field]: wrong }
+            if (wrong === undefined) delete (input as Record<string, unknown>)[field]
+            const stepped = kernel.step(b.config, input as unknown as Input)
+            equal(
+              [stepped.config === b.config, stepped.outputs.map((output) => output.kind)],
+              [true, ['defect']],
+              `a ${kind} whose ${field} is ${JSON.stringify(wrong) ?? 'missing'} is no input`,
+            )
+          }
+        }
+      }
+      const owned = kernel.step(b.config, { at: 1, kind: 'start', ref: 'new', state, owner: 7 } as unknown as Input)
+      equal(
+        owned.outputs.map((output) => output.kind),
+        ['defect'],
+        'nor is a start for an owner that is no name',
+      )
+      class Typed {
+        type = 'SEE'
+      }
+      const events: readonly { type?: unknown }[] = [
+        { type: undefined },
+        { type: 5 },
+        { type: null },
+        Object.assign([], { type: 'SEE' }),
+        new Typed(),
+      ]
+      for (const event of events) {
+        const type = Array.isArray(event) ? 'on a list' : event instanceof Typed ? 'on what is no table' : event.type
+        const stepped = kernel.step(b.config, { at: 1, kind: 'event', to: 's', event } as unknown as Input)
+        equal(
+          stepped.outputs.map((output) => output.kind),
+          ['defect'],
+          `nor is an event whose type is ${String(type)}`,
+        )
+      }
       const closed = new Proxy(
         {},
         {
@@ -425,6 +480,20 @@ export const edges: readonly Case[] = [
         'failed',
         'and work that failed without saying how failed all the same',
       )
+      class Late {
+        kind = 'timeout'
+        message = 'late'
+      }
+      for (const failure of [{ kind: 'timeout' }, { message: 'late' }, { kind: 5, message: 'late' }, new Late()]) {
+        const next = only(b.event('s', 'SHUT').concat(b.event('s', 'OPEN')), 'launch').work
+        const out = b.step({ kind: 'settled', work: next, outcome: { ok: false, failure } } as never)
+        const got = (seen.at(-1) as { failure: WorkFailure }).failure
+        equal(
+          [of(out, 'defect').length, got.kind, typeof got.message],
+          [1, 'failed', 'string'],
+          `a failure that is ${JSON.stringify(failure)} does not say how, so a handler is given one that does`,
+        )
+      }
     },
   },
 
@@ -457,6 +526,26 @@ export const edges: readonly Case[] = [
       ok(
         throws(() => define({ data: { box: lying() } })),
         'and a definition that holds one is not defined',
+      )
+
+      const ran: unknown[] = []
+      const busy = define({
+        run: { work, done: (outcome) => void ran.push(outcome.ok) },
+        holds: { g: { acquire: work, release: work } },
+      })
+      const c = bench(kernel)
+      const begun = c.start('t', busy)
+      const hold = only(begun, 'acquire').hold
+      c.step({ kind: 'acquired', hold, outcome: { ok: true } })
+      const done = c.settle(only(begun, 'launch').work, { ok: true, value: { box: lying() } })
+      equal([ran, of(done, 'defect').length], [[false], 1], 'work that ended with one has ended: it failed')
+      c.stop('t')
+      const failure = { kind: 'failed', message: 'no', error: { x: lying() } } as unknown as WorkFailure
+      const released = c.step({ kind: 'released', hold, outcome: { ok: false, failure } })
+      equal(
+        [of(released, 'stopped').length, c.kernel.idle(c.config)],
+        [1, true],
+        'and a release that ended with one has ended, so the stop it held up is done',
       )
       equal(read, 0, 'and its getter is never called')
     },
