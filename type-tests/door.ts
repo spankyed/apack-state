@@ -591,7 +591,7 @@ const nested = state<NestedShape>()({ initial: 'a', states: { a: { data: { x: gi
 const untyped: Def = { data: { id: given } }
 const apartKid = state<Apart['states']['p']>()(apart)
 // A field marked as given is given, whether or not its shape writes it with a `?`
-type MaybeShape = { given: { id?: string }; states: { on: {}; off: { given: { why?: string } } } }
+type MaybeShape = { given: { id?: string }; initial: 'on'; states: { on: {}; off: { given: { why?: string } } } }
 const maybe = state<MaybeShape, E>()({
   data: { id: given },
   initial: 'on',
