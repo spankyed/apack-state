@@ -396,18 +396,15 @@ export const host = (ports: Ports): Host => {
       }
       const asked = asking.get(work) ?? new Set()
       asking.set(work, asked)
-      let over = false
       let left = false
       let gone: (() => void) | undefined
+      // What ends it a second time finds it ended: it is no longer among what is asked, and is resolved already
       const end = (outcome: Outcome): void => {
-        if (over) return
-        over = true
         asked.delete(giveUp)
         if (asked.size === 0 && asking.get(work) === asked) asking.delete(work)
         resolve(outcome)
       }
       const giveUp = (outcome: Outcome): void => {
-        if (over) return
         end(outcome)
         left = true
         if (gone !== undefined) safe('ask', gone)

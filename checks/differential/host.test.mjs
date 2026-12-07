@@ -818,6 +818,67 @@ for (const [name, kernel] of kernels) {
     g.close()
   })
 
+  test(`${name}: work that was dropped asks no peer, and an ask given up as it is made is given up once it can be`, async () => {
+    const store = {
+      watermark: false,
+      unit: (run) => run(),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const clock = { now: () => 0, after: () => () => {} }
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    const asked = []
+    const went = []
+    const ends = []
+    let closes
+    const h = host({
+      kernel,
+      store,
+      clock,
+      outside: {
+        ask: (_peer, name) => {
+          asked.push(name)
+          // The system is closed by what is asked, before the host has a way to say the asker has gone
+          closes?.()
+          return () => void went.push(name)
+        },
+      },
+    })
+    let dropped
+    h.start(
+      's',
+      define({
+        answers: {
+          LATE: {
+            work: async (_input, { ask, signal }) => {
+              await new Promise((resolve) => (dropped = () => signal.aborted && resolve()))
+              ends.push(await ask({ peer: 'far' }, 'LATE', undefined))
+            },
+            done: () => 'never',
+          },
+          CLOSED: {
+            work: async (_input, { ask }) => void ends.push(await ask({ peer: 'far' }, 'CLOSED', undefined)),
+            done: () => 'never',
+          },
+        },
+      }),
+    )
+    const asking = h.ask('s', 'LATE')
+    await tick()
+    asking.gone()
+    await tick()
+    dropped()
+    await tick()
+    equal([asked, ends.map((end) => end.failure?.kind)], [[], ['abandoned']], 'work that was dropped asks nobody')
+    closes = () => h.close('closed')
+    void h.ask('s', 'CLOSED')
+    await tick()
+    await tick()
+    equal([asked, went], [['CLOSED'], ['CLOSED']], 'an ask given up while it was being made is given up, once')
+    equal(ends[1]?.failure?.kind, 'unconfirmed', 'and ends as its system did')
+  })
+
   // holds: work.asks-a-peer
   test(`${name}: what work asks of a peer ends once, and is given up once where the peer had not answered`, async (t) => {
     const tally = { answered: 0, gaveUp: 0, late: 0 }
