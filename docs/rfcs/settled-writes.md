@@ -3,7 +3,7 @@
 Request for comments, December 6, 2026
 
 **Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
-before it merges, a fifth to own-work of every kind that can follow it, a sixth that leaves one way to write work
+before it merges, a fifth that lets declared work have several phases, a sixth that leaves one way to write work
 that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
 with five defects found in #186, all fixed at its present head. Section 5 says what that contract asks of graceful drain
@@ -15,14 +15,15 @@ top-level export or a second kind of thing: it is a contract for work a state al
 
 - **#181 and #186 merge**, in either order. The gate rule of section 4 stands as written: every launch waits for
   `D`, and the declaration that lets a launch go ahead is not built.
-- **Sections 2.5 and 2.6 are one change**, the next after those. It adds `raise` to work and makes an `async` handler
-  not compile, and apack-state's own checks and documents move in it.
+- **Sections 2.5 and 2.6 are one change**, the next after those. It lets declared work have several phases, which
+  the kernel runs, and makes an `async` handler not compile. apack-state's own checks and documents move in it. Work
+  that asks its own state, which section 2.5 first proposed, is not built.
 - **Drain is built after that change**, once, on the kernel as it then is. #182 is what it is built from and is
   closed without merging.
 - **apack moves in one change**, which is its pin moving to the commit that has drain. It never pins a commit where
   both forms compile, so its typecheck lists every site and proves the move finished.
 
-Section 10 has the order.
+Section 10 has the order, and section 11 has what all of it is a step toward.
 
 **Evidence status.** A source review, with three things run: #182's and #186's own checks, a probe of section 4's
 defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
@@ -158,7 +159,7 @@ Three more things at these sites are outside the model, and they come from the s
 ## 2. Proposal: six changes
 
 None of the six adds an export. The first five change one sentence of the guarantees, what a returned refusal means,
-the type of `prepare`'s scope, two members of `WorkScope`, and what an `internal` handler may return. The sixth takes
+the type of `prepare`'s scope, one member of `WorkScope`, and how many phases declared work may have. The sixth takes
 two forms away.
 
 ### 2.1. `done` runs whenever the answering state is still active
@@ -307,26 +308,23 @@ This is sites 777, 970 and 979. The bus is not a state: it is a queue written by
 reached as `{ peer: 'bus' }`, and it answers nothing sent to it. So the sketch needs one thing of apack: the bus
 answers `STOP_PACK` itself, in the queue that already routes asks to systems (section 7, question 4).
 
-### 2.5. Work may ask its own state
+### 2.5. An operation of several phases is declared as phases
 
-A state is told and asked by others, and raises to itself. Nothing lets its own work ask it, and apack has built that
-three times: `commitInStep` twice and `dispatchStep`.
+A restart in the terminal is three steps with work between them (section 1), and apack has built a way for work to
+call for a step three times: `commitInStep` twice and `dispatchStep`. Each has the work hold the operation and call
+into its state. This has the state hold it: declared work may have more than one phase, and the kernel runs them.
 
-`WorkScope` gains `raise`. It sends a declared `internal` event to the state the work belongs to and returns a promise
-of what that event's handler answered. The handler is an `internal` handler as now, a step of its own, and it says
-what it answers with `answered(value, next?)`, the export that already pairs an answer with a change. The promise
-rejects with what the handler threw, whose step is undone, and with `Cancelled` if the state is left first. It is
-admitted by the work's own token, so work that has been replaced asks nothing.
-
-This is not the scoped `commit(fn)` of section 8. The change has a name, its handler is in the state's table where the
-graph reads it, and what goes in and what comes back are data.
+`{ prepare?, work, done }` is the case of one phase. With `phases`, each entry is a `work` and a `done`. A `done`
+that is not the last returns what the next `work` is given, with any change, and that work is launched when the
+step has committed. Any `done` may end the operation early by answering, and the last one must. Every `done` is a
+step like any other: it reads `data` as it is then and changes it.
 
 Before, the start of a restart in `terminal.ts`:
 
 ```ts
 const begin = await dispatchStep<BeginRestartResult>(runtime, (done) => ({ type: 'BEGIN_RESTART', terminalId, done }))
 if (!begin || begin.missing) return null
-// …
+// …ends the old session and opens a new one, then dispatchStep(ATTACH_RESTARTED), then COMMIT_RESTARTED
 BEGIN_RESTART: ({ terminalId, done }, { data }) => {
   const terminal = data.terminals[terminalId]
   if (!terminal || isClosing(terminal)) {
@@ -339,41 +337,47 @@ BEGIN_RESTART: ({ terminalId, done }, { data }) => {
 },
 ```
 
-After:
+After, where the two bodies marked with a name are the internal handlers of that name as they are today:
 
 ```ts
-const begin = await raise({ type: 'BEGIN_RESTART', terminalId })
-if (begin.missing) return null
-// …
-BEGIN_RESTART: ({ terminalId }, { data }) => {
-  const terminal = data.terminals[terminalId]
-  if (!terminal || isClosing(terminal)) return answered({ missing: true })
-  const opening = data.openings + 1
-  return answered(
-    { opening, info: terminal.info },
-    { data: { openings: opening, terminals: { ...data.terminals, [terminalId]: exited(terminal) } } },
-  )
-},
+RESTART: answer('RESTART', {
+  prepare: ({ terminalId }, { data, refuse }) => {
+    const terminal = data.terminals[terminalId]
+    if (!terminal || isClosing(terminal)) throw refuse('missing', 'No such terminal')
+    const opening = data.openings + 1
+    return answered(
+      { terminalId, opening, info: terminal.info },
+      { data: { openings: opening, terminals: { ...data.terminals, [terminalId]: exited(terminal) } } },
+    )
+  },
+  phases: [
+    { work: (begin) => endOldSessionAndOpen(begin), done: (opened, scope) => /* ATTACH_RESTARTED */ },
+    { work: (attached) => keepSession(attached), done: (kept, scope) => /* COMMIT_RESTARTED, and the answer */ },
+  ],
+})
 ```
 
-`done` is called before the step commits in the code above, so the work can go on from a step that is then undone.
-With an answer that leaves at commit, as every answer does, it cannot.
+The spelling is for the change that builds it. What is decided is who drives: the kernel calls the work, and the
+work never calls back.
 
-How an `internal` event says what it answers, so that the promise is typed, is question 6.
+**What this gives that a helper cannot.**
 
-**What keeps it inside the model.** Only work may await the answer; a handler in a step may not, or one step would
-wait on another. The work receives the answer to its own question and nothing else, so this is not the `take` that
-[generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined.
+- `done` is called before the step commits in the code above, so the work can go on from a step that is then
+  undone. A phase's work is launched from its step's commit, as every launch is, so it cannot.
+- The operation's phase is in `data` at every commit, where a snapshot shows it and a start from rows finds it. It
+  cannot be kept in a local variable, because there is no function that spans two phases.
+- `work` is a function of what it was given. It has no way to reach its state, so it can be run and checked alone.
+- It is one piece of settled work. Section 2.1 owes it every `done` from its first commit, and a drain waits for the
+  whole of it (section 5.1).
 
-**What it costs under the gate.** The answer leaves as any output does (section 4). A step that writes no rows lets
-it out at once when nothing is held, and behind the last held commit otherwise. A step that writes rows holds it for
-one sync. So a question costs a sync only where its step writes rows or the system is busy. Which of the terminal's
-steps write rows was not read.
+**What it costs under the gate.** The launch of each phase leaves as any output does (section 4). A `done` that
+writes no rows lets it out at once when nothing is held, and behind the last held commit otherwise. A `done` that
+writes rows holds it for one sync. Which of the terminal's steps write rows was not read.
 
-**What it makes easier to get wrong.** An operation written as one function that asks its state as it goes can keep
-its phase in that function's local variables, where no snapshot shows it and nothing started again from rows can find
-it. The terminal's steps each write the phase into `data` (`exited`, then `live`). Nothing in this change makes a
-handler do so.
+**Considered and not proposed in its place:** `raise` on `WorkScope`, returning a promise of what an `internal`
+handler answered. It is less to rewrite, and it is the helper made official: the operation is still one function
+that holds its phase in local variables, and work still reaches into its state. An earlier draft of this section
+proposed it.
 
 ### 2.6. One way to write work that awaits
 
@@ -398,7 +402,8 @@ The change proposed, in four rules:
    commit and applies what it gives in `done`.
 3. **The key says the contract.** `loads` and `run` are standing and are dropped when their state is left or
    drained. `calls` and `answers` are settled: `done` runs while the state is active.
-4. **Work does not touch state.** It asks (sections 2.4 and 2.5).
+4. **Work does not touch state.** It is given a value and gives one back, and `done` applies it. What it may do
+   besides is ask another system (section 2.4).
 
 What is asked or called is settled unless it says otherwise, because the two mistakes do not cost the same: a read
 carried to its end wastes some work, and a write that is dropped leaves a disk half changed. Being dropped early is
@@ -432,8 +437,8 @@ cannot act on `data` that has since changed.
 
 **What work is given, and what goes.** Today three scopes share one base: a step's (`EventScope`), `run`'s (`Scope`)
 and a plain answers handler's (`AskScope`), the last two adding `ask`, `sleep`, `outside` and `defer` for use after
-an `await`. With no handler that awaits there are two: a step's, and work's, which is `signal`, `progress`, `ask`
-(section 2.4) and `raise` (section 2.5).
+an `await`. With no handler that awaits there are two: a step's, and work's, which is `signal`, `progress` and `ask`
+(section 2.4).
 
 - **`outside` goes.** It binds a promise from elsewhere to the life of a continuation. `work` is that promise, and
   the kernel started it. apack calls it 10 times, each a bare `await outside(() => …)` that becomes the body of a
@@ -763,9 +768,8 @@ they are built in the change that builds drain again, with #182 read for it and 
    answer's work would be counted from its launch until its `done` has committed, whether or not anyone still asks.
 2. **A `call` made while draining is dropped, and nothing is told.** The kernel takes the item and starts nothing
    (`if (top.owner.draining) return MADE`), and does the same for `arm`. An operation written as a chain, in which one
-   call's `done` makes the next call, is cut between its phases. Written as one piece of work that asks its own state
-   (section 2.5), it is not: what a state raises is still taken while it drains, and the drain waits for the work. This
-   is question 8.
+   call's `done` makes the next call, is cut between its phases. Declared as phases of one piece of work (section 2.5),
+   it is not: the work is settled, so the drain waits for its last `done`. This is question 8.
 3. **`run` is interrupted.** That is a read's contract. A `run` body that writes is cut at every reload, which is
    section 2.6 seen from the host's side. Which of apack's `run` bodies write was not counted.
 4. **A drain should resolve at the watermark.** As #182 stands it resolves when the work has settled in memory. What
@@ -812,12 +816,11 @@ Three things the contract asks of the plan:
 2. **`retry` over a write runs it twice.** With section 2.1 the first attempt settles after its asker has gone, and
    the second attempt then runs. A retried write needs a key the answerer can refuse a second time, which is section
    3's third kind, or `retry` repeats only a failure that came before `prepare` committed. This is question 9.
-3. **A branch does not ask its own state.** The plan's branch scope has no `raise`, and section 2.5 should not add
-   one. A branch can be given up between its question and the answer: the step commits and the work never learns what
-   it answered. For a whole piece of work that happens only when its state is left. For a branch it would happen at
-   every race lost.
+3. **A branch does not ask its own state.** The plan's branch scope has no `raise`, and nothing here adds one: no
+   work asks its own state (section 2.5). A branch can be given up between a question and its answer, so a step would
+   commit and the work never learn what it answered, at every race lost.
 
-The plan is written for `async run`. Sections 2.4 and 2.5 give `work` an `ask` and a `raise`, so a combinator may be
+The plan is written for `async run`. Section 2.4 gives `work` an `ask`, so a combinator may be
 called wherever work runs, with one scope type for all of it. That is a change of wording in the plan.
 
 ## 6. Follow-ups, described and not requested
@@ -889,13 +892,13 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    into a set, made in the installer's `beforePlace` callback (`system.ts:597` and `:665`). `installFromDirectory`
    calls that callback without awaiting it, just before it places the directory. It is not a step and waits for
    none.
-6. **How does an `internal` event say what it answers?** It is declared beside the event in `Shape.internal`, as an
-   ask's answer is in the contract. That is more to write, and it does not rest on inference across the definition.
+6. **How does an `internal` event say what it answers?** It does not: no work asks its own state, so no `internal`
+   event has an answer (section 2.5). What a phase's `done` hands the next `work` is typed by that work's argument.
 7. **From when is a write owed its `done`?** Once `prepare` has committed. An asker that leaves before `work` has
    started skips the work, and `done` runs with an outcome that says it never ran. #181 at `d74a46d` builds it so,
    with a `Cancelled` failure.
 8. **Is a call made while draining dropped?** Yes, and it is traced, never silent. An operation of more than one
-   phase is written as one piece of work that asks its own state (section 2.5), which a drain waits for whole.
+   phase is declared as phases of one piece of work (section 2.5), which a drain waits for whole.
 9. **What may `retry` repeat?** Only what failed before `prepare` committed: `unavailable`, or turned away while
    draining. The outcome says which, so a retry never runs a write twice.
 
@@ -905,6 +908,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined as `update()`.
 - **A row of intent written by `prepare`.** Section 3 has why a row is kept for one kind of write only, and why
   apack's installer needs a file of its own and not a row.
+- **Work that asks its own state.** Section 2.5 has why the kernel drives an operation's phases and the work does
+  not.
 - **A new kind of thing called an effect.** What is proposed is a contract for work that `calls` and two-phase
   `answers` already declare. There is still one primitive.
 
@@ -973,11 +978,13 @@ and not when its cases pass.
    - a wait the store refuses is answered as unknown, and never as lost;
    - a commit a recovery lost is never let out, whatever is durable in a later epoch;
    - a commit that is durable is never reported lost, whatever was lost before it;
-2. **Sections 2.5 and 2.6, in one change.** `raise` on work, the answer an `internal` event declares (section 7,
-   question 6), and the types that refuse an `async` handler and an `async run`. `outside`, `defer` and `sleep` go,
-   `onExit` is left to steps, and three scopes become two (section 2.6). apack-state's own checks and documents move
-   in the same change, so no commit has the old form beside its replacement. Its property:
-   - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
+2. **Sections 2.5 and 2.6, in one change.** Phases on declared work, and the types that refuse an `async` handler and
+   an `async run`. `outside`, `defer` and `sleep` go, `onExit` is left to steps, and three scopes become two (section
+   2.6). apack-state's own checks and documents move in the same change, so no commit has the old form beside its
+   replacement. Its properties:
+   - the work of a phase is launched only from the commit of the step before it, and is given only what that step
+     returned;
+   - an operation's phase is in the committed configuration whenever one of its works is in flight;
 3. **Drain, built on the kernel of step 2**, in a change of its own. #182 is read for it and is closed without
    merging. It conflicts with `master`, with #181 and with #186, a merge with #181 resolved by hand hangs one of its
    cases (section 9), and part of what it handles is an `async run`, which step 2 removes. After step 2 there is one
@@ -988,30 +995,65 @@ and not when its cases pass.
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 4. **apack moves, in one change.** Its pin goes from where it is to the commit of step 3, with every site moved: the
    37 of section 1, the `run` bodies and `async` handlers of section 7's question 3, and the 15 cancels of its
-   question 2. What section 2 lists is deleted in it. The terminal's 12 sites are read for where they keep their
-   phase, which is what section 2.5 cannot hold. That is apack's change and not this repository's.
+   question 2. What section 2 lists is deleted in it, and the terminal's 12 sites become phases (section 2.5). That is
+   apack's change and not this repository's.
 
 The follow-ups of section 6 come each when its trigger is met. The run combinators wait for theirs, and for
 section 2.1 to be in.
 
 A decision taken from this RFC changes `docs/plan.md` and `docs/design.md` in the change that builds it.
 
-## 11. Where this points
+## 11. Where this goes: three rules
 
-Not proposed, and written down because the six changes lean the same way.
+Decided as the direction, on 2026-12-07. Nothing in section 10 waits for it, and nothing in section 10 has to be
+undone to reach it.
 
-[step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md) lists what replaying a step would
-take: undoing every state's `at` and `data`, undoing timers, calls and standing bookkeeping, discarding held output,
-and deciding what to do about a `setup` or a synchronous `run` that has already acted outside. The gate's document
-leaves out restarting from rows after a lost commit for the same reason.
+1. **A step is a function.** It takes the configuration and one input, and gives back a new configuration and a list
+   of outputs. No handler, `setup` or `run` reaches anything outside while it runs.
+2. **Everything outside is declared on a state and reconciled by the kernel**, after the commit and, with a frontier,
+   after `D`. Work is `{ args, work, done }`. Something held, a watcher or an open repository, is an acquire and a
+   release. The kernel starts what the new configuration asks for, and stops and joins what it no longer does.
+3. **Work is a function.** A value in, a value out. It does not reach its state and registers nothing. An operation
+   of several phases is several works, and the kernel runs them.
 
-All four of those are one cost: something outside happened while the step was still being worked out. A kernel whose
-step takes a configuration and one input and gives back a new configuration and a list of outputs, with every launch,
-subscription and send among the outputs, would owe none of them. Section 2.3, section 4 and section 6.2 each move one
-thing onto that list. hardwood is built that way, as "a machine over a narrow seam" that "sees no system", with a
-reference beside it and a model of every protocol, and its plan records what the models found before there was code.
+These are the paper's own terms ([state-system-programming.md](../paper/state-system-programming.md)), taken to
+their end. Its handler is "a synchronous reaction". Its existence is declared and reconciled. And it names what is
+left over: "Participating writes and managed output are protected; arbitrary effects in entry code and resource
+acquisition are not", and cancellation that is "weaker than that join guarantee".
 
-#182 is one more reading of the same cost. Its drain asks one question, what is still held under this owner, and to
-answer it the change adds a record for each owner, three collections and a count beside the records, a flag on each
-load and a check at each place something ends. In a kernel whose configuration lists what is held and by whom, that
-is one read of the list, and the combinators ask only that the list be a tree.
+**What then needs no code of its own.**
+
+- **The gate.** Outputs are a list, held until `D` has passed the commit.
+- **Drain.** Reconcile the owner to nothing and await the joins. #182 adds a record for each owner, three
+  collections, a count, a flag on each load and a check at each place something ends, to answer what is still held
+  under an owner. In a kernel whose configuration lists what is held and by whom, that is one read of the list, and
+  the run combinators ask only that the list be a tree.
+- **Replay after a write conflict.** Run the step again.
+  [step-replay-on-write-conflict.md](../deferred/step-replay-on-write-conflict.md) lists what replay would take
+  today: undoing every state's `at` and `data`, undoing timers, calls and standing bookkeeping, discarding held
+  output, and deciding what to do about a `setup` or a synchronous `run` that has already acted outside. All of it
+  is one cost, that something outside happened while the step was still being worked out.
+- **A start from rows.** The rows are the configuration, and reconciling it launches again what was in flight. A
+  crash is then a drain that nobody asked for, and one path recovers both. The gate's document leaves out restarting
+  from rows after a lost commit for want of this.
+- **A check of every ordering.** The kernel is a transition function, which is what `@apackdev/orderings` explores
+  whole. hardwood is built that way, as "a machine over a narrow seam" that "sees no system", with a reference
+  beside it and a model of every protocol, and its plan records what the models found before there was code.
+
+**How far section 10 goes toward each.**
+
+| Rule | What section 10 builds | What is left |
+|---|---|---|
+| 1 | Every handler is synchronous (section 2.6); `prepare` is a step (section 2.3); every launch is an output (section 4) | A synchronous `setup` or `run` still acts outside inside its step. Time is stamped on the step already; what else a step takes from outside, a new id among it, was not listed |
+| 2 | Work is declared and launched at the commit; work that is dropped is still awaited (section 2.6) | What is held is still acquired in `setup` and released by `onExit`. A write is still fired by `call` and stopped by `cancel`, and not derived from the state being in it |
+| 3 | Work is given a value and gives one back; phases are the kernel's (section 2.5); `outside` and `defer` are gone (section 2.6) | An event's payload is data (section 6.2) |
+
+**What is left, in the order it would be taken**, each after apack's move and none of them scheduled:
+
+1. **What is held is declared.** An acquire and a release on a state, reconciled as `starts` and `loads` are. apack's
+   two watcher `run`s and the two that open a git repository (section 7, question 3) are its first users. `setup`
+   and `onExit` are then for nothing outside.
+2. **A write in flight is a state.** The work is declared on it, and the only way out of it is `done`. Cancelling a
+   write to make room for another, which apack does at 15 sites (section 7, question 2), cannot then be written.
+3. **The step is a function.** With the first two in, nothing in a step acts outside. What is left is whatever a step
+   still takes from outside besides its input, which is to be listed then and given to it as its time is.
