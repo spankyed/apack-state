@@ -83,7 +83,14 @@ const late = () => {
 const run = (program, scope) => {
   if (program === null || typeof program !== 'object') return undefined
   for (const [op, a, b] of program.ops ?? []) {
-    if (op === 'raise') scope.raise(a)
+    // A handler that catches what its scope threw goes on, and has failed all the same
+    if (op === 'caught') {
+      try {
+        run({ ops: [a] }, scope)
+      } catch {
+        continue
+      }
+    } else if (op === 'raise') scope.raise(a)
     else if (op === 'tell') scope.tell(a, b)
     else if (op === 'arm') scope.arm(a, b)
     else if (op === 'disarm') scope.disarm(a)
@@ -638,6 +645,18 @@ const drawEvent = (rng, depth, shape) => {
   return { type: rng.pick(TYPES), program: drawProgram(rng, depth - 1, shape) }
 }
 
+/** Something a scope may refuse to do, for a handler that catches what that throws. */
+const drawMisuse = (rng) => {
+  const event = rng.chance(0.5) ? {} : drawEvent(rng, 1, undefined)
+  return rng.pick([
+    ['raise', event],
+    ['tell', rng.pick(REFS), event],
+    ['arm', rng.pick(TIMERS), rng.pick(WAITS)],
+    ['disarm', rng.pick(TIMERS)],
+    ['throw', 'caught by the handler'],
+  ])
+}
+
 function drawProgram(rng, depth, shape) {
   if (depth <= 0 || rng.chance(0.15)) return undefined
   const ops = []
@@ -663,7 +682,10 @@ function drawProgram(rng, depth, shape) {
     else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
     else if (roll < 0.985) ops.push([rng.chance(0.5) ? 'poke' : 'pokeData'])
     else if (roll < 0.993) ops.push(['stash', rng.pick(LATE)])
-    else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.pick([true, false, 'lies'])])
+    else if (roll < 0.996) {
+      // One misuse or two, since the first that was refused is what the handler failed with
+      for (let misuses = 1 + rng.below(2); misuses > 0; misuses--) ops.push(['caught', drawMisuse(rng)])
+    } else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.pick([true, false, 'lies'])])
   }
   // Now and then frozen at its top and not below, as a careless caller would hand it over
   const program = { ops, next: drawNext(rng, depth, shape), bag: { n: 0 } }
