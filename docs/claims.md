@@ -172,7 +172,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 |---|---|---|---|
 | `drain.waits-for-everything` | A drain of an owner ends only when every piece of work and every release under that owner has settled. | settled-writes RFC §5.1, §11.1 | conformance, by stage 1: `conformance/drain.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `drain.launches-nothing` | Nothing under an owner that is draining is launched. | settled-writes RFC §5.1 | conformance, by stage 1: `conformance/drain.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `drain.stop-is-never-refused` | A system that has taken every step its limit allows still takes a stop. | legacy guarantees, Handle semantics | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: open |
+| `drain.stop-is-never-refused` | A system that has taken every step its limit allows still takes a stop. | legacy guarantees, Handle semantics | conformance, by stage 1: `conformance/host.ts`, `conformance/reconcile.ts`<br>differential, by stage 4: open |
 
 ## Handles
 

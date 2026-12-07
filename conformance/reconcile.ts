@@ -2,7 +2,7 @@
 // entered and when a field it is asked from is set to another value, begun and ended by the kernel.
 import { define, given, type AnyEvent, type Data, type Def, type Output } from '../contract/index.ts'
 import { bench, logOf, of, only, type Bench, type Case } from './bench.ts'
-import { equal, ok } from './expect.ts'
+import { equal, ok, throws } from './expect.ts'
 
 const work = (): void => {}
 const DONE = { ok: true, value: 'rows' } as const
@@ -322,6 +322,84 @@ export const reconcile: readonly Case[] = [
 
   // holds: reconcile.follows-data
   {
+    name: 'a reload asks args again, reloads the key it names, and is undone with the handler that asked for it',
+    run: (kernel) => {
+      let asked = 0
+      const ready: Def = { setup: ({ report }) => report({ type: 'READY' }) }
+      const state = define({
+        data: { keys: ['a', 'b'], n: 0 },
+        initial: 'idle',
+        loads: {
+          page: {
+            from: ['keys'],
+            each: keysOf,
+            args: (data, key) => (asked++, { key, n: data['n'] }),
+            work,
+            done: () => {},
+          },
+        },
+        on: {
+          N: set('n'),
+          ONE: (_event, { reload }) => reload('page', 'a'),
+          ALL: (_event, { reload }) => (reload('page'), reload('page', 'b')),
+          FAIL: (_event, { reload }) => {
+            reload('page')
+            throw new Error('after asking')
+          },
+        },
+        internal: { READY: (_event, { reload }) => reload('page') },
+        states: { idle: { on: { GO: () => ({ at: 'busy' }) } }, busy: { starts: { kid: { state: ready } } } },
+      })
+      const b = bench(kernel)
+      const [a, second] = of(b.start('s', state), 'launch').map((launch) => launch.work)
+      b.event('s', { type: 'N', n: 1 } as AnyEvent)
+      asked = 0
+      const one = b.event('s', 'ONE')
+      equal(
+        [of(one, 'abort').map((abort) => abort.id), of(one, 'launch').map((launch) => launch.input)],
+        [[a], [{ key: 'a', n: 1 }]],
+        'a reload of one key launches that one again, given what args now makes',
+      )
+      const all = b.event('s', 'ALL')
+      equal(
+        [of(all, 'abort').map((abort) => abort.id), of(all, 'launch').length, asked],
+        [[second, only(one, 'launch').work], 2, 3],
+        'a reload of all of them asks args once for each key, however many times the step asked for it',
+      )
+      const failed = b.event('s', 'FAIL')
+      equal(
+        [of(failed, 'abort'), of(failed, 'launch'), logOf(failed)?.handled[0]?.outcome],
+        [[], [], 'threw'],
+        'a handler that throws takes its reload with it',
+      )
+
+      const fresh = bench(kernel)
+      fresh.start('s', state)
+      for (const launch of of(fresh.all, 'launch')) fresh.settle(launch.work)
+      const went = fresh.event('s', 'GO')
+      equal(
+        handledOf(went),
+        ['event s GO ok', 'start s/kid start ok', 'event s READY ok'],
+        'a handler may ask for a reload after the step has begun other things',
+      )
+      equal(of(went, 'launch').length, 2, 'and then what had settled is launched again')
+      const early = bench(kernel)
+      const now = define({
+        loads: { page: { work, done: () => {} } },
+        starts: { kid: { state: ready } },
+        internal: { READY: (_event, { reload }) => reload('page') },
+      })
+      const begun = early.start('s', now)
+      equal(
+        [of(begun, 'launch').length, of(begun, 'abort')],
+        [1, []],
+        'while a read the step itself launched has not begun to run, so a reload leaves it be',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
     name: 'a state started reports to the one that started it, which tells it by the address child gives',
     run: (kernel) => {
       const heard: unknown[] = []
@@ -476,6 +554,8 @@ export const reconcile: readonly Case[] = [
         ['start s/kid start refused', {}],
         'nor is one started at an address where a state runs already',
       )
+      taken.stop('s')
+      equal(running(taken), ['s/kid'], 'and the state that runs there is not its to stop')
     },
   },
 
@@ -526,6 +606,10 @@ export const reconcile: readonly Case[] = [
       const c = bench(kernel)
       c.start('t', define(self as Def), { depth: 0 })
       equal(running(c), ['t', 't/next', 't/next/next'], 'a state may start one of its own kind')
+      ok(
+        throws(() => define({ starts: { k: { state: { on: new Map() } } } } as unknown as Def)),
+        'and a state it starts is settled by define as it is itself',
+      )
     },
   },
 
@@ -573,6 +657,31 @@ export const reconcile: readonly Case[] = [
         [{ id: 'k', n: 1 }, ['s', 's/kid/j', 's/kid/k'], [], [], 1],
         'what is no longer asked for is ended only once the step has nothing more to handle',
       )
+
+      const versioned: Def = {
+        data: { id: given, rev: given },
+        setup: ({ report, data }) => report({ type: 'UP', rev: data['rev'] } as AnyEvent),
+      }
+      const turning = define({
+        data: { keys: ['k', 'm'], rev: 1 },
+        starts: {
+          kid: {
+            from: ['keys', 'rev'],
+            each: keysOf,
+            args: (data, key) => ({ id: key, rev: key === 'm' ? data['rev'] : 0 }),
+            state: versioned,
+          },
+        },
+        internal: { UP: (event) => (said(event, 'rev') === 2 ? { data: { keys: ['k', 'm'] } } : undefined) },
+        on: { TURN: () => ({ data: { keys: ['m'], rev: 2 } }) },
+      })
+      const t = bench(kernel)
+      t.start('s', turning)
+      equal(
+        handledOf(t.event('s', 'TURN')),
+        ['event s TURN ok', 'stop s/kid/m stop ok', 'start s/kid/m start ok', 'event s UP ok'],
+        'nor where it is put back by what a state started anew brought about: only that state was stopped',
+      )
     },
   },
 
@@ -585,6 +694,7 @@ export const reconcile: readonly Case[] = [
         asked++
         if (id === 'throws') throw new Error('no args')
         if (id === 'later') return { [['th', 'en'].join('')]: () => {} }
+        if (id === 'number') return 5
         return { id }
       }
       const parent = define({
@@ -628,6 +738,12 @@ export const reconcile: readonly Case[] = [
         [of(awaited, 'defect').length, b.read('s/kid')?.data, of(awaited, 'launch')],
         [2, { id: 'x', n: 1 }, []],
         'args that gives what could be awaited is the same',
+      )
+      const number = b.event('s', { type: 'SET', id: 'number' } as AnyEvent)
+      equal(
+        [of(number, 'defect').length, b.read('s/kid')?.data, of(number, 'launch').map((launch) => launch.input)],
+        [1, { id: 'x', n: 1 }, [5]],
+        'and so is args that gives a state what is not its fields, though a read may be given anything',
       )
       const good = b.event('s', { type: 'SET', id: 'y' } as AnyEvent)
       equal(
@@ -706,6 +822,81 @@ export const reconcile: readonly Case[] = [
         [[], [], 7],
         'and neither asks for anything again while its state is active',
       )
+
+      const moving = define({
+        data: { page: 1 },
+        initial: 'a',
+        states: {
+          a: {
+            follows: {
+              rows: { from: ['page'], feature: 'f', view: 'v', updated: () => ({ at: 'b', data: { page: 2 } }) },
+            },
+          },
+          b: {},
+        },
+      })
+      const c = bench(kernel)
+      const moved = c.step({ kind: 'view', follow: only(c.start('m', moving), 'follow').follow, rows: [] })
+      equal(
+        [handledOf(moved), c.read('m')],
+        [['updated m rows ok'], { at: 'b', data: { page: 2 } }],
+        'a delivery that leaves the state that declares it asks nothing again, so it is no circle',
+      )
+    },
+  },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'args are the same when they hold the same, whatever object they are',
+    run: (kernel) => {
+      const state = define({
+        data: { q: { a: 1 } as unknown },
+        follows: { rows: { from: ['q'], args: (data) => data['q'], feature: 'f', view: 'v', updated: () => {} } },
+        on: { SET: set('q') },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const moves = (q: unknown): number[] => {
+        const out = b.event('s', { type: 'SET', q } as AnyEvent)
+        return [of(out, 'unfollow').length, of(out, 'follow').length]
+      }
+      equal(moves({ a: 1 }), [0, 0], 'another object that holds the same is the same')
+      equal(moves({ a: 1, b: { c: [1, 2] } }), [1, 1], 'one that holds more is not')
+      equal(moves({ b: { c: [1, 2] }, a: 1 }), [0, 0], 'the same through what it holds, in any order of keys')
+      equal(moves({ a: 1, b: { c: [1] } }), [1, 1], 'one that holds less, deep inside, is not')
+      equal(moves({ a: 1 }), [1, 1], 'nor one that holds less at its top')
+      equal(moves([1]), [1, 1], 'a list is not a table')
+      equal(moves({ 0: 1 }), [1, 1], 'nor a table a list, though they hold the same under the same keys')
+    },
+  },
+
+  // holds: drain.stop-is-never-refused
+  {
+    name: 'past the limit on steps nothing is begun, and rows and reads that come run no handler',
+    run: (kernel) => {
+      let ran = 0
+      const parent = define({
+        data: { keys: ['a', 'b'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+      })
+      const b = bench(kernel, { limits: { budget: 2, steps: 1 } })
+      const halted = b.start('s', parent)
+      equal([logOf(halted)?.status, running(b)], ['halted', ['s', 's/kid/a']], 'the one step it may take is halted')
+      b.settle(launchOf(halted, 's/kid/a'))
+      equal(running(b), ['s', 's/kid/a'], 'and what it still asks for is not started by what settles afterwards')
+
+      const state = define({
+        follows: { rows: { feature: 'f', view: 'v', updated: () => void ran++ } },
+        loads: { page: { work, done: () => void ran++, progress: () => void ran++ } },
+      })
+      const c = bench(kernel, { limits: { steps: 1 } })
+      const started = c.start('s', state)
+      const outs = [
+        c.step({ kind: 'view', follow: only(started, 'follow').follow, rows: [] }),
+        c.step({ kind: 'progress', work: only(started, 'launch').work, updates: [1] }),
+        c.settle(only(started, 'launch').work, DONE),
+      ]
+      equal([ran, outs], [0, [[], [], []]], 'rows, what a read says and how it ends run no handler')
     },
   },
 

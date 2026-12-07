@@ -76,8 +76,6 @@ interface WorkEntry {
   readonly where: string
   readonly kind: 'answer' | 'write' | 'run' | 'load'
   readonly name: string
-  /** A load's key, where it is declared once for each. */
-  readonly key: string | undefined
   /** The runs it is owed under: its state's, and those that state was started under. */
   readonly line: readonly number[]
   /** Whoever its state belongs to, which a drain waits by. */
@@ -665,7 +663,6 @@ const enter = (w: Working, ref: string, depth: number): void => {
           where,
           kind,
           name: kind,
-          key: undefined,
           line: r.line,
           owner: r.owner,
           flying: true,
@@ -1145,7 +1142,6 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
                 where,
                 kind: 'answer',
                 name: item.name,
-                key: undefined,
                 line: r.line,
                 owner: r.owner,
                 flying: true,
@@ -1541,6 +1537,24 @@ const declarationOf = (w: Working, d: Decl): { declared: Declared; data: Data; w
   return { declared, data: visible(r, depth), where: whereOf(d.ref, r.path.slice(0, depth)), depth }
 }
 
+/** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
+const askFor = (d: Decl, declared: Declared, data: Data, key: string | undefined): Wanted[number] | undefined => {
+  const args = declared.args === undefined ? (d.kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
+  if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
+  if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
+  freeze(args)
+  return { key, args }
+}
+
+/** A declaration that could not be asked is a defect, and what it has live goes on. */
+const unasked = (w: Working, d: Decl, where: string, error: unknown): void =>
+  defect(
+    w,
+    `${where} ${d.kind} ${d.name}: it could not be asked what it wants, so it goes on as it was: ${textOf(error)}`,
+    { ref: d.ref, inStep: true, ...(error instanceof Refused ? {} : { error }) },
+  )
+
 /**
  * Asks a declaration what it wants, where it has not been asked for the values its fields now hold. One that
  * throws, or gives what cannot be asked for, is a defect: what it has live goes on, and it is not asked again
@@ -1556,27 +1570,24 @@ const evaluate = (w: Working, d: Decl, again = false): Decl => {
     if (!Array.isArray(keys) || (declared.each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
     if (new Set(keys).size !== keys.length) throw new Error('its each gives a key twice')
-    const wanted: { key: string | undefined; args: unknown }[] = []
-    for (const key of keys) {
-      const args = declared.args === undefined ? (d.kind === 'starts' ? {} : undefined) : declared.args(data, key)
-      if (declared.args !== undefined && (args === undefined || args === null || args === false)) continue
-      if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
-      if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
-      freeze(args)
-      wanted.push({ key, args })
-    }
+    const wanted = keys.flatMap((key) => askFor(d, declared, data, key) ?? [])
     return setDecl(w, d, { values, wanted })
   } catch (error) {
-    defect(
-      w,
-      `${where} ${d.kind} ${d.name}: it could not be asked what it wants, so it goes on as it was: ${textOf(error)}`,
-      {
-        ref: d.ref,
-        inStep: true,
-        ...(error instanceof Refused ? {} : { error }),
-      },
-    )
+    unasked(w, d, where, error)
     return setDecl(w, d, { values })
+  }
+}
+
+/** Asks a declaration again what it gives one key it asks for, and nothing of its other keys. */
+const askAgain = (w: Working, d: Decl, key: string): Decl => {
+  if (d.circle || !d.wanted.some((item) => item.key === key)) return d
+  const { declared, data, where } = declarationOf(w, d)
+  try {
+    const item = askFor(d, declared, data, key)
+    return setDecl(w, d, { wanted: d.wanted.flatMap((one) => (one.key === key ? (item ?? []) : one)) })
+  } catch (error) {
+    unasked(w, d, where, error)
+    return d
   }
 }
 
@@ -1607,7 +1618,6 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
       where,
       kind: 'load',
       name: d.name,
-      key: item.key,
       line: r.line,
       owner: r.owner,
       flying: true,
@@ -1645,13 +1655,15 @@ const end = (w: Working, d: Decl, live: Live): void => {
  */
 const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
   let did = false
-  const reloaded = new Set<Decl>()
   if (phase === 'again') {
+    // Each read is asked again once for what was asked of it, however many handlers asked
+    const asked = new Set<string>()
     for (const { entry, name, key } of w.reloads.splice(0)) {
       const found = w.cfg.decls.find((d) => d.entry === entry && d.kind === 'loads' && d.name === name)
-      if (found === undefined) continue
-      const d = reloaded.has(found) ? found : evaluate(w, found, true)
-      reloaded.add(d)
+      const once = `${entry} ${name} ${key === undefined ? '' : `/${key}`}`
+      if (found === undefined || asked.has(once) || asked.has(`${entry} ${name} `)) continue
+      asked.add(once)
+      const d = key === undefined ? evaluate(w, found, true) : askAgain(w, found, key)
       for (const live of d.live) {
         // What this step launched has not begun to run, so it reads what a reload would
         if ((key !== undefined && live.key !== key) || live.id > w.since) continue
@@ -1717,9 +1729,9 @@ const deliver = (
     },
     (error) => {
       if (!circle) return reportFailure(w, record, error)
-      // A circle asks for nothing more: what it has live ends, and it is not asked again while its state is active
+      // A circle asks for nothing more: what it has live is ended with what else the step no longer asks for, and
+      // it is not asked again while its state is active
       const now = declaredAt(w, d.entry, d.kind, d.name)
-      for (const one of now.live) end(w, now, one)
       setDecl(w, now, { wanted: [], circle: true })
       defect(w, `${where} ${d.kind} ${d.name} is a circle and asks for nothing more: ${textOf(error)}`, {
         ref: d.ref,

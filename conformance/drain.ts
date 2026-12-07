@@ -51,11 +51,11 @@ export const drain: readonly Case[] = [
         'their work is aborted and what they held released, and the drain waits',
       )
       equal(of(b.settle(run), 'drained'), [], 'for the work of the state')
-      equal(of(b.settle(write), 'drained'), [], 'for the work of what it started')
+      equal(of(b.step({ kind: 'released', hold, outcome: OK }), 'drained'), [], 'for what it held to be released')
       equal(
-        of(b.step({ kind: 'released', hold, outcome: OK }), 'drained'),
+        of(b.settle(write), 'drained'),
         [{ kind: 'drained', owner: 'pack', gaveUp: ["a/under:w's write"] }],
-        'and ends when the release has settled, naming the write it gave up',
+        'and ends when the work of what it started has settled, naming the write it gave up',
       )
       equal(
         [of(other, 'launch').length, running(b)],
