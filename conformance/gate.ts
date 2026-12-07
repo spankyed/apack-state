@@ -7,12 +7,26 @@ import { equal, ok } from './expect.ts'
 const work = (): void => {}
 const launch = (id: number): Output => ({ kind: 'launch', work: id, ref: 's', fn: work, input: id })
 const answer = (to: string): Output => ({ kind: 'answer', to, outcome: { ok: true, value: to } })
+const refusal = (to: string): Output => ({
+  kind: 'answer',
+  to,
+  outcome: { ok: false, failure: { kind: 'busy', message: 'not now' } },
+})
 const publish: Output = { kind: 'publish', changed: ['s'] }
+
+/** A gate's output as a case compares it: a step that goes without its configuration, which is compared apart. */
+type Seen =
+  | Exclude<GateOutput, { kind: 'go' }>
+  | { readonly kind: 'go'; readonly commit: number; readonly outputs: readonly Output[] }
+
+const go = (commit: number, outputs: readonly Output[]): Seen => ({ kind: 'go', commit, outputs })
+const seen = (outputs: readonly GateOutput[]): Seen[] =>
+  outputs.map((output) => (output.kind === 'go' ? go(output.commit, output.outputs) : output))
 
 interface GateBench {
   config: GateConfig
-  readonly tell: (input: GateInput) => readonly GateOutput[]
-  readonly committed: (commit: number, outputs: readonly Output[], asked?: string) => readonly GateOutput[]
+  readonly tell: (input: GateInput) => readonly Seen[]
+  readonly committed: (commit: number, outputs: readonly Output[], asked?: string) => readonly Seen[]
   readonly idle: () => boolean
 }
 
@@ -22,26 +36,30 @@ const gateBench = (kernel: Kernel, watermark = true): GateBench => {
     tell: (input) => {
       const stepped = kernel.gate.step(b.config, input)
       b.config = stepped.gate
-      return stepped.outputs
+      return seen(stepped.outputs)
     },
     committed: (commit, outputs, asked) =>
-      b.tell(
-        asked === undefined ? { kind: 'committed', commit, outputs } : { kind: 'committed', commit, outputs, asked },
-      ),
+      b.tell({
+        kind: 'committed',
+        commit,
+        config: kernel.create(),
+        outputs,
+        ...(asked === undefined ? {} : { asked }),
+      }),
     idle: () => kernel.gate.idle(b.config),
   }
   return b
 }
 
-const go = (commit: number, outputs: readonly Output[]): GateOutput => ({ kind: 'go', commit, outputs })
 /** The commits let go, in order. */
-const went = (outputs: readonly GateOutput[]): number[] =>
+const went = (outputs: readonly Seen[]): number[] =>
   outputs.flatMap((output) => (output.kind === 'go' ? [output.commit] : []))
-const dropped = (outputs: readonly GateOutput[]): Extract<GateOutput, { kind: 'dropped' }>[] =>
+const dropped = (outputs: readonly Seen[]): Extract<GateOutput, { kind: 'dropped' }>[] =>
   outputs.filter((output): output is Extract<GateOutput, { kind: 'dropped' }> => output.kind === 'dropped')
 
 export const gate: readonly Case[] = [
   // holds: gate.nothing-leaves-above-the-watermark
+  // holds: gate.readers-see-what-left
   {
     name: 'nothing of a step leaves until the store is durable up to its commit, and then all of it does, as it was',
     run: (kernel) => {
@@ -56,10 +74,10 @@ export const gate: readonly Case[] = [
 
       const before = b.config
       const first = kernel.gate.step(before, { kind: 'durable', upTo: 3 })
-      equal(first.outputs, [go(3, outputs)], 'durable up to it, the step leaves with what it asked for, in order')
+      equal(seen(first.outputs), [go(3, outputs)], 'durable up to it, the step leaves with what it asked for, in order')
       equal(
-        kernel.gate.step(before, { kind: 'durable', upTo: 3 }).outputs,
-        first.outputs,
+        seen(kernel.gate.step(before, { kind: 'durable', upTo: 3 }).outputs),
+        seen(first.outputs),
         'the gate it was given is as it was',
       )
       b.config = first.gate
@@ -67,6 +85,18 @@ export const gate: readonly Case[] = [
 
       equal(b.tell({ kind: 'durable', upTo: 3 }), [], 'being told the same again lets nothing go twice')
       equal(b.committed(3, [publish]), [go(3, [publish])], 'a step at a commit already durable leaves as it commits')
+
+      const shown = kernel.create()
+      const hidden = kernel.create()
+      const reader = gateBench(kernel)
+      reader.tell({ kind: 'committed', commit: 1, config: shown, outputs: [publish] })
+      reader.tell({ kind: 'committed', commit: 2, config: hidden, outputs: [publish] })
+      const let1 = kernel.gate.step(reader.config, { kind: 'durable', upTo: 1 }).outputs
+      ok(
+        let1.length === 1 && let1[0]?.kind === 'go' && let1[0].config === shown,
+        'a step that leaves carries its configuration, which is what a reader is given from then, and no later one',
+      )
+
       b.tell({ kind: 'durable', upTo: 9 })
       b.tell({ kind: 'durable', upTo: 5 })
       equal(b.committed(7, [publish]), [go(7, [publish])], 'and how far it is durable never goes back')
@@ -125,7 +155,7 @@ export const gate: readonly Case[] = [
       const b = gateBench(kernel)
       b.committed(3, [launch(1)], 'kept')
       b.committed(4, [launch(2)], 'asked')
-      b.committed(5, [answer('answered'), publish, answer('asked'), answer('answered')], 'third')
+      b.committed(5, [answer('answered'), publish, refusal('asked'), answer('answered')], 'third')
       const out = b.tell({ kind: 'lost', durable: 3, why: 'the disk is full' })
 
       equal(out[0], go(3, [launch(1)]), 'what the store kept leaves as it was')
@@ -161,6 +191,22 @@ export const gate: readonly Case[] = [
       )
       equal(b.tell({ kind: 'durable', upTo: 9 }), [], 'and nothing the store says after lets anything go')
       equal(b.tell({ kind: 'lost', durable: 9, why: 'again' }), [], 'nor halts it twice')
+
+      const broken = gateBench(kernel)
+      broken.tell({ kind: 'durable', upTo: 5 })
+      broken.committed(4, [launch(1)])
+      broken.committed(6, [launch(2)], 'asker')
+      const breaking = broken.tell({ kind: 'lost', durable: 3, why: 'torn' })
+      equal([went(breaking), dropped(breaking).map((step) => step.commit)], [[], [6]], 'what is held is dropped')
+      const said = breaking.find((output) => output.kind === 'defect')
+      ok(
+        said?.kind === 'defect' && said.message.includes('durable up to 5') && said.message.includes('has left'),
+        'and a loss of what the store had said was durable says so: what those steps asked for has left',
+      )
+      ok(
+        !(defect?.kind === 'defect' && defect.message.includes('durable up to')),
+        'which a loss of what was never said to be durable does not say',
+      )
 
       const empty = gateBench(kernel)
       equal(
@@ -200,7 +246,13 @@ export const gate: readonly Case[] = [
       )
       equal(out.length, 3, 'a stop is no defect and no halt')
       ok(b.idle(), 'nothing is held after')
-      equal(went(b.committed(6, [publish])), [], 'and a step committed after a stop does not leave')
+      const late = b.committed(6, [publish], 'late')
+      equal(went(late), [], 'and a step committed after a stop does not leave')
+      equal(
+        dropped(late).map((step) => step.answers.map(({ to, outcome }) => [to, !outcome.ok && outcome.failure.kind])),
+        [[['late', 'unconfirmed']]],
+        'its ask ending as unconfirmed too',
+      )
       equal(b.tell({ kind: 'durable', upTo: 9 }), [], 'whatever the store says')
       equal(b.tell({ kind: 'lost', durable: 0, why: 'late' }), [], 'and a loss after a stop halts nothing')
     },

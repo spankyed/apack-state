@@ -376,7 +376,8 @@ export type Output =
     }
   /**
    * Call `fn(input, { signal, report })`, keep what it gives under `hold`, and say how it ended as `acquired`.
-   * Each event it reports is a `reported` input.
+   * Each event it reports is a `reported` input. `release` is what gives it back: a `release` output names it
+   * again, and it is here so that a runtime can give back what it holds when no step will ask it to.
    */
   | {
       readonly kind: 'acquire'
@@ -384,6 +385,7 @@ export type Output =
       readonly ref: string
       readonly fn: Acquire
       readonly input: unknown
+      readonly release: (held: unknown) => unknown
     }
   /** Abort the signal of the work or the acquire with this id. It is still owed its `settled` or `acquired`. */
   | { readonly kind: 'abort'; readonly id: number }
@@ -431,11 +433,13 @@ export type Unit = <T>(run: () => T) => T
 export type GateInput =
   /**
    * A step committed. `commit` is its commit's number, or for a step that wrote nothing the number its snapshot was
-   * read at. `asked` is who made the ask the step took, where its input was an ask.
+   * read at. `config` is the configuration the step gave. `asked` is who made the ask the step took, where its input
+   * was an ask.
    */
   | {
       readonly kind: 'committed'
       readonly commit: number
+      readonly config: Config
       readonly outputs: readonly Output[]
       readonly asked?: string
     }
@@ -447,8 +451,16 @@ export type GateInput =
   | { readonly kind: 'stop'; readonly durable: number; readonly why: string }
 
 export type GateOutput =
-  /** A step may leave: do what its outputs ask, in their order. */
-  | { readonly kind: 'go'; readonly commit: number; readonly outputs: readonly Output[] }
+  /**
+   * A step may leave: do what its outputs ask, in their order. `config` is the step's, and from here it is what a
+   * reader is given: a reader never sees the configuration of a step that has not left.
+   */
+  | {
+      readonly kind: 'go'
+      readonly commit: number
+      readonly config: Config
+      readonly outputs: readonly Output[]
+    }
   /**
    * A step will never leave. None of its outputs is done, and each of its askers, the one whose ask it took and
    * those it answered, is answered with why instead.
@@ -460,7 +472,11 @@ export type GateOutput =
       readonly answers: readonly { readonly to: string; readonly outcome: Outcome }[]
     }
   | { readonly kind: 'defect'; readonly message: string }
-  /** Stop the system: its store lost what the configuration was built on. */
+  /**
+   * Stop the system: its store lost what the configuration was built on. No step is taken to do it. The runtime
+   * gives back what it has outside by itself: it aborts every signal, releases what it holds once each acquire has
+   * ended, and takes back every timer. It does the same after it tells the gate `stop`.
+   */
   | { readonly kind: 'halt' }
 
 declare const GATE: unique symbol

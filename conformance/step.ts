@@ -6,6 +6,55 @@ import { equal, ok } from './expect.ts'
 const num = (value: unknown): number => value as number
 
 export const step: readonly Case[] = [
+  // holds: step.input-frozen
+  {
+    name: 'what an input hands a handler is frozen through, so the same input is the same input again',
+    run: (kernel) => {
+      const frozen: boolean[] = []
+      const deep = (value: unknown): boolean => {
+        const inner = (value as { inner: unknown[] }).inner
+        return Object.isFrozen(value) && Object.isFrozen(inner) && Object.isFrozen(inner[0])
+      }
+      const write = (value: unknown): void => {
+        ;(value as { n: number }).n = 9
+      }
+      const state = define({
+        data: { n: 0 },
+        on: {
+          SEE: (event) => void frozen.push(deep(event)),
+          BUMP: (event) => write(event),
+          RAISE: (_event, { raise, tell }) => {
+            raise({ type: 'SEE', inner: [{}] } as never)
+            tell('s', { type: 'SEE', inner: [{}] } as never)
+          },
+        },
+        answers: {
+          SEE: (args) => frozen.push(deep(args)),
+          SAVE: { work: () => {}, done: (outcome) => frozen.push(deep(outcome.ok && outcome.value)) },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      b.event('s', { type: 'SEE', inner: [{}] } as never)
+      b.ask('s', 'SEE', 'asker', { inner: [{}] })
+      b.settle(only(b.ask('s', 'SAVE', 'asker'), 'launch').work, { ok: true, value: { inner: [{}] } })
+      b.event('s', 'RAISE')
+      equal(
+        frozen,
+        [true, true, true, true, true],
+        'an event, an ask’s arguments, what work gave, and what is raised or told',
+      )
+
+      const input: Body = { kind: 'event', to: 's', event: { type: 'BUMP' } }
+      const before = b.config
+      const once = b.step(input)
+      b.config = before
+      const twice = b.step(input)
+      equal(logOf(once)?.handled[0]?.outcome, 'threw', 'a handler that writes to its event fails')
+      equal(logOf(twice)?.handled, logOf(once)?.handled, 'and the same input again does the same')
+    },
+  },
+
   // holds: step.function
   {
     name: 'a step given the same configuration and input gives the same configuration and outputs',

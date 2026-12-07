@@ -93,7 +93,8 @@ In the paper's words (section 5.2), with what this kernel adds:
    alternate until both are quiet.
 7. The new configuration and the outputs are the result.
 
-**An input is a step when a handler ran or a state was started or stopped**, and a step is what is numbered and
+**An input is a step when a handler ran, a state was stopped, or it is a start**, taken or refused, and a step is
+what is numbered and
 logged. An input that is not one may still change what the kernel keeps count of and still gives outputs: an ask
 that finds nobody is answered `unavailable`, a kept event is traced, work that was dropped is crossed off when it
 settles. An input that does nothing gives back the configuration it was given.
@@ -120,6 +121,13 @@ It is `Kernel.gate` in the contract, with a configuration of its own:
 - **A stop says how far the store is durable**, as the runtime found it. What is held up to there leaves; the rest
   is dropped the same way with `unconfirmed`: it committed, and nobody learned whether it was kept.
 - **After a halt or a stop the gate holds nothing.** A step committed after is dropped as it arrives.
+- **A reader is given the configuration of the last step that left.** A step is committed with its configuration,
+  and the gate gives it back when the step goes. Between a commit and its durability a reader sees the one before.
+- **A closed gate takes no step to clean up.** A dropped step may have asked to release what an earlier, durable
+  step acquired, and the kernel's configuration is by then ahead of what left. So after a halt, or after it tells
+  the gate to stop, the runtime gives back what it has outside by itself: it aborts every signal, releases what it
+  holds, takes back every timer. For that an `acquire` output carries its `release`.
+- **A loss of what the store had said was durable is said in the defect.** The steps between have left already.
 - **A step is told who made the ask it took** (`asked`), by the runtime, since a step that only launched an ask's
   work has no output that names the asker.
 
@@ -206,13 +214,22 @@ Settled in it, each a claim in [claims.md](claims.md):
   acquire aborted and what it gives released. The value held stays with the runtime: the kernel knows it by a number.
 - **What is held reports through the `report` its `acquire` is given.** Each event reported arrives as an input,
   `reported`, and is taken as an event its state raised, so `internal` handles it. One reported after the state was
-  left, or past the limit on steps, takes no step.
+  left, or past the limit on steps, takes no step. One that was kept is judged again when it is handled, and
+  is dropped if its state has been left by then.
 - **A state with a write is left only by the write's `done`.** Until the write settles, any other move out of the
   state is refused, entering it again included. A stop is not refused: it gives the write up, and says so when it
   has finished.
 - **An answering state left with its work unsettled** is a defect that names it, the work is aborted, and its asker
   is told `abandoned`. A stop does the same with no defect.
-- **`prepare` may not leave the state that answers.** The change it returns is refused if it does.
+- **A `prepare` that launches work may not leave the state that answers.** The change it returns is refused if it
+  does, since the work's `done` needs its state. One that answers at once launches nothing, and may move as any
+  answerer may.
+- **A path has at most one write.** A definition with a write under a state that declares one is not started.
+- **A write whose `done` fails is over.** The failure is reported, and the state is then left as any other is.
+- **Every start is a step**, logged as taken, refused or failed, so the log has a line for each one asked for.
+- **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
+- **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
+  `release`, a handler that is no function.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
@@ -232,6 +249,11 @@ contract's definition back, having checked it. The shape says the fields of each
   `holds: (hold) => ...`, `write: (write) => write({...})`, `run: (run) => run({...})`. That is what lets the value
   `args` gives reach `work`, and the value `work` gives reach `done`, with neither written twice.
 - **Work is given its input and a signal, and nothing of its state.**
+- **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
+  what its builder returned, and `{}` in its place does not compile.
+- **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has.
+- **A move gives the given fields of every state under its target**, since entering a state enters the state it
+  starts in, and the shape does not say which that is.
 
 `type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
 
@@ -280,6 +302,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A loss and a stop each carry how far the store is durable**, so the gate lets go what was kept and drops only
   the rest.
 - **An ask dropped at a stop fails as `unconfirmed`, and at a loss as `lost`.** Neither says nothing changed.
+- **When the gate closes, the runtime cleans up outside by itself**, with no step, and `acquire` carries `release`.
+- **Review settled these in the reference**: a path has one write; a write whose `done` fails is over; every start
+  is a step; what a handler is handed is frozen; a `prepare` that answers at once may move.
 - **What is held reports through `report`**, given to `acquire`.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`.

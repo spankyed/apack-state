@@ -1,14 +1,48 @@
 // The ledger read against the tree. A claim is held, for one kind of evidence, when a file in that kind's directory
-// carries `// holds: <id>`; nothing else makes it held, and deleting the file takes it back to open. This cannot tell
-// whether what is under a mark really tests the claim: mutation testing answers that.
+// carries `// holds: <id>`; nothing else makes it held, and deleting the mark takes it back to open. Where the kind
+// has a suite, the mark counts only over a case the suite exports, so a case nothing runs holds nothing. This cannot
+// tell whether what is under a mark really tests the claim: mutation testing answers that.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const ID = /^[a-z]+(\.[a-z0-9]+(-[a-z0-9]+)*)+$/
 const MARK = /^\s*\/\/\s*holds:(.*)$/
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue)$/
 // Never read for marks: what is installed or built, and the documents and tooling that write marks out as examples
 const SKIPPED = new Set(['node_modules', 'dist', 'docs', 'tools'])
+
+// What may stand between a mark and its case, and inside the case before its name: space and comments, further marks
+// among them
+const BETWEEN = String.raw`(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*`
+const DECLARED = String.raw`(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+(?:\s*:[^=\n]+)?\s*=)?`
+const QUOTED = String.raw`(?:'((?:[^'\\\n]|\\[\s\S])*)'|"((?:[^"\\\n]|\\[\s\S])*)")`
+// A case: an object, bare or declared as a variable, whose first property is `name` and a quoted string, whole
+const CASE = new RegExp(`${BETWEEN}${DECLARED}${BETWEEN}\\{${BETWEEN}name\\s*:${BETWEEN}${QUOTED}${BETWEEN}[,}]`, 'y')
+const ESCAPE = /\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r?\n|[\s\S])/g
+const ESCAPED = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }
+
+/** What a quoted string says, from what is written between its quotes. */
+const said = (written) =>
+  written.replace(ESCAPE, (_, escape) => {
+    if (escape.startsWith('u{')) return String.fromCodePoint(Number.parseInt(escape.slice(2, -1), 16))
+    if (escape.length > 1 && /^[ux]/.test(escape)) return String.fromCharCode(Number.parseInt(escape.slice(1), 16))
+    if (escape.endsWith('\n')) return ''
+    return ESCAPED[escape] ?? escape
+  })
+
+/** The case that starts at `from` in `text`, as its name and where the match ends, or undefined where no case does. */
+function caseAt(text, from) {
+  CASE.lastIndex = from
+  const found = CASE.exec(text)
+  return found ? { name: said(found[1] ?? found[2]), ends: CASE.lastIndex } : undefined
+}
+
+/** What a mark is over: the case's name, and where in its file that case is, which marks over one case share. */
+const overAt = (text, from) => {
+  const found = caseAt(text, from)
+  return found === undefined ? { over: undefined, where: undefined } : { over: found.name, where: found.ends }
+}
 
 export const familyOf = (id) => id.slice(0, id.indexOf('.'))
 const statusOf = (claim) => (claim.withdrawn ? 'withdrawn' : claim.proposed ? 'proposed' : 'claimed')
@@ -62,7 +96,10 @@ export function kindOf(file, kinds) {
   return found?.[0]
 }
 
-/** Every `// holds:` line under `root`, as `{ file, line, id }` with `file` relative and slash-separated. */
+/**
+ * Every `// holds:` line under `root`, as `{ file, line, id, over }` with `file` relative and slash-separated.
+ * `over` is the name of the case the mark is written over, or undefined where what follows it is not a case.
+ */
 export function findMarks(root) {
   const marks = []
   const walk = (dir) => {
@@ -74,12 +111,13 @@ export function findMarks(root) {
         walk(full)
       } else if (entry.isFile() && SOURCE.test(entry.name)) {
         const file = path.relative(root, full).split(path.sep).join('/')
-        fs.readFileSync(full, 'utf8')
-          .split('\n')
-          .forEach((text, index) => {
-            const mark = MARK.exec(text)
-            if (mark) marks.push({ file, line: index + 1, id: mark[1].trim() })
-          })
+        const text = fs.readFileSync(full, 'utf8')
+        let end = 0
+        text.split('\n').forEach((line, index) => {
+          end += line.length + 1
+          const mark = MARK.exec(line)
+          if (mark) marks.push({ file, line: index + 1, id: mark[1].trim(), ...overAt(text, end) })
+        })
       }
     }
   }
@@ -113,6 +151,76 @@ export function judge({ claims, kinds }, marks) {
   return { problems, held }
 }
 
+/** The names of the cases a suite runs, each the `name` of an entry of the list its index exports, or why not. */
+async function suiteNames(root, { index, list }) {
+  const file = path.join(root, index)
+  if (!fs.existsSync(file)) return { not: `whose suite ${index} is not there` }
+  let exported
+  try {
+    exported = await import(pathToFileURL(file).href)
+  } catch (error) {
+    return { not: `whose suite ${index} could not be loaded: ${error?.message ?? error}` }
+  }
+  if (!Array.isArray(exported[list])) return { not: `whose suite ${index} does not export the list \`${list}\`` }
+  return {
+    names: new Set(exported[list].map((entry) => entry?.name).filter((name) => typeof name === 'string')),
+  }
+}
+
+/**
+ * The marks that are over something that runs. A kind of evidence may declare a suite, `{ index, list }`: a module
+ * that exports, as `list`, the cases that are run. A mark of such a kind counts only when a case follows it and a case
+ * of that name is in the list; any other is a problem and is left out. A mark of a kind with no suite always counts.
+ */
+/** Whether another mark of the same kind is over a case of the same name that is not this mark's case. */
+function second(marks, mark, kinds) {
+  const kind = kindOf(mark.file, kinds)
+  return marks.some(
+    (other) =>
+      other.over === mark.over &&
+      kindOf(other.file, kinds) === kind &&
+      (other.file !== mark.file || other.where !== mark.where),
+  )
+}
+
+export async function reached(root, kinds, marks) {
+  const problems = []
+  const counted = []
+  const suites = new Map()
+  for (const mark of marks) {
+    const kind = kindOf(mark.file, kinds)
+    const suite = kind === undefined ? undefined : kinds[kind].suite
+    if (suite === undefined) {
+      counted.push(mark)
+      continue
+    }
+    if (!suites.has(kind)) suites.set(kind, await suiteNames(root, suite))
+    const { names, not } = suites.get(kind)
+    const at = `${mark.file}:${mark.line}: holds ${mark.id}`
+    if (mark.over === undefined) {
+      problems.push(`${at} and no case follows it: a ${kind} mark is over an object whose \`name\` is a quoted string`)
+    } else if (names === undefined) problems.push(`${at} as ${kind}, ${not}`)
+    else if (!names.has(mark.over)) {
+      problems.push(`${at} over the case named '${mark.over}', which is not one the suite runs (${suite.index})`)
+    } else if (second(marks, mark, kinds)) {
+      problems.push(
+        `${at} over the case named '${mark.over}', and another ${kind} mark is over a second case of that name, so neither is known to be the one the suite runs`,
+      )
+    } else counted.push(mark)
+  }
+  return { problems, marks: counted }
+}
+
+/** The tree under `root` read against the ledger: every problem with its marks, and what each claim has. */
+export async function readMarks(root, ledger) {
+  const marks = findMarks(root)
+  const run = await reached(root, ledger.kinds, marks)
+  return {
+    problems: [...judge(ledger, marks).problems, ...run.problems],
+    held: judge(ledger, run.marks).held,
+  }
+}
+
 /** Every need of stages up to `stage` that nothing holds, as `{ id, kind, stage }`. */
 export function open({ claims }, held, stage) {
   const needs = []
@@ -136,8 +244,8 @@ export function render({ claims, kinds, stages, families }, held) {
     '`npm run claims:update` from `tools/claims.mjs` and the `// holds:` lines in the tree, and held to them by',
     '`npm run check`. Do not edit it.',
     '',
-    'A claim is held, for one kind of evidence, by a file of that kind that names it. `npm run gate -- <stage>` lists',
-    'what a stage still needs.',
+    'A claim is held, for one kind of evidence, by a file of that kind that names it, over a case the kind’s suite',
+    'runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.',
     '',
     '## Stages',
     '',

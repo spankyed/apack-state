@@ -4,18 +4,18 @@ Everything the kernel says of itself that could be false, and what holds each so
 `npm run claims:update` from `tools/claims.mjs` and the `// holds:` lines in the tree, and held to them by
 `npm run check`. Do not edit it.
 
-A claim is held, for one kind of evidence, by a file of that kind that names it. `npm run gate -- <stage>` lists
-what a stage still needs.
+A claim is held, for one kind of evidence, by a file of that kind that names it, over a case the kind’s suite
+runs where it has one. `npm run gate -- <stage>` lists what a stage still needs.
 
 ## Stages
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 71 | 56 |
+| 1 | The contract and the reference | 73 | 58 |
 | 2 | Exemplars and the typed door | 7 | 6 |
 | 3 | Models | 23 | 0 |
-| 4 | The kernel and the simulated host | 71 | 0 |
-| 5 | The runtime | 2 | 0 |
+| 4 | The kernel and the simulated host | 74 | 0 |
+| 5 | The runtime | 4 | 0 |
 | 6 | apack moves | 0 | 0 |
 
 ## Kinds of evidence
@@ -33,6 +33,7 @@ what a stage still needs.
 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
+| `step.input-frozen` | What an input hands a handler, an event, an ask’s arguments and what work gave, and what a handler raises or tells, is frozen through before any handler sees it, so no handler makes the input it was given another input. | review of pull request 192 | conformance, by stage 1: `conformance/step.ts`<br>differential, by stage 4: open |
 | `step.function` | A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs. | settled-writes RFC §11 rule 1 | conformance, by stage 1: `conformance/step.ts`<br>differential, by stage 4: open |
 | `step.nothing-outside` | While a step is worked out nothing outside the kernel happens: no work is launched, nothing is sent or answered, no timer is set and nothing is acquired. Each of those is an output. | settled-writes RFC §11 rule 1 | conformance, by stage 1: `conformance/step.ts`<br>differential, by stage 4: open |
 | `step.takes-only-its-input` | A step reads no clock, makes no identifier from outside and draws no random number. The time is in its input, and every identifier it makes follows from the configuration. | settled-writes RFC §11.2 rule 1; docs/design.md, What a step takes from outside | conformance, by stage 1: `conformance/step.ts`<br>differential, by stage 4: open |
@@ -66,7 +67,7 @@ what a stage still needs.
 |---|---|---|---|
 | `data.goes-with-its-state` | A field belongs to the state that declares it: it starts as declared each time the state is entered, is gone when the state is left, and is read only by handlers of that state and of the states inside it. | paper §4.1 | conformance, by stage 1: `conformance/path.ts`<br>differential, by stage 4: open |
 | `data.given-is-given` | A state is not entered, nor started, while a field it marks as given has not been given: the change is refused. | legacy docs/api.md, Defining states | conformance, by stage 1: `conformance/path.ts`<br>differential, by stage 4: open |
-| `data.definition-checked` | A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, or has a state whose name is empty or holds a dot. | legacy docs/api.md, Defining states | conformance, by stage 1: `conformance/path.ts`<br>differential, by stage 4: open |
+| `data.definition-checked` | A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, or declares work, a hold, an answer, a handler or a timer without the functions it is called by. | legacy docs/api.md, Defining states | conformance, by stage 1: `conformance/path.ts`<br>differential, by stage 4: open |
 | `data.frozen` | Every plain object and array in a state’s data is frozen through, from before any handler sees it. A change that is refused is never made, and what it was handed stays unfrozen. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: `conformance/data.ts`<br>differential, by stage 4: open |
 | `data.follows-the-path` | The fields a handler may read and write are those of the states on its active path, and a move that leaves a required field ungiven does not compile. | paper §4.1 | types, by stage 2: `type-tests/door.ts` |
 | `data.definition-frozen` | A definition is frozen through as it is built, and a write to it afterwards throws. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: `conformance/data.ts`<br>differential, by stage 4: open |
@@ -96,7 +97,7 @@ what a stage still needs.
 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
-| `write.is-a-state` | A write a state makes of its own is work declared on a state: it is launched when that state is entered, and until it has settled no move leaves the state but the one its `done` makes. A stop gives the write up, and says so when it has finished. | settled-writes RFC §11.2, what is left 2 | conformance, by stage 1: `conformance/work.ts`<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: `exemplars/transaction.ts` |
+| `write.is-a-state` | A write a state makes of its own is work declared on a state: it is launched when that state is entered, and until it has settled no move leaves the state but the one its `done` makes. A `done` that fails is reported, and the write is then over: the state is left as any other is. A stop gives the write up, and says so when it has finished. | settled-writes RFC §11.2, what is left 2 | conformance, by stage 1: `conformance/work.ts`<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: `exemplars/index.ts` |
 | `write.not-cancelled-for-another` | Nothing a state can write cancels a write in flight to start another. | settled-writes RFC §11.2, what is left 2 | types, by stage 2: `type-tests/door.ts` |
 
 ## Asks and answers
@@ -104,12 +105,12 @@ what a stage still needs.
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `answer.ends-once` | Every ask ends exactly once: answered, refused, failed, given up because its asker left, or unavailable because nothing takes it. | settled-writes RFC §2.7; legacy guarantees, Handle semantics | conformance, by stage 1: `conformance/asks.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `answer.prepare-is-a-step` | An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. | settled-writes RFC §2.3 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
+| `answer.prepare-is-a-step` | An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may. | settled-writes RFC §2.3 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
 | `answer.done-while-active` | Once `prepare` has committed, `done` runs exactly once for as long as the answering state is active, whether or not the asker is still there. An asker that leaves aborts the work’s signal and loses only the answer. | settled-writes RFC §2.1 | conformance, by stage 1: `conformance/asks.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `answer.unsettled-exit-is-a-defect` | An answering state left after `prepare` committed and before `done` ran is reported as a defect that names the write, and `done` does not run. | settled-writes RFC §2.1 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
 | `answer.kept-refusal` | A refusal that is thrown takes back the step’s rows and what it said. One returned as `answered(refuse(...))` keeps them and answers no. A bare `return refuse(...)` is a thrown one. | settled-writes RFC §2.2 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
 | `answer.kept-refusal-with-refused-change` | A kept refusal returned beside a change that is itself refused keeps nothing: the step is taken back whole and the ask ends as failed. | legacy guarantees, Four lifetimes | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: open |
-| `answer.lost-commit-says-so` | An ask whose step’s commit is lost ends as failed, in words that do not say nothing changed, and its work is never launched. | legacy guarantees, Atomicity and delivery; settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `answer.lost-commit-says-so` | An ask whose step’s commit is lost ends with a failure of its own kind, `lost`, whose words do not say nothing changed, and its work is never launched. | legacy guarantees, Atomicity and delivery; settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `answer.depth-bounded` | A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: open<br>differential, by stage 4: open |
 
 ## Postponement
@@ -136,9 +137,9 @@ what a stage still needs.
 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
-| `held.declared` | What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left. | settled-writes RFC §11.2, what is left 1 | conformance, by stage 1: `conformance/held.ts`<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: `exemplars/open-files.ts` |
+| `held.declared` | What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left. | settled-writes RFC §11.2, what is left 1 | conformance, by stage 1: `conformance/held.ts`<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: `exemplars/index.ts` |
 | `held.release-is-awaited` | A release is awaited, and whatever waits for its state to be gone waits for it. | settled-writes RFC §2.6, §11.1 | conformance, by stage 1: `conformance/held.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
-| `held.reports-while-held` | What a state holds reports events to it from when its acquire begins until the state is left. Each is handled as an event the state raised, and one reported after the state was left takes no step. | docs/design.md, What the contract has so far | conformance, by stage 1: `conformance/held.ts`<br>differential, by stage 4: open |
+| `held.reports-while-held` | What a state holds reports events to it from when its acquire begins until the state is left. Each is handled as an event the state raised, and is judged when its turn comes: one reported after the state was left takes no step, and one that was kept is dropped if the state has been left by the time it is handled. | docs/design.md, What the contract has so far | conformance, by stage 1: `conformance/held.ts`<br>differential, by stage 4: open |
 
 ## Timers
 
@@ -157,6 +158,8 @@ what a stage still needs.
 | `gate.read-only-step-waits-for-what-it-read` | A step that wrote nothing waits for the commit its snapshot was read at. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `gate.loss-is-reported` | A commit the store says was lost has none of its outputs leave, has its asks end as failed with the reason, is reported as a defect, and stops the system. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `gate.stop-keeps-what-is-durable` | A stop lets go every held step that is already durable, as it was, and drops the rest, each with why. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
+| `gate.readers-see-what-left` | A reader is given the configuration of the last step the gate let go, and never that of a step still held or dropped. | review of pull request 194 | conformance, by stage 1: `conformance/gate.ts`<br>differential, by stage 4: open<br>real, by stage 5: open |
+| `gate.closed-gives-back` | When the gate halts or is stopped, the runtime gives back what it has outside with no step: every signal is aborted, everything acquired is released once its acquire has ended, and every timer is taken back, whether or not a step that was dropped had asked for it. | review of pull request 194 | differential, by stage 4: open<br>real, by stage 5: open |
 | `gate.absent-without-a-watermark` | With a store that only commits, a step’s outputs leave when its commit returns. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>differential, by stage 4: open |
 
 ## Drain and stop

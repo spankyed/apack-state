@@ -1,8 +1,9 @@
 // The gate: a queue of steps that committed, let go from the front as the store says how far it is durable.
-import type { Gate, GateConfig, GateInput, GateOutput, Outcome, Output } from '../contract/index.ts'
+import type { Config, Gate, GateConfig, GateInput, GateOutput, Outcome, Output } from '../contract/index.ts'
 
 interface Held {
   readonly commit: number
+  readonly config: Config
   readonly outputs: readonly Output[]
   readonly asked: string | undefined
 }
@@ -44,7 +45,12 @@ const split = (held: readonly Held[], durable: number): [readonly Held[], readon
   return first === -1 ? [held, []] : [held.slice(0, first), held.slice(first)]
 }
 
-const go = (step: Held): GateOutput => ({ kind: 'go', commit: step.commit, outputs: step.outputs })
+const go = (step: Held): GateOutput => ({
+  kind: 'go',
+  commit: step.commit,
+  config: step.config,
+  outputs: step.outputs,
+})
 
 const ending = (cfg: Cfg, durable: number, kind: string, because: string): [Cfg, GateOutput[]] => {
   const [leaving, rest] = split(cfg.held, durable)
@@ -58,12 +64,12 @@ const step = (gate: GateConfig, input: GateInput): { gate: GateConfig; outputs: 
   const cfg = open(gate)
   if (cfg.closed !== undefined) {
     if (input.kind !== 'committed') return { gate, outputs: [] }
-    const step: Held = { commit: input.commit, outputs: input.outputs, asked: input.asked }
+    const step: Held = { commit: input.commit, config: input.config, outputs: input.outputs, asked: input.asked }
     return { gate, outputs: [drop(step, cfg.closed.kind, cfg.closed.because)] }
   }
   switch (input.kind) {
     case 'committed': {
-      const step: Held = { commit: input.commit, outputs: input.outputs, asked: input.asked }
+      const step: Held = { commit: input.commit, config: input.config, outputs: input.outputs, asked: input.asked }
       const leaves = !cfg.watermark || (cfg.held.length === 0 && input.commit <= cfg.durable)
       return leaves
         ? { gate, outputs: [go(step)] }
@@ -75,7 +81,11 @@ const step = (gate: GateConfig, input: GateInput): { gate: GateConfig; outputs: 
       return { gate: close({ ...cfg, durable: input.upTo, held }), outputs: leaving.map(go) }
     }
     case 'lost': {
-      const because = `the store lost what was committed after ${input.durable}: ${input.why}`
+      const said =
+        input.durable < cfg.durable
+          ? `, though it had said it was durable up to ${cfg.durable}, so what the steps between asked for has left`
+          : ''
+      const because = `the store lost what was committed after ${input.durable}${said}: ${input.why}`
       const [next, outputs] = ending(cfg, input.durable, 'lost', because)
       return { gate: close(next), outputs: [...outputs, { kind: 'defect', message: because }, { kind: 'halt' }] }
     }
