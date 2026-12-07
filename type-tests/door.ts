@@ -520,3 +520,120 @@ export const builtByItsBuilder = [
     states: { b, a: { ...a, write: (write) => write({ work: () => 1, done: () => {} }) } },
   }),
 ]
+
+// ---- What a state starts, follows and reads ----
+
+type Ready = { type: 'READY'; id: string }
+type KidShape = { data: { n: number }; given: { id: string }; reports: Ready }
+const kid = state<KidShape>()({
+  data: { n: 0, id: given },
+  setup: ({ report, data }) => void report({ type: 'READY', id: data.id }),
+})
+const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
+type ParentShape = { data: { keys: string[]; page: number; rows: string[] } }
+const parent = state<ParentShape, never, {}, Ready>()
+const fields = { data: { keys: [] as string[], page: 0, rows: [] as string[] } }
+
+export const declared = [
+  parent({
+    ...fields,
+    internal: { READY: (event, { child }) => void child('kid', event.id) },
+    starts: (start) => ({
+      kid: start({ from: ['keys'], each: (data) => data.keys, args: (_data, key) => ({ id: key ?? '' }), state: kid }),
+      quiet: start({ state: quiet }),
+      sometimes: start({ args: (data) => (data.page > 0 ? { id: 'one' } : false), state: kid }),
+    }),
+    follows: (follow) => ({
+      rows: follow({
+        from: ['page'],
+        args: (data) => data.page,
+        feature: 'f',
+        view: 'v',
+        updated: (rows: string[], { key, reload }) => (reload('read', key), { data: { rows } }),
+      }),
+    }),
+    loads: (load) => ({
+      read: load({
+        from: ['page'],
+        args: (data) => data.page,
+        work: (page: number, { progress }: { progress: (update: number) => void }) => (progress(page), [String(page)]),
+        progress: (update, { data }) => ({ data: { page: data.page + update } }),
+        done: (outcome) => (outcome.ok ? { data: { rows: outcome.value } } : undefined),
+      }),
+    }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a field it is asked from is one the state has
+    starts: (start) => ({ kid: start({ from: ['nope'], args: () => ({ id: 'a' }), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error a state started is given the fields its shape marks as given
+    starts: (start) => ({ kid: start({ args: () => ({}), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and its args is needed where there are any
+    starts: (start) => ({ kid: start({ state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error with the type each is declared with
+    starts: (start) => ({ kid: start({ args: () => ({ id: 5 }), state: kid }) }),
+  }),
+  state<ParentShape>()({
+    ...fields,
+    // @ts-expect-error what a started state reports is an event its starter raises for itself
+    starts: (start) => ({ kid: start({ args: () => ({ id: 'a' }), state: kid }) }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error an entry is what the builder made, and an object is not
+    starts: () => ({ kid: {} }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error for a view
+    follows: () => ({ rows: {} }),
+  }),
+  parent({
+    ...fields,
+    // @ts-expect-error and for a read
+    loads: () => ({ read: {} }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      // @ts-expect-error args is a part of a step, so it gives nothing that could be awaited
+      read: load({ args: async (data) => data.page, work: (page: number) => page, done: () => {} }),
+    }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      read: load({
+        work: () => 1,
+        // @ts-expect-error done is given what the work gave
+        done: (outcome) => (outcome.ok ? { data: { rows: outcome.value } } : undefined),
+      }),
+    }),
+  }),
+  parent({
+    ...fields,
+    follows: (follow) => ({
+      // @ts-expect-error updated changes its state as any handler does
+      rows: follow({ feature: 'f', view: 'v', updated: () => ({ data: { rows: 5 } }) }),
+    }),
+  }),
+  state<KidShape>()({
+    data: { n: 0, id: given },
+    // @ts-expect-error a state reports what its shape says it reports
+    setup: ({ report }) => void report({ type: 'OTHER' }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    // @ts-expect-error and one whose shape names nothing reports nothing
+    setup: ({ report }) => void report({ type: 'READY', id: 'a' }),
+  }),
+]
