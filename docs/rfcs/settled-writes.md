@@ -11,6 +11,16 @@ with one defect left in #186 of the five found there. Section 5 says what that c
 described so they can be scheduled, and section 7 answers the nine questions it asked. Nothing here adds a
 top-level export or a second kind of thing: it is a contract for work a state already declares.
 
+**Decided, 2026-12-07.** The three that were open are accepted:
+
+- **The gate rule of section 4**, as written: every launch waits for `D`. The declaration that lets a launch go ahead
+  is not built.
+- **Section 2.6**, decided now and enforced last: the change that makes an `async` handler not compile lands after
+  apack has moved its `run` bodies and `async` handlers.
+- **Section 2.5**, built after #181 and before apack moves its sites.
+
+Section 10 has the order.
+
 **Evidence status.** A source review, with three things run: #182's and #186's own checks, a probe of section 4's
 defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
 of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
@@ -914,7 +924,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 
 ## 10. Sequence and gates
 
-1. **The model first.** Ten properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
+1. **The model first.** Each change below is accepted when its property holds, and not when its cases pass. Ten
+   properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
    feasible and from a seed where it is not:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
@@ -928,17 +939,18 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
    - a commit a recovery lost is never let out, whatever is durable in a later epoch;
    - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
-2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`. Section 2.5 is a
-   change to own-work of every kind and can follow it.
+2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`.
 3. **#182, after #181.** Both change `src/kernel.ts` and five of the same other files, so the second is rebuilt on
    the first, and what a drain waits for is decided by section 2.1. A merge resolved by hand type-checks and hangs
    one of #182's cases (section 9), so it is a rebuild and not a resolution. Points 1, 2 and 5 of section 5.1 are
    cases in `checks/owned-execution-check.mts`.
 4. **The gate rule of section 4**, in #186 or after it, with the fifth defect of section 4 and point 4 of section 5.1.
-5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
-6. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and
+5. **Section 2.5**, a change to own-work of every kind. What it cannot hold is where an operation keeps its phase
+   (section 2.5), so the terminal's 12 sites are read for that as they move.
+6. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
+7. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and
    the change that makes the old forms not compile follows it.
-7. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
+8. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
    section 2.1 to be in.
 
 A decision taken from this RFC changes `docs/plan.md` and `docs/design.md` in the change that builds it.
