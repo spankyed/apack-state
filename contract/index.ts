@@ -10,6 +10,10 @@
 // ---- Values ----
 
 export type Time = number
+/**
+ * An event: a plain object whose `type` is text, frozen through as any plain value is. An instance of a class is
+ * no event, since a kernel reads nothing of one.
+ */
 export type AnyEvent = { readonly type: string }
 /**
  * A state's fields. A kernel reads into and freezes plain objects and arrays, through every own key. Any other

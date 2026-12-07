@@ -319,6 +319,11 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
   its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
   failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
+- **Whatever a handler's scope refuses to do fails the handler**, whether or not the handler catches what was
+  thrown: what is no event, a timer nothing declares, a time that is none. A handler that could catch it and keep
+  its change would have a step that did part of what it said.
+- **An event is a plain object.** An instance of a class whose `type` is text is no event: a kernel reads nothing
+  of an instance, so it could not tell what it was handed, freeze it, or hand the same one on to a peer.
 - **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
   would be one no later input could pass, so it is no time.
 - **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
