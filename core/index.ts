@@ -257,6 +257,12 @@ interface Decl {
   /** What it has live, by id, and the id of what is live under each key. */
   readonly live: PMap<Live>
   readonly keys: PMap<number>
+  /**
+   * How far into `asked` beginning has come where all of it is to be begun: every key before is begun or asks for
+   * nothing. A step halted at the budget leaves it where it halted, for the next to go on from. Asking anew and
+   * ending anything it has live set it back to the start, since a key before may then be to begin.
+   */
+  readonly begun: number
   /** Its own delivery set a field it is asked from, so it asks nothing more. */
   readonly circle: boolean
 }
@@ -743,6 +749,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
       wanted: empty(),
       live: empty(),
       keys: empty(),
+      begun: 0,
       circle: false,
     })
     w.s.dirty = put(w.s.dirty, place, true)
@@ -1876,7 +1883,7 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
       wanted = put(wanted, keyOf(key), { ...item, at: asked.length })
       asked.push(key)
     })
-    return setDecl(w, d.place, { values, asked, wanted })
+    return setDecl(w, d.place, { values, asked, wanted, begun: 0 })
   } catch (error) {
     unasked(w, d, declaration, where, error)
     threw?.()
@@ -1970,7 +1977,7 @@ const end = (w: Working, d: Decl, live: Live): void => {
     setRunning(w, { ...r, levels: withLevel(r.levels, d.depth, { ...level, work: drop(level.work, live.id) }) })
   }
   const now = must(get(w.s.decls, d.place))
-  setDecl(w, d.place, { live: drop(now.live, live.id), keys: drop(now.keys, keyOf(live.key)) })
+  setDecl(w, d.place, { live: drop(now.live, live.id), keys: drop(now.keys, keyOf(live.key)), begun: 0 })
 }
 
 /** The keys named, as a list. */
@@ -2029,15 +2036,20 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
       const which = must(get(w.s.dirty, place))
       if (phase === 'begin') {
         const starts = must(must(current(w, d.ref).levels[d.depth]).node.declared[d.index]).kind === 'starts'
-        const items =
+        // All of it from where beginning last came to, or the keys named in the order they are asked for. Each is
+        // looked up as it is come to, so a step that halts has cost by what it got to and not by what is left
+        const named =
           which === true
-            ? d.asked.map((key) => get(d.wanted, keyOf(key)))
+            ? undefined
             : listed(which)
                 .map((key) => get(d.wanted, key))
                 .sort((a, b) => (a?.at ?? 0) - (b?.at ?? 0))
-        for (const item of items) {
+        const length = named === undefined ? d.asked.length : named.length
+        for (let at = named === undefined ? d.begun : 0; at < length; at++) {
+          const item = named === undefined ? get(d.wanted, keyOf(d.asked[at])) : named[at]
           if (item === undefined || get(must(get(w.s.decls, place)).keys, keyOf(item.key)) !== undefined) continue
           if (starts && w.count >= w.s.limits.budget) {
+            if (named === undefined) setDecl(w, place, { begun: at })
             halt(w)
             return true
           }
