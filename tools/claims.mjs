@@ -70,6 +70,9 @@ const BEHAVIOUR = { conformance: 1, differential: 4 }
 // A protocol: also a model, with every ordering visited, before there is code.
 const PROTOCOL = { conformance: 1, model: 3, differential: 4 }
 const TYPES = { types: 2 }
+// What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
+// these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
+const HOSTED = { differential: 4, real: 5 }
 
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
@@ -116,7 +119,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'A step whose own queue passes its budget is reported as a defect and ends as halted: what it had accepted is committed, and later inputs are still taken.',
+    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -241,7 +244,7 @@ export const CLAIMS = [
     id: 'publish.reentry-waits',
     says: 'An input sent while a step’s outputs are leaving is queued and taken as a later step.',
     from: `${GUARANTEES}, Atomicity and delivery`,
-    needs: BEHAVIOUR,
+    needs: { model: 3, ...HOSTED },
   },
   {
     id: 'publish.rows-before-messages',
@@ -277,7 +280,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.ask-ends-with-it',
-    says: 'An ask made by work is given up when the work ends or is dropped.',
+    says: 'An ask made by work is given up when the work ends or is dropped: its work is aborted, it is taken from what is kept, and it is answered as abandoned, since work that was dropped may be running yet and awaiting it. An ask by work that has already ended is answered the same way.',
     from: `${RFC} §2.4`,
     needs: BEHAVIOUR,
   },
@@ -311,7 +314,7 @@ export const CLAIMS = [
   // ---- Asks and answers ----
   {
     id: 'answer.ends-once',
-    says: 'Every ask ends exactly once: answered, refused, failed, given up because its asker left, or unavailable because nothing takes it.',
+    says: 'Every ask ends exactly once: answered, refused, failed, abandoned because the work that made it ended, given up with nothing sent because its asker left, or unavailable because nothing takes it.',
     from: `${RFC} §2.7; ${GUARANTEES}, Handle semantics`,
     needs: PROTOCOL,
   },
@@ -428,6 +431,12 @@ export const CLAIMS = [
     says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left.',
     from: `${RFC} §11.2, what is left 1`,
     needs: { ...PROTOCOL, exemplar: 2 },
+  },
+  {
+    id: 'held.released-in-order',
+    says: 'Leaving a state first aborts what it was still acquiring, in the order declared, then releases what it holds, in the order each came to be held.',
+    from: 'review of pull request 195',
+    needs: BEHAVIOUR,
   },
   {
     id: 'held.release-is-awaited',
@@ -569,7 +578,7 @@ export const CLAIMS = [
     id: 'host.callbacks-contained',
     says: 'A callback the host gave that throws, its trace, defect report, log, subscriber, peer or view host, never ends a step early and never keeps the outputs behind it from leaving.',
     from: `${GUARANTEES}, Trusted-host boundary`,
-    needs: BEHAVIOUR,
+    needs: HOSTED,
   },
   {
     id: 'host.time-never-goes-back',
@@ -601,7 +610,7 @@ export const CLAIMS = [
     id: 'log.carries-no-payload',
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
-    needs: BEHAVIOUR,
+    needs: HOSTED,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

@@ -26,6 +26,8 @@ export interface AskShape {
   readonly args: unknown
   readonly answer: unknown
   readonly refuses?: string
+  /** What its work may report to whoever asked, while it runs. An ask that names none reports nothing. */
+  readonly progress?: unknown
 }
 export type Asks = Readonly<Record<string, AskShape>>
 
@@ -39,6 +41,8 @@ export interface Shape {
   readonly states?: Readonly<Record<string, Shape>>
   /** The state it starts in. A shape that names it is held to it, and a move into it gives that state's fields only. */
   readonly initial?: string
+  /** What its own work, a `write` or a `run`, reports while it runs. A state that names none has work that reports nothing. */
+  readonly progress?: unknown
 }
 
 type None = Record<never, never>
@@ -107,6 +111,9 @@ type At<S, P extends string> = P extends '' ? S : P extends `${infer K}.${infer 
 
 /** What a move to `P` by a handler of the state at `H` must give: for the states on the way and for those below. */
 type Needed<S, P extends string, H extends string> = Entered<S, P, H> & GivenBelow<At<S, P>>
+
+/** What the own work of the state `S` reports. */
+type Reports<S> = S extends { readonly progress: infer P } ? P : never
 
 type Flat<T> = { readonly [K in keyof T]: T[K] }
 
@@ -189,8 +196,18 @@ type Ends<R, H extends string, Q extends AskShape> =
   | Refusal
   | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
 
-/** Work: a value in and a value out. It is given a signal, and nothing of its state. */
-export type Work<In, Out> = (input: In, scope: WorkScope) => Out | PromiseLike<Out>
+/** What work is given beside its input: a signal, a way to report `P`, and a way to ask a state of its system. */
+export interface WorkGiven<P> {
+  readonly signal: WorkScope['signal']
+  readonly progress: (update: P) => void
+  readonly ask: WorkScope['ask']
+}
+
+/**
+ * Work: a value in and a value out. It is given a signal, a way to report progress and a way to ask, and nothing of
+ * its state. Work that is given no type of progress can report none.
+ */
+export type Work<In, Out, P = never> = (input: In, scope: WorkGiven<P>) => Out | PromiseLike<Out>
 
 declare const BUILT: unique symbol
 /**
@@ -210,7 +227,8 @@ interface Phases<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q 
     | Settled<In>
     | PreparedWith<In, Next<R, H> | undefined>
     | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
-  readonly work: Work<In, Out>
+  /** What it reports is for whoever asked, and is what the ask says its progress is. */
+  readonly work: Work<In, Out, Q extends { readonly progress: infer P } ? P : never>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
     outcome: Outcome<Out>,
@@ -255,7 +273,10 @@ type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kin
   own: {
     /** A part of a step: what it makes of the data is what the work is given. */
     readonly args?: (data: Flat<DataAt<R, H>>) => Settled<In>
-    readonly work: Work<In, Out>
+    /** What it reports is what the shape of its state says its work's progress is. */
+    readonly work: Work<In, Out, Reports<At<R, H>>>
+    /** A step for each update the work reports, in the order it reported them and before its `done`. */
+    readonly progress?: (update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
   } & (Kind extends 'write'
     ? { readonly done: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
     : { readonly done?: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),

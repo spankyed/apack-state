@@ -128,15 +128,29 @@ export interface Signal {
   readonly aborted: boolean
 }
 
-export interface WorkScope {
+export interface Signalled {
   readonly signal: Signal
+}
+
+/**
+ * What work is given beside its input. It has nothing of its state: what it learns reaches the state as progress
+ * and as the value it gives.
+ */
+export interface WorkScope extends Signalled {
+  /**
+   * Reports an update. An answer's goes to whoever asked; a state's own work's goes to the `progress` it declares.
+   * After the work has settled or was dropped it does nothing.
+   */
+  readonly progress: (update: unknown) => void
+  /** Asks a state of this system. The ask is given up when this work ends or is dropped. */
+  readonly ask: (to: string, name: string, args: unknown) => PromiseLike<Outcome>
 }
 
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */
 export type Work = (input: unknown, scope: WorkScope) => unknown
 
 /** What an `acquire` is given beside its signal: a way for what it holds to say what happens to it. */
-export interface HoldScope extends WorkScope {
+export interface HoldScope extends Signalled {
   /** Hands the state an event, for as long as the state holds this. It is handled as one the state raised. */
   readonly report: (event: AnyEvent) => void
 }
@@ -171,6 +185,8 @@ export interface TwoPhase {
 export interface OwnWork {
   readonly args?: (data: Data) => unknown
   readonly work: Work
+  /** Takes each update the work reports, in a step, in the order reported. */
+  readonly progress?: (update: unknown, scope: StepScope) => Next | void
 }
 
 /**
@@ -259,12 +275,14 @@ export const define = <D extends Def>(def: D): D => {
 // ---- What a kernel is given ----
 
 export interface Limits {
-  /** How many handlers one step may run before it is halted. */
+  /** How many handlers one step may run before it is halted. Each update of a batch of progress is one. */
   readonly budget: number
   /** How many events and asks may be kept under one parent. */
   readonly keep: number
   /** How many steps the system takes. Past it only a stop is taken. */
   readonly steps: number
+  /** How deep asks made by work may nest inside this system. */
+  readonly asks: number
 }
 
 export interface Setup {
@@ -297,8 +315,12 @@ export type Input = { readonly at: Time } & (
       readonly name: string
       readonly args: unknown
       readonly from: string
+      /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
+      readonly by?: number
     }
   | { readonly kind: 'asker-gone'; readonly from: string }
+  /** Work a `launch` named reported these updates, in this order. */
+  | { readonly kind: 'progress'; readonly work: number; readonly updates: readonly unknown[] }
   /** Work a `launch` named has ended. */
   | { readonly kind: 'settled'; readonly work: number; readonly outcome: WorkOutcome }
   | { readonly kind: 'expired'; readonly timer: number }
@@ -314,7 +336,7 @@ export type Input = { readonly at: Time } & (
 
 export interface Handled {
   readonly ref: string
-  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'expired' | 'acquired'
+  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired'
   /** The event's type, the ask's name, or what was declared: never a payload. */
   readonly name: string
   readonly outcome: 'ok' | 'refused' | 'threw'
@@ -373,6 +395,8 @@ export type Output =
   | { readonly kind: 'untimer'; readonly timer: number }
   | { readonly kind: 'send'; readonly peer: string; readonly event: AnyEvent }
   | { readonly kind: 'answer'; readonly to: string; readonly outcome: Outcome }
+  /** What the work of an ask reported, for whoever asked. */
+  | { readonly kind: 'progress'; readonly to: string; readonly updates: readonly unknown[] }
   | {
       readonly kind: 'defect'
       readonly message: string

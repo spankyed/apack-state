@@ -67,6 +67,10 @@ interface WorkEntry {
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
   readonly args: unknown
+  /** The work that made the ask this answers, where work did. */
+  readonly by: number | undefined
+  /** The asks this work answers at the end of, outermost first, each as `ref NAME`. Its own asks nest under them. */
+  readonly chain: readonly string[]
 }
 
 interface HoldEntry {
@@ -96,7 +100,16 @@ type Item =
       /** What reported it, where something held did. */
       readonly hold?: number
     }
-  | { readonly kind: 'ask'; readonly name: string; readonly args: unknown; readonly from: string }
+  | {
+      readonly kind: 'ask'
+      readonly name: string
+      readonly args: unknown
+      readonly from: string
+      /** The work that asks, where work does. */
+      readonly by: number | undefined
+      /** The asks the work that made this one answers at the end of. Empty where no work asked. */
+      readonly chain: readonly string[]
+    }
 
 /**
  * Something a state postponed. It is kept for the states under `parent`, and ends when that is left. The list of
@@ -351,6 +364,7 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
 
     for (const work of w.cfg.work.filter((work) => work.entry === entry && work.flying)) {
       w.out.push({ kind: 'abort', id: work.id })
+      gone(w, (_from, by) => by === work.id, workEnded)
       if (work.kind === 'answer') {
         const what = `${work.where}'s answer ${work.name}`
         if (stopping) gaveUp.push(what)
@@ -364,14 +378,19 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
             },
           )
         }
-        if (work.from !== undefined) {
-          answer(w, work.from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
+        // Its asker as it is now: work dropped earlier in this leaving may have been it, and was told then
+        const from = w.cfg.work.find((other) => other.id === work.id)?.from
+        if (from !== undefined) {
+          answer(w, from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
         }
       } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
     }
     w.cfg = {
       ...w.cfg,
-      work: w.cfg.work.map((work) => (work.entry === entry && work.flying ? { ...work, flying: false } : work)),
+      // Dropped work answers nobody: its asker, if it had one, was told just now
+      work: w.cfg.work.map((work) =>
+        work.entry === entry && work.flying ? { ...work, flying: false, from: undefined } : work,
+      ),
     }
 
     w.cfg = {
@@ -450,7 +469,20 @@ const enter = (w: Working, ref: string, depth: number): void => {
       ...w.cfg,
       work: [
         ...w.cfg.work,
-        { id, run: r.run, ref, entry, where, kind, name: kind, flying: true, from: undefined, args: undefined },
+        {
+          id,
+          run: r.run,
+          ref,
+          entry,
+          where,
+          kind,
+          name: kind,
+          flying: true,
+          from: undefined,
+          args: undefined,
+          by: undefined,
+          chain: [],
+        },
       ],
     }
     w.out.push({ kind: 'launch', work: id, ref, fn: declared.work, input: made.input })
@@ -840,6 +872,8 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
                 flying: true,
                 from: item.from,
                 args: item.args,
+                by: item.by,
+                chain: [...item.chain, `${r.ref} ${item.name}`],
               },
             ],
           }
@@ -855,27 +889,31 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
   answer(w, item.from, failure('unavailable', `${whereOf(r.ref, r.path)} does not answer ${item.name}`))
 }
 
+/** Whether the step has run as many handlers as it may. */
+const spent = (w: Working): boolean => w.count >= w.cfg.limits.budget
+
+/** The step is halted with more to handle: a defect, and what it had queued is dropped, so nothing halts it again. */
+const halt = (w: Working): void => {
+  w.halted = true
+  defect(w, `the step ran ${w.cfg.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
+    inStep: true,
+  })
+  for (const { ref, item } of w.queue.slice(w.head)) {
+    if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
+    else
+      w.out.push({
+        kind: 'trace',
+        about: 'dropped',
+        line: `${ref}: ${String(item.event?.type)} was dropped with a halted step`,
+      })
+  }
+  w.head = w.queue.length
+}
+
 /** Handles what the step has queued, until nothing is left or its budget is passed. */
 const drain = (w: Working): void => {
   while (w.head < w.queue.length) {
-    if (w.count >= w.cfg.limits.budget) {
-      w.halted = true
-      defect(
-        w,
-        `the step ran ${w.cfg.limits.budget} handlers, which is its budget, and was halted with more to handle`,
-        { inStep: true },
-      )
-      for (const { ref, item } of w.queue.slice(w.head)) {
-        if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
-        else
-          w.out.push({
-            kind: 'trace',
-            about: 'dropped',
-            line: `${ref}: ${item.event.type} was dropped with a halted step`,
-          })
-      }
-      return
-    }
+    if (spent(w)) return halt(w)
     const queued = must(w.queue[w.head++])
     if (queued.item.kind === 'event') takeEvent(w, queued, queued.item)
     else takeAsk(w, queued, queued.item)
@@ -900,6 +938,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   if (work === undefined) return
   w.cfg = { ...w.cfg, work: w.cfg.work.filter((other) => other !== work) }
   if (!work.flying) return joined(w)
+  gone(w, (_from, by) => by === work.id, workEnded)
   if (w.refusing) {
     if (work.from !== undefined)
       answer(w, work.from, failure('unavailable', `the system takes no more steps, so ${work.name} was not finished`))
@@ -943,6 +982,38 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   handle(w, { ref: r.ref, kind: 'done', name: work.kind }, () =>
     within(w, r.ref, depth, (scope) => apply(w, r.ref, done(outcome, scope))),
   )
+}
+
+/** Hands over what work reported: to whoever asked, or to the `progress` its state declares, one update at a time. */
+const progress = (w: Working, id: number, updates: readonly unknown[]): void => {
+  if (w.refusing) return
+  const flying = (): WorkEntry | undefined => w.cfg.work.find((work) => work.id === id && work.flying)
+  const work = flying()
+  if (work === undefined) return
+  if (work.kind === 'answer') {
+    if (work.from !== undefined) w.out.push({ kind: 'progress', to: work.from, updates })
+    return
+  }
+  for (const [at, update] of updates.entries()) {
+    if (flying() === undefined) return
+    if (spent(w)) {
+      // Each update is a handler run, so a batch is held to the step's budget as what a step queues is
+      halt(w)
+      w.out.push({
+        kind: 'trace',
+        about: 'dropped',
+        line: `${work.ref}: ${updates.length - at} of what its ${work.kind} said was dropped with a halted step`,
+      })
+      return
+    }
+    const r = current(w, work.ref)
+    const depth = r.entered.indexOf(work.entry)
+    const handler = must(decl(must(defsOn(r.def, r.path)[depth]), work.kind)).progress
+    if (handler === undefined) return
+    handle(w, { ref: r.ref, kind: 'progress', name: work.kind }, () =>
+      within(w, r.ref, depth, (scope) => apply(w, r.ref, handler(update, scope))),
+    )
+  }
 }
 
 const expired = (w: Working, id: number): void => {
@@ -1030,6 +1101,8 @@ const start = (w: Working, ref: string, state: Def, give: Data): void => {
 const stop = (w: Working, ref: string | undefined): void => {
   const all = Object.values(w.cfg.running).sort((a, b) => b.run - a.run)
   const stopped = ref === undefined ? all : all.filter((r) => r.ref === ref)
+  // A stop of nothing has finished, and leaves the configuration the one it was given
+  if (stopped.length === 0) return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
   const gaveUp: string[] = []
   for (const r of stopped) {
     gaveUp.push(...leave(w, [...r.entered].reverse().concat(r.run), true))
@@ -1041,21 +1114,62 @@ const stop = (w: Working, ref: string | undefined): void => {
   joined(w)
 }
 
-const askerGone = (w: Working, from: string): void => {
+/**
+ * Whoever made some asks is no longer there for their answers: the work of each is aborted and answers nobody, and
+ * each that was kept ends. Where the asker is work that has ended, which may be running yet, each is `told` how it
+ * ended; an asker that left is sent nothing.
+ */
+const gone = (
+  w: Working,
+  theirs: (from: string, by: number | undefined) => boolean,
+  told?: (name: string) => Outcome,
+): void => {
+  const asked = (work: WorkEntry): boolean => work.from !== undefined && theirs(work.from, work.by)
   for (const work of w.cfg.work) {
-    if (work.from === from && work.flying) w.out.push({ kind: 'abort', id: work.id })
+    if (!asked(work)) continue
+    if (work.flying) w.out.push({ kind: 'abort', id: work.id })
+    if (told !== undefined) answer(w, must(work.from), told(work.name))
   }
-  w.cfg = { ...w.cfg, work: w.cfg.work.map((work) => (work.from === from ? { ...work, from: undefined } : work)) }
-  for (const kept of w.cfg.kept) {
-    if (kept.item.kind === 'ask' && kept.item.from === from) {
-      w.out.push({
-        kind: 'trace',
-        about: 'gone',
-        line: `${kept.ref}: whoever asked ${kept.item.name} left while it was kept`,
-      })
+  if (w.cfg.work.some(asked)) {
+    w.cfg = { ...w.cfg, work: w.cfg.work.map((work) => (asked(work) ? { ...work, from: undefined } : work)) }
+  }
+  const kept = (kept: Kept): boolean => kept.item.kind === 'ask' && theirs(kept.item.from, kept.item.by)
+  if (!w.cfg.kept.some(kept)) return
+  for (const one of w.cfg.kept.filter(kept)) {
+    const name = one.item.kind === 'ask' ? one.item.name : ''
+    w.out.push({ kind: 'trace', about: 'gone', line: `${one.ref}: whoever asked ${name} left while it was kept` })
+    if (told !== undefined && one.item.kind === 'ask') answer(w, one.item.from, told(name))
+  }
+  w.cfg = { ...w.cfg, kept: w.cfg.kept.filter((one) => !kept(one)) }
+}
+
+/** How an ask made by work ends when the work has: given up, since nobody is left to use its answer. */
+const workEnded = (name: string): Outcome => failure('abandoned', `the work that asked ${name} has ended`)
+
+/** An ask arrives. One made by work nests under the asks that work answers, and is refused past the limit on depth. */
+const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
+  let chain: readonly string[] = []
+  if (input.by !== undefined) {
+    const by = w.cfg.work.find((work) => work.id === input.by && work.flying)
+    if (by === undefined) {
+      return answer(w, input.from, workEnded(input.name))
+    }
+    chain = by.chain
+    if (chain.length >= w.cfg.limits.asks) {
+      const target = `${input.to} ${input.name}`
+      const first = chain.indexOf(target)
+      const message =
+        first === -1
+          ? `Ask depth exceeded (${chain.length}): ${[...chain, target].join(' -> ')}`
+          : `Ask cycle (depth ${chain.length}): ${[...chain.slice(first), target].join(' -> ')}`
+      defect(w, message, { ref: by.ref })
+      return answer(w, input.from, failure('failed', message))
     }
   }
-  w.cfg = { ...w.cfg, kept: w.cfg.kept.filter((kept) => !(kept.item.kind === 'ask' && kept.item.from === from)) }
+  w.queue.push({
+    ref: input.to,
+    item: { kind: 'ask', name: input.name, args: input.args, from: input.from, by: input.by, chain },
+  })
 }
 
 // ---- The step ----
@@ -1121,7 +1235,7 @@ const finish = (w: Working, before: Config): Stepped => {
   return { config: close({ ...w.cfg, steps: w.number, now: w.now }), outputs }
 }
 
-const DEFAULTS: Limits = { budget: 1000, keep: 64, steps: Number.POSITIVE_INFINITY }
+const DEFAULTS: Limits = { budget: 1000, keep: 64, steps: Number.POSITIVE_INFINITY, asks: 64 }
 
 const create = (setup: Setup = {}): Config =>
   close({
@@ -1171,6 +1285,7 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
   if (input.kind === 'ask') freeze(input.args)
   if (input.kind === 'settled') freeze(input.outcome)
   if (input.kind === 'reported') freeze(input.event)
+  if (input.kind === 'progress') freeze(input.updates)
 
   switch (input.kind) {
     case 'start':
@@ -1183,10 +1298,13 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
       w.queue.push({ ref: input.to, item: { kind: 'event', event: input.event, origin: 'outside' } })
       break
     case 'ask':
-      w.queue.push({ ref: input.to, item: { kind: 'ask', name: input.name, args: input.args, from: input.from } })
+      ask(w, input)
+      break
+    case 'progress':
+      progress(w, input.work, input.updates)
       break
     case 'asker-gone':
-      askerGone(w, input.from)
+      gone(w, (from) => from === input.from)
       break
     case 'settled':
       settled(w, input.work, input.outcome)

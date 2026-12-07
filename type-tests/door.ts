@@ -16,6 +16,10 @@ type A = {
   SAVE: { args: { text: string }; answer: boolean }
 }
 const define = state<S, E, A>()
+// A state whose own work says how far it is
+const counting = state<S & { progress: number }, E, A>()
+// An ask whose work tells whoever asked how far it is
+type Reporting = A & { SAVE: { progress: { done: number } } }
 // Asks whose answers are declared as any value at all
 type Loose = { GET: { args: void; answer: unknown }; SAVE: { args: void; answer: any } }
 const loose = state<S, E, Loose>()
@@ -381,7 +385,7 @@ export const notCancelled = [
   }),
 ]
 
-// Part of work.value-in-value-out, which is held once work is also given a way to report progress and to ask
+// holds: work.value-in-value-out
 export const workIsAFunction = [
   define({
     ...base,
@@ -422,6 +426,62 @@ export const workIsAFunction = [
         }),
       },
     },
+  }),
+  counting({
+    ...base,
+    // What work reports is what its state's progress is given, and it asks and is told how the ask ended
+    run: (run) =>
+      run({
+        work: async (_input, { progress, ask, signal }) => {
+          progress(1)
+          const outcome = await ask('other', 'PING', { n: 1 })
+          return outcome.ok && !signal.aborted
+        },
+        progress: (update, { data }) => ({ data: { n: data.n + update } }),
+        done: (outcome) => (outcome.ok && outcome.value ? { at: 'a' } : undefined),
+      }),
+  }),
+  counting({
+    ...base,
+    run: (run) =>
+      run({
+        // @ts-expect-error work reports what the shape of its state says it does
+        work: (_input, { progress }) => progress('one'),
+        progress: (update, { data }) => ({ data: { n: data.n + update } }),
+      }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error and work whose state declares no progress reports none
+    write: (write) => write({ work: (_input, { progress }) => progress(1), done: () => {} }),
+  }),
+  counting({
+    ...base,
+    run: (run) =>
+      run({
+        work: (_input, { progress }) => progress(1),
+        // @ts-expect-error progress is a step, and a promise is no change
+        progress: async () => {},
+      }),
+  }),
+  state<S, E, Reporting>()({
+    ...base,
+    answers: (answer) => ({
+      // What an answer's work reports is what its ask says whoever asked is told
+      SAVE: answer('SAVE', { work: (_args, { progress }) => progress({ done: 1 }), done: () => true }),
+      GET: answer('GET', {
+        // @ts-expect-error and an ask that names no progress has work that reports none
+        work: (_args, { progress }) => progress({ done: 1 }),
+        done: () => 1,
+      }),
+    }),
+  }),
+  state<S, E, Reporting>()({
+    ...base,
+    answers: (answer) => ({
+      // @ts-expect-error nor anything but what the ask names
+      SAVE: answer('SAVE', { work: (_args, { progress }) => progress('half'), done: () => true }),
+    }),
   }),
 ]
 

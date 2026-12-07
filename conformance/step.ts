@@ -470,18 +470,53 @@ export const step: readonly Case[] = [
         { kind: 'settled', work: 9999, outcome: { ok: true, value: undefined } },
         { kind: 'acquired', hold: 9999, outcome: { ok: true } },
         { kind: 'released', hold, outcome: { ok: true } },
+        { kind: 'asker-gone', from: 'nobody' },
+        { kind: 'stop', ref: 'nowhere' },
+        { kind: 'progress', work: 9999, updates: [1] },
+        { kind: 'reported', hold: 9999, event: { type: 'ANY' } },
       ]
       for (const input of nothing) {
         const stepped = kernel.step(b.config, { ...input, at: 1000 } as Input)
         ok(stepped.config === b.config, `${input.kind}: the configuration is the one given`)
         equal(of(stepped.outputs, 'log'), [], `${input.kind}: and no step is logged`)
       }
+      equal(
+        of(kernel.step(b.config, { kind: 'stop', ref: 'nowhere', at: 1000 }).outputs, 'stopped'),
+        [{ kind: 'stopped', ref: 'nowhere', gaveUp: [] }],
+        'a stop of nothing has finished as it is asked for',
+      )
 
       b.step({ kind: 'acquired', hold, outcome: { ok: true } })
       equal(logOf(b.step({ kind: 'acquired', hold, outcome: { ok: true } })), undefined, 'acquired again takes no step')
       equal(told, ['acquired'], 'and its state is told once')
       b.step({ kind: 'released', hold, outcome: { ok: true } })
       equal(of(b.event('s', 'FREE'), 'release').length, 1, 'and what was not being released is still held')
+    },
+  },
+
+  // holds: step.runaway-halts
+  {
+    name: 'a halted step drops what it had not reached, whatever that is, and does not throw',
+    run: (kernel) => {
+      const state = define({
+        on: {
+          GO: (_event, { raise }) => {
+            raise({ type: 'GO' })
+            raise(null as never)
+            raise({} as never)
+          },
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 1 } })
+      b.start('s', state)
+      const out = b.event('s', 'GO')
+      equal(logOf(out)?.status, 'halted', 'the step is halted')
+      equal(
+        of(out, 'trace').filter((trace) => trace.about === 'dropped').length,
+        3,
+        'and each event it had not reached is dropped, one that has no type among them',
+      )
+      equal(logOf(b.event('s', 'GO'))?.status, 'halted', 'and the next input is taken')
     },
   },
 

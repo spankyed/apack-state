@@ -256,11 +256,28 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
   `release`, a handler that is no function.
+- **Progress.** A batch of what work reported is one input. An answer's goes to its asker as an output and is no
+  step; a state's own work's runs the `progress` its `write` or `run` declares, once for each update, in one step.
+  A handler of progress that drops the work ends the batch. Past the limit on steps, or once the work has settled
+  or was dropped, it is ignored. Each update is a handler run and counts against the step's budget: a batch that
+  would pass it halts the step, and the rest of the batch is dropped with what the step had queued.
+- **An ask made by work** says which work made it (`by`). It is given up when that work settles or is dropped: its
+  work is aborted and answers nobody, one that was kept ends, and each is answered `abandoned`. Work that was
+  dropped may be running yet, awaiting what it asked, and is owed an end to it; the kernel gives it, so no runtime
+  has to. An ask by work that has ended is `abandoned` as well. An asker that left is still sent nothing.
+- **Depth.** An ask made by the work of an answer is one deeper than the ask that work answers. At `limits.asks`
+  deep the next is failed, as a defect that names the cycle from the ask it comes back to, or the whole chain.
+- **What only a host does is held on a host.** A kernel is a function: it queues no input, calls nothing back and
+  reaches no other system. So that an input sent while outputs leave waits, that a callback of the host's that
+  throws ends nothing early, and that what ties two systems' logs carries no payload are held on the simulated host
+  at stage 4 and the real one at stage 5, not by a case of the suite, which could only be vacuous.
+- **The order holds are given back in.** Leaving a state aborts what it was still acquiring, in the order declared,
+  then releases what it holds, in the order each came to be held. States are left innermost first, so across states
+  what was entered last is given back first.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
-peers beyond an event sent to one; views; progress; an ask made by work; the depth of asks; a change written as
-a function of the data.
+peers beyond an event sent to one; views; a change written as a function of the data.
 
 ## The door and the exemplars
 
@@ -274,7 +291,9 @@ contract's definition back, having checked it. The shape says the fields of each
 - **A table whose work has types of its own is written through a builder it is given**: `answers: (answer) => ...`,
   `holds: (hold) => ...`, `write: (write) => write({...})`, `run: (run) => run({...})`. That is what lets the value
   `args` gives reach `work`, and the value `work` gives reach `done`, with neither written twice.
-- **Work is given its input and a signal, and nothing of its state.**
+- **Work is given its input, a signal, a way to report progress and a way to ask, and nothing of its state.** What
+  it may report is a type its shape names: a state's `progress` for its own work, an ask's `progress` for the work
+  that answers it. Work that is named none reports nothing.
 - **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
   what its builder returned, and `{}` in its place does not compile.
 - **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has. So is what
