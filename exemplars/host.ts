@@ -58,7 +58,17 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
         const signal = { aborted: false }
         signals.set(output.work, signal)
         later(
-          () => output.fn(output.input, { signal }),
+          () =>
+            output.fn(output.input, {
+              signal,
+              progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
+              ask: (to, name, args) =>
+                new Promise((resolve) => {
+                  const from = `asker ${++asked}`
+                  askers.set(from, resolve)
+                  step({ kind: 'ask', to, name, args, from, by: output.work })
+                }),
+            }),
           (value) => ({ kind: 'settled', work: output.work, outcome: { ok: true, value } }),
           (error) => ({ kind: 'settled', work: output.work, outcome: failed(error) }),
         )
