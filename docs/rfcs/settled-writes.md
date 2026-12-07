@@ -539,15 +539,15 @@ but the asker's own signal. Held by the kernel it has the three ends above and s
 
 **Precedent, each read in its own documentation.**
 
-- Erlang/OTP's `gen_statem` has `postpone`. A postponed event is retried after a change of state, the queue
-  starting again from the oldest of them, so they are handled before newer events. A change of data retries
+- Erlang/OTP's [`gen_statem`][gen-statem-guide] has `postpone`. A postponed event is retried after a change of state,
+  the queue starting again from the oldest of them, so they are handled before newer events. A change of data retries
   nothing, and its guide says to put a value that decides which events are handled into the state. That is the
   ordering above, and it is why the brain's `paused` becomes a state.
-- UML state machines give a state a list of deferrable triggers. An event on it stays queued until the machine is in
-  a configuration that does not defer it.
-- Akka has `Stash`, and the example its documentation teaches it with is an actor that stashes what arrives until
-  its first state has loaded from a database: the terminal's case. Its typed form makes the capacity an argument
-  and fails when it is passed, which is the bound above.
+- [UML state machines][uml-state] give a state a list of deferrable triggers. An event on it stays queued until the
+  machine is in a configuration that does not defer it.
+- Akka has [`Stash`][akka-stash], and the example its documentation teaches it with is an actor that stashes what
+  arrives until its first state has loaded from a database: the terminal's case. Its typed form makes the capacity an
+  argument and fails when it is passed, which is the bound above.
 
 **What it takes away from apack.** In the terminal: `restoreReady`, `openRestore`, `awaitRestore` and the eight
 awaits, and with them the reason create, close, restart, keep and open-a-recording could not begin with a
@@ -1267,28 +1267,28 @@ terminal's.
 **Precedent, read 2026-12-07.** Pausing has two families, and a library that offers one of them for the other's
 job is where the hand-written lists come from.
 
-- **Input waits.** Erlang's `sys:suspend` leaves a process answering system messages and no others, and Akka's
-  `Stash` keeps messages for a later behaviour. This is section 2.7.
-- **Output waits.** A paused Kubernetes `Deployment` goes on taking updates to its specification, what was running
-  before the pause "will continue its function", and resuming brings up one new set of replicas with all of the
-  updates and not one for each. A suspended `CronJob` is the same shape for time (question 1 below). This is a hold:
-  input is taken, what is in flight goes on, and resuming acts on the state as it is then.
-- **Against it.** Suspending a Kubernetes `Job` terminates its running Pods and stops and resets its deadline. That
-  is stopping work and starting it again, which here is leaving the parent state. It is not followed on the
-  deadline: work in flight under a hold goes on, so its deadline must too.
+- **Input waits.** Erlang's [`sys:suspend`][erlang-sys] leaves a process answering system messages and no others, and
+  Akka's `Stash` keeps messages for a later behaviour. This is section 2.7.
+- **Output waits.** A paused Kubernetes [`Deployment`][k8s-deployment] goes on taking updates to its specification,
+  what was running before the pause "will continue its function", and resuming brings up one new set of replicas with
+  all of the updates and not one for each. A suspended `CronJob` is the same shape for time (question 1 below). This
+  is a hold: input is taken, what is in flight goes on, and resuming acts on the state as it is then.
+- **Against it.** Suspending a Kubernetes [`Job`][k8s-job] terminates its running Pods and stops and resets its
+  deadline. That is stopping work and starting it again, which here is leaving the parent state. It is not followed on
+  the deadline: work in flight under a hold goes on, so its deadline must too.
 
 A hold raises four questions. What is decided for each:
 
 1. **A hold changes no timer.** One armed before the hold runs on, one armed under it is armed, and an expiry is a
    step like any other: its handler runs, and the work it asks for is held with the rest. Time is input, and a hold
    stops output. A deadline then keeps the meaning it was armed with. That includes the deadline of work that was in
-   flight when the hold began, which goes on and must still be able to time out. And what is launched at the end of
-   a hold is what the configuration asks for then, which need not be one launch for every expiry. Kubernetes'
-   `CronJob` has these three parts: while one is suspended its executions "remain scheduled", jobs it has already
-   started are not affected, and when it is resumed a job is started for the most recent missed schedule and for
-   none of the earlier ones. How many runs a paused schedule owes is decided below, and it is not the kernel's to
-   decide. As the code stands the schedule's timer is not held either: each expiry tells the brain, the brain queues
-   it, and every one of them runs at resume.
+   flight when the hold began, which goes on and must still be able to time out. And what is launched at the end of a
+   hold is what the configuration asks for then, which need not be one launch for every expiry. Kubernetes'
+   [`CronJob`][k8s-cronjob] has these three parts: while one is suspended its executions "remain scheduled", jobs it
+   has already started are not affected, and when it is resumed a job is started for the most recent missed schedule
+   and for none of the earlier ones. How many runs a paused schedule owes is decided below, and it is not the kernel's
+   to decide. As the code stands the schedule's timer is not held either: each expiry tells the brain, the brain
+   queues it, and every one of them runs at resume.
 2. **`idle()` is `true` for a system that is only holding.** Idle means that nothing more happens without input. It
    does not mean that nothing is owed. That is what it says already: an armed timer does not block it, and nor does
    something postponed (section 2.7). A caller that waits for idle and then reads, as a spec does, must not hang on
@@ -1353,13 +1353,13 @@ user leaves it paused. So it is closed by a refusal and not by a sentence in a g
 A state started under a hold then has its data, takes what is sent to it, and has reached for nothing outside.
 What was acquired before the hold stays acquired, as work in flight goes on.
 
-Precedent, read at the sources. Elm has no `setup`: `init` and `update` return a model and commands, and what is
-listened to is `subscriptions : Model -> Sub Msg`, a function of the model that the runtime reconciles. Its guide's
-exercise for pausing a clock is to turn the subscription off in that function. React runs an Effect's setup and
-cleanup itself, after the commit, and its `<Activity>` is this hold for a tree of components: while one is hidden
-its children keep their state and still take new props, and have no Effects until it is visible again. It is not
-followed in one respect. React destroys the Effects a hidden tree already had, and a hold leaves in place what was
-acquired or in flight, because a pause here lets a running step finish.
+Precedent, read at the sources. [Elm][elm-time] has no `setup`: `init` and `update` return a model and commands, and
+what is listened to is `subscriptions : Model -> Sub Msg`, a function of the model that the runtime reconciles. Its
+guide's exercise for pausing a clock is to turn the subscription off in that function. React runs an Effect's setup
+and cleanup itself, after the commit, and its [`<Activity>`][react-activity] is this hold for a tree of components:
+while one is hidden its children keep their state and still take new props, and have no Effects until it is visible
+again. It is not followed in one respect. React destroys the Effects a hidden tree already had, and a hold leaves in
+place what was acquired or in flight, because a pause here lets a running step finish.
 
 **A paused schedule owes at most one run for each trigger.** A scheduled run is keyed by its trigger and not by
 the expiry, so one trigger has at most one run at a time, paused or not. An expiry that finds its trigger's last
@@ -1378,14 +1378,51 @@ flow's own data, where a trigger's run still counts children.
   that fall inside the run, where today the runs overlap. That is apack's to change with its move, and no part of
   this library's API.
 
-Precedent, read at the sources. systemd: a timer whose unit is already active when it elapses leaves it running,
-with "no concept of spawning new service instances", and `Persistent=` triggers the unit once on activation if it
-"would have been triggered at least once" while the timer was inactive. Temporal: a Schedule's overlap policy is
-`Skip` by default, and its `BufferOne` keeps a buffer "limited to one". Kubernetes' `CronJob` starts one job for
-the most recent missed schedule (question 1). Go's `Ticker` will "drop ticks to make up for slow receivers". Two
-are not followed. Kubernetes lets a `CronJob`'s runs overlap by default (`concurrencyPolicy: Allow`), and Tokio's
-`Interval` by default fires every missed tick as fast as it can until it has caught up (`Burst`), which is what
-the brain does today at resume. `Skip` is taken over `BufferOne` because it needs no second slot: with nothing
-running at the pause the two launch the same single run.
+Precedent, read at the sources. [systemd][systemd-timer]: a timer whose unit is already active when it elapses leaves
+it running, with "no concept of spawning new service instances", and `Persistent=` triggers the unit once on
+activation if it "would have been triggered at least once" while the timer was inactive.
+[Temporal][temporal-schedule]: a Schedule's overlap policy is `Skip` by default, and its `BufferOne` keeps a buffer
+"limited to one". Kubernetes' `CronJob` starts one job for the most recent missed schedule (question 1). Go's
+[`Ticker`][go-ticker] will "drop ticks to make up for slow receivers". Two are not followed. Kubernetes lets a
+`CronJob`'s runs overlap by default (`concurrencyPolicy: Allow`), and Tokio's [`Interval`][tokio-missed] by default
+fires every missed tick as fast as it can until it has caught up (`Burst`), which is what the brain does today at
+resume. `Skip` is taken over `BufferOne` because it needs no second slot: with nothing running at the pause the two
+launch the same single run.
 
 Nothing is prototyped in the kernel, and the spelling is a sketch. Nothing about the hold is left undecided here.
+
+## 12. Sources
+
+Outside documentation this document cites, each read on 2026-12-07 at the address given and none of it run. Where
+the text quotes one, the quotation is from the page as it stood that day.
+
+| Source | Read for | Cited in |
+|---|---|---|
+| [Erlang/OTP, `gen_statem` Behaviour][gen-statem-guide] and the [`gen_statem` reference][gen-statem-ref] | `postpone`: retried after a change of state, oldest first; a change of data retries nothing | 2.7, 8 |
+| [UML, State (15.3.11)][uml-state], a hosted copy of the specification's text | `deferrableTrigger`: kept until a configuration that does not defer it | 2.7 |
+| [Akka, Stash][akka-stash] | Stashing until initial state has loaded; a capacity that is an argument and fails when passed | 2.7, 11 |
+| [Erlang/OTP, `sys`][erlang-sys] | `suspend`: the process answers system messages and no others | 11 |
+| [Kubernetes, Deployments][k8s-deployment] | Pausing a rollout: updates are taken, what ran goes on, one new set of replicas at resume | 11 |
+| [Kubernetes, Jobs][k8s-job] | Suspending a Job: running Pods terminated, the deadline stopped and reset | 11 |
+| [Kubernetes, CronJob][k8s-cronjob] | Suspension: executions stay scheduled, one job for the most recent missed schedule; `concurrencyPolicy` | 11 |
+| [Elm guide, Time][elm-time] | `subscriptions : Model -> Sub Msg`, and pausing by turning a subscription off | 11 |
+| [React, `<Activity>`][react-activity] | Hidden children keep state and take props, and have no Effects until visible | 11 |
+| [systemd.timer][systemd-timer] | A unit already active is left running; `Persistent=` triggers once for runs missed | 11 |
+| [Temporal, Schedule][temporal-schedule] | Overlap policy, `Skip` by default; `BufferOne`; pausing a Schedule | 11 |
+| [Go, `time`][go-ticker] | A `Ticker` drops ticks for a slow receiver | 11 |
+| [Tokio, `MissedTickBehavior`][tokio-missed] | `Burst` by default: every missed tick fires until caught up | 11 |
+
+[gen-statem-guide]: https://www.erlang.org/doc/system/statem.html
+[gen-statem-ref]: https://www.erlang.org/doc/apps/stdlib/gen_statem.html
+[uml-state]: https://site.uottawa.ca/~tcl/gradtheses/mnojoumian/ThesisFiles/FinalSpec/UML/15.3.11.html
+[akka-stash]: https://doc.akka.io/libraries/akka-core/current/typed/stash.html
+[erlang-sys]: https://www.erlang.org/doc/apps/stdlib/sys.html
+[k8s-deployment]: https://kubernetes.io/docs/concepts/workloads/controllers/deployment/
+[k8s-job]: https://kubernetes.io/docs/concepts/workloads/controllers/job/
+[k8s-cronjob]: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/
+[elm-time]: https://guide.elm-lang.org/effects/time.html
+[react-activity]: https://react.dev/reference/react/Activity
+[systemd-timer]: https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html
+[temporal-schedule]: https://docs.temporal.io/schedule
+[go-ticker]: https://pkg.go.dev/time#NewTicker
+[tokio-missed]: https://docs.rs/tokio/latest/tokio/time/enum.MissedTickBehavior.html
