@@ -352,7 +352,12 @@ export const host = (ports: Ports): Host => {
 
   const send = (input: Body): void => {
     // From here the name is of an ask that was given up, though the kernel is told only once it is this input's turn
-    if (input.kind === 'asker-gone' && open.has(input.from)) open.set(input.from, { going: true })
+    if (input.kind === 'asker-gone' && open.has(input.from)) {
+      const asker = open.get(input.from)
+      open.set(input.from, { going: true })
+      // Whoever said it, the ask under that name has ended for its asker
+      asker?.resolve?.({ ok: false, failure: { kind: 'gone', message: 'whoever asked has gone' } })
+    }
     turn(() => take(input))
   }
 
@@ -648,7 +653,6 @@ export const host = (ports: Ports): Host => {
         gone = () => {
           if (open.get(from)?.resolve !== resolve) return
           send({ kind: 'asker-gone', from })
-          resolve({ ok: false, failure: { kind: 'gone', message: 'whoever asked has gone' } })
         }
         const input: Body = { kind: 'ask', to, name: ask, args, from }
         if (asker?.caused !== undefined) ties.set(input, asker.caused)
@@ -656,7 +660,13 @@ export const host = (ports: Ports): Host => {
       })
       return { outcome, gone: () => gone() }
     },
-    input: send,
+    input: (input) => {
+      // An ask handed in as an input is held to its name as any is: a name is one ask's
+      if (input.kind === 'ask' && open.has(input.from)) {
+        throw new Error(`${input.from} has an ask, and a name is one ask's until its answer can no longer leave`)
+      }
+      send(input)
+    },
     read: (ref) => kernel.read(shown, ref),
     snapshot: () => kernel.snapshot(shown),
     ahead: (ref) => kernel.read(config, ref),

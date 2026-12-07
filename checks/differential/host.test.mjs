@@ -748,6 +748,16 @@ for (const [name, kernel] of kernels) {
     const next = k.ask('s', 'NOW', 'next', { from: 'x' })
     late.flush()
     equal(await value(next), 'next', 'and once the kernel was told, the name is given again and ends with its own')
+    // What is handed in as an input is held to the names as an ask is
+    const holder = k.ask('s', 'WAIT', undefined, { from: 'h' })
+    equal(
+      refusal(() => k.input({ kind: 'ask', to: 's', name: 'NOW', args: 'raw', from: 'h' })),
+      'h has an ask, and a name is one ask’s until its answer can no longer leave'.replace('’', "'"),
+      'an ask handed in under a name that has one is refused',
+    )
+    k.input({ kind: 'asker-gone', from: 'h' })
+    equal(await value(holder), 'gone', 'and an asker said to have gone has its ask end as gone, whoever said it')
+    late.flush()
     // One closed before the kernel was told keeps no name
     const last = k.ask('s', 'NOW', 'last', { from: 'x' })
     goes = () => (k.close(), last.gone(), (goes = undefined))
