@@ -93,9 +93,10 @@ only read, and what was not verified.
 | #186, the durability gate | `3f858a2`, `cf44e5b`, then `d7a598f` |
 | apack's `monorepo`, on `feat/state-cutover-hardening` | `1b6afd4107` |
 | [apack#736](https://github.com/spankyed/apack/pull/736), which takes routing out of apack's bus | `f5b21c2` |
-| hardwood `master` | `3c7f9ff` |
+| hardwood `master` | `3c7f9ff`, then `82f2845` |
 | elmdb's v3 umbrella ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its `docs/v3/api-decisions.md` | `de4fdc36` |
 | [elmdb#324](https://github.com/spankyed/elmdb/pull/324), the durability worker | `6269904e` |
+| [elmdb#326](https://github.com/spankyed/elmdb/pull/326), a draft that puts elmdb's database on hardwood | `ac457560` |
 | `@apackdev/clock` | `5ead3a1` |
 
 ## 1. The problem: a write is given the contract of a read
@@ -837,7 +838,8 @@ Five more points are settled:
 - **`transact`'s `waitDurable` option leaves the node binding.** The blocking wait stays in Rust.
 - **hardwood answers a number of an earlier epoch by where its epoch ended** (`Hold::durable` in
   `crates/kernel/src/commit.rs`, held by `crates/kernel/tests/epochs.rs`). It is there at `3c7f9ff` and at `82f2845`,
-  the commit elmdb's `store.rs` names.
+  the commit elmdb's `store.rs` names. It answers so only once that end is recorded, which is the condition on
+  hardwood below.
 
 **What elmdb has built, and what it has not** ([elmdb#324](https://github.com/spankyed/elmdb/pull/324), merged, read
 at `6269904e`). In `crates/elmdb-hardwood`: the worker (`DurabilityWorker`, started on the
@@ -852,6 +854,32 @@ LMDB, and its `readSeq` is `commit_seq - 1` on the engine's own counter (`crates
 root read only while that counter has no gaps. Over hardwood it has to be `Tx::reads_from()`, as
 `docs/v3/api-decisions.md` already says it is: one less than a commit's number is no commit's number at the first
 commit of an epoch.
+
+**A condition on hardwood: a number read before a session's first write.** Requirement 1 is not met in one case,
+read in hardwood at `82f2845` and not run. A recovery that finds nobody there leaves the session's epoch pending, to
+begin at its first write, "since nobody holds a number from before" (hardwood's `docs/design.md`). A caller holds
+one at once: `db.read` in that session answers with the committed number, which is of the epoch before.
+`Hold::durable` answers a number of an earlier epoch from the epochs tree, and that tree has no end for the epoch
+until the session's first write is durable, so it answers `NotYet`. No sync changes that. `Hold::sync` returns early
+when the durable number has reached the committed one, and after a crash, where it does sync, the answer does not
+read the number it raised. `Db::wait_durable` asks three times and answers `NotYet`. `crates/kernel/tests/epochs.rs`
+begins each later epoch by hand and never asks before a first write.
+
+For the gate that is the first step after a boot that only reads. Its barrier is its `readSeq`, the answer is
+`not_yet`, and the step is held with every entry behind it, since the queue lets out its head first. Whether a later
+write frees them depends on elmdb's worker asking again for a waiter it holds, which was not read. So the gate does
+not run over hardwood until this holds: **`waitDurable` of the committed number, in a session that has not written,
+settles as durable or as lost.** How is hardwood's to decide. Two ways were seen. A sync could begin the pending
+epoch, which appends in a session that has only read, where hardwood's design has such a session append nothing. Or
+a number of the epoch the session stands on could be answered by the durable number while the session's own epoch
+is not begun, which writes nothing.
+
+It is open in both repositories on 2026-12-07. elmdb's draft [elmdb#326](https://github.com/spankyed/elmdb/pull/326)
+at `ac457560` waits for hardwood: its test of this case is ignored, and two of its tests open read-only to avoid a
+`close()` whose sync meets the same answer. [hardwood#232](https://github.com/spankyed/hardwood/pull/232) at
+`40e7d53` and [hardwood#233](https://github.com/spankyed/hardwood/pull/233) at `c0618b0`, both open, change
+`Hold::durable` and leave this case as it is. hardwood#233 answers `Seq::NONE`, the number of a database with no
+commit, as durable. No running apack meets the case, since nothing of the store's contract reaches JavaScript yet.
 
 ### The defects in #186
 
@@ -1150,6 +1178,10 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
   is taken from the LMDB engine's counter.
 - hardwood's `durable` and `wait_durable` are in its door on `master`. They and the kernel's `Hold::durable` and
   `Hold::sync` were read at `3c7f9ff` and not run. Whether what backs them is final is not known.
+- For section 4's condition on hardwood, `Hold::durable`, `Hold::recovered`, `Hold::sync`, the door's
+  `wait_durable`, `crates/kernel/tests/epochs.rs` and `docs/design.md` were read at `82f2845`, and none was run. Of
+  elmdb#326 the diff was searched for this case and its three places read. Of hardwood#232 and hardwood#233 only what
+  each changes in `Hold::durable` was read.
 - Section 3's account of apack's installs was read through at `1b6afd4107`, `replaceDir`, `preparePack` and
   `recoverStagingDirs` included, with `recordIsStale` and what a failed start leaves.
 - `RESTART_BRAIN` was read: `running` handles it for both of its states and returns `{ at: 'running' }` with fresh
@@ -1198,6 +1230,8 @@ Nine questions the proposal raises. Four needed apack read, and five needed a ch
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
 - #186 past `d7a598f`. Its head on 2026-12-07 is `9963156`, which was not read.
+- Section 4's condition on hardwood, by a run. elmdb#326's ignored test asserts the case, and it was not run here.
+  Nor was it read whether elmdb's worker asks again for a waiter it holds once the session's epoch has begun.
 - What the app does across a real sleep. Section 11.5 takes what a bare timer does on each platform from the
   clock's own note, and none of it was measured.
 
@@ -1212,7 +1246,8 @@ and not when its cases pass.
    section 4 fixed, and does nothing for a store that is a plain `transact`, so it changes nothing in apack until
    elmdb v3 gives JavaScript the store's contract. At
    [elmdb#324](https://github.com/spankyed/elmdb/pull/324) it does not: `admin.durable` and `admin.waitDurable` are
-   not in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. #181's properties:
+   not in the binding, and `readSeq` is not yet hardwood's `Tx::reads_from()`. Before the gate runs over hardwood,
+   hardwood also meets section 4's condition on a number read before a session's first write. #181's properties:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - a thrown refusal leaves no row and no word of its step, and a kept one leaves both.
 
