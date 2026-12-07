@@ -172,7 +172,11 @@ const explore = (name) => {
         broke ??= { prop, why }
       }
       const next =
-        m.kind === 'durable' ? durable(rule, s, m.n, fail) : m.kind === 'crash' ? crash(rule, s, fail) : commit(rule, s, m)
+        m.kind === 'durable'
+          ? durable(rule, s, m.n, fail)
+          : m.kind === 'crash'
+            ? crash(rule, s, fail)
+            : commit(rule, s, m)
       if (!broke) atRest(next, fail)
       if (broke) {
         if (!failures.has(broke.prop)) {
