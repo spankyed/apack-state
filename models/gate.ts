@@ -1,5 +1,5 @@
 // The durability gate: a store that says how far it is durable, late, in any order against the steps that commit.
-import { define, prepared, type Def } from '../contract/index.ts'
+import { define, prepared, type Def, type Kernel } from '../contract/index.ts'
 import { equal, ok } from '../conformance/expect.ts'
 import { every, type Model } from './kit.ts'
 import type { World } from './world.ts'
@@ -86,6 +86,7 @@ export const loss: Model['run'] = (kernel) =>
       const [outcome] = w.ends.get(from) ?? []
       ok(outcome !== undefined && !outcome.ok, 'the ask whose commit was lost ends, as no')
       equal(outcome.failure.kind, 'lost', 'with a failure of its own kind')
+      ok(w.defects.includes(outcome.failure.message), 'that says what the defect says, as the gate ended it')
       ok(!/nothing (was )?changed/.test(outcome.failure.message), 'whose words do not say nothing changed')
       ok(w.works.size <= 1, 'and its work is never launched')
       equal([...w.works.values()].filter((flight) => flight.ran).length, w.works.size, 'while what did leave ran')
@@ -94,8 +95,9 @@ export const loss: Model['run'] = (kernel) =>
     }
   })
 
-export const stop: Model['run'] = (kernel) =>
-  every(kernel, { watermark: true }, (w, schedule) => {
+/** A stop under every order, with a store that is durable as far as it said or, flushed, as far as it was given. */
+const stopping = (kernel: Kernel, flushes: boolean): Promise<number> =>
+  every(kernel, { watermark: true, flushes }, (w, schedule) => {
     let durable = -1
     let taken = -1
     w.start('s', counter(w))
@@ -103,7 +105,7 @@ export const stop: Model['run'] = (kernel) =>
     schedule.does('host', [
       'stops',
       () => {
-        durable = w.durable()
+        durable = flushes ? w.commit() : w.durable()
         taken = w.took.length
         w.close('the system is stopping')
       },
@@ -124,6 +126,16 @@ export const stop: Model['run'] = (kernel) =>
         rest.map(({ commit }) => [commit, true]),
         'and each of the rest is dropped, with why',
       )
+      if (flushes) equal(w.dropped, [], 'so a store that kept all it was given drops nothing')
+      for (const { input } of rest) {
+        if (input.kind !== 'ask') continue
+        const [outcome] = w.ends.get(input.from) ?? []
+        ok(outcome !== undefined && !outcome.ok, 'an ask of a step that was dropped ends as no')
+        equal(outcome.failure.kind, 'unconfirmed', 'as unconfirmed, which a stop is and a loss is not')
+        ok(outcome.failure.message.includes('the system is stopping'), 'and it says why')
+      }
       for (const asker of w.asked) equal(w.ends.get(asker)?.length, 1, `${asker} ended once`)
     }
   })
+
+export const stop: Model['run'] = async (kernel) => (await stopping(kernel, false)) + (await stopping(kernel, true))

@@ -65,6 +65,8 @@ export interface Options {
   readonly watermark?: boolean
   /** The commit the store loses, with every one after it. */
   readonly loses?: number
+  /** Whether a stop finds the store durable up to all it was given, as one that is flushed as it closes is. */
+  readonly flushes?: boolean
 }
 
 export interface World {
@@ -393,6 +395,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
     close: (why) =>
       turn(() => {
         if (closed) return
+        if (options.flushes === true) durable = commit
         into({ kind: 'stop', durable, why })
         closed = true
         giveUp('unconfirmed')

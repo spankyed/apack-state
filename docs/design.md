@@ -447,6 +447,9 @@ and at rest, and a failure names the order that broke it.
 - **A timer that was taken back still expires in a model.** Its expiry was on its way, and the kernel is to take none
   of it.
 - **A step commits to the store when a handler wrote a row.** A step that wrote none carries the commit it read at.
+- **A stop is modelled with two stores**: one durable as far as it had said, and one flushed as it closes, which is
+  durable up to all it was given, further than its word had reached.
+- **The host ends an ask the gate did not, in words of its own**, so a model can tell which of them ended one.
 - **What a model checks is said from the order the inputs were taken in**, not from what the kernel logged: whether a
   handler ran is asked of the handler, and what should have run of the order.
 - **Every order is run, with no reduction**: nothing in a model is marked as tracked, so the search is the plain one.
