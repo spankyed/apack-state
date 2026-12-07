@@ -448,6 +448,30 @@ What reading apack for them found:
   are handled.
 - **The names `child` and `reload` take are plain strings**, as timer names are.
 
+## The models
+
+A model is a small system on a model host, run by `@apackdev/orderings` under every order its parts can land in: when
+each piece of work runs and settles, when what is held is acquired and released, when a timer expires, when the store
+says a commit is durable or lost, and when each input from outside comes. What must hold is checked after every step
+and at rest, and a failure names the order that broke it.
+
+- **The kernel in a model is the reference**, and later `core/`: `models/index.ts` gives each model the kernel to run.
+  A model of the protocol alone, written apart from any kernel, would be a second statement of the contract to keep
+  true.
+- **The model host** (`models/world.ts`) does what a runtime does and no more: one input at a time, an input sent
+  while outputs leave queued behind them, a step's outputs done only when the gate lets it go, and a reader shown the
+  configuration of the last step that left. Stage 4 holds the simulated host to the same, and stage 5 the runtime.
+- **A timer that was taken back still expires in a model.** Its expiry was on its way, and the kernel is to take none
+  of it.
+- **A step commits to the store when a handler wrote a row.** A step that wrote none carries the commit it read at.
+- **A stop is modelled with two stores**: one durable as far as it had said, and one flushed as it closes, which is
+  durable up to all it was given, further than its word had reached.
+- **The host ends an ask the gate did not, in words of its own**, so a model can tell which of them ended one.
+- **What a model checks is said from the order the inputs were taken in**, not from what the kernel logged: whether a
+  handler ran is asked of the handler, and what should have run of the order.
+- **Every order is run, with no reduction**: nothing in a model is marked as tracked, so the search is the plain one.
+  A model is kept small enough for that, and one that ran a single order is refused by its check.
+
 ## Open
 
 Decided by nobody yet. The exemplars are where each is settled: an exemplar that is awkward to write is a finding
@@ -478,6 +502,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **Review settled these in the reference**: a path has one write; a write whose `done` fails is over; every start
   is a step; what a handler is handed is frozen; a `prepare` that answers at once may move.
 - **What is held reports through `report`**, given to `acquire`.
+- **`@apackdev/orderings` is a development dependency, installed from its release** by the tarball's address, as apack
+  installs what other repositories supply. It is the one library a layer sees, and only `models/` sees it.
+- **A state its starter stopped says `ended`**, a stop naming it is a defect that has finished, and `idle` does not
+  count what a halted step left to begin. Each is above, under what the contract has so far.
+- **An event is a plain object, and what a scope refuses fails its handler** though the handler catches it.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`.
 
