@@ -5,7 +5,7 @@ Request for comments, December 6, 2026
 **Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
 before it merges, a fifth to own-work of every kind that can follow it, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
-with two defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
+with three defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
 described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level
 export or a second kind of thing: it is a contract for work a state already declares.
@@ -441,9 +441,32 @@ after an asker leaving and a drain.
 unsynced commits exist; that loop is not in the door. So a gate keeps a wait outstanding while anything is held, as
 #186's does on its usual path, and never decides from `durable` alone.
 
-### Two defects in #186 as it stands
+### What the gate asks of the store
 
-Both are from reading the change at `3f858a2`, with hardwood's code for what the store answers. Neither was run.
+elmdb v3's decisions name `admin.durable(seq)` and `admin.waitDurable(seq)` for JavaScript
+(elmdb's `docs/v3/api-decisions.md`, read at `de4fdc36`). Its node binding has neither yet, and what it has, the
+`waitDurable` option of `transact`, waits inside the commit call on the JavaScript thread. Three requirements, agreed
+with the session working on hardwood:
+
+1. **Every `waitDurable(seq)` settles, and no caller drives the sync.** It settles as durable, as lost, or as refused
+   with the outcome unknown. The third cannot be left out: recovery itself syncs, and on a device that has failed
+   nothing can answer. A refusal is never read as lost.
+2. **Within one process, a waiter costs at most two syncs**, the one in flight when it asked and the next, however
+   many wait. Across processes that is not asked: it needs the sync lock and the waiters on the durable number that
+   hardwood's design describes, which are not built, and one app beside a short-lived `apack db exec` does not need it.
+3. **The JavaScript thread never waits on a sync.** `waitDurable` gives a promise. `durable(seq)` only reads: it may
+   attach again after an expiry, and it does not recover a poisoned session, since recovery syncs. On poison it
+   answers `not_yet`. The gate does not use `transact`'s `waitDurable` option.
+
+The shape agreed is one worker for each open database, off the JavaScript thread, in elmdb and not in hardwood, whose
+door starts no thread. `waitDurable` adds a waiter; the worker syncs back to back while any waiter is ahead of the
+durable number, and each sync answers every waiter it covers. A worker with a handle of its own works on hardwood
+today. One thing stalls it until a fix in progress lands: a sync notes the committed number under the writer lock,
+so it waits behind a unit held open, and every waiter with it.
+
+### Three defects in #186 as it stands
+
+All three are from reading the change at `3f858a2`, with hardwood's code for what the store answers. None was run.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -456,6 +479,11 @@ Both are from reading the change at `3f858a2`, with hardwood's code for what the
    writer: `apack db exec` commits from its own process beside the running app. The barrier that holds is the number
    of the snapshot the step read. hardwood has it (`Db::read_tracked` returns it with what was read), and elmdb v3
    does not yet give it to JavaScript.
+3. **A wait the store refuses is reported as a loss.** `waitDurable`'s promise rejecting is settled as `'lost'`, and
+   the first entry not yet durable is then taken as the first lost, so its asker and every later one are told the
+   commit "was lost before reaching disk". A refused wait says the outcome is unknown, and the commit may be kept.
+   What is proposed: a rejection is answered as a failed plain `transact` is today, with "whether its rows were kept
+   is unknown".
 
 All of this can be modelled now. The model runs against the contract (a watermark that only moves forward, or `lost`
 from one commit on) on `checks/store.mts`'s schedule-controlled frontier, and does not touch elmdb. Only the check on
@@ -635,9 +663,11 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 - Whether `acceptInstalledPack` sends through `tell` before the commit at the K sites.
 - Whether any R broadcast could go without a window showing something stale. Nine sites exist only to send again a
   list that is held in a registry object, outside any state, where no view can follow it.
-- #186's checks were not run, and neither defect in section 4 was reproduced. Both are from reading its kernel beside
+- #186's checks were not run, and no defect in section 4 was reproduced. All three are from reading its kernel beside
   hardwood's door and `Hold::durable` and `Hold::sync` at `3c7f9ff`.
-- Who runs the sync loop behind elmdb v3's `waitDurable`, and whether it joins the waits of several callers.
+- Section 4's worker is agreed and not built, and elmdb's node binding was searched for `waitDurable` and `durable`
+  and not read through. That a worker's own handle works on hardwood today is the hardwood session's reading of its
+  door tests, not checked here.
 - Whether any state in apack reconciles when it starts in the sense section 4's table needs. The packs runtime reads
   the disk at boot; whether that settles an install cut short was not read.
 - How much of #181's kernel path the calls path would replace (section 6.1).
@@ -659,7 +689,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 
 ## 10. Sequence and gates
 
-1. **The model first.** Eight properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
+1. **The model first.** Nine properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
    feasible and from a seed where it is not:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
@@ -669,6 +699,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
      reported lost while it is not;
    - with a second writer on the store, a step that wrote nothing lets nothing out before `D` has passed the
      snapshot it read;
+   - a wait the store refuses is answered as unknown, and never as lost;
    - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
    - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`. Section 2.5 is a
@@ -676,7 +707,7 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 3. **#182, after #181.** Both change `src/kernel.ts` and five of the same other files, so the second is rebuilt on
    the first, and what a drain waits for is decided by section 2.1. Points 1, 2 and 5 of section 5.1 are cases in
    `checks/owned-execution-check.mts`.
-4. **The gate rule of section 4**, in #186 or after it, with its two defects and point 4 of section 5.1.
+4. **The gate rule of section 4**, in #186 or after it, with its three defects and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
 6. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
    section 2.1 to be in.
