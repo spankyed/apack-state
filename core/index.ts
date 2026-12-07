@@ -986,8 +986,14 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     tell: held((to: string | Peer, event) => {
       alive()
       said(event)
-      if (typeof to === 'string') w.back.push({ ref: to, item: { kind: 'event', event, inside: false } })
-      else w.out.push({ kind: 'send', peer: to.peer, event })
+      if (typeof to === 'string') {
+        w.back.push({ ref: to, item: { kind: 'event', event, inside: false } })
+        return
+      }
+      // Read once: what is told is a state by its address or a peer by its name, and each is text
+      const peer: unknown = to === null || typeof to !== 'object' ? undefined : (to as { peer?: unknown }).peer
+      if (typeof peer !== 'string') throw new Error(`${where}: what it told is neither an address nor a peer`)
+      w.out.push({ kind: 'send', peer, event })
     }),
     arm: held((name, ms) => {
       alive()
