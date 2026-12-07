@@ -628,10 +628,17 @@ type Table = Readonly<Record<string, unknown>>
 const whom = (to: unknown, named: (name: string) => string): string | Peer => {
   if (typeof to === 'string') return named(to)
   if (to === null || to === undefined) return to as never
-  const { peer, started } = to as { readonly peer?: unknown; readonly started?: unknown }
+  let peer: unknown
+  let started: unknown
+  try {
+    ;({ peer, started } = to as { readonly peer?: unknown; readonly started?: unknown })
+  } catch {
+    // What cannot be read here is the kernel's to read, in a scope that fails its handler
+    return to as never
+  }
   if (typeof peer === 'string') return { peer: named(peer) }
-  // Whatever it holds as an address is the kernel's to take or refuse
-  return (peer === undefined ? started : to) as never
+  // An address is text: what holds anything else is no address, and the kernel refuses it as it is
+  return (peer === undefined && typeof started === 'string' ? started : to) as never
 }
 
 /**
