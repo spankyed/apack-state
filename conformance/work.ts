@@ -116,6 +116,30 @@ export const work: readonly Case[] = [
       const stopped = only(b.settle(second), 'stopped')
       equal(stopped.gaveUp.length, 1, 'and says so when it finishes')
       equal(dones, 1, 'and its done does not run')
+
+      const failing = define({
+        initial: 'saving',
+        states: {
+          saving: {
+            on: { OUT: () => ({ at: 'idle' }) },
+            write: {
+              work: () => {},
+              done: () => {
+                throw new Error('broke')
+              },
+            },
+          },
+          idle: {},
+        },
+      })
+      const f = bench(kernel)
+      const write = only(f.start('f', failing), 'launch').work
+      f.event('f', 'OUT')
+      equal(f.read('f')?.at, 'saving', 'a write whose done will fail holds its state the same until it settles')
+      equal(of(f.settle(write), 'defect').length, 1, 'a done that fails is reported')
+      equal(f.read('f')?.at, 'saving', 'and makes no move')
+      f.event('f', 'OUT')
+      equal(f.read('f')?.at, 'idle', 'the write is over, so the state is left as any other is')
     },
   },
 

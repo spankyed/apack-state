@@ -69,6 +69,12 @@ const API = 'legacy docs/api.md'
 export const CLAIMS = [
   // ---- A step ----
   {
+    id: 'step.input-frozen',
+    says: 'What an input hands a handler, an event, an ask’s arguments and what work gave, and what a handler raises or tells, is frozen through before any handler sees it, so no handler makes the input it was given another input.',
+    from: 'review of pull request 192',
+    needs: BEHAVIOUR,
+  },
+  {
     id: 'step.function',
     says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs.',
     from: `${RFC} §11 rule 1`,
@@ -185,7 +191,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-checked',
-    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, or has a state whose name is empty or holds a dot.',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
   },
@@ -281,7 +287,7 @@ export const CLAIMS = [
   // ---- A write of a state's own ----
   {
     id: 'write.is-a-state',
-    says: 'A write a state makes of its own is work declared on a state: it is launched when that state is entered, and until it has settled no move leaves the state but the one its `done` makes. A stop gives the write up, and says so when it has finished.',
+    says: 'A write a state makes of its own is work declared on a state: it is launched when that state is entered, and until it has settled no move leaves the state but the one its `done` makes. A `done` that fails is reported, and the write is then over: the state is left as any other is. A stop gives the write up, and says so when it has finished.',
     from: `${RFC} §11.2, what is left 2`,
     needs: { ...PROTOCOL, exemplar: 2 },
   },
@@ -301,7 +307,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.prepare-is-a-step',
-    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work.',
+    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may.',
     from: `${RFC} §2.3`,
     needs: BEHAVIOUR,
   },
