@@ -307,6 +307,183 @@ for (const [name, kernel] of kernels) {
     equal([defects, told], [[], []], 'with no defect')
   })
 
+  test(`${name}: what work asks of a peer is asked of the first system joined, with the step that launched it`, async (t) => {
+    const logs = []
+    const faults = []
+    const window = make(t, kernel, { name: 'window', onFault: (error) => void faults.push(error) })
+    const backend = make(t, kernel, { log: (step, from) => void logs.push(from) })
+    const second = make(t, kernel)
+    const asked = []
+    const wire = (port, as) => ({
+      ...port,
+      ask: (to, name, args, progress, done, how) => (
+        asked.push([as, to, name, args, how]),
+        port.ask(to, name, args, progress, done, how)
+      ),
+    })
+    const answers = (by) => state()({ data: {}, answers: { GET: (args) => `${by} ${args.n}` } })
+    backend.sys.start('notes', answers('backend'))
+    second.sys.start('notes', answers('second'))
+    /** A state whose work asks a peer as it starts, and keeps how the ask ended. */
+    const page = (to, name = 'GET') =>
+      state()({
+        data: { got: null },
+        loads: (load) => ({
+          got: load({
+            work: (_input, { ask }) => ask(to, name, { n: 1 }),
+            done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.message } }),
+          }),
+        }),
+      })
+    const got = async (ref, def) => {
+      const handle = window.sys.start(ref, def)
+      await window.sys.settled()
+      await Promise.all([backend.sys.settled(), second.sys.settled()])
+      await window.sys.settled()
+      return window.sys.read(handle)?.data.got
+    }
+    equal(
+      (await got('alone', page({ peer: 'notes' }))).failure?.kind,
+      'unavailable',
+      'a peer asked of a system joined to nothing is unavailable',
+    )
+    window.sys.attach(wire(backend.sys.port, 'backend'))
+    window.sys.attach(wire(second.sys.port, 'second'))
+    equal(await got('page', page({ peer: 'notes' })), { ok: true, value: 'backend 1' }, 'the first joined answers')
+    equal(asked.length, 1, 'and it alone was asked')
+    const [[as, to, name, args, how]] = asked
+    equal([as, to, name, args], ['backend', 'notes', 'GET', { n: 1 }], 'by the name, the ask and its arguments')
+    equal([how.origin.system, typeof how.origin.step, Object.isFrozen(how.origin)], ['window', 'number', true])
+    equal(
+      logs.filter((from) => from !== undefined),
+      [how.origin],
+      'and the step it began there is tied to that step',
+    )
+    equal(
+      (await got('nothing', page({ peer: 'nobody' }))).failure?.kind,
+      'unavailable',
+      'a name nothing there runs under is unavailable, as it is here',
+    )
+    equal(
+      (await got('nope', page({ peer: 'notes' }, 'NOPE'))).failure?.kind,
+      'unavailable',
+      'and so is an ask that state does not answer',
+    )
+    window.sys.peer('notes', () => {})
+    const before = asked.length
+    equal(
+      (await got('told', page({ peer: 'notes' }))).failure?.kind,
+      'unavailable',
+      'a peer that is told never answers',
+    )
+    equal(asked.length, before, 'and no system is asked for it')
+    for (const nobody of [{ peer: 5 }, {}, null, 5, { started: 's' }]) {
+      const said = await got(`bad ${JSON.stringify(nobody)}`, page(nobody))
+      ok(String(said).includes('neither a name nor a peer'), `work that asks ${JSON.stringify(nobody)} has failed`)
+    }
+    equal([window.defects, backend.defects, faults], [[], [], []], 'with no defect, and no fault')
+  })
+
+  test(`${name}: what work asked of a peer is given up when the work ends, is dropped, or its system closes`, async (t) => {
+    const window = make(t, kernel)
+    const closing = make(t, kernel)
+    const went = []
+    const dones = []
+    const port = {
+      tell: () => {},
+      follow: () => () => {},
+      ask: (to, name, _args, _progress, done) => (dones.push(done), () => void went.push(name)),
+    }
+    window.sys.attach(port)
+    closing.sys.attach(port)
+    const ends = []
+    const signals = []
+    const aborted = []
+    const held = state()({
+      data: {},
+      initial: 'open',
+      states: {
+        open: {
+          loads: (load) => ({
+            got: load({
+              work: async (_input, { ask, signal }) => {
+                signals.push(signal)
+                signal.addEventListener('abort', () => void aborted.push('dropped'))
+                ends.push(await ask({ peer: 'far' }, 'HELD', undefined))
+              },
+              done: () => {},
+            }),
+          }),
+          on: { SHUT: () => ({ at: 'shut' }) },
+        },
+        shut: {},
+      },
+    })
+    const s = window.sys.start('s', held)
+    await new Promise((resolve) => setImmediate(resolve))
+    equal([went, signals[0] instanceof AbortSignal, signals[0].aborted], [[], true, false], 'it is asked, and waits')
+    window.sys.send(s, { type: 'SHUT' })
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(went, ['HELD'], 'work that is dropped has given up what it asked, once')
+    equal([ends.map((end) => end.failure?.kind), aborted, signals[0].aborted], [['abandoned'], ['dropped'], true])
+    dones[0]({ ok: true, value: 'late' })
+    await new Promise((resolve) => setImmediate(resolve))
+    equal([ends.length, went], [1, ['HELD']], 'and an answer that comes after is not heard, nor given up again')
+
+    // Work that ends without waiting for what it asked
+    const late = []
+    const hasty = state()({
+      data: { done: false },
+      loads: (load) => ({
+        got: load({
+          work: (_input, { ask }) => {
+            void ask({ peer: 'far' }, 'LEFT', undefined).then((end) => late.push(end.failure?.kind))
+            void ask({ peer: 'far' }, 'HEARD', undefined).then((end) => late.push(end.value))
+            dones.at(-1)({ ok: true, value: 'heard' })
+            dones.at(-1)({ ok: true, value: 'twice' })
+            return 'ended'
+          },
+          done: () => ({ data: { done: true } }),
+        }),
+      }),
+    })
+    const h = window.sys.start('h', hasty)
+    await window.sys.settled()
+    equal(window.sys.read(h)?.data.done, true, 'the work has ended')
+    equal(went, ['HELD', 'LEFT'], 'what it had asked and not heard of is given up, and what it heard of is not')
+    equal(late, ['heard', 'abandoned'], 'each ended once: the one that was answered by its first answer')
+
+    const c = closing.sys.start('s', held)
+    await new Promise((resolve) => setImmediate(resolve))
+    closing.sys.close('closed')
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(went, ['HELD', 'LEFT', 'HELD'], 'a system that closes gives up what its work asked')
+    equal([ends.length, ends[1].ok, typeof ends[1].failure?.kind], [2, false, 'string'], 'which ends, unanswered')
+    equal(signals[1].aborted, true, 'and its work is told to stop')
+    void c
+    // A port that throws as it is asked is a fault, and the ask ends
+    const faults = []
+    const throwing = make(t, kernel, { onFault: (error) => void faults.push(error.message) })
+    throwing.sys.attach({
+      ...port,
+      ask: () => {
+        throw new Error('no wire')
+      },
+    })
+    const failed = []
+    throwing.sys.start(
+      's',
+      state()({
+        data: {},
+        loads: (load) => ({
+          got: load({ work: async (_i, { ask }) => void failed.push(await ask({ peer: 'far' }, 'X')), done: () => {} }),
+        }),
+      }),
+    )
+    await throwing.sys.settled()
+    equal([failed.map((end) => end.failure?.kind), faults], [['unavailable'], ['no wire']])
+  })
+
   test(`${name}: a state is stopped by its handle or with its owner, and its handler is run as one unit`, async (t) => {
     const { sys, defects, units } = make(t, kernel)
     const given = state()({

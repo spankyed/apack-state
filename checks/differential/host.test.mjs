@@ -861,6 +861,223 @@ for (const [name, kernel] of kernels) {
     g.close()
   })
 
+  test(`${name}: work that was dropped asks no peer, and an ask given up as it is made is given up once it can be`, async () => {
+    const store = {
+      watermark: false,
+      unit: (run) => run(),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const clock = { now: () => 0, after: () => () => {} }
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    const asked = []
+    const went = []
+    const ends = []
+    let closes
+    const h = host({
+      kernel,
+      store,
+      clock,
+      outside: {
+        ask: (_peer, name) => {
+          asked.push(name)
+          // The system is closed by what is asked, before the host has a way to say the asker has gone
+          closes?.()
+          return () => void went.push(name)
+        },
+      },
+    })
+    let dropped
+    h.start(
+      's',
+      define({
+        answers: {
+          LATE: {
+            work: async (_input, { ask, signal }) => {
+              await new Promise((resolve) => (dropped = () => signal.aborted && resolve()))
+              ends.push(await ask({ peer: 'far' }, 'LATE', undefined))
+            },
+            done: () => 'never',
+          },
+          CLOSED: {
+            work: async (_input, { ask }) => {
+              // Once it has waited it asks outside any step, so what closes the system as it is asked closes it then
+              await Promise.resolve()
+              ends.push(await ask({ peer: 'far' }, 'CLOSED', undefined))
+            },
+            done: () => 'never',
+          },
+        },
+      }),
+    )
+    const asking = h.ask('s', 'LATE')
+    await tick()
+    asking.gone()
+    await tick()
+    dropped()
+    await tick()
+    equal([asked, ends.map((end) => end.failure?.kind)], [[], ['abandoned']], 'work that was dropped asks nobody')
+    closes = () => h.close('closed')
+    void h.ask('s', 'CLOSED')
+    await tick()
+    await tick()
+    equal([asked, went], [['CLOSED'], ['CLOSED']], 'an ask given up while it was being made is given up, once')
+    equal(ends[1]?.failure?.kind, 'unconfirmed', 'and ends as its system did')
+    // What listens to a signal runs once its work is no longer live, and work that has ended has no signal left
+    const heard = []
+    const fired = []
+    const lone = []
+    let waits
+    const listens = host({ kernel, store, clock, outside: { ask: (_peer, name) => (heard.push(name), () => {}) } })
+    listens.start(
+      's',
+      define({
+        holds: {
+          kept: {
+            acquire: (_input, { signal }) => void signal.addEventListener('abort', () => fired.push('hold')),
+            release: () => {},
+          },
+        },
+        answers: {
+          HANG: {
+            work: (_input, { ask, signal }) => {
+              signal.addEventListener(
+                'abort',
+                () => void ask({ peer: 'far' }, 'CANCEL', undefined).then((end) => lone.push(end)),
+              )
+              return new Promise(() => {})
+            },
+            done: () => 'never',
+          },
+          QUICK: {
+            work: (n, { signal }) => (signal.addEventListener('abort', () => fired.push(n)), n),
+            done: (outcome) => outcome.value,
+          },
+          WAITS: {
+            work: async (_input, { ask }) => {
+              await new Promise((resolve) => (waits = resolve))
+              lone.push(await ask({ peer: 'far' }, 'AFTER', undefined))
+            },
+            done: () => 'never',
+          },
+        },
+      }),
+    )
+    const hangs = listens.ask('s', 'HANG')
+    equal((await listens.ask('s', 'QUICK', 1).outcome).value, 1)
+    await tick()
+    hangs.gone()
+    await tick()
+    equal([heard, lone.map((end) => end.failure?.kind)], [[], ['abandoned']], 'a listener of dropped work asks nobody')
+    void listens.ask('s', 'WAITS')
+    await tick()
+    listens.close('closed')
+    equal(fired, [], 'and work that ended and what was acquired are told nothing as their system closes')
+    waits()
+    await tick()
+    equal(
+      [heard, lone[1]?.failure?.kind],
+      [[], 'unconfirmed'],
+      'work that asks once its system has closed ends as it did',
+    )
+    // A host given no way to ask a peer
+    const alone = host({ kernel, store, clock })
+    const said = []
+    alone.start(
+      's',
+      define({
+        answers: {
+          FAR: { work: (_input, { ask }) => ask({ peer: 'far' }, 'GET', undefined), done: (outcome) => outcome.value },
+        },
+      }),
+    )
+    said.push(await alone.ask('s', 'FAR').outcome)
+    equal(said[0].value?.failure?.kind, 'unavailable', 'has no peer that answers: one that is asked is unavailable')
+  })
+
+  // holds: work.asks-a-peer
+  test(`${name}: what work asks of a peer ends once, and is given up once where the peer had not answered`, async (t) => {
+    const tally = { answered: 0, gaveUp: 0, late: 0 }
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const asked = []
+      const went = []
+      const ends = []
+      // What the peer answered, once it had been asked: each answer is the count of them
+      const said = []
+      let told
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        name: 'here',
+        outside: {
+          ask: (peer, name, args, done, tie) => {
+            asked.push([peer, name, args, tie])
+            told = done
+            return () => void went.push(name)
+          },
+        },
+      })
+      h.start(
+        's',
+        define({
+          answers: {
+            FAR: {
+              work: async (_input, { ask }) => {
+                const end = await ask({ peer: 'far' }, 'GET', 1)
+                ends.push(end)
+                return end
+              },
+              done: (outcome) => outcome.ok && outcome.value,
+            },
+          },
+        }),
+      )
+      const asking = h.ask('s', 'FAR')
+      schedule.does(
+        'peer',
+        ['answers', () => told?.({ ok: true, value: said.push('far') })],
+        ['answers again', () => told?.({ ok: true, value: said.push('twice') })],
+      )
+      schedule.does('asker', ['goes', () => asking.gone()])
+      schedule.does('system', ['closes', () => h.close('closed')])
+      return async () => {
+        await asking.outcome
+        await h.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+        ok(asked.length <= 1 && ends.length <= 1 && went.length <= 1, 'it is asked, ends and is given up at most once')
+        if (asked.length === 0) {
+          tally.late += 1
+          equal(went, [], 'what was never asked is never given up')
+          return
+        }
+        const [[peer, name, args, tie]] = asked
+        equal([peer, name, args], ['far', 'GET', 1], 'the peer is asked by its name, with the ask and its arguments')
+        equal(
+          [tie.system, typeof tie.step, Object.isFrozen(tie)],
+          ['here', 'number', true],
+          'and the step that launched',
+        )
+        equal(ends.length, 1, 'the ask has ended, whoever ended it')
+        if (ends[0].ok) {
+          tally.answered += 1
+          equal([ends[0].value, went], [1, []], 'by the peer’s first answer, and it is not given up')
+        } else {
+          tally.gaveUp += 1
+          equal(went, ['GET'], 'or it is given up, once, and no answer after is heard')
+        }
+      }
+    })
+    ok(
+      tally.answered > 0 && tally.gaveUp > 0,
+      `the peer answered in ${tally.answered} orders, and was left in ${tally.gaveUp}`,
+    )
+    t.diagnostic(`${orders} orders, ${tally.late} in which the work never asked`)
+  })
+
   test(`${name}: an asker that has gone, of a system that goes on, aborts the work of its ask`, async (t) => {
     let went = 0
     const orders = await everyOrder((schedule) => {
@@ -886,6 +1103,42 @@ for (const [name, kernel] of kernels) {
     ok(orders > 1 && went > 0, `it ran ${orders} orders, and in ${went} the work had begun and was told to stop`)
     t.diagnostic(`${orders} orders`)
   })
+
+  for (const drops of ['the system closes', 'its asker goes']) {
+    // holds: work.dropped-is-awaited
+    test(`${name}: work still running when ${drops} keeps its aborted signal until it lands`, async () => {
+      const running = []
+      const calls = (_what, id, job, landed) => {
+        running.push({ id, landed })
+        void job()
+      }
+      const store = {
+        watermark: false,
+        unit: (run) => run(),
+        committed: () => 0,
+        durable: () => 0,
+        watch: () => () => {},
+      }
+      const h = host({ kernel, store, clock: { now: () => 0, after: () => () => {} }, calls })
+      h.start('s', define({ answers: { SLOW: { work: () => new Promise(() => {}), done: () => 'done' } } }))
+      const asking = h.ask('s', 'SLOW')
+      const turns = async () => {
+        for (let turn = 0; turn < 4; turn += 1) await new Promise((next) => setImmediate(next))
+      }
+      await turns()
+      equal(running.length, 1, 'the work was launched')
+      const [{ id, landed }] = running
+      ok(h.signal(id) !== undefined && !h.signal(id).aborted, 'its signal is live while it runs')
+      if (drops === 'the system closes') h.close('it was stopped')
+      else asking.gone()
+      await turns()
+      ok(h.signal(id)?.aborted === true, 'dropping it aborts its signal, which it keeps since it has not ended')
+      landed({ ok: true, value: 1 })
+      await turns()
+      equal(h.signal(id), undefined, 'and once it lands it has none')
+      equal((await asking.outcome).ok, false, 'what it gave after it was dropped answers nothing')
+    })
+  }
 
   // holds: reconcile.follows-data
   test(`${name}: rows a view hands as it is followed reach the state, and one they end is stopped`, async (t) => {

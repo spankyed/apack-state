@@ -16,16 +16,11 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 
 | | Holds | State |
 |---|---|---|
-| 191 to 194, 196, 197, 199 to 201, 204, 206 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, four findings from core | Merged into `master` |
-| 205 | The host (`host/`), simulated ports (`sim/`), the models on them, the host's own checks | In review: five passes, each finding fixed |
-| 207 | The runtime (`runtime/`): a system with handles, peers, ports and joins. On 205 | In review: no finding of its own open |
-| 208 | The door for a net (`stateIn`), names resolved in the door, a tell of neither an address nor a peer refused | In review: four passes, each finding fixed |
-| 209 | The package (`package/`): root entry, Vue binding, test helpers, tarball smoke test, publishing from `master`. On 207, holds 208 | In review: no finding of its own open |
-| 195, 198, 203 | `core/`, in three slices, by core-kernel. 203 holds all three | One finding open: catching up a halted start is quadratic |
+| 191 to 194, 196, 197, 199 to 201, 204 to 209 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, the host and simulated ports, the runtime, the door for a net, the package | Merged into `master`, which publishes `pkg-<commit>` |
+| 210 | What apack needs of the package: work asks a peer or a state its own started, a real `AbortSignal`, typed refusals, `within`, exports | In review |
+| 195, 198, 203 | `core/`, in three slices, by core-kernel. 203 holds all three | Its one finding is fixed; it merges `master` in and is merged at a green head |
 
-Each merges into `master` once review has no open finding and CI is green, in the order 205, 207, 208, 209: retarget
-a stacked one to `master`, merge `master` into its branch, and merge when `ci-pass` is green. 203 merges once its
-finding is fixed and it passes the case 208 adds.
+Each merges into `master` once review has no open finding and CI is green.
 
 ## Gates
 
@@ -42,10 +37,16 @@ the ledger has no need for apack's move: that is the pull request left for the o
 ## What is left
 
 - `core/` on `master`, then `package/index.ts` makes its system from `core` (one line) and the checks that list
-  kernels (host, runtime, real, door, package, models) list it. They pass on `core` at ad98905 in a scratch tree.
-- Stage 6: apack on the new package, as one pull request left for the owner. Not begun. apack installs the old
-  kernel by release tarball; about 194 files import it, about 70 definitions and 150 fixtures are written for it,
-  and its generated facade (`forNet`) becomes `stateIn<PackNet>(resolve)`.
+  kernels (host, runtime, real, door, package, models) list it.
+- Stage 6: apack on the new package, as one pull request left for the owner. Under way in the monorepo worktree
+  `monorepo-worktrees.noindex/state-new-kernel`, branch `session/state-new-kernel`, cut from
+  `feat/state-cutover-hardening` (apack's `master` does not use this package yet: pull requests 677 and 719 of the
+  monorepo bring it in, and the move sits on 719). The worktree is pinned to `pkg-51a2439` with a build of 210 laid
+  over `node_modules/@apackdev/state/dist` by hand; it is pinned to the release that holds 210 once that merges.
+  Order: the SDK and the pack generator; then the host, server, renderer and test kit beside the built-in pack's
+  features, templates and fixture packs; then the cross-feature specs and one chain run.
+- The graph analyser (`@apackdev/state/graph`) is not in the rewrite. apack's two pack validators built on it are
+  switched off by the move and say so; porting the analyser is after the move.
 
 ## Decided for the owner
 
@@ -90,11 +91,14 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A component reads a whole state, and a wait ends only by the state being so.
 - A clock moved by hand never goes back.
 - The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.
+- Work asks a peer as it tells one, and the first system joined is asked; the kernel has no part in it.
+- Timers stay one to a name; apack's keyed timers become one timer over the soonest deadline in data.
+- A view that fails is the program's to say in its rows: apack's rows are its own envelope.
+- apack's `calls` become a request kept in data, a `loads` entry asked from it, and an internal event its `done`
+  raises: a `done` that clears its own request is refused as a circle.
 
 ## Not verified
 
-- The publishing workflow has not run on `master`: it runs when 209 is merged. The tarball was packed, installed
-  and compiled against by hand and by `tools/package-smoke.mjs`.
 - The Vue binding was run in a scope with no page: no component was mounted in a browser.
 - Nothing of apack has run on the new package.
 - `core/` passed every check that lists kernels in a scratch tree, not on a branch.

@@ -605,6 +605,22 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
   over when it is asked for its commit.
+- **Work asks a peer as it tells one, `ask({ peer }, name, args)`**, and the first system joined is asked. It is
+  what a window state asking a backend system needs, which is most of what apack's windows do. The kernel has no
+  part in it: work is outside a step, so the host hands the ask to what is outside with the step that launched the
+  work, and gives it up when the work ends, is dropped or the system closes. A peer that is told never answers,
+  and with no system joined a peer is `unavailable`, as a name nothing runs under is.
+- **Work asks a state its own started by the `Started` it was handed**, as a handler tells one.
+- **Work and an acquire are given a real `AbortSignal`**, typed as one where the program is compiled against one.
+  What listens to it is the program's: a listener that throws is its uncaught error, as it is of any signal, and
+  no fault of the host's, which cannot catch it. A signal is kept while what it was given to runs: work that ended
+  and what was acquired are told nothing when the system closes, and what was dropped is no longer live as its
+  listeners run, so one that asks a peer asks nothing.
+- **`defined` is the package's too**: apack tells a state the door built from a table that looks like one.
+- **Timers stay one to a name.** apack has seven keyed timers; each becomes one timer over the soonest of the
+  deadlines its state keeps, which needs nothing new of a kernel.
+- **A view that fails is the program's to say in its rows**: apack's rows are its own envelope, ok or not.
+- **`within` is the package's**, since every component that reads a state needs it.
 
 ## Not in the first build
 

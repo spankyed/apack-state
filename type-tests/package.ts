@@ -1,6 +1,7 @@
 // What a component is given of a state, and what it is refused, each refusal under the `@ts-expect-error` that
 // fails the build if it compiles. Nothing here runs.
 import { state } from '../door/index.ts'
+import { within } from '../package/index.ts'
 import { vueBinding } from '../package/vue.ts'
 import { waitFor } from '../package/testing.ts'
 import type { System } from '../runtime/index.ts'
@@ -39,3 +40,16 @@ export const waiting = [
   // @ts-expect-error a state the shape does not have
   waitFor(sys, handle, (shown) => shown.at === 'gone'),
 ]
+
+declare const shown: NonNullable<ReturnType<typeof sys.read<S>>>
+export const inside = [
+  within(shown, 'busy') && (shown.data.since satisfies number),
+  // @ts-expect-error a field of a state it is not known to be in
+  within(shown, 'idle') && shown.data.since,
+  // @ts-expect-error a state the shape does not have
+  within(shown, 'gone'),
+]
+
+declare const wide: { readonly at: string; readonly data: { readonly n: number } }
+/** What is typed as being at any text is not narrowed away. */
+export const anywhere = within(wide, 'a.b') && (wide.data.n satisfies number)
