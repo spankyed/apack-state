@@ -269,17 +269,24 @@ const isPlain = (value: object): boolean => {
   return proto === null || proto === Object.prototype || Array.isArray(value)
 }
 
-const freezeThrough = (value: unknown, seen: Set<object>): void => {
+/** Throws for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
+const readThrough = (value: unknown, seen: Set<object>): void => {
   if (typeof value !== 'object' || value === null || seen.has(value) || !isPlain(value)) return
   seen.add(value)
-  Object.freeze(value)
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
     if (held === undefined) continue
     if (!('value' in held))
       throw new TypeError(`a definition reads ${String(key)} through a getter, so it could change after it was defined`)
-    freezeThrough(held.value, seen)
+    readThrough(held.value, seen)
   }
+}
+
+const freezeThrough = (value: unknown, seen: Set<object>): void => {
+  if (typeof value !== 'object' || value === null || seen.has(value) || !isPlain(value)) return
+  seen.add(value)
+  Object.freeze(value)
+  for (const key of Reflect.ownKeys(value)) freezeThrough(Object.getOwnPropertyDescriptor(value, key)?.value, seen)
 }
 
 /** The tables of a definition whose entries are tables themselves. */
@@ -326,11 +333,13 @@ const built = (): WeakSet<object> => {
 
 /**
  * A definition as a value: frozen, with every plain object and array reached from it through its own keys. It
- * throws for a table that is not a plain object or that reads a field through a getter. A kernel starts nothing
- * that was not built here, which `defined` tells.
+ * throws for a table that is not a plain object or that reads a field through a getter, and leaves a definition it
+ * throws for as it was. A kernel starts nothing that was not built here, which `defined` tells.
  */
 export const define = <D extends Def>(def: D): D => {
+  // All of it is read before any of it is frozen, so a definition that is refused is left as it was
   settleDef(def, 'the definition', new Set())
+  readThrough(def, new Set())
   freezeThrough(def, new Set())
   if (typeof def === 'object' && def !== null) built().add(def)
   return def

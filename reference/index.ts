@@ -335,22 +335,35 @@ const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
 const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/**
- * Freezes a value through its plain objects and arrays. One that is frozen already is walked all the same, since
- * what is frozen at its top may hold what is not; `seen` is what ends a walk of a value that holds itself.
- */
-const freeze = (value: unknown, seen = new Set<object>()): void => {
+/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
+const single = (value: unknown, seen = new Set<object>()): void => {
   if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
   seen.add(value)
-  Object.freeze(value)
   // Every own key, whatever it is and whether or not it is listed, and no getter is called to look
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
     if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-    freeze(held.value, seen)
+    single(held.value, seen)
   }
+}
+
+const frozen = (value: unknown, seen: Set<object>): void => {
+  if (typeof value !== 'object' || value === null || seen.has(value) || !plain(value)) return
+  seen.add(value)
+  Object.freeze(value)
+  for (const key of Reflect.ownKeys(value)) frozen(Object.getOwnPropertyDescriptor(value, key)?.value, seen)
+}
+
+/**
+ * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not one value and
+ * leaves it as it was. One that is frozen already is walked all the same, since what is frozen at its top may
+ * hold what is not.
+ */
+const freeze = (value: unknown): void => {
+  single(value)
+  frozen(value, new Set())
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
@@ -1364,8 +1377,26 @@ const create = (setup: Setup = {}): Config =>
     stopping: [],
   })
 
-const step = (config: Config, input: Input, unit: Unit = (run) => run()): Stepped => {
+/**
+ * An input as the fields it held when it arrived: each is read once, here, and no getter is called to read it. An
+ * input that reads a field through a getter is not one input, and what is wrong with it is given instead.
+ */
+const arrived = (input: unknown): Input | string => {
+  if (typeof input !== 'object' || input === null) return 'it is not an input'
+  const fields: Record<string, unknown> = {}
+  for (const key of Object.keys(input)) {
+    const held = Object.getOwnPropertyDescriptor(input, key)
+    if (held === undefined) continue
+    if (!('value' in held)) return `it reads ${key} through a getter, so it is not one input`
+    fields[key] = held.value
+  }
+  return fields as unknown as Input
+}
+
+const step = (config: Config, given: Input, unit: Unit = (run) => run()): Stepped => {
   const cfg = open(config)
+  const read = arrived(given)
+  const input = typeof read === 'string' ? ({ at: cfg.now, kind: 'stop' } satisfies Input) : read
   const w: Working = {
     cfg,
     input,
@@ -1381,6 +1412,10 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
     changes: [],
     count: 0,
     halted: false,
+  }
+  if (typeof read === 'string') {
+    defect(w, `an input was not taken: ${read}`)
+    return finish(w, config)
   }
 
   if (w.refusing && (input.kind === 'start' || input.kind === 'event' || input.kind === 'ask')) {
@@ -1406,8 +1441,13 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
     const why = textOf(error)
     defect(w, `an input was not taken: ${why}`)
     if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
-      // What work ended with is still that it ended: it failed
-      taken = { ...input, outcome: { ok: false, failure: { kind: 'failed', message: why } } }
+      // What ended has still ended. Work that gave what is not one value failed. An acquire or a release gives
+      // nothing, so one that says it went well did: what was acquired is held, and will be released
+      const held = Object.getOwnPropertyDescriptor(Object(input.outcome), 'ok')
+      const went = held?.value === true
+      const failed = { ok: false, failure: { kind: 'failed', message: why } } as const
+      taken =
+        input.kind === 'settled' ? { ...input, outcome: failed } : { ...input, outcome: went ? { ok: true } : failed }
     } else {
       if (input.kind === 'ask') answer(w, input.from, failure('failed', `${input.name} was not taken: ${why}`))
       return finish(w, config)
