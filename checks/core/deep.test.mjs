@@ -191,4 +191,12 @@ test('args that hold themselves are compared to an end, and are the same where t
   }
   deepStrictEqual(set(one, 2), [], 'one value that holds itself is the same as two that hold each other')
   deepStrictEqual(set(other, 3), ['unfollow', 'follow'], 'and not as one that ends')
+  // Two tables with as many keys, each holding nothing under a key the other lacks
+  deepStrictEqual(set({ a: undefined }, 4), ['unfollow', 'follow'], 'a key it lacked')
+  deepStrictEqual(set({ b: undefined }, 5), ['unfollow', 'follow'], 'is no key it has')
+  // A value that is not plain is compared by which it is, though another holds as little
+  const map = new Map()
+  deepStrictEqual(set({ m: map }, 6), ['unfollow', 'follow'], 'a map')
+  deepStrictEqual(set({ m: map }, 7), [], 'is the same map')
+  deepStrictEqual(set({ m: new Map() }, 8), ['unfollow', 'follow'], 'and not another that holds as little')
 })
