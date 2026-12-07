@@ -16,23 +16,28 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 
 | | Holds | State |
 |---|---|---|
-| 191 to 194, 196, 197, 199 to 201, 204 to 209 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, the host and simulated ports, the runtime, the door for a net, the package | Merged into `master`, which publishes `pkg-<commit>` |
-| 210 | What apack needs of the package: work asks a peer or a state its own started, a real `AbortSignal`, typed refusals, `within`, exports | In review |
-| 195, 198, 203 | `core/`, in three slices, by core-kernel. 203 holds all three | Its one finding is fixed; it merges `master` in and is merged at a green head |
+| 191 to 194, 196, 197, 199 to 201, 204 to 209 | Ledger, contract, reference, cases, door, exemplars, gate, progress, reconciling, models, deep values, the host and simulated ports, the runtime, the door for a net, the package | Merged |
+| 195, 198, 203 | `core/`, in three slices, by core-kernel | Merged |
+| 210 | What apack needs of the package: work asks a peer or a state its own started, a real `AbortSignal`, typed refusals, `within`, exports | Merged |
+| 212 | The differential marks: `checks/differential/`, each mark placed with a mutant only its check kills | Merged |
+| 211 | The package's system is made from `core/`, and the host settles read identity and snapshot order | Merged |
 
-Each merges into `master` once review has no open finding and CI is green.
+Each was merged with no open finding from clean-room and CI green. `master` publishes `pkg-<commit>` for each of its
+commits. No pull request onto `master` is open; 175 and 188 are onto `legacy`, the old kernel's branch.
 
 ## Gates
 
 | Stage | Open |
 |---|---|
-| 1 to 3 | None |
-| 4 to 6 | None |
+| 1 to 6 | None: `npm run gate -- 1` to `-- 6` each say every need is held, at `master` 0de86d3 |
 
 Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference
 input by input, `gate.test.mjs` the two gates, and `host.test.mjs` the simulated host under every order. Each mark
-there was placed with a mutant of `core/` or of the host that only its check kills. Stage 6 lists nothing because
-the ledger has no need for apack's move: that is the pull request left for the owner, below.
+there was placed with a mutant of `core/` or of the host that only its check kills.
+
+Stage 6 lists nothing because no kind of evidence is needed at stage 6: the kinds are needed at stages 1 to 5, so
+`npm run gate -- 6` is the needs of stages 1 to 5 again. apack's move is not a claim of this ledger and nothing here
+can hold it; it is the pull request left for the owner, below, and its evidence is apack's own chain.
 
 ## What is left
 
@@ -89,6 +94,12 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - The host settles read identity and snapshot order, so `core/` and the reference give the same reads.
 - A component reads a whole state, and a wait ends only by the state being so.
 - A clock moved by hand never goes back.
+- A signal stays in the host's table until its work or acquire lands, aborted if the work was dropped or the system
+  closed, so `signal(id)` answers for work that has not ended. What a listener of it throws is the program's
+  uncaught error, as it is of any signal.
+- A read gives the value it gave before while the state holds the same data at the same place, kept for each state
+  apart, and a snapshot lists its states in the one order an object can keep them: array indices first, as numbers,
+  then the rest in code-unit order.
 - The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.
 - Work asks a peer as it tells one, and the first system joined is asked; the kernel has no part in it.
 - Timers stay one to a name; apack's keyed timers become one timer over the soonest deadline in data.
@@ -100,7 +111,6 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 
 - The Vue binding was run in a scope with no page: no component was mounted in a browser.
 - Nothing of apack has run on the new package.
-- `core/` passed every check that lists kernels in a scratch tree, not on a branch.
 - The simulated store is written to by one process. Commits from another process are not modelled.
 - The ledger reads a suite's list and a project's files with a reader of its own, not the compiler.
 - The door cannot tell an instance of a class with fields alone from a table; the kernel refuses it when given.
