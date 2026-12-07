@@ -5,7 +5,8 @@
 // The tables of a state are chained to those of the state above it: a table holds what its own state declares and
 // has the table above as its prototype. A name is then found on the innermost state that declares it, which is the
 // order the contract gives, and a state costs only its own declarations to read.
-import type { Arm, Data, Def, Hold, Run, TwoPhase, Value, Write } from '../contract/index.ts'
+import type { Arm, Data, Def, Hold, Run, Value, Write } from '../contract/index.ts'
+import { table } from './value.ts'
 
 /** What takes an event or an ask on a path: a state that postpones it, or the innermost handler of it. */
 export interface Route {
@@ -70,42 +71,62 @@ const set = <T>(table: Record<string, T>, name: string, value: T): void => {
 
 const fn = (value: unknown): boolean => typeof value === 'function'
 const maybe = (value: unknown): boolean => value === undefined || fn(value)
+const TABLES = Object.freeze(['on', 'internal', 'answers', 'arms', 'holds', 'invariants', 'data', 'states'] as const)
 const OWN_WORK = Object.freeze(['write', 'run'] as const)
 const HANDLERS = Object.freeze(['on', 'internal'] as const)
 
-/** What is wrong with what a state declares to be called: each must be a function where one is needed. */
+/** The entries of a table a state declares, or none where it declares no such table. */
+const entriesOf = (
+  def: Def,
+  key: 'holds' | 'answers' | 'on' | 'internal' | 'arms' | 'invariants',
+): [string, unknown][] => Object.entries<unknown>(decl(def, key) ?? {})
+
+/**
+ * What is wrong with what a state declares: each table must be a table, and each thing it is called by a function
+ * where one is needed.
+ */
 const uncallable = (def: Def, where: string): string | undefined => {
-  for (const kind of OWN_WORK) {
-    const own = decl(def, kind)
-    if (own === undefined) continue
-    if (!fn(own.work)) return `${where} declares a ${kind} with no work`
-    if (kind === 'write' ? !fn(own.done) : !maybe(own.done)) return `${where} declares a ${kind} with no done`
-    if (!maybe(own.args)) return `${where} declares a ${kind} whose args is not a function`
+  for (const key of TABLES) {
+    const declared: unknown = decl(def, key)
+    if (declared !== undefined && !table(declared)) return `${where} declares ${key} that is not a table`
   }
-  const holds: Readonly<Record<string, Partial<Hold> | null | undefined>> = decl(def, 'holds') ?? {}
-  for (const name of Object.keys(holds)) {
-    const hold = holds[name]
-    if (!fn(hold?.acquire) || !fn(hold?.release)) return `${where} holds ${name} with no acquire or no release`
-    if (!maybe(hold?.args) || !maybe(hold?.acquired) || !maybe(hold?.failed))
+  for (const kind of OWN_WORK) {
+    const own: unknown = decl(def, kind)
+    if (own === undefined) continue
+    if (!table(own)) return `${where} declares a ${kind} that is not a declaration`
+    if (!fn(own['work'])) return `${where} declares a ${kind} with no work`
+    if (kind === 'write' ? !fn(own['done']) : !maybe(own['done'])) return `${where} declares a ${kind} with no done`
+    if (!maybe(own['args'])) return `${where} declares a ${kind} whose args is not a function`
+    if (!maybe(own['progress'])) return `${where} declares a ${kind} whose progress is not a function`
+  }
+  for (const [name, hold] of entriesOf(def, 'holds')) {
+    if (!table(hold) || !fn(hold['acquire']) || !fn(hold['release']))
+      return `${where} holds ${name} with no acquire or no release`
+    if (!maybe(hold['args']) || !maybe(hold['acquired']) || !maybe(hold['failed']))
       return `${where} holds ${name} with an args, acquired or failed that is not a function`
   }
-  const answers = decl(def, 'answers') ?? {}
-  for (const name of Object.keys(answers)) {
-    const answerer: unknown = answers[name]
+  for (const [name, answerer] of entriesOf(def, 'answers')) {
     if (fn(answerer)) continue
-    const two = answerer as Partial<TwoPhase> | null | undefined
-    if (!fn(two?.work) || !fn(two?.done)) return `${where} answers ${name} with no work or no done`
-    if (!maybe(two?.prepare)) return `${where} answers ${name} with a prepare that is not a function`
+    if (!table(answerer) || !fn(answerer['work']) || !fn(answerer['done']))
+      return `${where} answers ${name} with no work or no done`
+    if (!maybe(answerer['prepare'])) return `${where} answers ${name} with a prepare that is not a function`
   }
-  for (const table of HANDLERS) {
-    const handlers = decl(def, table) ?? {}
-    for (const name of Object.keys(handlers)) {
-      if (!fn(handlers[name])) return `${where} handles ${name} with what is not a function`
+  for (const key of HANDLERS) {
+    for (const [name, handler] of entriesOf(def, key)) {
+      if (!fn(handler)) return `${where} handles ${name} with what is not a function`
     }
   }
-  const arms: Readonly<Record<string, Partial<Arm> | null | undefined>> = decl(def, 'arms') ?? {}
-  for (const name of Object.keys(arms)) {
-    if (!fn(arms[name]?.expired)) return `${where} arms ${name} with no expired`
+  for (const [name, arm] of entriesOf(def, 'arms')) {
+    if (!table(arm) || !fn(arm['expired'])) return `${where} arms ${name} with no expired`
+    const after = arm['after']
+    if (after !== undefined && !(typeof after === 'number' && Number.isFinite(after) && after >= 0))
+      return `${where} arms ${name} for ${String(after)}, which is not a time to wait`
+    const whenArmed = arm['whenArmed']
+    if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore')
+      return `${where} arms ${name} to ${String(whenArmed)} when it is set, which is neither restart nor ignore`
+  }
+  for (const [name, holds] of entriesOf(def, 'invariants')) {
+    if (!fn(holds)) return `${where} declares an invariant ${name} that is not a function`
   }
   if (!maybe(decl(def, 'setup'))) return `${where} declares a setup that is not a function`
   const postpones: unknown = decl(def, 'postpones')
@@ -123,7 +144,7 @@ const build = (
   /** The state above that declares a write, as it is named in what is wrong: a path has at most one. */
   writes: string | undefined,
 ): Node | string => {
-  if (!Object.isFrozen(def)) return `${where} is not frozen, as what define builds is`
+  if (!table(def)) return `${where} is not a definition`
   if (decl(def, 'write') !== undefined) {
     if (writes !== undefined) return `${where} declares a write, and so does ${writes} above it`
     writes = where
@@ -226,7 +247,8 @@ const build = (
 }
 
 /**
- * The definition as its root state, or what is wrong with it, found before anything is started from it. It costs
- * by the size of the definition, once for each state started.
+ * The definition as its root state, or what is wrong with it, found whole before anything is started from it, so
+ * that nothing a step later reads of it can be other than what it is called as. It costs by the size of the
+ * definition, once for each state started.
  */
 export const compile = (def: Def, ref: string): Node | string => build(def, 0, '', ref, undefined, undefined)

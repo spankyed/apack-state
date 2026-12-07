@@ -1,7 +1,7 @@
 // The kernel: the contract over a configuration that is indexed and shared. `README.md` beside this says what each
 // structure costs.
 //
-// A configuration is a value that is never written to. A step works on a copy of its dozen bindings, each a map that
+// A configuration is a value that is never written to. A step works on a copy of its bindings, each a map that
 // shares all it does not change with the one before, so a handler that fails is undone by putting the bindings back
 // and cutting off what it added to the step's outputs and queue.
 import {
@@ -12,6 +12,7 @@ import {
   type Config,
   type Data,
   type Def,
+  defined,
   given,
   type Handled,
   type Handler,
@@ -38,7 +39,9 @@ import {
   type WorkOutcome,
 } from '../contract/index.ts'
 import { compile, type Node } from './definition.ts'
-import { ascending, drop, each, empty, get, type PMap, put } from './map.ts'
+import { gate } from './gate.ts'
+import { ascending, drop, each, empty, get, type Key, type PMap, put } from './map.ts'
+import { freeze, lists, Refused, table, thenable } from './value.ts'
 
 // ---- The configuration ----
 
@@ -50,7 +53,26 @@ type Item =
       /** What reported it, where something held did. */
       readonly hold?: number
     }
-  | { readonly kind: 'ask'; readonly name: string; readonly args: unknown; readonly from: string }
+  | {
+      readonly kind: 'ask'
+      readonly name: string
+      readonly args: unknown
+      readonly from: string
+      /** The work that asks, where work does. */
+      readonly by: number | undefined
+      /** The asks the work that made this one answers at the end of. Nothing where no work asked. */
+      readonly chain: Chain | undefined
+    }
+
+/**
+ * The asks a piece of work answers at the end of, the innermost first, each named `ref NAME`. An ask that work
+ * makes nests under them, and a chain is one link longer than the one above, which it shares.
+ */
+interface Chain {
+  readonly target: string
+  readonly above: Chain | undefined
+  readonly depth: number
+}
 
 interface Queued {
   readonly ref: string
@@ -108,9 +130,15 @@ interface WorkEntry {
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
   readonly args: unknown
+  /** The work that made the ask this answers, where work did. */
+  readonly by: number | undefined
+  /** The asks this work answers at the end of. Its own asks nest under them. */
+  readonly chain: Chain | undefined
   /** What runs when it settles: an answer's `done`, or its state's own. */
   readonly answer: TwoPhase | undefined
   readonly done: ((outcome: WorkOutcome, scope: StepScope) => Next | void) | undefined
+  /** What takes each update a state's own work reports. */
+  readonly progress: ((update: unknown, scope: StepScope) => Next | void) | undefined
 }
 
 interface HoldEntry {
@@ -142,7 +170,7 @@ interface KeptAt {
   readonly name: string
 }
 
-/** What one asker is owed, so that its leaving finds it without looking at anyone else's. */
+/** What one asker is owed, so that its leaving or its ending finds it without looking at anyone else's. */
 interface Asker {
   readonly work: PMap<true>
   readonly kept: PMap<KeptAt>
@@ -178,7 +206,10 @@ interface Cfg {
   readonly work: PMap<WorkEntry>
   readonly holds: PMap<HoldEntry>
   readonly timers: PMap<TimerEntry>
+  /** What each asker is owed, by the token it asks with. */
   readonly askers: PMap<Asker>
+  /** What each piece of work that asked is owed, by its id. An ask made by work is under both. */
+  readonly askedBy: PMap<Asker>
   readonly gone: PMap<Gone>
   readonly stopping: PMap<Stopping>
 }
@@ -220,7 +251,6 @@ interface Working {
 }
 
 /** A change a handler returned that cannot be made. */
-class Refused extends Error {}
 
 const must = <T>(value: T | undefined): T => {
   if (value === undefined) throw new Error('the kernel lost track of something it holds')
@@ -266,31 +296,6 @@ const withLevel = (levels: readonly Level[], depth: number, level: Level): Level
   return next
 }
 
-const freezeIn = (value: object, seen: Set<object>): void => {
-  if (seen.has(value)) return
-  const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== null && proto !== Object.prototype && !Array.isArray(value)) return
-  seen.add(value)
-  Object.freeze(value)
-  for (const key of Object.keys(value)) {
-    const inner = (value as Record<string, unknown>)[key]
-    if (typeof inner === 'object' && inner !== null) freezeIn(inner, seen)
-  }
-}
-
-/**
- * Freezes a value through its plain objects and arrays. One that is frozen already is walked all the same, since
- * what is frozen at its top may hold what is not. It costs by the size of the value, so it is asked only of what
- * comes in: what the configuration holds already was frozen through when it came.
- */
-const freeze = (value: unknown): void => {
-  if (typeof value === 'object' && value !== null) freezeIn(value, new Set())
-}
-
-/** Whether a value is what `await` would wait for: an object whose `then` is a function. A field named `then` is data. */
-const thenable = (value: unknown): boolean =>
-  typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
-
 /** The fields a state at `depth` may read: its own and those of the states above it. */
 const visible = (r: Running, depth: number): Data => {
   // The innermost state reads every field there is, in the order the data holds them
@@ -304,18 +309,68 @@ const visible = (r: Running, depth: number): Data => {
 
 const NO_ASKER: Asker = Object.freeze({ work: empty<true>(), kept: empty<KeptAt>() })
 
-const setAsker = (w: Working, from: string, asker: Asker): void => {
-  w.s.askers = asker.work.size === 0 && asker.kept.size === 0 ? drop(w.s.askers, from) : put(w.s.askers, from, asker)
+/** An index of what is owed with one entry changed, and without the entry once it is owed nothing. */
+const owing = (index: PMap<Asker>, key: Key, change: (asker: Asker) => Asker): PMap<Asker> => {
+  const asker = change(get(index, key) ?? NO_ASKER)
+  return asker.work.size === 0 && asker.kept.size === 0 ? drop(index, key) : put(index, key, asker)
 }
 
-const askerWork = (w: Working, from: string, id: number, there: boolean): void => {
-  const asker = get(w.s.askers, from) ?? NO_ASKER
-  setAsker(w, from, { work: there ? put(asker.work, id, true) : drop(asker.work, id), kept: asker.kept })
+/** Notes the work that answers an ask, or strikes it, under whoever asked and under the work that did. */
+const askWork = (w: Working, from: string, by: number | undefined, id: number, there: boolean): void => {
+  const change = (asker: Asker): Asker => ({
+    work: there ? put(asker.work, id, true) : drop(asker.work, id),
+    kept: asker.kept,
+  })
+  w.s.askers = owing(w.s.askers, from, change)
+  if (by !== undefined) w.s.askedBy = owing(w.s.askedBy, by, change)
 }
 
-const askerKept = (w: Working, from: string, place: number, at: KeptAt | undefined): void => {
-  const asker = get(w.s.askers, from) ?? NO_ASKER
-  setAsker(w, from, { work: asker.work, kept: at === undefined ? drop(asker.kept, place) : put(asker.kept, place, at) })
+/** Notes where an ask is kept, or strikes it, under whoever asked and under the work that did. */
+const askKept = (w: Working, item: Item & { kind: 'ask' }, place: number, at: KeptAt | undefined): void => {
+  const change = (asker: Asker): Asker => ({
+    work: asker.work,
+    kept: at === undefined ? drop(asker.kept, place) : put(asker.kept, place, at),
+  })
+  w.s.askers = owing(w.s.askers, item.from, change)
+  if (item.by !== undefined) w.s.askedBy = owing(w.s.askedBy, item.by, change)
+}
+
+/** How an ask made by work ends when the work has: given up, since nobody is left to use its answer. */
+const workEnded = (name: string): Outcome => failure('abandoned', `the work that asked ${name} has ended`)
+
+/**
+ * Whoever made some asks is no longer there for their answers: the work of each is aborted and answers nobody, and
+ * each that was kept ends. Where the asker is work that has ended, which may be running yet, each is `told` how it
+ * ended; an asker that left is sent nothing. It costs by what that asker is owed.
+ */
+const gone = (w: Working, asker: Asker | undefined, told?: (name: string) => Outcome): void => {
+  if (asker === undefined) return
+  for (const id of ascending(asker.work)) {
+    const work = must(get(w.s.work, id))
+    const from = must(work.from)
+    w.out.push({ kind: 'abort', id })
+    if (told !== undefined) answer(w, from, told(work.name))
+    askWork(w, from, work.by, id, false)
+    w.s.work = put(w.s.work, id, { ...work, from: undefined })
+  }
+  for (const place of ascending(asker.kept)) {
+    const at = must(get(asker.kept, place))
+    w.out.push({ kind: 'trace', about: 'gone', line: `${at.ref}: whoever asked ${at.name} left while it was kept` })
+    const r = current(w, at.ref)
+    const level = at.depth < 0 ? undefined : must(r.levels[at.depth])
+    const kept = level === undefined ? r.kept : level.kept
+    const item = must(get(kept, place))
+    if (item.kind !== 'ask') continue
+    if (told !== undefined) answer(w, item.from, told(item.name))
+    askKept(w, item, place, undefined)
+    const less = drop(kept, place)
+    setRunning(
+      w,
+      level === undefined
+        ? { ...r, kept: less }
+        : { ...r, levels: withLevel(r.levels, at.depth, { ...level, kept: less }) },
+    )
+  }
 }
 
 /**
@@ -347,17 +402,19 @@ const endKept = (w: Working, ref: string, kept: PMap<Item>, why: string): void =
   for (const place of ascending(kept)) {
     const item = must(get(kept, place))
     if (item.kind === 'ask') {
-      askerKept(w, item.from, place, undefined)
+      askKept(w, item, place, undefined)
       answer(w, item.from, failure('unavailable', `${item.name} was kept and ${why}`))
     } else w.out.push({ kind: 'trace', about: 'dropped', line: `${ref}: ${item.event.type} was kept and ${why}` })
   }
 }
 
 /**
- * Takes down what one entry of a state owns: timers are taken back, work is dropped, what is held is released, and
- * what was kept for the state under it ends. It costs by what the entry owns.
+ * Takes down what the entry at `depth` of a running state owns: timers are taken back, work is dropped, what is
+ * held is released, and what was kept for the state under it ends. It costs by what the entry owns. The state is
+ * still on its path while this runs, so that work which is dropped finds the asks it made where they are kept.
  */
-const leave = (w: Working, ref: string, level: Level, stopping: boolean, gaveUp: string[]): void => {
+const leave = (w: Working, ref: string, depth: number, stopping: boolean, gaveUp: string[]): void => {
+  const level = must(current(w, ref).levels[depth])
   for (const timer of level.timers) {
     w.out.push({ kind: 'untimer', timer: timer.id })
     w.s.timers = drop(w.s.timers, timer.id)
@@ -366,6 +423,8 @@ const leave = (w: Working, ref: string, level: Level, stopping: boolean, gaveUp:
   for (const id of ascending(level.work)) {
     const work = must(get(w.s.work, id))
     w.out.push({ kind: 'abort', id })
+    // What this work asked is given up with it
+    gone(w, get(w.s.askedBy, id), workEnded)
     if (work.kind === 'answer') {
       if (stopping) gaveUp.push(`${work.where}'s answer ${work.name}`)
       else {
@@ -376,7 +435,8 @@ const leave = (w: Working, ref: string, level: Level, stopping: boolean, gaveUp:
         )
       }
       if (work.from !== undefined) {
-        askerWork(w, work.from, id, false)
+        // Its ask ends here, so it is struck from what its asker is owed: nothing answers that asker again
+        askWork(w, work.from, work.by, id, false)
         answer(w, work.from, failure('abandoned', `${work.where} was left before ${work.name} had settled`))
       }
     } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
@@ -399,7 +459,8 @@ const leave = (w: Working, ref: string, level: Level, stopping: boolean, gaveUp:
     }
   }
 
-  endKept(w, ref, level.kept, 'the state it was kept under was left')
+  // What is kept is read now: an ask made by work that was just dropped has ended already
+  endKept(w, ref, must(current(w, ref).levels[depth]).kept, 'the state it was kept under was left')
 }
 
 /** What `args` makes of a state's data, or that it threw: a defect, and the declaration asks for nothing. */
@@ -443,7 +504,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
     w.s.holds = put(w.s.holds, id, { id, run: r.run, ref, depth, where, name, status: 'acquiring', hold, since: 0 })
     holds.push(id)
     owed++
-    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input })
+    w.out.push({ kind: 'acquire', hold: id, ref, fn: hold.acquire, input: made.input, release: hold.release })
   }
 
   for (const kind of OWN_WORK) {
@@ -463,8 +524,11 @@ const enter = (w: Working, ref: string, depth: number): void => {
       flying: true,
       from: undefined,
       args: undefined,
+      by: undefined,
+      chain: undefined,
       answer: undefined,
       done: declared.done,
+      progress: declared.progress,
     })
     work = put(work, id, true)
     if (kind === 'write') write = id
@@ -495,19 +559,16 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
   const touched = new Set<string>(Object.keys(give))
   const nodes: Node[] = []
 
-  /** The fields whose values come in with this move: given, or what a state entered declares. */
-  const incoming: string[] = []
-
+  // Nothing here is frozen: what is given was frozen when it was handed over, what a state declares when it was
+  // defined, and what is carried when it came
   const add = (node: Node): void => {
     const depth = nodes.length
     nodes.push(node)
     for (const field of node.fields) {
       if (depth > keep) touched.add(field)
-      const carried = depth <= keep && !Object.hasOwn(give, field)
-      const value = carried ? r.data[field] : Object.hasOwn(give, field) ? give[field] : node.defaults[field]
+      const value = lists(give, field) ? give[field] : depth <= keep ? r.data[field] : node.defaults[field]
       if (value === given) throw new Refused(`${whereOf(r.ref, node)} is entered without its field ${field}`)
       data[field] = value
-      if (!carried) incoming.push(field)
     }
   }
 
@@ -539,13 +600,12 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
     }
   }
 
-  for (const field of incoming) freeze(data[field])
-  const levels = r.levels.slice(0, keep + 1)
   for (let depth = keep + 1; depth < r.levels.length; depth++) {
     for (const field of must(r.levels[depth]).node.fields) touched.add(field)
   }
+  const entered: Level[] = []
   for (let depth = keep + 1; depth < nodes.length; depth++) {
-    levels.push({
+    entered.push({
       node: must(nodes[depth]),
       entry: nextId(w),
       timers: [],
@@ -556,12 +616,16 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
     })
   }
   Object.freeze(data)
-  setRunning(w, { ...r, levels, data, value: Object.freeze({ at: node.at, data }) })
   w.changes.push({ ref: r.ref, fields: [...touched], moved: true })
   w.moved = true
 
+  // The states left are taken down while they are still on the path, innermost first. Dropping work may end asks
+  // kept under a state that stays, so the path is put together from what is there once that is done
   const gaveUp: string[] = []
-  for (let depth = r.levels.length - 1; depth > keep; depth--) leave(w, r.ref, must(r.levels[depth]), false, gaveUp)
+  for (let depth = r.levels.length - 1; depth > keep; depth--) leave(w, r.ref, depth, false, gaveUp)
+  const stays = get(w.s.running, r.ref) ?? r
+  const levels = [...stays.levels.slice(0, keep + 1), ...entered]
+  setRunning(w, { ...stays, levels, data, value: Object.freeze({ at: node.at, data }) })
   for (let depth = keep + 1; depth < nodes.length; depth++) enter(w, r.ref, depth)
 }
 
@@ -574,9 +638,10 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   for (const key of Object.keys(next)) {
     if (key !== 'at' && key !== 'data') throw new Refused(`a change has no ${key}`)
   }
-  const give: unknown = next.data ?? {}
-  if (typeof give !== 'object' || give === null || Array.isArray(give))
-    throw new Refused('the data of a change is its fields')
+  const give: unknown = next.data === undefined ? {} : next.data
+  if (!table(give)) throw new Refused('the data of a change is its fields')
+  // What a handler returns is the kernel's from here, whether or not the change is made
+  freeze(give)
   const r = current(w, ref)
 
   if (next.at === undefined) {
@@ -586,11 +651,10 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
     const data: Record<string, unknown> = { ...r.data }
     for (const field of fields) {
       if (!(field in leaf.declares)) throw new Refused(`no state on ${whereOf(ref, leaf)} declares the field ${field}`)
-      const value = (give as Data)[field]
+      const value = give[field]
       if (value === given) throw new Refused(`the field ${field} is set to the mark for a field that must be given`)
       data[field] = value
     }
-    for (const field of fields) freeze(data[field])
     Object.freeze(data)
     setRunning(w, { ...r, data, value: Object.freeze({ at: leaf.at, data }) })
     w.changes.push({ ref, fields, moved: false })
@@ -606,13 +670,18 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   while (keep < target.length && keep < names.length && target[keep] === names[keep]) keep++
   // A state the path is in or under is left and entered again
   if (keep === target.length) keep = target.length - 1
-  place(w, r, must(r.levels[0]).node, keep, target, give as Data)
+  place(w, r, must(r.levels[0]).node, keep, target, give)
 }
 
 // ---- Handlers ----
 
-/** Runs `body` with a scope for the state at `depth`, and ends the scope when it returns. */
-function within<T>(w: Working, ref: string, depth: number, body: (scope: StepScope) => T): T {
+type Refuse = AnswerScope['refuse']
+
+/**
+ * Runs `body`, a handler, with a scope for the state at `depth`, and ends the scope when it returns: before the
+ * change it returned is made, so nothing the move calls can use it. `refuse` is what an answerer's scope has more.
+ */
+function within<T>(w: Working, ref: string, depth: number, body: (scope: StepScope, refuse: Refuse) => T): T {
   const r = current(w, ref)
   const where = whereOf(ref, must(r.levels[depth]).node)
   let live = true
@@ -677,17 +746,16 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
         setRunning(w, { ...now, levels: withLevel(now.levels, declared, { ...level, timers }) })
     },
   }
+  const refuse: Refuse = (kind, message, data) => {
+    alive()
+    return new Refusal(kind, message, data)
+  }
   try {
-    return body(scope)
+    return body(scope, refuse)
   } finally {
     live = false
   }
 }
-
-const answerScope = (scope: StepScope): AnswerScope => ({
-  ...scope,
-  refuse: (kind: string, message: string, data?: Data) => new Refusal(kind, message, data),
-})
 
 /** What was kept under a running state goes before everything queued, oldest first. Its path has just changed. */
 const requeue = (w: Working, ref: string): void => {
@@ -708,7 +776,7 @@ const requeue = (w: Working, ref: string): void => {
   setRunning(w, { ...r, kept: empty(), levels: levels ?? r.levels })
   due.sort((a, b) => b.place - a.place)
   for (const { place, item } of due) {
-    if (item.kind === 'ask') askerKept(w, item.from, place, undefined)
+    if (item.kind === 'ask') askKept(w, item, place, undefined)
     w.front.push({ ref, item })
   }
 }
@@ -726,9 +794,25 @@ const handle = (
   w.count++
   const saved = { s: { ...w.s }, out: w.out.length, back: w.back.length, changes: w.changes.length }
   w.moved = false
+  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
+  const thrown: { error?: unknown } = {}
+  let threw = false
   try {
-    w.unit(body)
+    w.unit(() => {
+      try {
+        body()
+      } catch (error) {
+        threw = true
+        thrown.error = error
+        throw error
+      }
+    })
   } catch (error) {
+    if (!threw) thrown.error = error
+    threw = true
+  }
+  if (threw) {
+    const error = thrown.error
     w.s = saved.s
     w.out.length = saved.out
     w.back.length = saved.back
@@ -802,7 +886,7 @@ const keep = (w: Working, r: Running, depth: number, queued: Queued): void => {
       ? { ...r, kept: more }
       : { ...r, levels: withLevel(r.levels, depth - 1, { ...parent, kept: more }) },
   )
-  if (item.kind === 'ask') askerKept(w, item.from, place, { ref: r.ref, depth: depth - 1, name: item.name })
+  if (item.kind === 'ask') askKept(w, item, place, { ref: r.ref, depth: depth - 1, name: item.name })
   w.out.push({ kind: 'trace', about: 'kept', line: `${where} postpones ${name}` })
 }
 
@@ -836,7 +920,11 @@ const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): 
   if (route.kept) return keep(w, r, route.depth, queued)
   const handler = route.take as Handler
   handle(w, { ref: r.ref, kind: 'event', name: type }, () =>
-    within(w, r.ref, route.depth, (scope) => apply(w, r.ref, handler(item.event, scope))),
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, route.depth, (scope) => handler(item.event, scope)),
+    ),
   )
 }
 
@@ -857,57 +945,65 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
   handle(
     w,
     record,
-    () =>
-      within(w, r.ref, depth, (scope) => {
-        if (typeof answerer === 'function') {
-          ended.outcome = conclude(w, r.ref, answerer(item.args, answerScope(scope)))
+    () => {
+      if (typeof answerer === 'function') {
+        ended.outcome = conclude(
+          w,
+          r.ref,
+          within(w, r.ref, depth, (scope, refuse) => answerer(item.args, { ...scope, refuse })),
+        )
+        return
+      }
+      const entry = must(r.levels[depth]).entry
+      let input = item.args
+      const prepare = answerer.prepare
+      if (prepare !== undefined) {
+        const made = within(w, r.ref, depth, (scope, refuse) => prepare(item.args, { ...scope, refuse }))
+        if (isRefusal(made) || isAnswered(made)) {
+          ended.outcome = conclude(w, r.ref, made)
           return
         }
-        const entry = must(r.levels[depth]).entry
-        let input = item.args
-        if (answerer.prepare !== undefined) {
-          const made = answerer.prepare(item.args, answerScope(scope))
-          if (isRefusal(made) || isAnswered(made)) {
-            ended.outcome = conclude(w, r.ref, made)
-            return
-          }
-          if (isPrepared(made)) {
-            if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
-            apply(w, r.ref, made.next)
-            input = made.input
-          } else if (thenable(made)) {
-            throw new Refused('a handler is synchronous')
-          } else input = made
-          if (current(w, r.ref).levels[depth]?.entry !== entry) {
-            throw new Refused(`the prepare of ${item.name} left the state that answers it`)
-          }
+        if (isPrepared(made)) {
+          if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+          apply(w, r.ref, made.next)
+          input = made.input
+        } else if (thenable(made)) {
+          throw new Refused('a handler is synchronous')
+        } else input = made
+        if (current(w, r.ref).levels[depth]?.entry !== entry) {
+          throw new Refused(`the prepare of ${item.name} left the state that answers it`)
         }
-        const id = nextId(w)
-        const now = current(w, r.ref)
-        const level = must(now.levels[depth])
-        w.s.work = put(w.s.work, id, {
-          id,
-          run: now.run,
-          ref: now.ref,
-          depth,
-          where: whereOf(now.ref, level.node),
-          kind: 'answer',
-          name: item.name,
-          flying: true,
-          from: item.from,
-          args: item.args,
-          answer: answerer,
-          done: undefined,
-        })
-        w.s.busy++
-        setRunning(w, {
-          ...now,
-          owed: now.owed + 1,
-          levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }),
-        })
-        askerWork(w, item.from, id, true)
-        w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input })
-      }),
+      }
+      const id = nextId(w)
+      const now = current(w, r.ref)
+      const level = must(now.levels[depth])
+      const target = `${now.ref} ${item.name}`
+      w.s.work = put(w.s.work, id, {
+        id,
+        run: now.run,
+        ref: now.ref,
+        depth,
+        where: whereOf(now.ref, level.node),
+        kind: 'answer',
+        name: item.name,
+        flying: true,
+        from: item.from,
+        args: item.args,
+        by: item.by,
+        chain: { target, above: item.chain, depth: (item.chain?.depth ?? 0) + 1 },
+        answer: answerer,
+        done: undefined,
+        progress: undefined,
+      })
+      w.s.busy++
+      setRunning(w, {
+        ...now,
+        owed: now.owed + 1,
+        levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }),
+      })
+      askWork(w, item.from, item.by, id, true)
+      w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input })
+    },
     (error) => {
       ended.outcome = failedAsk(w, record, error)
     },
@@ -915,29 +1011,30 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
   if (ended.outcome !== undefined) answer(w, item.from, ended.outcome)
 }
 
+/** The step is halted with more to handle: a defect, and what it had queued is dropped, so nothing halts it again. */
+const halt = (w: Working): void => {
+  w.halted = true
+  defect(w, `the step ran ${w.s.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
+    inStep: true,
+  })
+  const dropped = (queued: Queued): void => {
+    const { ref, item } = queued
+    if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
+    else {
+      const type: unknown = (item.event as AnyEvent | undefined)?.type
+      w.out.push({ kind: 'trace', about: 'dropped', line: `${ref}: ${String(type)} was dropped with a halted step` })
+    }
+  }
+  for (let at = w.front.length - 1; at >= 0; at--) dropped(must(w.front[at]))
+  for (let at = w.head; at < w.back.length; at++) dropped(must(w.back[at]))
+  w.front.length = 0
+  w.head = w.back.length
+}
+
 /** Handles what the step has queued, until nothing is left or its budget is passed. */
 const drain = (w: Working): void => {
   while (w.front.length > 0 || w.head < w.back.length) {
-    if (w.count >= w.s.limits.budget) {
-      w.halted = true
-      defect(w, `the step ran ${w.s.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
-        inStep: true,
-      })
-      const dropped = (queued: Queued): void => {
-        const { ref, item } = queued
-        if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
-        else {
-          w.out.push({
-            kind: 'trace',
-            about: 'dropped',
-            line: `${ref}: ${item.event.type} was dropped with a halted step`,
-          })
-        }
-      }
-      for (let at = w.front.length - 1; at >= 0; at--) dropped(must(w.front[at]))
-      for (let at = w.head; at < w.back.length; at++) dropped(must(w.back[at]))
-      return
-    }
+    if (w.count >= w.s.limits.budget) return halt(w)
     const queued = must(w.front.length > 0 ? w.front.pop() : w.back[w.head++])
     if (queued.item.kind === 'event') takeEvent(w, queued, queued.item)
     else takeAsk(w, queued, queued.item)
@@ -953,6 +1050,8 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   w.s.busy--
   if (!work.flying) return crossOff(w, work.ref, work.run)
 
+  // What this work asked is given up with it
+  gone(w, get(w.s.askedBy, id), workEnded)
   // Work that flies belongs to a state that is still entered, so its run is the one at its address
   const r = current(w, work.ref)
   const level = must(r.levels[work.depth])
@@ -965,10 +1064,16 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
       write: level.write === id ? 0 : level.write,
     }),
   })
-  if (work.from !== undefined) askerWork(w, work.from, id, false)
+  if (work.from !== undefined) askWork(w, work.from, work.by, id, false)
+  const unhandled = (): void => {
+    if (!outcome.ok)
+      defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
+  }
   if (w.refusing) {
     if (work.from !== undefined)
       answer(w, work.from, failure('unavailable', `the system takes no more steps, so ${work.name} was not finished`))
+    // No handler runs, and a failure nothing was declared to handle is a defect all the same
+    if (work.kind !== 'answer' && work.done === undefined) unhandled()
     return
   }
 
@@ -980,9 +1085,11 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
       w,
       record,
       () =>
-        within(w, r.ref, work.depth, (scope) => {
-          ended.outcome = conclude(w, r.ref, two.done(outcome, { ...answerScope(scope), args: work.args }))
-        }),
+        void (ended.outcome = conclude(
+          w,
+          r.ref,
+          within(w, r.ref, work.depth, (scope, refuse) => two.done(outcome, { ...scope, refuse, args: work.args })),
+        )),
       (error) => {
         ended.outcome = failedAsk(w, record, error)
       },
@@ -999,14 +1106,53 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   }
 
   const done = work.done
-  if (done === undefined) {
-    if (!outcome.ok)
-      defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
+  if (done === undefined) return unhandled()
+  handle(w, { ref: r.ref, kind: 'done', name: work.kind }, () =>
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, work.depth, (scope) => done(outcome, scope)),
+    ),
+  )
+}
+
+/** Hands over what work reported: to whoever asked, or to the `progress` its state declares, one update at a time. */
+const progress = (w: Working, id: number, updates: readonly unknown[]): void => {
+  if (w.refusing) return
+  const flying = (): WorkEntry | undefined => {
+    const work = get(w.s.work, id)
+    return work !== undefined && work.flying ? work : undefined
+  }
+  const first = flying()
+  if (first === undefined) return
+  if (first.kind === 'answer') {
+    if (first.from !== undefined) w.out.push({ kind: 'progress', to: first.from, updates })
     return
   }
-  handle(w, { ref: r.ref, kind: 'done', name: work.kind }, () =>
-    within(w, r.ref, work.depth, (scope) => apply(w, r.ref, done(outcome, scope))),
-  )
+  for (const [at, update] of updates.entries()) {
+    // A handler of an update before this one may have dropped the work, which ends the batch
+    const work = flying()
+    if (work === undefined) return
+    if (w.count >= w.s.limits.budget) {
+      // Each update is a handler run, so a batch is held to the step's budget as what a step queues is
+      halt(w)
+      w.out.push({
+        kind: 'trace',
+        about: 'dropped',
+        line: `${work.ref}: ${updates.length - at} of what its ${work.kind} said was dropped with a halted step`,
+      })
+      return
+    }
+    const handler = work.progress
+    if (handler === undefined) return
+    handle(w, { ref: work.ref, kind: 'progress', name: work.kind }, () =>
+      apply(
+        w,
+        work.ref,
+        within(w, work.ref, work.depth, (scope) => handler(update, scope)),
+      ),
+    )
+  }
 }
 
 const expired = (w: Working, id: number): void => {
@@ -1021,7 +1167,11 @@ const expired = (w: Working, id: number): void => {
   })
   if (w.refusing) return
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name }, () =>
-    within(w, r.ref, timer.depth, (scope) => apply(w, r.ref, timer.arm.expired(scope))),
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, timer.depth, (scope) => timer.arm.expired(scope)),
+    ),
   )
 }
 
@@ -1055,12 +1205,19 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
       levels: withLevel(r.levels, hold.depth, { ...level, holds: level.holds.filter((other) => other !== id) }),
     })
   }
-  if (w.refusing) return
+  // Past the limit no handler runs, and a failure nothing was declared to handle is a defect all the same
+  if (w.refusing && (failed === undefined || hold.hold.failed !== undefined)) return
   const record = { ref: r.ref, kind: 'acquired', name: hold.name } as const
   if (failed === undefined) {
     const handler = hold.hold.acquired
     if (handler !== undefined)
-      handle(w, record, () => within(w, r.ref, hold.depth, (scope) => apply(w, r.ref, handler(scope))))
+      handle(w, record, () =>
+        apply(
+          w,
+          r.ref,
+          within(w, r.ref, hold.depth, (scope) => handler(scope)),
+        ),
+      )
     return
   }
   const handler = hold.hold.failed
@@ -1070,7 +1227,13 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
     })
     return
   }
-  handle(w, record, () => within(w, r.ref, hold.depth, (scope) => apply(w, r.ref, handler(failed, scope))))
+  handle(w, record, () =>
+    apply(
+      w,
+      r.ref,
+      within(w, r.ref, hold.depth, (scope) => handler(failed, scope)),
+    ),
+  )
 }
 
 /** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
@@ -1096,7 +1259,15 @@ const NO_DATA: Data = Object.freeze({})
 
 const start = (w: Working, ref: string, state: Def, give: Data): void => {
   // Every start is a step: one that cannot be taken is logged as refused
-  const root = get(w.s.running, ref) === undefined ? compile(state, ref) : `${ref}: a state runs there already`
+  const problem =
+    get(w.s.running, ref) !== undefined
+      ? `${ref}: a state runs there already`
+      : !defined(state)
+        ? `${ref} was not built by define`
+        : !table(give)
+          ? `${ref} is given what is not its fields`
+          : undefined
+  const root = problem ?? compile(state, ref)
   if (typeof root === 'string') {
     w.handled.push({ ref, kind: 'start', name: 'start', outcome: 'refused' })
     return defect(w, `${root}, so nothing was started`, { ref, inStep: true })
@@ -1121,8 +1292,8 @@ const stop = (w: Working, ref: string | undefined): void => {
   const id = ++w.s.order
   let runs = 0
   for (const r of stopped) {
-    for (let depth = r.levels.length - 1; depth >= 0; depth--) leave(w, r.ref, must(r.levels[depth]), true, gaveUp)
-    endKept(w, r.ref, r.kept, 'the state it was kept under was left')
+    for (let depth = r.levels.length - 1; depth >= 0; depth--) leave(w, r.ref, depth, true, gaveUp)
+    endKept(w, r.ref, current(w, r.ref).kept, 'the state it was kept under was left')
     w.s.running = drop(w.s.running, r.ref)
     if (r.owed > 0) {
       w.s.gone = put(w.s.gone, r.run, { owed: r.owed, stop: id })
@@ -1135,24 +1306,33 @@ const stop = (w: Working, ref: string | undefined): void => {
   else w.s.stopping = put(w.s.stopping, id, { ref, gaveUp, runs })
 }
 
-const askerGone = (w: Working, from: string): void => {
-  const asker = get(w.s.askers, from)
-  if (asker === undefined) return
-  for (const id of ascending(asker.work)) {
-    w.out.push({ kind: 'abort', id })
-    w.s.work = put(w.s.work, id, { ...must(get(w.s.work, id)), from: undefined })
-  }
-  for (const place of ascending(asker.kept)) {
-    const at = must(get(asker.kept, place))
-    w.out.push({ kind: 'trace', about: 'gone', line: `${at.ref}: whoever asked ${at.name} left while it was kept` })
-    const r = current(w, at.ref)
-    if (at.depth < 0) setRunning(w, { ...r, kept: drop(r.kept, place) })
-    else {
-      const level = must(r.levels[at.depth])
-      setRunning(w, { ...r, levels: withLevel(r.levels, at.depth, { ...level, kept: drop(level.kept, place) }) })
+/** An ask arrives. One made by work nests under the asks that work answers, and is refused past the limit on depth. */
+const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
+  let chain: Chain | undefined
+  if (input.by !== undefined) {
+    const by = get(w.s.work, input.by)
+    if (by === undefined || !by.flying) return answer(w, input.from, workEnded(input.name))
+    chain = by.chain
+    const depth = chain === undefined ? 0 : chain.depth
+    if (depth >= w.s.limits.asks) {
+      // Only here is the chain read through, the outermost ask first
+      const names: string[] = []
+      for (let link = chain; link !== undefined; link = link.above) names.push(link.target)
+      names.reverse()
+      const target = `${input.to} ${input.name}`
+      const first = names.indexOf(target)
+      const message =
+        first === -1
+          ? `Ask depth exceeded (${depth}): ${[...names, target].join(' -> ')}`
+          : `Ask cycle (depth ${depth}): ${[...names.slice(first), target].join(' -> ')}`
+      defect(w, message, { ref: by.ref })
+      return answer(w, input.from, failure('failed', message))
     }
   }
-  w.s.askers = drop(w.s.askers, from)
+  w.back.push({
+    ref: input.to,
+    item: { kind: 'ask', name: input.name, args: input.args, from: input.from, by: input.by, chain },
+  })
 }
 
 // ---- The step ----
@@ -1196,6 +1376,7 @@ const KEYS = Object.freeze([
   'holds',
   'timers',
   'askers',
+  'askedBy',
   'gone',
   'stopping',
 ] as const satisfies readonly (keyof Cfg)[])
@@ -1239,12 +1420,26 @@ const finish = (w: Working, before: Config): Stepped => {
   return { config: close(Object.freeze(w.s)), outputs }
 }
 
-const DEFAULTS: Limits = Object.freeze({ budget: 1000, keep: 64, steps: Number.POSITIVE_INFINITY })
+const DEFAULTS: Limits = Object.freeze({ budget: 1000, keep: 64, steps: Number.POSITIVE_INFINITY, asks: 64 })
+const LEAST = Object.freeze({ budget: 1, keep: 0, steps: 0, asks: 1 } as const satisfies Limits)
+const LIMITS = Object.freeze(Object.keys(LEAST) as (keyof Limits)[])
+
+/** The limits a configuration is made with, or a throw for one that is no count. */
+const limitsOf = (setup: Setup): Limits => {
+  const limits = { ...DEFAULTS, ...setup.limits }
+  for (const name of LIMITS) {
+    const limit: unknown = limits[name]
+    const count = typeof limit === 'number' && (Number.isInteger(limit) || limit === Number.POSITIVE_INFINITY)
+    if (!count || limit < LEAST[name])
+      throw new TypeError(`the limit ${name} is ${String(limit)}, and is a whole number of at least ${LEAST[name]}`)
+  }
+  return Object.freeze(limits)
+}
 
 const create = (setup: Setup = {}): Config =>
   close(
     Object.freeze({
-      limits: Object.freeze({ ...DEFAULTS, ...setup.limits }),
+      limits: limitsOf(setup),
       now: Number.NEGATIVE_INFINITY,
       ids: 0,
       order: 0,
@@ -1256,18 +1451,38 @@ const create = (setup: Setup = {}): Config =>
       holds: empty<HoldEntry>(),
       timers: empty<TimerEntry>(),
       askers: empty<Asker>(),
+      askedBy: empty<Asker>(),
       gone: empty<Gone>(),
       stopping: empty<Stopping>(),
     }),
   )
 
-const step = (config: Config, input: Input, unit: Unit = (run) => run()): Stepped => {
+/**
+ * An input as the fields it held when it arrived: each is read once, here, and no getter is called to read it. An
+ * input that reads a field through a getter is not one input, and what is wrong with it is given instead.
+ */
+const arrived = (input: unknown): Input | string => {
+  if (typeof input !== 'object' || input === null) return 'it is not an input'
+  const fields: Record<string, unknown> = {}
+  for (const key of Object.keys(input)) {
+    const held = Object.getOwnPropertyDescriptor(input, key)
+    if (held === undefined) continue
+    if (!('value' in held)) return `it reads ${key} through a getter, so it is not one input`
+    fields[key] = held.value
+  }
+  return fields as unknown as Input
+}
+
+const step = (config: Config, given: Input, unit: Unit = (run) => run()): Stepped => {
   const cfg = open(config)
+  const read = arrived(given)
+  const input = typeof read === 'string' ? ({ at: cfg.now, kind: 'stop' } satisfies Input) : read
   const w: Working = {
     s: { ...cfg },
     input,
     unit,
-    now: Math.max(cfg.now, input.at),
+    // Time does not go back, and an `at` that is no time, no number or none that ends, gives none
+    now: Number.isFinite(input.at) && input.at > cfg.now ? input.at : cfg.now,
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
@@ -1279,6 +1494,10 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     moved: false,
+  }
+  if (typeof read === 'string') {
+    defect(w, `an input was not taken: ${read}`)
+    return finish(w, config)
   }
 
   if (w.refusing && (input.kind === 'start' || input.kind === 'event' || input.kind === 'ask')) {
@@ -1292,41 +1511,64 @@ const step = (config: Config, input: Input, unit: Unit = (run) => run()): Steppe
   }
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
-  if (input.kind === 'event') freeze(input.event)
-  if (input.kind === 'ask') freeze(input.args)
-  if (input.kind === 'settled') freeze(input.outcome)
-  if (input.kind === 'reported') freeze(input.event)
+  let taken = input
+  try {
+    if (input.kind === 'event' || input.kind === 'reported') freeze(input.event)
+    if (input.kind === 'ask') freeze(input.args)
+    if (input.kind === 'start') freeze(input.given)
+    if (input.kind === 'progress') freeze(input.updates)
+    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') freeze(input.outcome)
+  } catch (error) {
+    // An input that is not one value is not taken as it is: no handler sees it
+    const why = textOf(error)
+    defect(w, `an input was not taken: ${why}`)
+    if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
+      // What ended has still ended. Work that gave what is not one value failed. An acquire or a release gives
+      // nothing, so one that says it went well did: what was acquired is held, and will be released
+      const held = Object.getOwnPropertyDescriptor(Object(input.outcome), 'ok')
+      const went = held?.value === true
+      const failed = { ok: false, failure: { kind: 'failed', message: why } } as const
+      taken =
+        input.kind === 'settled' ? { ...input, outcome: failed } : { ...input, outcome: went ? { ok: true } : failed }
+    } else {
+      if (input.kind === 'ask') answer(w, input.from, failure('failed', `${input.name} was not taken: ${why}`))
+      return finish(w, config)
+    }
+  }
 
-  switch (input.kind) {
+  switch (taken.kind) {
     case 'start':
-      start(w, input.ref, input.state, input.given ?? {})
+      start(w, taken.ref, taken.state, taken.given === undefined ? {} : taken.given)
       break
     case 'stop':
-      stop(w, input.ref)
+      stop(w, taken.ref)
       break
     case 'event':
-      w.back.push({ ref: input.to, item: { kind: 'event', event: input.event, inside: false } })
+      w.back.push({ ref: taken.to, item: { kind: 'event', event: taken.event, inside: false } })
       break
     case 'ask':
-      w.back.push({ ref: input.to, item: { kind: 'ask', name: input.name, args: input.args, from: input.from } })
+      ask(w, taken)
+      break
+    case 'progress':
+      progress(w, taken.work, taken.updates)
       break
     case 'asker-gone':
-      askerGone(w, input.from)
+      gone(w, get(w.s.askers, taken.from))
       break
     case 'settled':
-      settled(w, input.work, input.outcome)
+      settled(w, taken.work, taken.outcome)
       break
     case 'expired':
-      expired(w, input.timer)
+      expired(w, taken.timer)
       break
     case 'acquired':
-      acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      acquired(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
       break
     case 'reported':
-      reported(w, input.hold, input.event)
+      reported(w, taken.hold, taken.event)
       break
     case 'released':
-      released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
+      released(w, taken.hold, taken.outcome.ok ? undefined : taken.outcome.failure)
       break
   }
   drain(w)
@@ -1343,6 +1585,7 @@ const snapshot = (config: Config): Readonly<Record<string, Value>> => {
 
 /** The kernel. */
 export const core: Kernel = {
+  gate,
   create,
   step,
   read: (config, ref) => get(open(config).running, ref)?.value,
