@@ -254,6 +254,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   work is aborted and answers nobody, and one that was kept ends. An ask by work that has ended is `abandoned`.
 - **Depth.** An ask made by the work of an answer is one deeper than the ask that work answers. At `limits.asks`
   deep the next is failed, as a defect that names the cycle from the ask it comes back to, or the whole chain.
+- **The order holds are given back in.** Leaving a state aborts what it was still acquiring, in the order declared,
+  then releases what it holds, in the order each came to be held. States are left innermost first, so across states
+  what was entered last is given back first.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;

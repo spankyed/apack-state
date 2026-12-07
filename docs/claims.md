@@ -12,10 +12,10 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 74 | 62 |
+| 1 | The contract and the reference | 75 | 63 |
 | 2 | Exemplars and the typed door | 7 | 7 |
 | 3 | Models | 23 | 0 |
-| 4 | The kernel and the simulated host | 75 | 0 |
+| 4 | The kernel and the simulated host | 76 | 0 |
 | 5 | The runtime | 5 | 0 |
 | 6 | apack moves | 0 | 0 |
 
@@ -139,6 +139,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `held.declared` | What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left. | settled-writes RFC §11.2, what is left 1 | conformance, by stage 1: `conformance/held.ts`<br>model, by stage 3: open<br>differential, by stage 4: open<br>exemplar, by stage 2: `exemplars/index.ts` |
+| `held.released-in-order` | Leaving a state first aborts what it was still acquiring, in the order declared, then releases what it holds, in the order each came to be held. | review of pull request 195 | conformance, by stage 1: `conformance/held.ts`<br>differential, by stage 4: open |
 | `held.release-is-awaited` | A release is awaited, and whatever waits for its state to be gone waits for it. | settled-writes RFC §2.6, §11.1 | conformance, by stage 1: `conformance/held.ts`<br>model, by stage 3: open<br>differential, by stage 4: open |
 | `held.reports-while-held` | What a state holds reports events to it from when its acquire begins until the state is left. Each is handled as an event the state raised, and is judged when its turn comes: one reported after the state was left takes no step, and one that was kept is dropped if the state has been left by the time it is handled. | docs/design.md, What the contract has so far | conformance, by stage 1: `conformance/held.ts`<br>differential, by stage 4: open |
 

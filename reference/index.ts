@@ -899,7 +899,7 @@ const drain = (w: Working): void => {
           w.out.push({
             kind: 'trace',
             about: 'dropped',
-            line: `${ref}: ${item.event.type} was dropped with a halted step`,
+            line: `${ref}: ${String(item.event?.type)} was dropped with a halted step`,
           })
       }
       return
@@ -1081,6 +1081,8 @@ const start = (w: Working, ref: string, state: Def, give: Data): void => {
 const stop = (w: Working, ref: string | undefined): void => {
   const all = Object.values(w.cfg.running).sort((a, b) => b.run - a.run)
   const stopped = ref === undefined ? all : all.filter((r) => r.ref === ref)
+  // A stop of nothing has finished, and leaves the configuration the one it was given
+  if (stopped.length === 0) return void w.out.push({ kind: 'stopped', ref, gaveUp: [] })
   const gaveUp: string[] = []
   for (const r of stopped) {
     gaveUp.push(...leave(w, [...r.entered].reverse().concat(r.run), true))
@@ -1101,8 +1103,11 @@ const gone = (w: Working, theirs: (from: string, by: number | undefined) => bool
   for (const work of w.cfg.work) {
     if (asked(work) && work.flying) w.out.push({ kind: 'abort', id: work.id })
   }
-  w.cfg = { ...w.cfg, work: w.cfg.work.map((work) => (asked(work) ? { ...work, from: undefined } : work)) }
+  if (w.cfg.work.some(asked)) {
+    w.cfg = { ...w.cfg, work: w.cfg.work.map((work) => (asked(work) ? { ...work, from: undefined } : work)) }
+  }
   const kept = (kept: Kept): boolean => kept.item.kind === 'ask' && theirs(kept.item.from, kept.item.by)
+  if (!w.cfg.kept.some(kept)) return
   for (const one of w.cfg.kept.filter(kept)) {
     const name = one.item.kind === 'ask' ? one.item.name : ''
     w.out.push({ kind: 'trace', about: 'gone', line: `${one.ref}: whoever asked ${name} left while it was kept` })

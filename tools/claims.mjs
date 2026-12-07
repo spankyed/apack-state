@@ -430,6 +430,12 @@ export const CLAIMS = [
     needs: { ...PROTOCOL, exemplar: 2 },
   },
   {
+    id: 'held.released-in-order',
+    says: 'Leaving a state first aborts what it was still acquiring, in the order declared, then releases what it holds, in the order each came to be held.',
+    from: 'review of pull request 195',
+    needs: BEHAVIOUR,
+  },
+  {
     id: 'held.release-is-awaited',
     says: 'A release is awaited, and whatever waits for its state to be gone waits for it.',
     from: `${RFC} §2.6, §11.1`,

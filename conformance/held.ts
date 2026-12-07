@@ -6,6 +6,41 @@ import { equal, ok } from './expect.ts'
 const OK = { ok: true } as const
 
 export const held: readonly Case[] = [
+  // holds: held.released-in-order
+  {
+    name: 'leaving a state aborts what it was still acquiring, as declared, then releases what it holds, as it came to',
+    run: (kernel) => {
+      const one = { acquire: () => {}, release: () => {} }
+      const state = define({
+        initial: 'open',
+        states: {
+          open: { holds: { a: one, b: one, c: one, d: one, e: one }, on: { CLOSE: () => ({ at: 'closed' }) } },
+          closed: {},
+        },
+      })
+      const b = bench(kernel)
+      const [a, second, c, d, e] = of(b.start('s', state), 'acquire').map((acquire) => acquire.hold)
+      for (const hold of [d, second, e]) b.step({ kind: 'acquired', hold: hold as number, outcome: { ok: true } })
+      const left = b.event('s', 'CLOSE')
+      equal(
+        left
+          .filter((output) => output.kind === 'abort' || output.kind === 'release')
+          .map((output) => {
+            if (output.kind === 'abort') return ['abort', output.id]
+            return output.kind === 'release' ? ['release', output.hold] : []
+          }),
+        [
+          ['abort', a],
+          ['abort', c],
+          ['release', d],
+          ['release', second],
+          ['release', e],
+        ],
+        'the two still being acquired, in the order declared, then the three held, in the order they came to be',
+      )
+    },
+  },
+
   // holds: held.declared
   {
     name: 'what a state holds is acquired by an output of the step that enters it, and released when it is left',
