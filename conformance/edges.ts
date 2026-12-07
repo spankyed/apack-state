@@ -10,6 +10,7 @@ import {
   type Def,
   type Input,
   type Next,
+  type Output,
   type StepScope,
   type WorkFailure,
   type WorkOutcome,
@@ -297,6 +298,66 @@ export const edges: readonly Case[] = [
       }
       equal(seen.length, 2, 'which no handler is given')
       equal(read, 0, 'and no getter is called to find any of this out')
+    },
+  },
+
+  // holds: step.function
+  {
+    name: 'how deep a value goes is no limit on it: one deeper than any stack is taken, kept and compared',
+    run: (kernel) => {
+      const DEEP = 200_000
+      /** A table inside a table, `DEEP` times, around `at`. Each call makes one anew. */
+      const nest = (at: unknown): { readonly in: unknown } => {
+        let made: { readonly in: unknown } = { in: at }
+        for (let depth = 1; depth < DEEP; depth += 1) made = { in: made }
+        return made
+      }
+      /** How deep a nest goes and what is at its end, read without the stack. */
+      const end = (value: unknown): [number, unknown, boolean] => {
+        let [depth, under, frozen] = [0, value, true]
+        while (typeof under === 'object' && under !== null && 'in' in under) {
+          frozen &&= Object.isFrozen(under)
+          under = under.in
+          depth += 1
+        }
+        return [depth, under, frozen]
+      }
+      const state = define({
+        data: { kept: null, page: 0 },
+        follows: {
+          rows: {
+            feature: 'f',
+            view: 'v',
+            from: ['page'],
+            args: (data) => nest(Number(data['page']) > 1),
+            updated: () => {},
+          },
+        },
+        on: {
+          KEEP: (event) => ({ data: { kept: (event as { in?: unknown }).in } }),
+          PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }),
+        },
+        answers: { ECHO: (args) => args },
+      })
+      const kindsOf = (outputs: readonly Output[]): string[] => outputs.map((output) => output.kind)
+      const b = bench(kernel)
+      equal(kindsOf(b.start('s', state)).includes('follow'), true, 'it follows a view, given what is nested deep')
+      const kept = b.event('s', { type: 'KEEP', in: nest('end') } as AnyEvent)
+      equal(kindsOf(kept).includes('defect'), false, 'an event nested deeper than a stack is no defect')
+      equal(end(b.read('s')?.data['kept']), [DEEP, 'end', true], 'what it held is kept whole, and frozen through')
+      const answer = b.ask('s', 'ECHO', 'me', nest('asked')).find((output) => output.kind === 'answer')
+      const outcome = answer?.kind === 'answer' ? answer.outcome : undefined
+      equal(end(outcome?.ok === true ? outcome.value : undefined), [DEEP, 'asked', true], 'and so is what an ask gave')
+      equal(
+        kindsOf(b.event('s', { type: 'PAGE', page: 1 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+        [],
+        'args that make the same value anew, as deep, ask for what is followed already',
+      )
+      equal(
+        kindsOf(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+        ['unfollow', 'follow'],
+        'and args that differ only at the very end ask for another',
+      )
     },
   },
 
