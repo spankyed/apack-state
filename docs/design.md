@@ -549,6 +549,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host
   refuses a second ask under a name that has one open, by throwing. An ask given no name, and one work makes, is
   given a name no open ask has.
+- **A name whose asker has gone is that ask's until its answer can no longer leave.** The answer to an ask that
+  was given up may be held for the store still, and it leaves by the name. So the host keeps the name until the
+  store is durable to the commit by which the kernel was told the asker had gone, and refuses an ask under it
+  until then; on a store that holds nothing back, and where nothing is held, the name is free as the asker goes.
 - **Rows a view hands as it is followed are rows of it.**
 - **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.

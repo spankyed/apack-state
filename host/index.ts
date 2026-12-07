@@ -197,6 +197,11 @@ const direct: Calls = (_what, _id, job, landed) => {
 interface Open {
   readonly resolve?: (outcome: Outcome) => void
   readonly progress?: (updates: readonly unknown[]) => void
+  /**
+   * Its asker has gone, and the name is kept until no answer to it can still leave: the commit by which the
+   * kernel had been told, which an answer it gave before is not after.
+   */
+  readonly goneBy?: number
 }
 
 /** What is held outside for one `acquire`. */
@@ -225,6 +230,8 @@ export const host = (ports: Ports): Host => {
   const waiting: (() => void)[] = []
   const faults: unknown[] = []
   const open = new Map<string, Open>()
+  /** How far the store has said it is durable, which is how far the gate has let go. */
+  let durable = 0
   const signals = new Map<number, { aborted: boolean }>()
   const live = new Set<number>()
   const holdings = new Map<number, Holding>()
@@ -508,6 +515,7 @@ export const host = (ports: Ports): Host => {
   const into = (input: GateInput): void => {
     const stepped = kernel.gate.step(gate, input)
     gate = stepped.gate
+    if (input.kind === 'durable') durable = Math.max(durable, input.upTo)
     for (const output of stepped.outputs) {
       switch (output.kind) {
         case 'go': {
@@ -537,6 +545,10 @@ export const host = (ports: Ports): Host => {
           break
       }
     }
+    // What was held up to here has left, and with it any answer to an ask given up by then
+    if (input.kind === 'durable') {
+      for (const [to, asker] of open) if (asker.goneBy !== undefined && asker.goneBy <= durable) open.delete(to)
+    }
     watch.after?.()
   }
 
@@ -548,7 +560,11 @@ export const host = (ports: Ports): Host => {
     const stepped = kernel.step(config, { ...input, at: clock.now() } as Input, store.unit)
     const commit = store.committed()
     if (input.kind === 'ask' && !open.has(input.from)) open.set(input.from, {})
-    if (input.kind === 'asker-gone') open.delete(input.from)
+    // The answer to an ask that was given up may be held still, and the name is that ask's until it has left
+    if (input.kind === 'asker-gone' && open.has(input.from)) {
+      if (store.watermark && commit > durable) open.set(input.from, { goneBy: commit })
+      else open.delete(input.from)
+    }
     watch.stepped?.({ input, outputs: stepped.outputs, commit, wrote: commit !== before })
     if (stepped.config === config && stepped.outputs.length === 0) {
       watch.after?.()
@@ -606,7 +622,13 @@ export const host = (ports: Ports): Host => {
     ask: (to, ask, args, asker) => {
       let from = asker?.from ?? `ask ${++asks}`
       if (asker?.from === undefined) while (open.has(from)) from = `ask ${++asks}`
-      else if (open.has(from)) throw new Error(`${from} has an ask open, and a name is one open ask's`)
+      else if (open.has(from)) {
+        throw new Error(
+          open.get(from)?.goneBy === undefined
+            ? `${from} has an ask open, and a name is one open ask's`
+            : `${from} gave up an ask whose answer may yet leave, and a name is that ask's until it cannot`,
+        )
+      }
       let gone = (): void => {}
       const outcome = new Promise<Outcome>((resolve) => {
         open.set(from, { resolve, ...(asker?.progress === undefined ? {} : { progress: asker.progress }) })
