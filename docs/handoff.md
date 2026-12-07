@@ -14,24 +14,42 @@ Where the rewrite stands. One file, rewritten as it moves; the history is in git
 
 | | Holds | State |
 |---|---|---|
-| 191 | The claims ledger, the design, one check command | Two passes: 1 then 2 defects, fixed. Waiting for a third |
-| 192 | The contract, the reference, the first cases | Two passes: 7 then 6 defects, fixed. Waiting for a third |
-| 193 | The typed door, three exemplars, what is held reporting | Two passes: 6 then 2 defects, fixed. Waiting for a third |
-| 194 | The durability gate: contract, reference, cases | Two passes: 6 then 4 defects, fixed. Waiting for a third |
-| work | Progress from work, asks made by work, the depth of asks | Open on 194, not yet reviewed |
-| core | `core/` for the contract as of 193 | Being written by core-kernel |
+| 191 | The claims ledger, the design, one check command | Three passes: 1, 2, 1 defects, fixed. Waiting for a fourth |
+| 192 | The contract, the reference, the first cases | Three passes: 7, 6, 3 defects, fixed. Waiting for a fourth |
+| 193 | The typed door, three exemplars, what is held reporting | Three passes: 6, 2, 1 defects, fixed. Waiting for a fourth |
+| 194 | The durability gate: contract, reference, cases | Three passes: 6, 4, 2 defects, fixed. Waiting for a fourth |
+| 196 | Progress from work, asks made by work, the depth of asks | One pass: 2 defects, fixed. Waiting for a second |
+| 197 | The 16 edges the reference shared with core | Open on 196, not yet reviewed |
+| 195 | `core/` for the contract as of 193, by core-kernel | Reviewed twice: 2 defects fixed, then 1 of its own and 16 shared |
 
 Nothing has merged. Each merges into `master` in this order once a full pass finds nothing and CI is green.
 
-## What is left of stage 1
+## Gates
 
-12 needs are open after the work slice: reconciling declarations (`starts`, `follows`, `loads`: 5), a drain (2),
-views and what a window is sent first (2), a stop of one top-level state, callbacks the host gave, and what ties two
-systems' logs together. `npm run gate -- 1` lists each.
+| Stage | Open |
+|---|---|
+| 1 | 9 needs: reconciling declarations (4), a drain (2), rows before messages, standing or settled work, a stop of one top-level state |
+| 2 to 6 | Not begun, but for `core/`'s first slice in 195 |
+
+`npm run gate -- 1` lists each.
+
+## Decided for the owner
+
+Each is in `docs/design.md` with its reason. The ones most worth a second look:
+
+- What a handler returns as data is frozen whether or not the change is made. This replaced a claim that a refused
+  change leaves its values unfrozen, which cannot hold without copying every value.
+- Values that are not plain objects or arrays are opaque to a kernel: not frozen, not read.
+- An ask made by work is answered `abandoned` when that work ends or is dropped.
+- A loss at the gate is measured against the last step that left, not what the store said after the gate closed.
+- A write beside an answer with work is not refused in the definition: the order they settle in decides.
+- A timer belongs to the state that declares it, not the state whose handler set it.
+- `create` throws for a limit that is no count, and `define` throws for a table it cannot settle.
 
 ## Not verified
 
-- CI runs only for a pull request into `master`, so 192, 193 and the gate have run `npm run check` locally only.
+- CI runs only for a pull request into `master`, so everything above 191 has run `npm run check` locally only.
 - The ledger reads a suite's list and a project's files with a reader of its own, not the compiler. It refuses what
   it does not read, and was run against the suites on these branches and its own fixtures only.
-- core-kernel has not been told of the gate, of progress or of asks made by work beyond a note of its base moving.
+- core-kernel has been sent each contract change through 197 and has not yet pushed a `core/` that follows them.
+- The door's types were not changed for 197: a function that could be awaited is refused by the reference only.

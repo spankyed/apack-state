@@ -275,6 +275,59 @@ Settled in it, each a claim in [claims.md](claims.md):
   then releases what it holds, in the order each came to be held. States are left innermost first, so across states
   what was entered last is given back first.
 - **Limits.** One step runs at most `budget` handlers. Past `steps`, no handler runs and only a stop is taken.
+- **A limit is a count.** `budget` and `asks` are whole numbers of at least 1, `keep` and `steps` of at least 0, or
+  no limit at all. `create` throws for one that is not, so no step is halted before it ran a handler.
+- **A scope dies when its handler returns**, before the change the handler returned is made. An `initial`, an
+  `args` or a `setup` the move calls cannot raise, tell, arm or refuse through a scope kept from the handler.
+- **What a handler returns is the kernel's.** The data of a change is frozen through when it is returned, whether
+  or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
+  `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
+  every value copied. This replaces "what it was handed stays unfrozen".
+- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every own
+  key, text or symbol, listed or not, and calls no getter. A plain value that reads a key through a getter, at any
+  depth, is not one value: a getter can answer differently each time, so freezing settles nothing. It is taken
+  nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
+  holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
+  so it is settled as `failed` and never left in flight. An acquire or a release gives the kernel nothing but whether
+  it went well, so one that does not say it failed is taken to have gone well, whatever else it says or fails to say:
+  that is the reading that leaks nothing, since what may be held is then released when its state is left. What it
+  could not read is a defect. A value is read whole before any of it is frozen, so what is not taken is left as it
+  was. An input's own fields are read once each, through no getter; an input that reads one through a getter is a
+  defect and nothing else. A value can be made to say a key is a field once and read it through a getter after; once
+  frozen it cannot, so each key is looked at again as its value is frozen, and a getter found then is refused. That
+  value is left partly frozen, which only a value made to lie is. Any other value, a class instance, a `Map`, a date,
+  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and
+  work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they are left
+  alone.
+- **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
+  move or without. Data that is no plain table, `null` included, is refused.
+- **What could be awaited** is an object or a function whose `then` is a function.
+- **A timer belongs to the state that declares it**, whichever handler on or under that state set it. Its
+  `expired` runs as that state's handler, so it lives as long as that state does.
+- **Past the limit on steps a failure nothing handles is still a defect.** No handler runs for it.
+- **A definition is checked whole before anything is started**: every table is a table, every function a
+  function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
+  no definition makes `step` throw.
+- **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field through a
+  getter, in its tables or anywhere in its data. A kernel starts only what `define` built, which `defined` tells; a
+  definition frozen by hand is refused.
+- **What is no input is a defect.** One that is not a plain object, is of no kind, or does not say what its kind must
+  (where an event goes and the event itself, a table whose `type` is text; which work settled; who asks) takes no step
+  and gives back the configuration it was given. `step` does not throw for it. Work that ended without saying how has
+  failed. How something ended is frozen as it is read, so a value that hides a getter from the first look is found
+  while the kernel can still say the work ended: it failed.
+- **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
+  its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
+  failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
+- **Whatever a handler's scope refuses to do fails the handler**, whether or not the handler catches what was
+  thrown: what is no event, a timer nothing declares, a time that is none. A handler that could catch it and keep
+  its change would have a step that did part of what it said.
+- **An event is a plain object.** An instance of a class whose `type` is text is no event: a kernel reads nothing
+  of an instance, so it could not tell what it was handed, freeze it, or hand the same one on to a peer.
+- **Time.** An input whose `at` is no finite number is given the time of the step before it. An infinite time
+  would be one no later input could pass, so it is no time.
+- **A unit is not believed.** A kernel sees for itself whether a handler threw. A unit that takes its rows back
+  and does not throw on leaves the handler failed, and a unit that throws by itself fails the handler it ran.
 
 Not there yet: `starts`, `follows` and `loads`, and so reconciling a declaration against changed data; a drain;
 peers beyond an event sent to one; views; a change written as a function of the data.

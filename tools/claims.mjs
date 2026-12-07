@@ -83,13 +83,13 @@ export const CLAIMS = [
   // ---- A step ----
   {
     id: 'step.input-frozen',
-    says: 'What an input hands a handler, an event, an ask’s arguments and what work gave, and what a handler raises or tells, is frozen through before any handler sees it, so no handler makes the input it was given another input.',
+    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. A plain value that reads a key through a getter, at any depth, is not one value and is taken nowhere: a definition holding one is not defined, a change holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed, while an acquire or a release that does not say it failed is taken to have gone well, whatever else it says, so that what may be held is released. A value that says a key is a field and reads it through a getter is found once it is frozen, when it can no longer say so. What is not taken is left as it was, none of it frozen. An input’s own fields are each read once and through no getter, and an input that reads one through a getter is a defect and nothing else. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
     from: 'review of pull request 192',
     needs: BEHAVIOUR,
   },
   {
     id: 'step.function',
-    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs.',
+    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs, and it never throws, whatever it is handed: what is no input, one that is not a plain object, is of no kind or does not say what its kind must, is a defect and gives back the configuration it was given, and work that ended without saying how has failed. That is for inputs and data that are plain values, and for values that are not plain as long as their owner keeps them unchanged.',
     from: `${RFC} §11 rule 1`,
     needs: BEHAVIOUR,
   },
@@ -152,7 +152,7 @@ export const CLAIMS = [
 
   {
     id: 'handler.said-in-order',
-    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said.',
+    says: 'What a handler raises, and what it tells states of its own system, is handled in the same step, after the handler returns and in the order it was said. What it says is an event, a plain object whose `type` is text; a handler that says what is none has failed, and nothing it did is kept. Whatever a handler’s scope refuses to do fails the handler, whether or not the handler catches what was thrown.',
     from: `${PAPER} §5.2; ${API}, Handler & work scopes`,
     needs: BEHAVIOUR,
   },
@@ -164,13 +164,13 @@ export const CLAIMS = [
   },
   {
     id: 'handler.scope-ends-with-it',
-    says: 'What a handler was given to raise, tell and set timers with throws once the handler has returned, and does nothing.',
+    says: 'What a handler was given to raise, tell, set timers and refuse with throws once the handler has returned, and does nothing. It is dead before the change the handler returned is made, so nothing that change calls can use it.',
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
   },
   {
     id: 'handler.returns-a-change',
-    says: 'What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not fields, a field no state on the path declares, and a promise.',
+    says: 'What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not a plain table of fields, a field no state on the path declares, and what could be awaited, an object or a function whose `then` is a function, as a change, an answer or what `prepare` gives. The fields of a change are the ones its data lists as its own.',
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
   },
@@ -204,13 +204,13 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-checked',
-    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, postpones what is not a list of names, or declares work, a hold, an answer, a handler or a timer without the functions it is called by.',
+    says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, postpones what is not a list of names, declares work, a hold, an answer, a handler, a timer or an invariant without the functions it is called by, declares a table that is not one, a timer for what is not a time to wait, or is given what is not a table of fields. A start of one is a step that says it was refused, and nothing throws.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
   },
   {
     id: 'data.frozen',
-    says: 'Every plain object and array in a state’s data is frozen through, from before any handler sees it, whether or not its top was frozen already. A change that is refused is never made, and what it was handed stays unfrozen.',
+    says: 'Every plain object and array in a state’s data is frozen through, from before anything sees it, whether or not its top was frozen already. What a handler returns as data is the kernel’s from then on: it is frozen whether or not the change is made, and a change that is refused is never made.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
@@ -222,7 +222,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-frozen',
-    says: 'A definition is frozen through as it is built, and a write to it afterwards throws.',
+    says: 'A definition is frozen through as it is built, and a write to it afterwards throws. A table that freezing does not settle is not defined: one that is not a plain object, and one that reads a field through a getter, in its tables or anywhere in its data, and one `define` throws for is left as it was. A kernel starts only what `define` built.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
@@ -286,7 +286,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.unhandled-failure-is-a-defect',
-    says: 'A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails.',
+    says: 'A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails. It is one past the limit on steps too, where no handler runs.',
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
   },
@@ -454,7 +454,7 @@ export const CLAIMS = [
   // ---- Timers ----
   {
     id: 'timer.belongs-to-its-state',
-    says: 'A timer belongs to the state that set it and is gone when that state is left or entered again, and an expiry for one that was taken back or set again is never handled.',
+    says: 'A timer belongs to the state that declares it, whichever handler on or under that state set it. It is gone when that state is left or entered again, and an expiry for one that was taken back or set again is never handled.',
     from: `${GUARANTEES}, Cancellation`,
     needs: PROTOCOL,
   },
@@ -582,8 +582,14 @@ export const CLAIMS = [
   },
   {
     id: 'host.time-never-goes-back',
-    says: 'The time a step is given is never earlier than the time the step before it was given.',
+    says: 'The time a step is given is never earlier than the time the step before it was given. An input whose time is no finite number is given the time of the step before it.',
     from: `${GUARANTEES}, Trusted-host boundary`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'host.limits-are-counts',
+    says: 'Each limit is a whole number or no limit at all: a budget and a depth of asks of at least 1, a number kept and a number of steps of at least 0. A configuration is not made with one that is not, so a step that is halted has run a handler and is logged.',
+    from: 'docs/design.md, What a step takes from outside',
     needs: BEHAVIOUR,
   },
   {
