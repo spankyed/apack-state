@@ -231,4 +231,29 @@ export const drain: readonly Case[] = [
       equal(of(startFor(b, 'pack', 'a', busy), 'defect'), [], 'and its owner starts again after it')
     },
   },
+
+  // holds: drain.waits-for-everything
+  {
+    name: 'a drain of an owner whose state has stopped waits for what that state held to be released',
+    run: (kernel) => {
+      const holder = define({ holds: { g: { acquire: work, release: work } } })
+      const b = bench(kernel)
+      const hold = only(startFor(b, 'pack', 's', holder), 'acquire').hold
+      b.step({ kind: 'acquired', hold, outcome: OK })
+      equal(of(b.stop('s'), 'release').length, 1, 'the stop releases what it held, and has not finished')
+      equal(b.step({ kind: 'drain', owner: 'pack' }), [], 'a drain of its owner says nothing while that is under way')
+      const refused = startFor(b, 'pack', 't', holder)
+      equal(
+        [handledOf(refused), of(refused, 'defect').length],
+        [['start t start refused'], 1],
+        'and its owner starts nothing until it is',
+      )
+      equal(
+        b.step({ kind: 'released', hold, outcome: OK }).map((output) => output.kind),
+        ['stopped', 'drained'],
+        'the release ends the stop, and the drain with it',
+      )
+      equal(handledOf(startFor(b, 'pack', 't', holder)), ['start t start ok'], 'and its owner starts again')
+    },
+  },
 ]

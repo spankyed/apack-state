@@ -1285,4 +1285,40 @@ export const reconcile: readonly Case[] = [
       }
     },
   },
+
+  // holds: reconcile.follows-data
+  {
+    name: 'a declaration that found its address taken is asked again when its values change, not when the address is free',
+    run: (kernel) => {
+      const plain: Def = { data: {} }
+      const late = define({
+        data: { on: false },
+        starts: { kid: { state: plain, from: ['on'], args: (data) => (data['on'] ? {} : undefined) } },
+        initial: 'in',
+        states: { in: { starts: { kid: { state: plain } }, on: { OUT: () => ({ at: 'out' }) } }, out: {} },
+        on: { ON: () => ({ data: { on: true } }), OFF: () => ({ data: { on: false } }) },
+      })
+      const b = bench(kernel)
+      b.start('p', late)
+      equal(
+        [of(b.event('p', 'ON'), 'defect').length, running(b)],
+        [1, ['p', 'p/kid']],
+        'the one that asks second is a defect, and the state there goes on',
+      )
+      const out = b.event('p', 'OUT')
+      equal(
+        [of(out, 'ended').length, of(out, 'defect'), running(b)],
+        [1, [], ['p']],
+        'the state is stopped with the one that started it, and the one refused does not start it',
+      )
+      const again = b.event('p', 'ON')
+      equal([of(again, 'defect'), running(b)], [[], ['p']], 'nor while its values are what they were')
+      b.event('p', 'OFF')
+      equal(
+        [of(b.event('p', 'ON'), 'defect'), running(b)],
+        [[], ['p', 'p/kid']],
+        'it starts once they change to ask for it again',
+      )
+    },
+  },
 ]
