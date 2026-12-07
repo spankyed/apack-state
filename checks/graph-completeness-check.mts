@@ -2519,10 +2519,11 @@ export const doneReturnsLeaked = state<Shape, { type: 'JUMP' }, Asks>()({
   [
     'unread handler tables suppress false unhandled defects and mark plain answers unknown',
     () => {
-      const [spreadOn, extOn, extAns] = graphsIn(`
+      const [spreadOn, extOn, extAns, hiddenStateAns] = graphsIn(`
 type Shape = { data: { n: number }; states: { idle: {}; dead: {} } }
 declare const handlers: Record<string, () => void>
 declare const extAnswers: { GET: () => number }
+declare const extIdle: { answers: { GET: () => ReturnType<typeof answered<number, { data: { n: number } }>> } }
 export const spreadOn = state<Shape, { type: 'GO' }>()({
   data: { n: 0 }, initial: 'idle', states: { idle: { on: { ...handlers } }, dead: {} },
 })
@@ -2531,6 +2532,9 @@ export const extOn = state<Shape, { type: 'GO' }>()({
 })
 export const extAns = state<Shape, never, { GET: { args: {}; answer: number } }>()({
   data: { n: 0 }, initial: 'idle', states: { idle: { answers: extAnswers }, dead: {} },
+})
+export const hiddenStateAns = state<Shape, never, { GET: { args: {}; answer: number } }>()({
+  data: { n: 0 }, initial: 'idle', states: { idle: extIdle, dead: {} },
 })`)
       for (const g of [spreadOn!, extOn!]) {
         strictEqual(g.complete, false, g.title)
@@ -2553,6 +2557,9 @@ export const extAns = state<Shape, never, { GET: { args: {}; answer: number } }>
         extAns!.findings.filter((f) => f.kind === 'defect'),
         [],
       )
+      strictEqual(hiddenStateAns!.complete, false)
+      deepStrictEqual(hiddenStateAns!.unknown, [{ from: 'idle', on: 'GET (answering)' }])
+      deepStrictEqual(hiddenStateAns!.stays, [])
     },
   ],
   [
