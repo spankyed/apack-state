@@ -3720,34 +3720,38 @@ export function system<N extends Net = Net>(host: {
     )
     clearScratch()
     // Whoever asked in this step is told it failed. Nothing else the step would have sent leaves.
-    // Earlier already-committed entries waiting in `gated` are NOT dropped here: this step's own answers, turnAways,
-    // stop flush, and `StepLog` wait behind them in its `lost-tail` entry so outputs stay strictly in step order.
+    // When nothing is queued ahead in `gated`, settle this step's own answers before ending states so an in-system
+    // asker hears the failure rather than `Cancelled`. When earlier commits are held in `gated`, hold every output
+    // of this step (including `abandon()` and `turnAway`s) inside its `lost-tail` entry so outputs stay in step order.
     if (told) {
       told.status = 'lost'
       told.lostReason = reason
     }
-    const stepLeaving: typeof leaving = []
-    for (const leave of leaving.splice(0)) {
-      if (!leave.lost) continue
-      if (leave.anyway) stepLeaving.push(leave)
-      else {
+    const settleStep = (
+      stepLeaving: typeof leaving,
+      turnedInside: readonly Item[],
+      turnedHeld: readonly Item[],
+    ): void => {
+      for (const leave of stepLeaving) {
+        if (!leave.lost) continue
         safely('what leaves at the commit', () => leave.lost!(reason))
+        recordSent(told, leave.said, true)
       }
+      turnAway(turnedInside, STOPPED)
+      turnAway(turnedHeld, STOPPED)
     }
+    const deferred = gated.length > 0
+    const stepLeaving = leaving.splice(0)
     const turnedInside = inside.drain()
     const turnedHeld = held.splice(0)
+    if (!deferred) settleStep(stepLeaving, turnedInside, turnedHeld)
     for (const ref of [...running.keys()].reverse()) end(ref)
     const endedRefs = [...changed]
     clearScratch()
     latest.clear()
     const stopLeaving = leaving.splice(0)
     return () => {
-      for (const leave of stepLeaving) {
-        safely('what leaves at the commit', () => leave.lost!(reason))
-        recordSent(told, leave.said, true)
-      }
-      turnAway(turnedInside, STOPPED)
-      turnAway(turnedHeld, STOPPED)
+      if (deferred) settleStep(stepLeaving, turnedInside, turnedHeld)
       const refs = durability ? [...committed.keys()] : endedRefs
       committed.clear()
       for (const leave of stopLeaving) {

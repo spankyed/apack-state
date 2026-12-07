@@ -641,6 +641,56 @@ await run(
           )
           strictEqual(sys.idle(), true)
         }
+
+        // 1e. Plain sync `transact` (empty `gated`): when a step's commit throws, an in-system async `run` awaiting
+        //     `ask(...)` hears `{ ok: false, failure.kind: 'failed' }` before its state is ended (not `Cancelled`),
+        //     and `StepLog.lostReason` is `'unknown'`.
+        {
+          let depth = 0
+          let outer = 0
+          const logs: StepLog[] = []
+          const sys = system({
+            side: 'backend',
+            onDefect: () => {},
+            log: (l) => logs.push(l),
+            transact: (fn) => {
+              depth++
+              if (depth === 1) outer++
+              try {
+                const out = fn()
+                if (depth === 1 && outer === 2) throw new Error('disk io error')
+                return out
+              } finally {
+                depth--
+              }
+            },
+          })
+          const svc = sys.start(
+            'svc',
+            state<{}, never, { GET: { args: {}; answer: number } }>()({ answers: { GET: () => 1 } }),
+          )
+          const seen: string[] = []
+          sys.start(
+            'driver',
+            state<{}>()({
+              run: async ({ ask }) => {
+                try {
+                  const o = await ask(svc, 'GET', {})
+                  seen.push(`answered:${o.ok}:${o.ok ? '' : o.failure.kind}`)
+                } catch (e) {
+                  seen.push(`threw:${String(e)}`)
+                }
+              },
+              failed: () => {},
+            }),
+          )
+          await settle()
+          await settle()
+          deepStrictEqual(seen, ['answered:false:failed'])
+          strictEqual(logs.at(-1)?.status, 'lost')
+          strictEqual(logs.at(-1)?.lostReason, 'unknown')
+          strictEqual(sys.idle(), true)
+        }
       },
     ],
     [
