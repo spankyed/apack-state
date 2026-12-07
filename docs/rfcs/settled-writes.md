@@ -15,7 +15,8 @@ top-level export or a second kind of thing: it is a contract for work a state al
 defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
 of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
 apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
-builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2` and again at `cf44e5b`, apack's `monorepo` at `1b6afd4107`
+builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2` and again at `cf44e5b`, apack's `monorepo` at
+`1b6afd4107`
 (`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
 ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
 `docs/v3/api-decisions.md`. Every block marked
@@ -878,7 +879,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 - #186's gate check (7 cases) and #182's owned-execution check (24) pass, each at its own head. The whole suite was
   not run on either.
 - Section 4's defects are probed against a store made by hand, which answers as hardwood's `Hold::durable`
-  reads. The probe was run on #186 at `cf44e5b`, and #186's own checks were not run again at that head. No recovery was run on hardwood or on elmdb.
+  reads. The probe was run on #186 at `cf44e5b`, and #186's own checks were not run again at that head. No recovery
+  was run on hardwood or on elmdb.
 - Section 4's worker, refusal and non-syncing `durable` are built in elmdb's hardwood crate (elmdb#324), read in its
   diff and not run here. `admin.durable` and `admin.waitDurable` are not in JavaScript, and the receipt's `readSeq`
   is taken from the LMDB engine's counter.
