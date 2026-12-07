@@ -24,14 +24,45 @@ const entries = (map) => {
 }
 const sorted = (model) => [...model].sort((a, b) => (a[0] < b[0] ? -1 : 1))
 
-// Numbers whose hashes are the same, 4294967297 apart, among numbers that fill a branch and ones far apart
+// How deep a tree of keys that hash alike is, having looked at all of it: its keys are of the one hash and in
+// order, and its two sides differ in height by one at most
+const heightOf = (at, hash, when) => {
+  if (at === undefined) return 0
+  const left = heightOf(at.left, hash, when)
+  const right = heightOf(at.right, hash, when)
+  ok(at.leaf.h === hash, `a key of another hash among keys that hash alike, ${when}`)
+  ok(Math.abs(left - right) <= 1, `a side ${left} deep beside one ${right} deep, ${when}`)
+  ok(at.left === undefined || at.left.leaf.k < at.leaf.k, `a higher key on the left, ${when}`)
+  ok(at.right === undefined || at.right.leaf.k > at.leaf.k, `a lower key on the right, ${when}`)
+  return 1 + Math.max(left, right)
+}
+// Every such tree in a map, wherever it sits
+const sound = (node, when) => {
+  if (node === undefined || node.t === 0) return
+  if (node.t === 2) heightOf(node, node.h, when)
+  else for (const slot of node.slots) sound(slot, when)
+}
+
+// Numbers whose hashes are the same, each a multiple of 4294967297, in clashes of a few and of hundreds, among
+// numbers that fill a branch and ones far apart
 const numbers = (below) => {
   const roll = below(10)
-  if (roll < 5) return below(600)
-  if (roll < 8) return below(6) * 4294967297 + below(3)
+  if (roll < 4) return below(600)
+  if (roll < 6) return below(6) * 4294967297 + below(3)
+  if (roll < 9) return below(700) * 4294967297
   return below(2 ** 40)
 }
-const strings = (below) => `${below(4) === 0 ? 'a rather longer address ' : ''}${below(900)}`
+// Addresses made to hash alike, from the review of the map: every one of them lands in one clash
+const ALIKE = [
+  '7yzlaa9rjfga3tzlmapuj6raovl6xajr933av8209a9rj6fbd437lb70mzrbg0mzxbda933b',
+  'e6apaa9rjfga3tzlmapuj6raovl6xajr933av8209a9rj6fbd437lb70mzrbg0mzxbda933b',
+  '7yzlaaapfhga3tzlmapuj6raovl6xajr933av8209a9rj6fbd437lb70mzrbg0mzxbda933b',
+]
+const strings = (below) => {
+  const roll = below(8)
+  if (roll === 0) return ALIKE[below(ALIKE.length)]
+  return `${roll === 1 ? 'a rather longer address ' : ''}${below(900)}`
+}
 
 for (const [what, key] of [
   ['numbers', numbers],
@@ -61,6 +92,7 @@ for (const [what, key] of [
       ok(get(map, probe) === model.get(probe), `after ${op} operations ${probe} reads wrongly`)
       if (op % 4000 === 0) {
         deepStrictEqual(entries(map), sorted(model), `after ${op} operations`)
+        sound(map.root, `after ${op} operations`)
         earlier.push([map, sorted(model)])
       }
     }
@@ -70,6 +102,50 @@ for (const [what, key] of [
     ok(map === empty() && map.size === 0, 'a map with everything removed is the empty one')
   })
 }
+
+// What a clash costs is read from the map itself and not from a clock: the keys of one hash are a tree whose two
+// sides differ in height by one at most wherever it is looked at. Such a tree of n keys is at most
+// 1.45 log2(n + 2) deep, so no key is found by reading through the others
+test('keys that hash alike are held at the log of how many they are', () => {
+  const shallow = (map, held, when) => {
+    ok(map.size === held && map.root.t === 2, `${held} keys of one hash are one tree, ${when}`)
+    const deep = heightOf(map.root, map.root.h, when)
+    ok(deep <= 1.45 * Math.log2(held + 2), `${held} keys of one hash are ${deep} deep, ${when}`)
+  }
+  const n = 20000
+  const below = seeded(n)
+  const shuffled = Array.from({ length: n }, (_, key) => key)
+  for (let i = n - 1; i > 0; i--) {
+    const j = below(i + 1)
+    ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  }
+  // Each order leans the tree its own way as it grows, and each removal empties one side of it
+  for (const [order, keys] of [
+    ['lowest first', Array.from({ length: n }, (_, key) => key)],
+    ['highest first', Array.from({ length: n }, (_, key) => n - 1 - key)],
+    ['in no order', shuffled],
+  ]) {
+    let map = empty()
+    for (const key of keys) map = put(map, key * 4294967297, key)
+    shallow(map, n, `set ${order}`)
+    for (const [removed, gone] of [
+      ['a third', (key) => key % 3 === 0],
+      ['the lower half', (key) => key < n / 2],
+      ['the upper half', (key) => key >= n / 2],
+      ['all but the ends', (key) => key >= 8 && key < n - 8],
+    ]) {
+      let less = map
+      for (const key of keys) if (gone(key)) less = drop(less, key * 4294967297)
+      shallow(less, less.size, `set ${order}, once ${removed} are removed`)
+      for (let key = 0; key < n; key++) ok(get(less, key * 4294967297) === (gone(key) ? undefined : key))
+    }
+  }
+
+  let alike = empty()
+  for (const key of ALIKE) alike = put(alike, key, key.length)
+  ok(alike.root.t === 2 && alike.size === 3, 'the addresses the review found do hash alike, and are one clash')
+  for (const key of ALIKE) ok(get(alike, key) === key.length)
+})
 
 test('the keys of a map keyed by number come out lowest first', () => {
   let map = empty()

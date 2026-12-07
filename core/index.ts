@@ -266,14 +266,28 @@ const withLevel = (levels: readonly Level[], depth: number, level: Level): Level
   return next
 }
 
-/** Freezes a value through its plain objects and arrays, stopping at anything frozen already. */
-const freeze = (value: unknown): void => {
-  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return
+const freezeIn = (value: object, seen: Set<object>): void => {
+  if (seen.has(value)) return
   const proto: unknown = Object.getPrototypeOf(value)
   if (proto !== null && proto !== Object.prototype && !Array.isArray(value)) return
+  seen.add(value)
   Object.freeze(value)
-  for (const key of Object.keys(value)) freeze((value as Record<string, unknown>)[key])
+  for (const key of Object.keys(value)) {
+    const inner = (value as Record<string, unknown>)[key]
+    if (typeof inner === 'object' && inner !== null) freezeIn(inner, seen)
+  }
 }
+
+/**
+ * Freezes a value through its plain objects and arrays. One that is frozen already is walked all the same, since
+ * what is frozen at its top may hold what is not. It costs by the size of the value, so it is asked only of what
+ * comes in: what the configuration holds already was frozen through when it came.
+ */
+const freeze = (value: unknown): void => {
+  if (typeof value === 'object' && value !== null) freezeIn(value, new Set())
+}
+
+const thenable = (value: unknown): boolean => typeof value === 'object' && value !== null && 'then' in value
 
 /** The fields a state at `depth` may read: its own and those of the states above it. */
 const visible = (r: Running, depth: number): Data => {
@@ -479,14 +493,19 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
   const touched = new Set<string>(Object.keys(give))
   const nodes: Node[] = []
 
+  /** The fields whose values come in with this move: given, or what a state entered declares. */
+  const incoming: string[] = []
+
   const add = (node: Node): void => {
     const depth = nodes.length
     nodes.push(node)
     for (const field of node.fields) {
       if (depth > keep) touched.add(field)
-      const value = Object.hasOwn(give, field) ? give[field] : depth <= keep ? r.data[field] : node.defaults[field]
+      const carried = depth <= keep && !Object.hasOwn(give, field)
+      const value = carried ? r.data[field] : Object.hasOwn(give, field) ? give[field] : node.defaults[field]
       if (value === given) throw new Refused(`${whereOf(r.ref, node)} is entered without its field ${field}`)
       data[field] = value
+      if (!carried) incoming.push(field)
     }
   }
 
@@ -518,7 +537,7 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
     }
   }
 
-  for (const field of Object.keys(data)) freeze(data[field])
+  for (const field of incoming) freeze(data[field])
   const levels = r.levels.slice(0, keep + 1)
   for (let depth = keep + 1; depth < r.levels.length; depth++) {
     for (const field of must(r.levels[depth]).node.fields) touched.add(field)
@@ -742,13 +761,14 @@ const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown)
 const conclude = (w: Working, ref: string, value: unknown): Outcome => {
   if (isRefusal(value)) throw value
   if (isAnswered(value)) {
-    apply(w, ref, value.next)
     const told = value.answer
+    if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
+    apply(w, ref, value.next)
     return isRefusal(told)
       ? { ok: false, failure: { ...told.data, kind: told.kind, message: told.message } }
       : { ok: true, value: told }
   }
-  if (typeof value === 'object' && value !== null && 'then' in value) throw new Refused('a handler is synchronous')
+  if (thenable(value)) throw new Refused('a handler is synchronous')
   return { ok: true, value }
 }
 
@@ -850,9 +870,10 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
             return
           }
           if (isPrepared(made)) {
+            if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
             apply(w, r.ref, made.next)
             input = made.input
-          } else if (typeof made === 'object' && made !== null && 'then' in made) {
+          } else if (thenable(made)) {
             throw new Refused('a handler is synchronous')
           } else input = made
           if (current(w, r.ref).levels[depth]?.entry !== entry) {

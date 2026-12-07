@@ -2,6 +2,10 @@
 // the way to it, at most seven of at most 32 slots each, and shares every other node with the map it was made from.
 // So a configuration holding a million entries is changed by a step at the cost of the few it touches.
 //
+// Keys are whatever a host passes, so they may be chosen to hash alike. Those that do are kept in a balanced tree
+// in the order of the keys themselves, which is searched and changed at the log of how many they are: no choice of
+// keys makes a lookup read through the others.
+//
 // Keys are strings or numbers, never both in one map. Nothing here is ordered: whoever needs an order sorts what it
 // took out, which costs by what was taken and not by what the map holds.
 
@@ -25,11 +29,17 @@ interface Branch<V> {
   readonly slots: readonly Slot<V>[]
 }
 
-/** Keys whose hashes are the same number. */
+/**
+ * Keys whose hashes are the same number: a tree of them, ordered by key, whose two sides differ in height by one
+ * at most. It is made of two keys and stays a tree for as long as one of them is left.
+ */
 interface Clash<V> {
   readonly t: typeof CLASH
   readonly h: number
-  readonly leaves: readonly Leaf<V>[]
+  readonly leaf: Leaf<V>
+  readonly left: Clash<V> | undefined
+  readonly right: Clash<V> | undefined
+  readonly height: number
 }
 
 type Slot<V> = Leaf<V> | Branch<V> | Clash<V>
@@ -67,7 +77,9 @@ export const get = <V>(map: PMap<V>, key: Key): V | undefined => {
   for (let shift = 0; node !== undefined; shift += 5) {
     if (node.t === LEAF) return node.k === key ? node.v : undefined
     if (node.t === CLASH) {
-      for (const leaf of node.leaves) if (leaf.k === key) return leaf.v
+      for (let at: Clash<V> | undefined = node; at !== undefined; at = key < at.leaf.k ? at.left : at.right) {
+        if (at.leaf.k === key) return at.leaf.v
+      }
       return undefined
     }
     const bit = 1 << ((h >>> shift) & 31)
@@ -76,6 +88,77 @@ export const get = <V>(map: PMap<V>, key: Key): V | undefined => {
   }
   return undefined
 }
+
+// ---- Keys that hash alike ----
+
+const heightOf = (tree: Clash<unknown> | undefined): number => (tree === undefined ? 0 : tree.height)
+
+const tree = <V>(leaf: Leaf<V>, left: Clash<V> | undefined, right: Clash<V> | undefined): Clash<V> => ({
+  t: CLASH,
+  h: leaf.h,
+  leaf,
+  left,
+  right,
+  height: 1 + Math.max(heightOf(left), heightOf(right)),
+})
+
+/** A tree of `leaf` between two trees whose heights differ by two at most, with its sides evened out. */
+const even = <V>(leaf: Leaf<V>, left: Clash<V> | undefined, right: Clash<V> | undefined): Clash<V> => {
+  if (left !== undefined && left.height > heightOf(right) + 1) {
+    const inner = left.right
+    if (inner === undefined || heightOf(left.left) >= inner.height)
+      return tree(left.leaf, left.left, tree(leaf, inner, right))
+    return tree(inner.leaf, tree(left.leaf, left.left, inner.left), tree(leaf, inner.right, right))
+  }
+  if (right !== undefined && right.height > heightOf(left) + 1) {
+    const inner = right.left
+    if (inner === undefined || heightOf(right.right) >= inner.height)
+      return tree(right.leaf, tree(leaf, left, inner), right.right)
+    return tree(inner.leaf, tree(leaf, left, inner.left), tree(right.leaf, inner.right, right.right))
+  }
+  return tree(leaf, left, right)
+}
+
+/** The tree with `leaf` in it. It is the tree it was given where the key held that value already. */
+const grow = <V>(at: Clash<V> | undefined, leaf: Leaf<V>, grew: { by: number }): Clash<V> => {
+  if (at === undefined) {
+    grew.by = 1
+    return tree(leaf, undefined, undefined)
+  }
+  if (leaf.k === at.leaf.k) return at.leaf.v === leaf.v ? at : { ...at, leaf }
+  if (leaf.k < at.leaf.k) {
+    const left = grow(at.left, leaf, grew)
+    return left === at.left ? at : even(at.leaf, left, at.right)
+  }
+  const right = grow(at.right, leaf, grew)
+  return right === at.right ? at : even(at.leaf, at.left, right)
+}
+
+/** The tree without `key`. It is the tree it was given where the key was not in it. */
+const shrink = <V>(at: Clash<V> | undefined, key: Key): Clash<V> | undefined => {
+  if (at === undefined) return undefined
+  if (key === at.leaf.k) {
+    if (at.right === undefined) return at.left
+    let least = at.right
+    while (least.left !== undefined) least = least.left
+    return even(least.leaf, at.left, shrink(at.right, least.leaf.k))
+  }
+  if (key < at.leaf.k) {
+    const left = shrink(at.left, key)
+    return left === at.left ? at : even(at.leaf, left, at.right)
+  }
+  const right = shrink(at.right, key)
+  return right === at.right ? at : even(at.leaf, at.left, right)
+}
+
+const climb = <V>(at: Clash<V> | undefined, visit: (value: V, key: Key) => void): void => {
+  if (at === undefined) return
+  climb(at.left, visit)
+  visit(at.leaf.v, at.leaf.k)
+  climb(at.right, visit)
+}
+
+// ---- Setting and removing ----
 
 /** A branch over two nodes whose hashes differ, as deep as the first five bits that tell them apart. */
 const fork = <V>(a: Leaf<V> | Clash<V>, b: Leaf<V>, shift: number): Branch<V> => {
@@ -109,21 +192,13 @@ const insert = <V>(node: Slot<V> | undefined, shift: number, leaf: Leaf<V>, grew
   if (node.t === LEAF) {
     if (node.k === leaf.k) return node.v === leaf.v ? node : leaf
     grew.by = 1
-    return node.h === leaf.h ? { t: CLASH, h: leaf.h, leaves: [node, leaf] } : fork(node, leaf, shift)
+    return node.h === leaf.h ? grow(tree(node, undefined, undefined), leaf, grew) : fork(node, leaf, shift)
   }
   if (node.h !== leaf.h) {
     grew.by = 1
     return fork(node, leaf, shift)
   }
-  const at = node.leaves.findIndex((other) => other.k === leaf.k)
-  if (at < 0) {
-    grew.by = 1
-    return { t: CLASH, h: node.h, leaves: [...node.leaves, leaf] }
-  }
-  if (node.leaves[at]?.v === leaf.v) return node
-  const leaves = node.leaves.slice()
-  leaves[at] = leaf
-  return { t: CLASH, h: node.h, leaves }
+  return grow(node, leaf, grew)
 }
 
 /** The map with `key` set. It is the map it was given where the key held that value already. */
@@ -136,11 +211,8 @@ export const put = <V>(map: PMap<V>, key: Key, value: V): PMap<V> => {
 const remove = <V>(node: Slot<V>, shift: number, h: number, key: Key): Slot<V> | undefined => {
   if (node.t === LEAF) return node.k === key ? undefined : node
   if (node.t === CLASH) {
-    if (node.h !== h) return node
-    const at = node.leaves.findIndex((leaf) => leaf.k === key)
-    if (at < 0) return node
-    if (node.leaves.length === 2) return node.leaves[1 - at]
-    return { t: CLASH, h, leaves: node.leaves.filter((_, index) => index !== at) }
+    // A key of another hash is not in the tree, and is not found in it
+    return shrink(node, key)
   }
   const bit = 1 << ((h >>> shift) & 31)
   if ((node.bits & bit) === 0) return node
@@ -172,7 +244,7 @@ export const drop = <V>(map: PMap<V>, key: Key): PMap<V> => {
 
 const walk = <V>(node: Slot<V>, visit: (value: V, key: Key) => void): void => {
   if (node.t === LEAF) visit(node.v, node.k)
-  else if (node.t === CLASH) for (const leaf of node.leaves) visit(leaf.v, leaf.k)
+  else if (node.t === CLASH) climb(node, visit)
   else for (const slot of node.slots) walk(slot, visit)
 }
 

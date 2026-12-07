@@ -68,6 +68,8 @@ const run = (program, scope) => {
     else if (op === 'arm') scope.arm(a, b)
     else if (op === 'disarm') scope.disarm(a)
     else if (op === 'put') rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}`)
+    else if (op === 'poke') program.bag.n++
+    else if (op === 'pokeData' && typeof scope.data.n === 'object') scope.data.n.deep.push(1)
     else if (op === 'throw') throw new Error(a)
     else if (op === 'refuse') throw scope.refuse('declined', a, { why: b })
   }
@@ -97,7 +99,8 @@ const twoPhase = {
   work,
   done: (outcome, scope) => {
     const told = outcome.ok ? outcome.value : outcome.failure.error
-    return end(told?.how, [told?.value, scope.args?.value], run(told?.program, scope), scope, told?.thenable)
+    const value = told?.value === thenable ? thenable : [told?.value, scope.args?.value === thenable]
+    return end(told?.how, value, run(told?.program, scope), scope, told?.thenable)
   },
 }
 const noPrepare = { work, done: twoPhase.done }
@@ -158,14 +161,14 @@ const tree = define({
       data: { must: given },
       write: { args, work, done },
       on: { PING: on },
-      answers: { SLOW: noPrepare },
+      answers: { GET: answerer },
     },
     c: {
       initial: 'w',
       setup,
       states: {
         w: { run: { work }, holds: { h: bare }, postpones: ['PING'] },
-        v: { setup, internal: { TICK: on }, arms: { t3: { expired } } },
+        v: { setup, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: noPrepare } },
       },
     },
   },
@@ -222,6 +225,10 @@ const broken = [
   define({ internal: { GO: null } }),
   define({ arms: { t1: { after: 1 } } }),
   define({ setup: 1 }),
+  define({ write: { work, done }, answers: { SLOW: noPrepare } }),
+  define({ write: { work, done }, initial: 'a', states: { a: { answers: { SLOW: twoPhase } } } }),
+  define({ postpones: 'GO' }),
+  define({ initial: 'a', states: { a: { postpones: ['GO', 1] } } }),
 ]
 
 // What a change may name on each definition: the paths it has, and the fields declared on the way to each
@@ -286,6 +293,7 @@ const drawValue = (rng, field, depth, shape) => {
     return { setup, expired, acquired }
   }
   if (rng.chance(0.03)) return given
+  if (rng.chance(0.1)) return Object.freeze({ deep: [rng.below(3)] })
   return rng.pick([0, 1, 7, 9, 'text', { deep: [rng.below(3)] }])
 }
 
@@ -331,16 +339,19 @@ function drawProgram(rng, depth, shape) {
     } else if (roll < 0.64) ops.push(['arm', rng.pick(TIMERS), rng.pick(WAITS)])
     else if (roll < 0.76) ops.push(['disarm', rng.pick(TIMERS)])
     else if (roll < 0.95) ops.push(['put', `row ${rng.below(4)}`, rng.below(9)])
-    else if (roll < 0.98) ops.push(['throw', 'the handler was asked to throw'])
-    else ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
+    else if (roll < 0.97) ops.push(['throw', 'the handler was asked to throw'])
+    else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
+    else ops.push([rng.chance(0.5) ? 'poke' : 'pokeData'])
   }
-  return { ops, next: drawNext(rng, depth, shape) }
+  // Now and then frozen at its top and not below, as a careless caller would hand it over
+  const program = { ops, next: drawNext(rng, depth, shape), bag: { n: 0 } }
+  return rng.chance(0.1) ? Object.freeze(program) : program
 }
 
 const drawTold = (rng, shape) => ({
   program: drawProgram(rng, 2, shape),
   how: rng.pick(HOWS),
-  value: rng.pick([1, 'two', { three: 3 }]),
+  value: rng.chance(0.06) ? thenable : rng.pick([1, 'two', { three: 3 }]),
   thenable,
 })
 
@@ -479,6 +490,9 @@ const tally = (seen, outputs) => {
           .slice(0, 5)
           .join(' ')}`,
       )
+    // And why a handler failed, which is where a refusal says what it refused
+    if (output.kind === 'defect' && output.message.includes('was kept: '))
+      count(`why: ${output.message.split('was kept: ')[1].slice(0, 56)}`)
     if (output.kind !== 'log') continue
     count(`step ${output.step.status}`)
     for (const { kind, outcome } of output.step.handled) count(`handled ${kind} ${outcome}`)

@@ -13,7 +13,10 @@ It was written from the contract, the design, the claims, the cases and the refe
 ## What each structure costs
 
 `n` is how many states run, `d` how deep one state's path is, `f` how many fields are declared on that path. A map
-lookup or change walks at most seven nodes of at most 32 slots, whatever the map holds: that is `log n` below.
+lookup or change walks at most seven nodes of at most 32 slots, and then, where `c` keys have the same hash, a
+balanced tree of those `c` in the order of the keys, at most `1.45 log2(c + 2)` deep. That is `log n` below. An
+address and an asker's token are whatever a host passes, so they can be chosen to hash alike; what that costs is
+the log of how many do, never their count.
 
 | Structure | Is | Costs |
 |---|---|---|
@@ -34,10 +37,10 @@ lookup or change walks at most seven nodes of at most 32 slots, whatever the map
 | `read`, `idle` | `log n`, and nothing |
 | `snapshot` | `n` |
 | `start` | The size of the definition, to check it and read it, then what entering its path costs |
-| An event or an ask | `log n` to find the state, one table lookup to find what takes it, then the handler |
+| An event or an ask | Its size, to freeze it through. `log n` to find the state, one table lookup to find what takes it |
 | A handler | Its scope: nothing for the innermost state, the fields above it for an outer one |
-| A change to data | `f`: the record is copied. `d + log n` to put the state back |
-| A move | What the states left own and the states entered declare, and `f` |
+| A change to data | `f`: the record is copied, and the size of the values handed in, which are frozen through. `d + log n` to put the state back |
+| A move | What the states left own and the states entered declare, `f`, and the size of what is given |
 | `settled`, `expired`, `acquired`, `reported`, `released` | `log n` to find the entry, `d` to cross it off its level |
 | A kept event or ask | `log` of what its parent keeps, which `limits.keep` bounds |
 | What was kept becoming due | What is kept under that run, sorted |
@@ -64,6 +67,8 @@ Nothing costs by how much is running besides `snapshot` and a stop of everything
   held) the few entries concerned are sorted by the number that orders them.
 - **What is due again goes on a stack.** What was kept is handled before anything queued, so it is pushed where the
   next item is taken from, and nothing queued is moved to make room.
+- **Only what comes in is frozen.** What a step is handed is walked and frozen through, whether or not its top is
+  frozen. What the configuration holds was frozen through when it came, so a move does not walk the fields it keeps.
 - **Rows are not here.** A handler runs inside the unit it is given, and the kernel never sees a row.
 
 ## What holds it
