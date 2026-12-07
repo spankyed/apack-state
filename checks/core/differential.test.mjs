@@ -87,10 +87,10 @@ const run = (program, scope) => {
     else if (op === 'stash') stashed = { scope, how: a }
     else if (op === 'throw') throw new Error(a)
     else if (op === 'refuse') throw scope.refuse('declined', a, { why: b })
-    else if (op === 'reads' && a === 'raise') scope.raise({ type: 'GO', held: reads(b) })
-    else if (op === 'reads' && a === 'tell') scope.tell('s', { type: 'GO', held: reads(b) })
+    else if (op === 'reads' && a === 'raise') scope.raise({ type: 'GO', held: unsoundOf(b) })
+    else if (op === 'reads' && a === 'tell') scope.tell('s', { type: 'GO', held: unsoundOf(b) })
     // A change whose data reads a field through a getter, made here: one that came in an input was not taken
-    else if (op === 'reads') return { ...program.next, data: { ...program.next?.data, n: reads(b) } }
+    else if (op === 'reads') return { ...program.next, data: { ...program.next?.data, n: unsoundOf(b) } }
   }
   return program.next
 }
@@ -362,6 +362,21 @@ const reads = (deep) => {
   unsound.push(value)
   return value
 }
+/**
+ * A value made to lie: it says a key is a field the first time it is looked at, and reads it through a getter
+ * after. Once frozen it can no longer say so, which is when a kernel finds it, so it is left partly frozen.
+ */
+const liar = () => {
+  let looks = 0
+  const told = { value: 1, writable: true, enumerable: true, configurable: true }
+  const target = Object.defineProperty({ first: 1 }, 'second', { get: () => 2, enumerable: true, configurable: true })
+  return new Proxy(target, {
+    getOwnPropertyDescriptor: (held, key) =>
+      key === 'second' && looks++ === 0 ? told : Reflect.getOwnPropertyDescriptor(held, key),
+  })
+}
+/** What is not one value, made where it is used: `how` is whether it lies, or else how deep its getter is. */
+const unsoundOf = (how) => (how === 'lies' ? liar() : reads(how))
 /** A change's data with a field that is not listed, which is no field of it. */
 const unlisted = () => Object.defineProperty({}, 'n', { value: 5, enumerable: false })
 
@@ -433,7 +448,7 @@ function drawProgram(rng, depth, shape) {
     else if (roll < 0.98) ops.push(['refuse', 'the handler was asked to refuse', rng.below(3)])
     else if (roll < 0.985) ops.push([rng.chance(0.5) ? 'poke' : 'pokeData'])
     else if (roll < 0.993) ops.push(['stash', rng.pick(LATE)])
-    else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.chance(0.5)])
+    else ops.push(['reads', rng.pick(['data', 'data', 'raise', 'tell']), rng.pick([true, false, 'lies'])])
   }
   // Now and then frozen at its top and not below, as a careless caller would hand it over
   const program = { ops, next: drawNext(rng, depth, shape), bag: { n: 0 } }
@@ -558,29 +573,70 @@ const drawInput = (rng, flight, index) => {
 }
 
 /**
- * Puts a value that reads through a getter somewhere in what an input carries. No handler is to see such an input:
- * an event, an ask or a start is not taken, and work or a hold that ended with one has failed.
+ * Puts a value that is not one value somewhere in what an input carries: at its top where `top`, or under it. No
+ * handler is to see such an input: an event, an ask or a start is not taken, and work that ended with one failed.
  */
-const spoil = (rng, input) => {
-  const bad = reads(rng.chance(0.5))
+const spoil = (input, top, bad) => {
   if (input.kind === 'event' || input.kind === 'reported') {
     if (input.event === null || typeof input.event !== 'object') return input
     return { ...input, event: { ...input.event, held: bad } }
   }
-  if (input.kind === 'ask') return { ...input, args: rng.chance(0.5) ? bad : { ...input.args, held: bad } }
-  if (input.kind === 'start') return { ...input, given: rng.chance(0.5) ? bad : { n: 1, held: [bad] } }
+  if (input.kind === 'ask') return { ...input, args: top ? bad : { ...input.args, held: bad } }
+  if (input.kind === 'start') return { ...input, given: top ? bad : { n: 1, held: [bad] } }
   if (input.kind === 'progress') return { ...input, updates: [...input.updates, bad] }
   if (input.kind === 'settled' || input.kind === 'acquired' || input.kind === 'released') {
-    return { ...input, outcome: rng.chance(0.5) ? { ok: true, value: bad } : { ...input.outcome, held: bad } }
+    return { ...input, outcome: top ? { ok: true, value: bad } : { ...input.outcome, held: bad } }
   }
   return input
 }
 
 /** What is no input: nothing a kernel could read, or an input that reads one of its own fields through a getter. */
 const unreadable = (rng, input) => {
-  if (rng.chance(0.3)) return rng.pick([null, 5, 'stop'])
+  if (rng.chance(0.3)) {
+    // The last cannot even be looked at: asking what it is throws
+    const hidden = new Proxy({}, { getPrototypeOf: () => void raise('it was not to be looked at') })
+    return rng.pick([null, 5, 'stop', [input], new Map(), Object.assign(new Box(), input), () => input, hidden])
+  }
   const field = rng.pick(['kind', 'at', 'event', 'outcome', 'more'])
   return Object.defineProperty({ ...input }, field, { get: () => 'stop', enumerable: rng.chance(0.8) })
+}
+const raise = (message) => {
+  throw new Error(message)
+}
+
+// How something ended, said badly: not at all, not whether it went well, or that it failed and not how
+const ENDED = [
+  undefined,
+  null,
+  7,
+  {},
+  { ok: 'yes' },
+  { ok: 1, value: 2 },
+  { ok: false },
+  { ok: false, failure: null },
+  { ok: false, failure: { kind: 'failed' } },
+  { ok: false, failure: { kind: 1, message: 'it broke' } },
+  { ok: false, failure: new Map() },
+  { ok: true },
+  [true],
+  // What is no table says nothing, whatever fields it has
+  Object.assign([], { ok: true, value: 1 }),
+  Object.assign(new Box(), { ok: false, failure: { kind: 'failed', message: 'it broke' } }),
+]
+// What a field that must be text or a number may hold instead
+const WRONG = [undefined, null, 7, 'x', {}, [], true]
+
+/** An input of no kind, or one that does not say what its kind must. */
+const malformed = (rng, input) => {
+  const roll = rng.next()
+  if (roll < 0.2) return { ...input, kind: rng.pick(['nope', 7, undefined, 'toString', 'constructor', null]) }
+  if (roll < 0.5 && 'outcome' in input) return { ...input, outcome: rng.pick(ENDED) }
+  const fields = Object.keys(input).filter((field) => field !== 'at' && field !== 'kind')
+  if (fields.length === 0) return { ...input, ref: rng.pick(WRONG) }
+  const field = rng.pick(fields)
+  const other = { ...input, [field]: rng.pick(WRONG) }
+  if (rng.chance(0.3)) delete other[field]
+  return other
 }
 
 const drawLimits = (rng) => {
@@ -689,7 +745,19 @@ const sequence = (seed, seen) => {
     const drawn = { ...drawInput(rng, flight, index), at }
     unsound = []
     const odd = rng.next()
-    const input = odd < 0.02 ? spoil(rng, drawn) : odd < 0.03 ? unreadable(rng, drawn) : drawn
+    const top = rng.chance(0.5)
+    // A value made to lie is used up by the first look at it, so each kernel is handed one of its own
+    const lies = odd >= 0.02 && odd < 0.028 ? () => spoil(drawn, top, liar()) : undefined
+    const input =
+      odd < 0.02
+        ? spoil(drawn, top, reads(rng.chance(0.5)))
+        : lies !== undefined
+          ? lies()
+          : odd < 0.038
+            ? unreadable(rng, drawn)
+            : odd < 0.06
+              ? malformed(rng, drawn)
+              : drawn
     const where = `seed ${seed}, input ${index}: ${show(input)}`
     const [ours, theirs] = [sides[1], sides[0]].map((side) => {
       rows = side.rows
@@ -697,7 +765,7 @@ const sequence = (seed, seen) => {
       const before = side.config
       const [calls, kept] = [side.calls, side.stashed]
       try {
-        const stepped = side.kernel.step(before, input, unitOf(side, mode, every))
+        const stepped = side.kernel.step(before, lies?.() ?? input, unitOf(side, mode, every))
         side.config = stepped.config
         return { ...stepped, before, calls, kept }
       } catch (error) {
@@ -708,12 +776,9 @@ const sequence = (seed, seen) => {
         ok(!unsound.some(Object.isFrozen), `what was not taken was frozen: ${where}`)
       }
     })
-    // Where the reference throws out of a step, the kernel throws the same, and neither has moved on
-    if (ours.threw !== undefined || theirs.threw !== undefined) {
-      ok(ours.threw === theirs.threw, `one threw (${ours.threw}) and the other (${theirs.threw}): ${where}`)
-      if (seen !== undefined) seen.set(`threw ${ours.threw}`, (seen.get(`threw ${ours.threw}`) ?? 0) + 1)
-      continue
-    }
+    // A step throws for nothing it is handed
+    ok(ours.threw === undefined, `the kernel threw out of a step (${ours.threw}): ${where}`)
+    ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
 
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
     deepStrictEqual(core.snapshot(ours.config), reference.snapshot(theirs.config), `the states differ: ${where}`)
@@ -733,7 +798,7 @@ const sequence = (seed, seen) => {
       const replay = { rows: store(), calls: ours.calls }
       rows = replay.rows
       stashed = ours.kept
-      const again = core.step(ours.before, input, unitOf(replay, mode, every))
+      const again = core.step(ours.before, lies?.() ?? input, unitOf(replay, mode, every))
       deepStrictEqual(again.outputs, ours.outputs, `a configuration was written to: ${where}`)
       deepStrictEqual(
         core.snapshot(again.config),

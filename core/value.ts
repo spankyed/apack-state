@@ -39,14 +39,19 @@ const frozen = (value: object, seen: Set<object>): void => {
   seen.add(value)
   Object.freeze(value)
   for (const key of Reflect.ownKeys(value)) {
-    const inner: unknown = Object.getOwnPropertyDescriptor(value, key)?.value
+    const held = Object.getOwnPropertyDescriptor(value, key)
+    if (held === undefined) continue
+    // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+    const inner: unknown = held.value
     if (typeof inner === 'object' && inner !== null) frozen(inner, seen)
   }
 }
 
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that reads a key through a
- * getter at any depth and leaves it as it was: all of it is read before any of it is frozen. One that is frozen
+ * getter at any depth and leaves it as it was: all of it is read before any of it is frozen. Each key is looked at
+ * again as its value is frozen, so a value made to hide a getter from the first look is refused then. One that is frozen
  * already is walked all the same, since what is frozen at its top may hold what is not; what was seen ends a walk
  * of a value that holds itself. It costs by the size of the value, so it is asked only of what comes in: what a
  * configuration holds was frozen through when it came.

@@ -83,7 +83,8 @@ Nothing costs by how much is running besides `snapshot` and a stop of everything
   definition was frozen when it was defined. So a move, which only puts such values in their places, walks nothing.
   A walk before it finds a key read through a getter, at whatever depth, and the value is taken nowhere and left
   as it was: the change is refused, and the input is a defect that runs no handler, or work that failed. An
-  input's own fields are read once, as it arrives, through no getter.
+  input's own fields are read once, as it arrives, through no getter. One that is no input, of no kind or not
+  saying what its kind must, is one defect and the configuration it came to: `step` throws for nothing it is handed.
 - **A state is left while it is still on its path.** Work that is dropped gives up the asks it made, which may be
   kept under a state on the same path, so the path is put together again only once everything left is taken down.
 - **An ask is under whoever is owed it.** Its work and where it is kept are noted under its asker and, where work
