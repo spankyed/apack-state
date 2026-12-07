@@ -350,8 +350,12 @@ Reconciling, in the contract and the reference:
   `stopped` answers a stop an input asked for, and a runtime may wait for it. Nothing asked for this one, and another
   run may be at the same address by then, so it is said as what it is and nothing waits for it.
 - **A start counts against the step's budget**, as any handler run does. A step halted while starting begins the rest
-  in a later step. A state that cannot be started, or whose address is taken, is a defect and is not tried again until
-  what it is asked from changes.
+  in a later step. A state that cannot be started is a defect and is not tried again until what it is asked from
+  changes.
+- **The addresses under a state an input started are that state's**, for what it starts. So an input starts nothing
+  at an address under such a state, nor a state above one: either is a defect that starts nothing. Two states an
+  input started never share an address a declaration could ask for, so a state's starts are never refused for an
+  address an input took. `a/b` and `a/c` are apart, and so are `p` and `pq`.
 - **A declaration that cannot be asked** (its `each` or `args` throws, gives keys that are not text or one twice,
   gives what could be awaited, or gives a state what is not its fields) is one defect; what it has live goes on, and
   it is not asked again for the same values. A reload that cannot be asked launches nothing again.
@@ -426,6 +430,8 @@ What reading apack for them found:
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
   one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
   gives is what `done` takes.
+- **A field marked as given is given.** A shape that writes one with a `?` is read as if it had not: a move and a
+  start give it, and a handler reads it as there.
 - **A started state is given the fields its shape marks as given**, its own and those of the states it starts in, by
   `args`, which is needed where it marks any. `args` gives those fields and no other, written there or not: a table
   with a field more, a promise, text and a list each do not compile. `from` names fields the state has.
