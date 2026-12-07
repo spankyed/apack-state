@@ -1061,38 +1061,41 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 
-  // holds: work.dropped-is-awaited
-  test(`${name}: work still running when the system closes keeps its aborted signal until it lands`, async () => {
-    const running = []
-    const calls = (_what, id, job, landed) => {
-      running.push({ id, landed })
-      void job()
-    }
-    const store = {
-      watermark: false,
-      unit: (run) => run(),
-      committed: () => 0,
-      durable: () => 0,
-      watch: () => () => {},
-    }
-    const h = host({ kernel, store, clock: { now: () => 0, after: () => () => {} }, calls })
-    h.start('s', define({ answers: { SLOW: { work: () => new Promise(() => {}), done: () => 'done' } } }))
-    const asking = h.ask('s', 'SLOW')
-    const turns = async () => {
-      for (let turn = 0; turn < 4; turn += 1) await new Promise((next) => setImmediate(next))
-    }
-    await turns()
-    equal(running.length, 1, 'the work was launched')
-    const [{ id, landed }] = running
-    ok(h.signal(id) !== undefined && !h.signal(id).aborted, 'its signal is live while it runs')
-    h.close('it was stopped')
-    await turns()
-    ok(h.signal(id)?.aborted === true, 'closing aborts its signal, which it keeps since it has not ended')
-    landed({ ok: true, value: 1 })
-    await turns()
-    equal(h.signal(id), undefined, 'and once it lands it has none')
-    equal((await asking.outcome).ok, false, 'what it gave after the close answers nothing')
-  })
+  for (const drops of ['the system closes', 'its asker goes']) {
+    // holds: work.dropped-is-awaited
+    test(`${name}: work still running when ${drops} keeps its aborted signal until it lands`, async () => {
+      const running = []
+      const calls = (_what, id, job, landed) => {
+        running.push({ id, landed })
+        void job()
+      }
+      const store = {
+        watermark: false,
+        unit: (run) => run(),
+        committed: () => 0,
+        durable: () => 0,
+        watch: () => () => {},
+      }
+      const h = host({ kernel, store, clock: { now: () => 0, after: () => () => {} }, calls })
+      h.start('s', define({ answers: { SLOW: { work: () => new Promise(() => {}), done: () => 'done' } } }))
+      const asking = h.ask('s', 'SLOW')
+      const turns = async () => {
+        for (let turn = 0; turn < 4; turn += 1) await new Promise((next) => setImmediate(next))
+      }
+      await turns()
+      equal(running.length, 1, 'the work was launched')
+      const [{ id, landed }] = running
+      ok(h.signal(id) !== undefined && !h.signal(id).aborted, 'its signal is live while it runs')
+      if (drops === 'the system closes') h.close('it was stopped')
+      else asking.gone()
+      await turns()
+      ok(h.signal(id)?.aborted === true, 'dropping it aborts its signal, which it keeps since it has not ended')
+      landed({ ok: true, value: 1 })
+      await turns()
+      equal(h.signal(id), undefined, 'and once it lands it has none')
+      equal((await asking.outcome).ok, false, 'what it gave after it was dropped answers nothing')
+    })
+  }
 
   // holds: reconcile.follows-data
   test(`${name}: rows a view hands as it is followed reach the state, and one they end is stopped`, async (t) => {
