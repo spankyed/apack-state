@@ -211,4 +211,24 @@ export const drain: readonly Case[] = [
       )
     },
   },
+
+  // holds: drain.waits-for-everything
+  {
+    name: 'a drain of an owner that has nothing has finished, and gives back the configuration it was given',
+    run: (kernel) => {
+      const b = bench(kernel)
+      for (const owner of ['nobody', 'pack']) {
+        const before = b.config
+        equal(
+          [b.step({ kind: 'drain', owner } as Body), b.config === before],
+          [[{ kind: 'drained', owner, gaveUp: [] }], true],
+          `${owner} has nothing: it is drained at once, and nothing is remembered of it`,
+        )
+        // Something of another owner’s, and of none, changes nothing of that
+        startFor(b, 'other', `of-other-${owner}`, busy)
+        startFor(b, undefined, `of-none-${owner}`, busy)
+      }
+      equal(of(startFor(b, 'pack', 'a', busy), 'defect'), [], 'and its owner starts again after it')
+    },
+  },
 ]
