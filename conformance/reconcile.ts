@@ -937,7 +937,7 @@ export const reconcile: readonly Case[] = [
 
   // holds: reconcile.follows-data
   {
-    name: 'a name or a key of what a state starts is one part of an address, so neither holds a /',
+    name: 'a name of what a state starts holds no /, and a key may hold any text, written into its address apart',
     run: (kernel) => {
       const leaf: Def = {}
       const named = bench(kernel)
@@ -957,11 +957,28 @@ export const reconcile: readonly Case[] = [
         on: { KEYS: set('keys') },
       })
       keyed.start('s', state)
-      const parted = keyed.event('s', { type: 'KEYS', keys: ['k', 'k/x'] } as AnyEvent)
+      const parted = keyed.event('s', { type: 'KEYS', keys: ['k', 'k/x', 'k%2Fx', '50%', ''] } as AnyEvent)
       equal(
-        [of(parted, 'defect').length, running(keyed)],
-        [1, ['s', 's/a/k']],
-        'keys with a / among them are one defect, and what runs goes on',
+        [of(parted, 'defect'), running(keyed)],
+        [[], ['s', 's/a/', 's/a/50%25', 's/a/k', 's/a/k%252Fx', 's/a/k%2Fx']],
+        'a key with a / is one part of the address, and no two keys share one',
+      )
+      const at = define({
+        starts: { a: { each: () => ['src/b.ts'], state: leaf } },
+        answers: { WHERE: (_args, { child }) => child('a', 'src/b.ts') },
+      })
+      const asked = bench(kernel)
+      asked.start('s', at)
+      equal(
+        [of(asked.ask('s', 'WHERE', 'me'), 'answer').map((answer) => answer.outcome), running(asked)],
+        [[{ ok: true, value: 's/a/src%2Fb.ts' }], ['s', 's/a/src%2Fb.ts']],
+        'and child gives the address it runs at',
+      )
+      const gone = keyed.event('s', { type: 'KEYS', keys: ['k/x'] } as AnyEvent)
+      equal(
+        [of(gone, 'defect'), running(keyed)],
+        [[], ['s', 's/a/k%2Fx']],
+        'a key that stays keeps its state, and the ones that went are stopped',
       )
     },
   },
