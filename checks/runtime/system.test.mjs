@@ -424,7 +424,7 @@ for (const [name, kernel] of kernels) {
     window.sys.send(s, { type: 'SHUT' })
     await new Promise((resolve) => setImmediate(resolve))
     equal(went, ['HELD'], 'work that is dropped has given up what it asked, once')
-    equal([ends.map((end) => end.failure?.kind), aborted, signals[0].aborted], [['gone'], ['dropped'], true])
+    equal([ends.map((end) => end.failure?.kind), aborted, signals[0].aborted], [['abandoned'], ['dropped'], true])
     dones[0]({ ok: true, value: 'late' })
     await new Promise((resolve) => setImmediate(resolve))
     equal([ends.length, went], [1, ['HELD']], 'and an answer that comes after is not heard, nor given up again')
@@ -450,7 +450,7 @@ for (const [name, kernel] of kernels) {
     await window.sys.settled()
     equal(window.sys.read(h)?.data.done, true, 'the work has ended')
     equal(went, ['HELD', 'LEFT'], 'what it had asked and not heard of is given up, and what it heard of is not')
-    equal(late, ['heard', 'gone'], 'each ended once: the one that was answered by its first answer')
+    equal(late, ['heard', 'abandoned'], 'each ended once: the one that was answered by its first answer')
 
     const c = closing.sys.start('s', held)
     await new Promise((resolve) => setImmediate(resolve))

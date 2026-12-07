@@ -267,7 +267,7 @@ for (const [name, kernel] of kernels) {
     window.send(page, { type: 'SHUT' })
     while (dropped.length === 0) await sleep(2)
     await sleep(10)
-    equal(seen[1]?.failure?.kind, 'gone', 'work that is dropped is told its ask has gone')
+    equal(seen[1]?.failure?.kind, 'abandoned', 'work that is dropped has its ask end as abandoned')
     equal(dropped.length, 1, 'and the system it asked aborts what was answering it')
     equal(defects, [], 'with no defect')
   })

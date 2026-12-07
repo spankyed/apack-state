@@ -1,8 +1,8 @@
 // The runtime: a system, which is the host on the store, the clock and the transport it is given, with the states
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
-import type { AnyEvent, AskFailure, Data, Kernel, Limits, StepLog, Unit } from '../contract/index.ts'
-import type { Asks, AskShape, DataAt, Paths, Shape, State } from '../door/index.ts'
+import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
+import type { AskEnded, Asks, AskShape, DataAt, Paths, Shape, State } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
 export type { Clock, Store, Tie }
@@ -26,9 +26,7 @@ export type Shown<S> = [Paths<S>] extends [never]
 export type Giving<S> = S extends { readonly given: infer G } ? [given: G] : []
 
 /** How an ask of `Q` ends. */
-export type Ended<Q extends AskShape> =
-  | { readonly ok: true; readonly value: Q['answer'] }
-  | { readonly ok: false; readonly failure: AskFailure }
+export type Ended<Q extends AskShape> = AskEnded<Q>
 
 /** An ask under way. */
 export interface Asking<Q extends AskShape = AskShape> {
@@ -58,7 +56,7 @@ export interface Port {
     name: string,
     args: unknown,
     progress: (updates: readonly unknown[]) => void,
-    done: (outcome: Ended<AskShape>) => void,
+    done: (outcome: Outcome) => void,
     how?: Sending,
   ) => () => void
   /** Follows a view, and gives a way to stop. */

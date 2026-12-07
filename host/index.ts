@@ -351,7 +351,8 @@ export const host = (ports: Ports): Host => {
     closed = kind
     for (const signal of signals.values()) abort(signal)
     live.clear()
-    for (const work of [...asking.keys()]) abandon(work, { ok: false, failure: { kind, message: why } })
+    // Giving one up takes it from the table, so the table is read before any is
+    for (const work of Array.from(asking.keys())) abandon(work, { ok: false, failure: { kind, message: why } })
     for (const cancel of timers.values()) safe('timer', cancel)
     timers.clear()
     for (const stop of views.values()) safe('view', stop)
@@ -376,7 +377,7 @@ export const host = (ports: Ports): Host => {
     for (const giveUp of asked ?? []) giveUp(outcome)
   }
 
-  const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'gone', message } })
+  const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'abandoned', message } })
 
   /** Work asks a peer. The ask is the work's: it is given up when the work ends, is dropped, or the gate closes. */
   const far = (work: number, to: unknown, what: string, args: unknown, step: number): Promise<Outcome> => {

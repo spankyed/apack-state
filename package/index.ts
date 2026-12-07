@@ -21,6 +21,7 @@ export {
   type AnswerScope,
   type AnsweredWith,
   type AskEnded,
+  type AskFailed,
   type AskShape,
   type Asks,
   type Dropped,
@@ -31,6 +32,7 @@ export {
   type Shape,
   type Started,
   type State,
+  type Unanswered,
   type Work,
 } from '../door/index.ts'
 export {

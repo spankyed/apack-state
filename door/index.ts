@@ -16,7 +16,6 @@ import {
   type StepScope,
   type Time,
   type Value,
-  type HoldScope,
   type WorkFailure,
   type WorkScope,
 } from '../contract/index.ts'
@@ -27,7 +26,8 @@ import {
 export interface AskShape {
   readonly args: unknown
   readonly answer: unknown
-  readonly refuses?: string
+  /** The kinds it may refuse as: their names, or each with the fields a refusal of that kind carries. */
+  readonly refuses?: string | Readonly<Record<string, object>>
   /** What its work may report to whoever asked, while it runs. An ask that names none reports nothing. */
   readonly progress?: unknown
 }
@@ -98,6 +98,8 @@ type Tell<N extends Net> = [N] extends [never]
 type AsksOf<N extends Net, K extends keyof N['here']> = N['here'][K] extends { readonly asks: infer A extends Asks }
   ? A
   : None
+/** An ask of a table of them, as the shape it is. */
+type Shaped<Q> = Q extends AskShape ? Q : never
 type AsksOfPeer<N extends Net, K extends keyof N['peers']> = N['peers'][K] extends {
   readonly asks: infer A extends Asks
 }
@@ -112,10 +114,34 @@ export type Dropped = typeof globalThis extends { readonly AbortSignal: { readon
   ? S
   : WorkScope['signal']
 
+/** An ask's refusals by kind, with what each carries: nothing, where only the kinds were named. */
+type Refusals<Q> = Q extends { readonly refuses: infer R }
+  ? [R] extends [string]
+    ? { readonly [K in R]: None }
+    : R
+  : None
+type Refuses<Q> = keyof Refusals<Q> & string
+/** What `refuse` is given beside the kind and the message: the fields that kind carries, where it carries any. */
+type RefusalData<D> = [keyof D] extends [never] ? [] : None extends D ? [data?: D] : [data: D]
+
+/**
+ * How an ask ends that nothing answered: its handler or its work `failed`; the work that asked ended, so it was
+ * `abandoned`; nothing answers under that name, so it is `unavailable`; whoever asked has `gone`; or its system
+ * stopped before it was answered, `unconfirmed`, or `lost` what it was built on.
+ */
+export type Unanswered = 'failed' | 'abandoned' | 'unavailable' | 'gone' | 'unconfirmed' | 'lost'
+
+/** Why an ask of `Q` has no answer: a refusal of a kind it declares, with what that kind carries, or none came. */
+export type AskFailed<Q extends AskShape = AskShape> =
+  | {
+      readonly [K in Refuses<Q>]: { readonly kind: K; readonly message: string } & Readonly<Refusals<Q>[K]>
+    }[Refuses<Q>]
+  | (AskFailure & { readonly kind: Unanswered })
+
 /** How an ask ends for whoever made it: its answer, or why there is none. */
 export type AskEnded<Q extends AskShape> =
   | { readonly ok: true; readonly value: Q['answer'] }
-  | { readonly ok: false; readonly failure: AskFailure }
+  | { readonly ok: false; readonly failure: AskFailed<Q> }
 
 /**
  * Asks a state of this system, a peer of it, or a state its own started. The ask is given up when the work that
@@ -127,13 +153,13 @@ type Ask<N extends Net> = [N] extends [never]
       <K extends keyof N['here'] & string, Q extends keyof AsksOf<N, K> & string>(
         to: Single<K>,
         name: Q,
-        args: (AsksOf<N, K>[Q] & AskShape)['args'],
-      ): PromiseLike<AskEnded<AsksOf<N, K>[Q] & AskShape>>
+        args: Shaped<AsksOf<N, K>[Q]>['args'],
+      ): PromiseLike<AskEnded<Shaped<AsksOf<N, K>[Q]>>>
       <K extends keyof N['peers'] & string, Q extends keyof AsksOfPeer<N, K> & string>(
         to: { readonly peer: Single<K> },
         name: Q,
-        args: (AsksOfPeer<N, K>[Q] & AskShape)['args'],
-      ): PromiseLike<AskEnded<AsksOfPeer<N, K>[Q] & AskShape>>
+        args: Shaped<AsksOfPeer<N, K>[Q]>['args'],
+      ): PromiseLike<AskEnded<Shaped<AsksOfPeer<N, K>[Q]>>>
       /** A state this one started answers what its definition says, which its address does not carry. */
       (to: Started, name: string, args: unknown): PromiseLike<AskEnded<AskShape>>
     }
@@ -286,11 +312,7 @@ export interface AnswerScope<
   I extends AnyEvent,
   Q extends AskShape,
 > extends Scope<R, H, E, I> {
-  readonly refuse: (
-    kind: Q extends { readonly refuses: infer K extends string } ? K : never,
-    message: string,
-    data?: Readonly<Record<string, unknown>>,
-  ) => Refusal
+  readonly refuse: <K extends Refuses<Q>>(kind: K, message: string, ...data: RefusalData<Refusals<Q>[K]>) => Refusal
 }
 
 declare const TYPED: unique symbol

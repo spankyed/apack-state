@@ -4,7 +4,7 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { state, system } from '../../package/index.ts'
+import { isRefusal, state, system, within } from '../../package/index.ts'
 import { connect, defectGuard, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 
@@ -264,4 +264,26 @@ test('a guard keeps the defects a system reports, and two systems are joined and
   ok(guard.defects[0].message.includes('far'))
   window.close()
   backend.close()
+})
+
+test('a reader is within a state it is at or inside, and nowhere a name only begins', (t) => {
+  const sys = system({ clock: manualClock() })
+  t.after(() => sys.close())
+  const nested = state()({
+    data: {},
+    initial: 'open',
+    states: { open: { initial: 'idle', states: { idle: {}, busy: {} } }, opened: {} },
+    on: { MOVE: (event) => ({ at: event.to }) },
+    answers: { NO: (_args, { refuse }) => refuse('no', 'it says no') },
+  })
+  const s = sys.start('s', nested)
+  const at = () => sys.read(s)
+  equal(
+    [within(at(), 'open'), within(at(), 'open.idle'), within(at(), 'open.busy'), within(at(), 'opened')],
+    [true, true, false, false],
+    'it is in the state it is at and each one that holds it',
+  )
+  sys.send(s, { type: 'MOVE', to: 'opened' })
+  equal([within(at(), 'open'), within(at(), 'opened'), within(at(), 'ope')], [false, true, false])
+  equal([isRefusal(null), isRefusal({ kind: 'no' })], [false, false], 'and what is no refusal is told apart')
 })
