@@ -160,7 +160,18 @@ for (const [name, kernel] of kernels) {
       on: {
         GO: (event, { tell, data }) => {
           try {
-            if (event.peer) tell({ peer: 'nobody' }, { type: 'X' })
+            // A peer that is text is resolved, whatever else of what was told cannot be read
+            if (event.peer === 'trapped')
+              tell(
+                {
+                  peer: 'nobody',
+                  get started() {
+                    throw new Error('unread')
+                  },
+                },
+                { type: 'X' },
+              )
+            else if (event.peer) tell({ peer: 'nobody' }, { type: 'X' })
             else tell('nobody', { type: 'X' })
           } catch {
             // Caught, and it has failed all the same
@@ -178,7 +189,7 @@ for (const [name, kernel] of kernels) {
     })
     const b = bench(kernel)
     b.start('pack/s', state)
-    for (const peer of [false, true]) {
+    for (const peer of [false, true, 'trapped']) {
       const refused = b.event('pack/s', { type: 'GO', peer })
       equal(
         [logOf(refused)?.handled.map((handled) => handled.outcome), of(refused, 'send'), b.read('pack/s')?.data.n],
