@@ -15,14 +15,23 @@ export const STAGES = [
   [6, 'apack moves'],
 ]
 
-/** Each kind of evidence: what it is, and the one directory a mark of that kind may sit in. */
+/**
+ * Each kind of evidence: what it is, and the one directory a mark of that kind may sit in. A kind with a `suite` is run
+ * from one module, `index`, which exports as `list` the cases that are run, each with a `name`: a mark of that kind
+ * counts only over a case that list holds (tools/ledger.mjs).
+ */
 export const KINDS = {
   conformance: {
     is: 'A case of the suite every kernel is run against, the reference first',
     dir: 'conformance',
+    suite: { index: 'conformance/index.ts', list: 'cases' },
   },
   types: { is: 'A program that must not compile, or must', dir: 'type-tests' },
-  exemplar: { is: 'Something apack needs, written the way apack would write it', dir: 'exemplars' },
+  exemplar: {
+    is: 'Something apack needs, written the way apack would write it',
+    dir: 'exemplars',
+    suite: { index: 'exemplars/index.ts', list: 'exemplars' },
+  },
   model: { is: 'Every state of a small model of the protocol, visited', dir: 'models' },
   differential: {
     is: 'The kernel on the simulated host, held to the reference on programs drawn from a seed',

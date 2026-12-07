@@ -22,7 +22,7 @@ const run = (name, args, passed) => {
 
 run('workflows', [path.join('tools', 'workflows-check.mjs')])
 
-const { problems, held } = readTree()
+const { problems, held } = await readTree()
 part('claims', problems, `${CLAIMS.length} claims, and every mark in the tree names one it may hold`)
 if (problems.length === 0) {
   const stale = writtenDoc() === renderDoc(held) ? [] : ['docs/claims.md is stale: run `npm run claims:update`']

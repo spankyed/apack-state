@@ -32,7 +32,12 @@ Whoever writes the kernel does not write or edit the reference, the models or th
 
 Everything the kernel says of itself that could be false is a claim in `tools/claims.mjs`. What holds a claim is
 never written down: it is a `// holds: <id>` line in a file of the kind of evidence the claim needs, found by
-`tools/ledger.mjs`. So a claim is not called held when nothing holds it, and deleting the file reopens it.
+`tools/ledger.mjs`. So a claim is not called held when nothing holds it, and deleting the mark reopens it.
+
+**A conformance or exemplar mark counts only over a case its suite runs.** The mark sits above the case, an object
+whose first property is `name` and a quoted string, and a case of that name has to be in the list the suite's index
+exports: `cases` of `conformance/index.ts`, `exemplars` of `exemplars/index.ts`. A mark over anything else, over a
+case in a file the index does not import, or over one left out of the list fails `npm run check` and holds nothing.
 
 - **A new guarantee is a claim first**, with where it is from and what evidence it needs by which stage.
 - **A claim that turns out false is withdrawn with why, never deleted.**
