@@ -12,6 +12,7 @@ import {
   type Next,
   type StepScope,
   type WorkFailure,
+  type WorkOutcome,
 } from '../contract/index.ts'
 import { answersTo, bench, logOf, of, only, rows, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
@@ -234,6 +235,67 @@ export const edges: readonly Case[] = [
         ['t'],
         'nor is a release that ended with one waited for: the stop it held up is done',
       )
+
+      const wide = define({
+        initial: 'open',
+        states: {
+          open: {
+            holds: { g: { acquire: work, release: work, failed: () => void seen.push('failed') } },
+            on: { SHUT: () => ({ at: 'shut' }) },
+          },
+          shut: { on: { OPEN: () => ({ at: 'open' }) } },
+        },
+      })
+      const went = (): WorkOutcome => ({ ok: true, ...live() }) as WorkOutcome
+      const first = only(b.start('u', wide), 'acquire').hold
+      const got = b.step({ kind: 'acquired', hold: first, outcome: went() })
+      equal(
+        [of(got, 'defect').length, seen.includes('failed')],
+        [1, false],
+        'an acquire that went well and says more that is not one value is a defect, and went well',
+      )
+      equal(
+        of(b.event('u', 'SHUT'), 'release').map((release) => release.hold),
+        [first],
+        'so what it acquired is held, and released when its state is left',
+      )
+      const second = only(b.event('u', 'OPEN'), 'acquire').hold
+      b.event('u', 'SHUT')
+      equal(
+        of(b.step({ kind: 'acquired', hold: second, outcome: went() }), 'release').map((release) => release.hold),
+        [second],
+        'and one that ends so after its state was left is released as any other',
+      )
+
+      const kept = { deep: [1] }
+      const partly = { type: 'SEE', kept, ...live() } as AnyEvent
+      b.event('s', partly)
+      const table = { kept, more: live() }
+      b.event('s', { type: 'SEE', table } as AnyEvent)
+      const def = { data: { kept, more: live() } }
+      ok(
+        throws(() => define(def)),
+        'a definition that holds one below what is plain is not defined',
+      )
+      ok(
+        ![partly, table, kept, kept.deep, def, def.data].some(Object.isFrozen),
+        'and what is not taken is left as it was: none of it is frozen',
+      )
+      equal(seen.length, 2, 'and no handler saw any of it')
+
+      const input = (field: string, value: unknown): Input => {
+        const whole = { at: 500, kind: 'event', to: 's', event: { type: 'SEE' } }
+        return Object.defineProperty(whole, field, { get: () => (read++, value), enumerable: true }) as Input
+      }
+      for (const field of ['at', 'kind', 'to', 'event']) {
+        const stepped = kernel.step(b.config, input(field, field === 'at' ? Number.POSITIVE_INFINITY : { type: 'SEE' }))
+        equal(
+          [stepped.config === b.config, of(stepped.outputs, 'defect').length, stepped.outputs.length],
+          [true, 1, 1],
+          `an input that reads its ${field} through a getter is not one input: a defect, and nothing else`,
+        )
+      }
+      equal(seen.length, 2, 'which no handler is given')
       equal(read, 0, 'and no getter is called to find any of this out')
     },
   },

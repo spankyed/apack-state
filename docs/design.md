@@ -288,9 +288,13 @@ Settled in it, each a claim in [claims.md](claims.md):
   depth, is not one value: a getter can answer differently each time, so freezing settles nothing. It is taken
   nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
   holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
-  so it is settled as `failed` and never left in flight. Any other value, a class instance, a `Map`, a date, bytes, an
-  error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and work gives
-  bytes, so such values cannot be refused; a step is a function of its input for as long as they are left alone.
+  so it is settled as `failed` and never left in flight. An acquire or a release gives the kernel nothing but whether
+  it went well, so one that says it did is taken to have, whatever else it says: what was acquired is held and will be
+  released, and the rest is a defect. A value is read whole before any of it is frozen, so what is not taken is left
+  as it was. An input's own fields are read once each, through no getter; an input that reads one through a getter is
+  a defect and nothing else. Any other value, a class instance, a `Map`, a date, bytes, an error, is opaque: not
+  frozen, not read, and its owner's to keep unchanged. A failure carries an error and work gives bytes, so such values
+  cannot be refused; a step is a function of its input for as long as they are left alone.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.

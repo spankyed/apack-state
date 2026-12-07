@@ -108,10 +108,11 @@ export function projectIncludes(config) {
     matcher('exclude', true) ??
     ((file) => file.split(path.sep).includes('node_modules') || (built !== undefined && under(built, file)))
   const named = (file) => COMPILED.test(file) && (listed.has(file) || (included(file) && !excluded(file)))
-  // A file that asks not to be checked is taken at its word wherever it says so: this errs towards not counting
+  // A file that asks not to be checked is taken at its word wherever it says so, in whatever case, as the compiler
+  // reads it: this errs towards not counting
   // A project that says `noCheck` compiles its files and checks none of them
   const unchecked = configs.find((each) => each.config.compilerOptions?.noCheck !== undefined)
   const checks = unchecked === undefined || unchecked.config.compilerOptions.noCheck === false
-  const checked = (file) => checks && !DECLARES.test(file) && !fs.readFileSync(file, 'utf8').includes('@ts-nocheck')
+  const checked = (file) => checks && !DECLARES.test(file) && !/@ts-nocheck/i.test(fs.readFileSync(file, 'utf8'))
   return (file) => named(file) && checked(file)
 }
