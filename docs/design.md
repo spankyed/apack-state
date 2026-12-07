@@ -411,6 +411,23 @@ contract's definition back, having checked it. The shape says the fields of each
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
+- **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
+  of its system with the events and asks each takes, the peers of its system, and the views it may follow. What a
+  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an
+  event that state does not take and rows of another type do not compile. Neither does a name that may be one of
+  several, nor work written for no net, which could ask any name.
+- **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
+  the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
+  event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
+  it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes one:
+  its type has a key no handler can write. A state with no net is given the address as text, as before.
+- **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
+  features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
+  A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
+  scope refuses does, and the defect says what `resolve` said of the first it refused. In work it is the same: the
+  ask throws, and the work has failed with what `resolve` said of the first, though it caught it and went on. The kernel
+  knows nothing of it: the door hands each handler a copy of its scope that resolves, which costs one object for
+  each handler run.
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
   A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so
@@ -536,6 +553,22 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
   same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
   it is asked from changes, and not when the address is free.
+- **In a net, what `child` gives is a value of its own and not text.** An address and a name are both text to a
+  kernel, and no rule over the text tells a state's address from a name once one is handed to another state: the
+  door would resolve a sibling's address. So the door gives a handler in a net the address in a value only `child`
+  makes, and resolves all text. A state with no net is given text.
+- **Addresses are compared by what they hold.** `child` makes a value each time it is asked, so two of one state
+  are equal by `started` and not by `===`. One value for each address would hold only for as long as nothing
+  copied it, and what an event carries to another system is a copy.
+- **What is told is an address or a peer, and anything else fails the handler.** A kernel took whatever was not
+  text as a peer and sent to no name. A state with no net that is handed a net's address is told so, as a defect.
+- **A name `resolve` refuses fails the work that asked it, as it fails a handler.** A name there is none of is a
+  mistake in the definition and no way an ask ends, so it is not an outcome work could take a fallback from: the
+  ask throws, and work that catches it has failed all the same once it ends. An ask that was made always ends
+  with an outcome; this one was never made.
+- **Names are resolved in the door, and the contract has none of it.** A resolver a kernel applied would cost
+  nothing for each handler run, and would be one more thing both kernels and the cases hold; the door's costs an
+  object and touches neither.
 - **The session that proposed the clean room had read the old kernel**, so it reviews and a fresh session writes
   `core/`. The owner lifted the clean room on 2026-12-07: anyone may read anything, and what stays is that whoever
   writes a part does not review it.
