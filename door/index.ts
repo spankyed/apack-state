@@ -43,11 +43,14 @@ export interface Shape {
   readonly initial?: string
   /** What its own work, a `write` or a `run`, reports while it runs. A state that names none has work that reports nothing. */
   readonly progress?: unknown
+  /** What it reports to the state that started it. A state that names none reports nothing. */
+  readonly reports?: AnyEvent
 }
 
 type None = Record<never, never>
-type Own<S> = (S extends { readonly data: infer D } ? D : None) & (S extends { readonly given: infer G } ? G : None)
-type Given<S> = S extends { readonly given: infer G } ? G : None
+type Own<S> = (S extends { readonly data: infer D } ? D : None) & Given<S>
+/** The fields a state must be given. Each is given, so one its shape writes with a `?` is read as written without. */
+type Given<S> = S extends { readonly given: infer G } ? Required<G> : None
 type Sub<S, K> = S extends { readonly states: infer T } ? (K extends keyof T ? T[K] : never) : never
 type Names<S> = S extends { readonly states: infer T } ? keyof T & string : never
 type Join<H extends string, K extends string> = H extends '' ? K : `${H}.${K}`
@@ -88,22 +91,32 @@ type One<F, Names> = [F] extends [never] ? never : [F] extends [Meet<F>] ? (F ex
 
 type Meet<U> = (U extends unknown ? (each: U) => void : never) extends (all: infer I) => void ? I : never
 
+/** What a move cannot give: the fields of a state whose shape does not say which of its states it starts in. */
+export interface Unsaid {
+  readonly 'the shape does not say which state this one starts in, and they are given different fields': never
+}
+
+/** What each state under `S` must be given to be the one entered, as one of a union. */
+type EachBelow<T> = { [K in keyof T]: Flat<Given<T[K]> & GivenBelow<T[K]>> }[keyof T]
+
+/** The fields every state under `S` is given, where they are all given the same, and what cannot be given where not. */
+type Agreed<U> = [U] extends [Meet<U>] ? Meet<U> : Unsaid
+
 /**
  * What must be given for the states entered below `S`. Entering a state enters its initial child, and that one's.
  * Where a shape names its initial state, that is the child entered and its fields are what is asked for. Where it
- * does not, any child may be the one, so a move gives the fields marked as given of every state below: this asks
- * for more than the states entered need, and never for less. Children that mark one field with types no value has
- * both of leave nothing to give, and such a state is moved into by naming the child, or by its shape naming the
- * one it starts in.
+ * does not, any child may be the one, and a state is given the fields of the states entered and no other: so the
+ * children must all be given the same fields, and those are what is asked for. Where they are not, nothing a move
+ * could give is right for each of them, and the move names the child, or the shape names the one it starts in.
  */
 type GivenBelow<S> = S extends { readonly states: infer T }
   ? keyof T extends never
     ? None
     : S extends { readonly initial: infer First }
       ? [One<First, keyof T>] extends [never]
-        ? Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
+        ? Agreed<EachBelow<T>>
         : Given<T[One<First, keyof T>]> & GivenBelow<T[One<First, keyof T>]>
-      : Meet<{ [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]>
+      : Agreed<EachBelow<T>>
   : None
 
 /** The state at the path `P` under `S`. */
@@ -155,7 +168,27 @@ export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEve
   readonly tell: (to: string | Peer, event: AnyEvent) => void
   readonly arm: (name: string, ms?: number) => void
   readonly disarm: (name: string) => void
+  /** Hands the state that started this one an event: one its shape says it reports. */
+  readonly report: (event: Reported<R>) => void
+  /** The address of a state declared under `starts` on this state or one above it. */
+  readonly child: (name: string, key?: string) => string
+  /** Launches a read declared under `loads` again, once this step has handled everything. */
+  readonly reload: (name: string, key?: string) => void
 }
+
+/** The scope of a handler of something declared under `follows` or `loads`: its key, where it has an `each`. */
+export type Keyed<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  Key extends string | undefined = string | undefined,
+> = Scope<R, H, E, I> & {
+  readonly key: Key
+}
+
+/** What a state of the shape `S` reports to the state that started it. */
+type Reported<S> = S extends { readonly reports: infer P extends AnyEvent } ? P : never
 
 export interface AnswerScope<
   R,
@@ -282,6 +315,114 @@ type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kin
     : { readonly done?: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),
 ) => Built<Kind>
 
+/** What an `args` gives: what is asked for, or `null`, `undefined` or `false` to ask for nothing under that key. */
+type Asked<T> = Settled<T> | null | undefined | false
+
+/** What `starts`, `follows` and `loads` share: the fields of this state or one above it that they are asked from. */
+interface From<R, H extends string> {
+  /** Without it, it is asked once, when the state is entered. */
+  readonly from?: readonly (keyof DataAt<R, H> & string)[]
+}
+
+/** The keys an `each` gives: a list of text, there when it returns. */
+type Keys = readonly string[] & { readonly then?: NotCalled }
+
+/** Declared once for each key its `each` gives, and handed that key. */
+interface Each<R, H extends string> extends From<R, H> {
+  readonly each: (data: Flat<DataAt<R, H>>) => Keys
+}
+
+/** Declared once, with no key. */
+interface Once<R, H extends string> extends From<R, H> {
+  readonly each?: undefined
+}
+
+/** What must be given to start a state of the shape `S`: its own given fields, and those of the states it enters. */
+type Entering<S> = Given<S> & GivenBelow<S>
+
+/**
+ * `T` where it gives the fields `W` and no other, or asks for nothing: a table with a field more, a list, a promise
+ * and a value that is no table at all are each nothing a state is started with.
+ */
+type Only<T, W> = T extends null | undefined | false
+  ? T
+  : T extends object
+    ? Exclude<keyof T, keyof W> extends never
+      ? T
+      : never
+    : never
+
+/**
+ * A state this one starts, which is one `state` made. `args` gives the fields its shape marks as given, its own and
+ * those of the states it starts in, and is needed where it marks any. What it reports is handled by this state as an
+ * event of its own, so its shape may report only what this state raises.
+ */
+type Start<
+  R,
+  H extends string,
+  I extends AnyEvent,
+  CS extends Shape,
+  CE extends AnyEvent,
+  CA extends Asks,
+  Key,
+  Gives,
+> = {
+  readonly state: [Reported<CS>] extends [I] ? State<CS, CE, CA> : never
+} & (keyof Entering<CS> extends never
+  ? { readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Gives & Only<Gives, None> }
+  : { readonly args: (data: Flat<DataAt<R, H>>, key: Key) => Gives & Only<Gives, Entering<CS>> })
+
+interface StartBuilder<R, H extends string, I extends AnyEvent> {
+  <CS extends Shape, CE extends AnyEvent, CA extends Asks, Gives extends Asked<Flat<Entering<CS>>>>(
+    start: Each<R, H> & Start<R, H, I, CS, CE, CA, string, Gives>,
+  ): Built<'start'>
+  <CS extends Shape, CE extends AnyEvent, CA extends Asks, Gives extends Asked<Flat<Entering<CS>>>>(
+    start: Once<R, H> & Start<R, H, I, CS, CE, CA, undefined, Gives>,
+  ): Built<'start'>
+}
+
+interface Follow<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  Key extends string | undefined,
+  Args,
+  Rows,
+> {
+  readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Asked<Args>
+  readonly feature: string
+  readonly view: string
+  /** A step for the rows the runtime has, each time it has them. */
+  readonly updated: (rows: Rows, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
+}
+
+interface FollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+  <Args = undefined, Rows = unknown>(follow: Each<R, H> & Follow<R, H, E, I, string, Args, Rows>): Built<'follow'>
+  <Args = undefined, Rows = unknown>(follow: Once<R, H> & Follow<R, H, E, I, undefined, Args, Rows>): Built<'follow'>
+}
+
+interface Load<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  Key extends string | undefined,
+  In,
+  Out,
+  P,
+> {
+  readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Asked<In>
+  readonly work: Work<In, Out, P>
+  readonly done: (outcome: Outcome<Out>, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
+  readonly progress?: (update: P, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
+}
+
+interface LoadBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+  <In = undefined, Out = unknown, P = never>(load: Each<R, H> & Load<R, H, E, I, string, In, Out, P>): Built<'load'>
+  <In = undefined, Out = unknown, P = never>(load: Once<R, H> & Load<R, H, E, I, undefined, In, Out, P>): Built<'load'>
+}
+
 // ---- A definition ----
 
 type DataKey<S> = keyof Own<S> extends never
@@ -337,13 +478,22 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
     readonly holds?: (hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
     readonly write?: (write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
     readonly run?: (run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
+    /** States this one starts, by name. */
+    readonly starts?: (start: StartBuilder<R, H, I>) => Readonly<Record<string, Built<'start'>>>
+    /** Views of the store this one follows, by name. */
+    readonly follows?: (follow: FollowBuilder<R, H, E, I>) => Readonly<Record<string, Built<'follow'>>>
+    /** Standing reads, by name. */
+    readonly loads?: (load: LoadBuilder<R, H, E, I>) => Readonly<Record<string, Built<'load'>>>
     readonly setup?: (scope: Scope<R, H, E, I>) => undefined
     readonly invariants?: Readonly<Record<string, (value: Value) => boolean | string>>
   }
 
-/** A definition a kernel starts, carrying what it was checked against. */
+/**
+ * A definition a kernel starts, carrying what it was checked against. Only `state` makes one, so a state that is
+ * started by another is one whose shape is known.
+ */
 export type State<S extends Shape, E extends AnyEvent, A extends Asks> = Def & {
-  readonly [TYPED]?: readonly [S, E, A]
+  readonly [TYPED]: readonly [S, E, A]
 }
 
 const same = <T>(entry: T): T => entry
@@ -353,7 +503,7 @@ const named = <T>(_name: string, entry: T): T => entry
 const plain = (typed: Readonly<Record<string, unknown>>): Def => {
   const def: Record<string, unknown> = { ...typed }
   if (typeof typed['answers'] === 'function') def['answers'] = (typed['answers'] as (build: unknown) => unknown)(named)
-  for (const key of ['holds', 'write', 'run']) {
+  for (const key of ['holds', 'write', 'run', 'starts', 'follows', 'loads']) {
     if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(same)
   }
   const states = typed['states'] as Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined

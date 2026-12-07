@@ -374,8 +374,7 @@ Reconciling, in the contract and the reference:
   owner is a name the host gives a start; the kernel reads nothing into it.
 - **A stop waits for everything under the states it stopped**, the work and holds of what they started included.
 
-Not there yet: the door's types for `starts`, `follows` and `loads`; peers beyond an event sent to one; a change
-written as a function of the data.
+Not there yet: peers beyond an event sent to one; a change written as a function of the data.
 
 ## The door and the exemplars
 
@@ -402,9 +401,10 @@ contract's definition back, having checked it. The shape says the fields of each
   of the state it starts in, and its definition starts there and nowhere a function picks.
   A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so
   a move is asked as if the shape had not said.
-- **Where a shape does not say, a move gives the given fields of every state under its target**, since any of them
-  may be the one entered. Children that mark one field with two types then leave nothing to give: the move names
-  the child, or the shape says where the state starts.
+- **Where a shape does not say, a move into a state compiles only where the states under it are all given the same
+  fields**, and gives those. Any of them may be the one entered, and a state is given the fields of the states entered
+  and no other, so where they differ nothing a move could give is right for each: the move names the child, or the
+  shape says where the state starts.
 
 `type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
 
@@ -426,6 +426,27 @@ What reading apack for them found:
 - **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
   `holds` entry. Most push events back, which `report` is for.
 - **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
+
+- **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
+  one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
+  gives is what `done` takes.
+- **A field marked as given is given.** A shape that writes one with a `?` is read as if it had not: a move and a
+  start give it, and a handler reads it as there.
+- **A started state is given the fields its shape marks as given**, its own and those of the states it starts in, by
+  `args`, which is needed where it marks any. `args` gives those fields and no other, written there or not: a table
+  with a field more, a promise, text and a list each do not compile. `from` names fields the state has.
+- **A state that is started is one `state` made.** A definition built by `define` alone carries no shape, so the door
+  has nothing to hold its `args` to, and it does not compile as one to start.
+- **`key` is text where there is an `each` and `undefined` where there is none**, in `args` and in the handlers of a
+  view or a read. `each` gives a list of text when it returns: a promise of one, or a list that could be awaited,
+  does not compile.
+- **The door cannot tell what a class made from a table with the same fields.** An instance with a method has more
+  than its fields and does not compile; one with fields alone has the type of a table, and the kernel refuses it when
+  it is given. The same is so of every place the door takes data.
+- **A shape says what its state reports to the state that started it**, as `reports`, and `report` takes that and
+  nothing else. A state may start only a state whose reports are events it raises for itself, since that is how they
+  are handled.
+- **The names `child` and `reload` take are plain strings**, as timer names are.
 
 ## Open
 
