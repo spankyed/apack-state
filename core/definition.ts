@@ -74,7 +74,7 @@ const OWN_WORK = Object.freeze(['write', 'run'] as const)
 const HANDLERS = Object.freeze(['on', 'internal'] as const)
 
 /** What is wrong with what a state declares to be called: each must be a function where one is needed. */
-const uncallable = (def: Def, where: string, writes: string | undefined): string | undefined => {
+const uncallable = (def: Def, where: string): string | undefined => {
   for (const kind of OWN_WORK) {
     const own = decl(def, kind)
     if (own === undefined) continue
@@ -93,7 +93,6 @@ const uncallable = (def: Def, where: string, writes: string | undefined): string
   for (const name of Object.keys(answers)) {
     const answerer: unknown = answers[name]
     if (fn(answerer)) continue
-    if (writes !== undefined) return `${where} answers ${name} with work, while the write of ${writes} is in flight`
     const two = answerer as Partial<TwoPhase> | null | undefined
     if (!fn(two?.work) || !fn(two?.done)) return `${where} answers ${name} with no work or no done`
     if (!maybe(two?.prepare)) return `${where} answers ${name} with a prepare that is not a function`
@@ -129,7 +128,7 @@ const build = (
     if (writes !== undefined) return `${where} declares a write, and so does ${writes} above it`
     writes = where
   }
-  const called = uncallable(def, where, writes)
+  const called = uncallable(def, where)
   if (called !== undefined) return called
 
   const defaults = decl(def, 'data') ?? NO_DATA

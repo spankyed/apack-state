@@ -287,7 +287,9 @@ const freeze = (value: unknown): void => {
   if (typeof value === 'object' && value !== null) freezeIn(value, new Set())
 }
 
-const thenable = (value: unknown): boolean => typeof value === 'object' && value !== null && 'then' in value
+/** Whether a value is what `await` would wait for: an object whose `then` is a function. A field named `then` is data. */
+const thenable = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
 
 /** The fields a state at `depth` may read: its own and those of the states above it. */
 const visible = (r: Running, depth: number): Data => {
@@ -566,7 +568,7 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
 /** Makes the change a handler returned, or throws `Refused` having made none of it. */
 const apply = (w: Working, ref: string, next: Next | void): void => {
   if (next === undefined) return
-  if (typeof next !== 'object' || next === null || Array.isArray(next) || 'then' in next) {
+  if (typeof next !== 'object' || next === null || Array.isArray(next) || thenable(next)) {
     throw new Refused('a handler returns a change or nothing, and is synchronous')
   }
   for (const key of Object.keys(next)) {

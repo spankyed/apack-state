@@ -161,7 +161,8 @@ const tree = define({
       data: { must: given },
       write: { args, work, done },
       on: { PING: on },
-      answers: { GET: answerer },
+      // An answer with work on the state of a write: which of the two settles first decides which move is made
+      answers: { GET: answerer, QUICK: noPrepare },
     },
     c: {
       initial: 'w',
@@ -196,6 +197,7 @@ const writer = define({
       write: { args, work, done },
       postpones: ['GO', 'GET', 'SLOW'],
       on: { PING: on },
+      answers: { QUICK: twoPhase },
       holds: { h1: hold },
     },
     after: { answers: { SLOW: twoPhase, GET: answerer }, on: { GO: on }, internal: { TICK: on } },
@@ -225,8 +227,6 @@ const broken = [
   define({ internal: { GO: null } }),
   define({ arms: { t1: { after: 1 } } }),
   define({ setup: 1 }),
-  define({ write: { work, done }, answers: { SLOW: noPrepare } }),
-  define({ write: { work, done }, initial: 'a', states: { a: { answers: { SLOW: twoPhase } } } }),
   define({ postpones: 'GO' }),
   define({ initial: 'a', states: { a: { postpones: ['GO', 1] } } }),
 ]
@@ -280,6 +280,9 @@ const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'prepared', 'prepared', 'thenable']
 // What a handler that was not synchronous would return
 const thenable = Promise.resolve()
+// And a record with a field named `then` that holds data, which nothing could await: a value like any other
+const THEN = ['th', 'en'].join('')
+const plan = (value) => ({ first: 'a', [THEN]: value })
 
 // ---- What a sequence is drawn from ----
 
@@ -301,7 +304,10 @@ const drawValue = (rng, field, depth, shape) => {
 const drawNext = (rng, depth, shape) => {
   const roll = rng.next()
   if (roll < 0.3) return undefined
-  if (roll < 0.33) return rng.pick([7, null, [1], { nope: 1 }, { at: 3 }, { data: 4 }, thenable, { at: 'a', data: [] }])
+  if (roll < 0.33) {
+    const odd = [7, null, [1], { nope: 1 }, { at: 3 }, { data: 4 }, thenable, { at: 'a', data: [] }, plan(1)]
+    return rng.pick([...odd, { data: { n: plan(null) } }])
+  }
   const next = {}
   const wild = shape === undefined || rng.chance(0.12)
   const data = (fields, needed) => {
@@ -351,7 +357,7 @@ function drawProgram(rng, depth, shape) {
 const drawTold = (rng, shape) => ({
   program: drawProgram(rng, 2, shape),
   how: rng.pick(HOWS),
-  value: rng.chance(0.06) ? thenable : rng.pick([1, 'two', { three: 3 }]),
+  value: rng.chance(0.06) ? thenable : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
   thenable,
 })
 
@@ -482,6 +488,10 @@ const tally = (seen, outputs) => {
     count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
     if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
+    if (output.kind === 'answer' && output.outcome.ok && JSON.stringify(output.outcome.value)?.includes(`"${THEN}"`))
+      count('answer ok, with a field named then')
+    if (output.kind === 'launch' && JSON.stringify(output.input)?.includes(`"${THEN}"`))
+      count('launch, with a field named then')
     if (output.kind === 'defect')
       count(
         `defect: ${output.message
