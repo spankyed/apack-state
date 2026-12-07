@@ -490,6 +490,14 @@ a whole build with no record, which for a pack the app ships reads as the user's
 the booting app's own is never repaired, even when it was written before this boot: the test for that pid comes
 before the test of when it was written (`parseStagingDir`, `packs/staging.ts`).
 
+The first edge shows what "can be listed" has to mean: the listing says everything the reconciliation needs. A
+directory says a build is there. It does not say which install put it there or what record that install was about to
+write, and boot needs both to finish the work or undo it. So the installer needs what it is about to do written down
+and synced before its first rename: the pack, the step it has reached, the build moved aside if there is one, the
+record it will write, and who is writing. Recovery reads that and stops inferring from directory names, which closes
+both edges, and a leftover that has none is reported and left where it is. It is a file beside the directories and
+not a row: the record it protects is a file, and a row and a file cannot be made to commit together.
+
 A pack whose start fails inside `COMMIT_INSTALL` has nothing undone by the step. The failure is caught where the
 pack is started and reported as "installed but", so the step is kept, with the rows of an `onInit` that had
 succeeded and of the migrations that ran before the failure.
@@ -502,8 +510,9 @@ directory, and nothing under `apack-host/src/packs` or in `replace-dir.ts` calls
 of the process and not through a loss of power, after which a pack the user was told is installed can be missing, at
 its previous build, or have its record back as it was. The work is the installer's and not the gate's.
 
-**Outside, and it cannot be listed.** This is where a row of intent is needed, and it is the one place. No site in
-apack is of this kind today.
+**Outside, and it cannot be listed.** This is where a row of intent is needed, written before the request leaves. No
+site in apack is of this kind today. It is not the one place something is written before the work: the installer's
+file above is the same idea for work whose listing leaves something out, kept on the side where its record is.
 
 ## 4. The durability gate: a launch waits for the watermark
 
@@ -842,7 +851,8 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 
 - **A scoped `commit(fn)` inside work.** It is a change to a state that no event names, which is what
   [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined as `update()`.
-- **A row of intent written by `prepare`.** Section 3 has why it is kept for one kind of write only.
+- **A row of intent written by `prepare`.** Section 3 has why a row is kept for one kind of write only, and why
+  apack's installer needs a file of its own and not a row.
 - **A new kind of thing called an effect.** What is proposed is a contract for work that `calls` and two-phase
   `answers` already declare. There is still one primitive.
 
