@@ -544,6 +544,33 @@ export const reconcile: readonly Case[] = [
       equal(running(b), ['s', 's/kid/a', 's/kid/b'], 'and the next step starts what its budget allows')
       b.event('s', 'NOTHING')
       equal(running(b), ['s', 's/kid/a', 's/kid/b', 's/kid/c'], 'until all that is asked for runs')
+
+      const ending = define({
+        data: { keys: ['a'] },
+        starts: { kid: { from: ['keys'], each: keysOf, args: (_data, key) => ({ id: key }), state: kid } },
+        on: {
+          DROP: (_event, { raise }) => {
+            raise({ type: 'X' })
+            raise({ type: 'X' })
+            return { data: { keys: [] } }
+          },
+          X: () => {},
+        },
+      })
+      const c = bench(kernel, { limits: { budget: 2 } })
+      c.start('e', ending)
+      equal(
+        [logOf(c.event('e', 'DROP'))?.status, running(c)],
+        ['halted', ['e', 'e/kid/a']],
+        'a halted step leaves what it no longer asks for running',
+      )
+      equal(
+        [c.step({ kind: 'expired', timer: 999 }), running(c)],
+        [[], ['e', 'e/kid/a']],
+        'which an input that takes no step does not end',
+      )
+      c.event('e', 'X')
+      equal(running(c), ['e'], 'and the next step does')
     },
   },
 
