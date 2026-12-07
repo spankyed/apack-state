@@ -8,13 +8,15 @@ that awaits, and one rule for the durability gate
 ([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)),
 with four defects in #186 as it stands. Section 5 says what that contract asks of graceful drain
 ([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
-described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level export or a
-second kind of thing: it is a contract for work a state already declares.
+described so they can be scheduled, and section 7 answers the nine questions it asked. Nothing here adds a
+top-level export or a second kind of thing: it is a contract for work a state already declares.
 
-**Evidence status.** A source review. Nothing here is prototyped and no check has been written. What was read:
-apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532`, #182 at `fb5c994`, #186 at
-`3f858a2`, apack's `monorepo` at `1b6afd4107` (`feat/state-cutover-hardening`), hardwood `master` at
-`3c7f9ff`, and elmdb's v3 umbrella ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
+**Evidence status.** A source review, with three things run: #182's and #186's own checks, a probe that reproduces
+section 4's four defects on #186 ([settled-writes-186-probe.mts](settled-writes-186-probe.mts)), and a trial merge
+of #181 and #182 (section 9). Nothing proposed here is prototyped. What was read:
+apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532` and again at `d74a46d`, which
+builds sections 2.1 to 2.4, #182 at `fb5c994`, #186 at `3f858a2`, apack's `monorepo` at `1b6afd4107`
+(`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
 `docs/v3/api-decisions.md`. Every block marked
 "after" is an uncompiled sketch. Section 9 lists what was not verified. Section 1 counts apack's sites twice: first
 by one helper's name, and then by the pattern, read from the syntax tree of every source file under `packages/*/src`.
@@ -286,8 +288,9 @@ work: async ({ packId, systemIds }, { ask }) => {
 }
 ```
 
-This is sites 777, 970 and 979. It depends on a question apack has to answer (section 7, question 4): the bus is
-reached as `{ peer: 'bus' }` today, and `ask` takes a system's name or a handle.
+This is sites 777, 970 and 979. The bus is not a state: it is a queue written by hand (`createBus`, `bus/bus.ts`),
+reached as `{ peer: 'bus' }`, and it answers nothing sent to it. So the sketch needs one thing of apack: the bus
+answers `STOP_PACK` itself, in the queue that already routes asks to systems (section 7, question 4).
 
 ### 2.5. Work may ask its own state
 
@@ -422,7 +425,7 @@ away and adds none, so there is one at the end and two while apack moves. It has
 repository's rule against a finding that can be wrong leaves no room for a check that guesses which `await` is a
 write. It is a change to the door and does not hold up #181.
 
-What it does not settle is question 3.
+What it does not settle, section 7's question 3 does.
 
 ### What the first five cover
 
@@ -435,10 +438,12 @@ What it does not settle is question 3.
 | I | 1 | 2.3 |
 | S | 12 call sites in the terminal | 2.5 |
 
-Two K sites, 611 and 677, also take a second claim, on the pack id a manifest names, in the middle of the work. They
-are question 5.
+Two K sites, 611 and 677, come after a second claim, on the pack id a manifest names, taken in the middle of the
+work. It is not a step (section 7, question 5).
 
-`COMMIT_TRUST` in the commit feature was found and not read; it is in section 9.
+`COMMIT_TRUST` in the commit feature is a read, then one commit, then an answer fixed before the commit: the
+`TRUST_REPOSITORY` handler reads the repository's trust, raises the event, and awaits a `settle` its step calls after
+writing the `trustedRepositories` setting. As a two-phase answer the read is `work` and the write is `done`.
 
 What goes from apack once the sites are moved: both `commitInStep` helpers and `dispatchStep`, `CommitSettlement`,
 `afterCommittedOperation`, `pendingCommits`, `pendingSteps`, the `active` flag, the eleven internal events whose
@@ -473,8 +478,15 @@ apack's installs already work this way, and from the disk, not from rows. A pack
 installed, and `installed-packs.json` beside it holds only what the directory cannot say. Before any discovery, boot
 puts back a build that a replacement cut short had moved aside, restores its record and removes stale staging
 (`prepareHostDataDirs`), and then builds the packs system's view from the directories. `COMMIT_INSTALL` starts the
-pack and broadcasts, and writes no row about the install. So a lost `COMMIT_INSTALL` leaves what a kept one leaves:
-the next boot finds the directory and starts the pack.
+pack and broadcasts. It writes no row that records the install. Starting the pack writes the pack's own rows in that
+step (its `onInit`, its migrations, its content), and boot writes them again when they are lost, since what gates
+them is lost with them. So a lost `COMMIT_INSTALL` leaves what a kept one leaves: the next boot finds the directory
+and starts the pack.
+
+After a crash of the process at any point of a replacement, boot ends with the old build whole or the new one whole.
+Two edges of the repair were found, both apack's. A first install cut short between the rename and the record leaves
+a whole build with no record, which for a pack the app ships reads as the user's own. And a leftover is repaired only
+when the process that left it is gone, by its pid, so a boot that is given that pid skips it.
 
 **An answer about files is true only once the files are synced.** The gate (section 4) holds an answer until the
 store has synced the step's commit, and that commit says nothing about a file. Work that writes outside the store
@@ -573,7 +585,7 @@ number its reader slot holds. `durable` is answered for `seq ?? readSeq`, where 
 whenever the unit wrote nothing. The gate's barrier is then `seq ?? readSeq` for every step, with no rule of its own
 for a step that wrote nothing.
 
-Four things were settled after that:
+Five things were settled after that:
 
 - **Numbers are ordered across hardwood's epochs, and durability is not.** elmdb gives JavaScript
   `(epoch << 32) | place` (`seq_to_u64`, `crates/elmdb-hardwood/src/layout.rs` at `de4fdc36`), so a number of a later
@@ -586,16 +598,20 @@ Four things were settled after that:
 - **The middle answer is spelled `not_yet`**, as #186 types it.
 - **`transact`'s `waitDurable` option leaves the node binding.** The blocking wait stays in Rust.
 
-Two things are open between the two repositories:
+- **hardwood answers a number of an earlier epoch by where its epoch ended** (`Hold::durable` in
+  `crates/kernel/src/commit.rs`, held by `crates/kernel/tests/epochs.rs`). It is there at `3c7f9ff` and at `82f2845`,
+  the commit elmdb's `store.rs` names.
 
-- what elmdb does at epoch 2^21, past which the number is not exact in JavaScript. What is asked is a refusal, and
-  never a rounded number;
-- whether hardwood's answer for a number of an earlier epoch, by the end its epochs tree records, is built at the
-  commit elmdb pins. The design has it; the door was not read for it.
+One thing is open between the two repositories: what elmdb does at epoch 2^21, past which the number is not exact in
+JavaScript. What is asked is a refusal, and never a rounded number.
 
 ### Four defects in #186 as it stands
 
-All four are from reading the change at `3f858a2`, with hardwood's code for what the store answers. None was run.
+All four were found by reading the change at `3f858a2` beside hardwood's code, and each is reproduced by
+[settled-writes-186-probe.mts](settled-writes-186-probe.mts): a case there asserts the defect and passes. For the
+second, what passes is only that a step that wrote nothing is let out with no wait asked for; the probe has no second
+writer in it. For the first, the commit has to fail after its unit ran: a `transact` that throws before running it
+is taken as the kernel's own throw.
 
 1. **A step that fails before its commit has earlier commits reported lost.** When `transact` throws, every entry
    still held is asked `durable(seq)` once. Those that answer `not_yet` are dropped, and their askers are told the
@@ -686,7 +702,10 @@ way a write can be left unsettled has an answer:
 
 The bus's `afterStop` in section 1's census is this wait written as a callback: `TEARDOWN_PACK` carries a function to
 call once the pack's systems have stopped. Awaiting `sys.drain(handle)` says the same with no function in an event.
-Whether the bus can use it as it stands was not traced.
+The bus can await it where its stop is already awaited: `teardownPack` wraps `afterStop` in a promise, and six
+sites await that. It cannot where the stop is sent from inside a registry commit that is synchronous
+(`replacePackRuntime`), which waits for nothing today, or where an install that was given up calls the function with
+no bus at all.
 
 ### 5.2. The run combinators
 
@@ -753,38 +772,46 @@ refused, because by then the work has happened and still has to be settled.
 
 It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions do not yet say.
 
-## 7. Open questions
+## 7. The nine questions, answered
 
-1. **Is a returned refusal too easy to write by accident?** `return refuse(...)` and `throw refuse(...)` differ by one
-   word and by whether the step is kept. The other choice is a second name for the kept one, which the zero-export
-   rule argues against. A graph finding for a returned refusal in a handler that wrote nothing is possible, and would
-   have to be shown not to refuse a valid program. A third spelling adds no export either:
-   `return answered(refuse(...), next?)`, with a bare returned refusal treated as thrown. It says on the line that the
-   step is kept, and lets a kept refusal carry a change.
-2. **Does `cancel(name)` on a call that writes still skip `done`?** Section 2.1 is about an asker leaving a two-phase
-   answer. The same reasoning reaches `calls` with own-work, and changing it changes shipped behaviour. It needs
-   apack's uses of `cancel` read first.
-3. **What does `run` become under section 2.6?** A `run` that reads for as long as its state is active keeps its
-   contract and takes the declared shape. A `run` that writes belongs under `calls`, where it is settled. Which of
-   apack's 16 are which was not counted, and that decides how much moves. Two smaller things with it: whether a
-   synchronous `run` has a use `setup` does not cover, and how an asked read says it may be dropped.
-4. **Does the bus answer asks?** Section 2.4 needs it to, or teardown stays a `tell` with an event that replies.
-5. **Sites 611 and 677.** They claim a second pack id found in the middle of the work. With section 2.5 the claim
-   can be a step the work asks for, if the callback that makes it can wait for one; otherwise that one claim stays
-   where it is.
-6. **How does an `internal` event say what it answers?** `raise` from work needs the answer's type. It can be read
-   from the handler's own `answered(...)`, or declared beside the event in `Shape.internal`, as an ask's is in the
-   contract. The second is more to write and does not depend on inference across the definition.
-7. **From when is a write owed its `done`?** Once launches wait for the watermark (section 4), an asker can leave
-   after `prepare` has committed and before `work` has started. If both are then skipped, what `prepare` wrote and
-   said stands with nothing to settle it. The other rule is that `done` is owed once `prepare` has committed, and is
-   given an outcome that says the work never ran.
-8. **Is a call made while draining dropped?** #182 drops it and tells nobody (section 5.1). One other rule: a call
-   made by the `done` of work the drain is waiting for is taken, since it goes on with an operation that is under
-   way. Another: it is dropped and traced, and an operation of more than one phase is written as one piece of work.
-9. **What may `retry` repeat?** Section 5.2 has why a retried write runs twice once section 2.1 holds. Either a write
-   that can be retried takes a key its answerer refuses a second time, or `retry` repeats only what failed before
-   `prepare` committed (`unavailable`, or turned away while draining), which the outcome would have to say.
+Each was left open in an earlier draft. Four needed apack read, and five needed a choice.
+
+1. **Is a returned refusal too easy to write by accident?** Yes, as a bare `return refuse(...)`. The kept refusal is
+   spelled `return answered(refuse(...), next?)`, which says on the line that the step is kept and lets it carry a
+   change, and a bare returned refusal is a thrown one. #181 at `d74a46d` builds it so.
+2. **Does `cancel(name)` on a call that writes still skip `done`?** Yes, and nothing changes. apack's backend cancels
+   four calls. Two are an `fs.stat` (`open-file-watcher.ts:284` and `:285`). Two are a git fetch (`fetchIfDue` at
+   `commit.ts:454`, `postWriteFetch` at `pull-request.ts:255`), whose work takes no signal and so runs on, and whose
+   `done` only reports. No site cancels a call whose `done` it needs. `cancel` keeps its one meaning, that the result
+   is not wanted, and a write whose `done` is owed is written as a two-phase answer. The windows' state files have
+   about a hundred more uses and were not read.
+3. **What does `run` become under section 2.6?** apack has 16: ten synchronous and six `async`.
+   - Of the six, two start and stop a file watcher (`git-watcher-actor.ts:107` and `:206`) and keep `run`. Four write
+     and move under `calls`: restoring terminals (`terminal.ts:1591`), refreshing a snapshot, which may write git's
+     index (`commit.ts:347`), running a flow step (`brain/be/step-system.ts:73`), and resetting the app
+     (`settings/be/system.ts:292`).
+   - Of the ten, five return only a transition or data, one only broadcasts, two write rows inside their own step
+     (`notes/be/system.ts:31`, `brain/be/system.ts:270`), and two open a git repository and register it
+     (`code/be/system.ts:304`, `commit.ts:538`).
+   - A synchronous `run` stays. Eight of the ten return a transition or data, which `setup` cannot: it returns a
+     cleanup and nothing else.
+   - A read that may be dropped is written under `loads`. An answer that reads is settled as any answer is.
+4. **Does the bus answer asks?** No. It is not a state, and it takes three events sent to it and refuses the rest.
+   What is asked of apack is one ask the bus answers itself, `STOP_PACK`, in the queue that already routes asks to
+   systems. Its stop is then an awaited `sys.drain` on that path once #182 is in (section 5.1).
+5. **Sites 611 and 677.** Nothing moves. The second claim is `registry.claimPackOperation(manifest.id)`, an insert
+   into a set, made in the installer's `beforePlace` callback (`system.ts:597` and `:665`). `installFromDirectory`
+   calls that callback without awaiting it, just before it places the directory. It is not a step and waits for
+   none.
+6. **How does an `internal` event say what it answers?** It is declared beside the event in `Shape.internal`, as an
+   ask's answer is in the contract. That is more to write, and it does not rest on inference across the definition.
+7. **From when is a write owed its `done`?** Once `prepare` has committed. An asker that leaves before `work` has
+   started skips the work, and `done` runs with an outcome that says it never ran. #181 at `d74a46d` builds it so,
+   with a `Cancelled` failure.
+8. **Is a call made while draining dropped?** Yes, and it is traced, never silent. An operation of more than one
+   phase is written as one piece of work that asks its own state (section 2.5), which a drain waits for whole.
+9. **What may `retry` repeat?** Only what failed before `prepare` committed: `unavailable`, or turned away while
+   draining. The outcome says which, so a retry never runs a write twice.
 
 ## 8. Considered and not proposed
 
@@ -799,31 +826,30 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 - Whether `acceptInstalledPack` sends through `tell` before the commit at the K sites.
 - Whether any R broadcast could go without a window showing something stale. Nine sites exist only to send again a
   list that is held in a registry object, outside any state, where no view can follow it.
-- #186's checks were not run, and no defect in section 4 was reproduced. All four are from reading its kernel beside
-  hardwood's door and `Hold::durable` and `Hold::sync` at `3c7f9ff`.
+- #186's gate check (7 cases) and #182's owned-execution check (24) pass, each at its own head. The whole suite was
+  not run on either.
+- Section 4's defects are reproduced against a store made by hand, which answers as hardwood's `Hold::durable`
+  reads. No recovery was run on hardwood or on elmdb.
 - Section 4's worker and `readSeq` are agreed and not built, and elmdb's node binding was searched for `waitDurable`
   and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's
   reading of its door tests, not checked here.
-- Section 3's account of apack's installs was read at `1b6afd4107`: `discovery.ts` and `installed.ts` for what the
-  record is, `server/src/runtime/index.ts` for when boot repairs, and `COMMIT_INSTALL` in the packs system.
-  `recoverStagingDirs`, `replaceDir` and `preparePack` were not read through here; what they do is the hardwood
-  session's reading. Whether starting a pack inside `COMMIT_INSTALL` writes rows was not checked. That nothing on
-  the path is synced is from reading `writeInstalledPacks` and a search for `fsync` under `apack-host/src/packs`,
-  `apack-host/src/features/packs` and in `replace-dir.ts`.
-- Section 4's fourth defect is from reading #186's `releaseUpTo`, `lostFrom` and `scheduleDurabilityWait` beside
-  hardwood's design text on epochs. Whether hardwood's door answers a number of an earlier epoch as the design says
-  was not read, and no recovery was run.
+- Section 3's account of apack's installs was read through at `1b6afd4107`, `replaceDir`, `preparePack` and
+  `recoverStagingDirs` included. Not read: `recordIsStale`, so how a pid given to another live process behaves, and
+  what is undone when a pack's start fails inside `COMMIT_INSTALL`.
 - How much of #181's kernel path the calls path would replace (section 6.1).
-- The terminal's 12 call sites one by one. The restart's three were read; the other nine were counted. Whether each
-  is reached from work a state declares was not checked, and one reached from elsewhere gets nothing from section 2.5
-  until it is.
-- `COMMIT_TRUST` in the commit feature: what its step does and what waits for it.
+- The terminal's 12 call sites were read one by one. All are awaited and are reached from work a state declares, two
+  of them through `scope.outside` in a `run`. One thing section 2.5 does not cover by itself: a restart's promise is
+  kept on the runtime and takes no signal, so it outlives its asker, and a second asker awaits steps it did not
+  start.
 - Whether there is a function-carrying event the census missed. It reads type literals with a `type` member; an event
   typed some other way would not be seen.
-- #182's checks were not run, and #181 and #182 were not merged to try them together. Section 5.1 is from reading the
-  two changes side by side.
-- Whether the bus can await `sys.drain` in place of `afterStop`.
-- Which of apack's 16 `run` bodies write.
+- A merge of the three was tried and not finished. Each pair conflicts in `src/kernel.ts`: #181 (`d74a46d`) with
+  #182 in two places, and in `docs/plan.md`; #181 with #186 in one; #182 with #186 in four. #181 with #182 was
+  resolved by hand, taking #182's pump loop with #181's test for a stale `answer-done`, and keeping both sides where
+  an item is turned away. That tree type-checks, and #181's answer check, the kernel check and the calls check pass
+  on it (150 cases). #182's check does not: nine cases pass and the tenth never returns, "sys.drain settles cleanly
+  under host.limit (including in-flight answers) and when host.transact throws (lost)". Why was not traced, and the
+  fault may be the resolution's. #186 was not merged onto it.
 - `CHECK` in `open-file-watcher.ts` past its first lines. Section 2.6's "after" is a sketch of its shape and not of
   what it does.
 - Section 5.2's count of `Promise` combinators is a search of the text of `default-setup/src/features`,
@@ -851,11 +877,12 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`. Section 2.5 is a
    change to own-work of every kind and can follow it.
 3. **#182, after #181.** Both change `src/kernel.ts` and five of the same other files, so the second is rebuilt on
-   the first, and what a drain waits for is decided by section 2.1. Points 1, 2 and 5 of section 5.1 are cases in
-   `checks/owned-execution-check.mts`.
+   the first, and what a drain waits for is decided by section 2.1. A merge resolved by hand type-checks and hangs
+   one of #182's cases (section 9), so it is a rebuild and not a resolution. Points 1, 2 and 5 of section 5.1 are
+   cases in `checks/owned-execution-check.mts`.
 4. **The gate rule of section 4**, in #186 or after it, with its four defects and point 4 of section 5.1.
 5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
-6. **Section 2.6**, once question 3 is answered: apack moves its `run` bodies and `async` handlers, and the change
+6. **Section 2.6**, by the split in section 7's question 3: apack moves its `run` bodies and `async` handlers, and the change
    that makes the old forms not compile follows it.
 7. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
    section 2.1 to be in.
