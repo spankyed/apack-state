@@ -21,6 +21,12 @@
     },
     {
       "path": "models"
+    },
+    {
+      "path": "host"
+    },
+    {
+      "path": "sim"
     }
   ]
 }
