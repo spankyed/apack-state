@@ -1,0 +1,134 @@
+// The package as a consumer gets it: the tarball installed into two projects of their own. The first has none of
+// the optional peers, imports `@apackdev/state` and `@apackdev/state/testing`, runs a state on a system and compiles
+// a consumer against the packed declarations with `skipLibCheck: false`. The second has `vue`, and does the same
+// for `@apackdev/state/vue`. What it made is removed either way.
+//
+//   node tools/package-smoke.mjs [tarball]   (without one, packs this checkout: `prepack` builds dist/ first)
+import { execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+// npm's own script, run by this Node, so that no shell reads a path
+const npmCli = process.env.npm_execpath?.endsWith('.js')
+  ? process.env.npm_execpath
+  : path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+const root = path.resolve(import.meta.dirname, '..')
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+const node = (args, cwd) =>
+  execFileSync(process.execPath, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+const npm = (args, cwd) => node([npmCli, ...args], cwd)
+
+const RUNS = `
+import { state, system } from '@apackdev/state'
+import { defectGuard, manualClock, waitFor } from '@apackdev/state/testing'
+const guard = defectGuard()
+const clock = manualClock()
+const sys = system({ clock, onDefect: guard.onDefect })
+const counter = state()({
+  data: { n: 0 },
+  arms: { later: { after: 10, expired: (_scope) => ({ data: { n: 100 } }) } },
+  on: { ADD: (_event, { data, arm }) => (arm('later'), { data: { n: data.n + 1 } }) },
+})
+const handle = sys.start('counter', counter)
+sys.send(handle, { type: 'ADD' })
+if ((await waitFor(sys, handle, (shown) => shown.data.n === 1)).data.n !== 1) throw new Error('it did not count')
+clock.advance(10)
+if ((await waitFor(sys, handle, (shown) => shown.data.n === 100)).data.n !== 100) throw new Error('no timer ran')
+guard.check()
+sys.close()
+`
+const TYPES = `
+import { state, stateIn, system, type Handle, type Started } from '@apackdev/state'
+import { manualClock, waitFor } from '@apackdev/state/testing'
+type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
+  data: { n: 0 },
+  on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+export const told = stateIn<Net>()<{ data: { kid: Started | null } }, { type: 'GO' }>()({
+  data: { kid: null },
+  on: { GO: (_event, { tell }) => tell('log', { type: 'LINE', line: '' }) },
+})
+const sys = system({ clock: manualClock() })
+const handle: Handle<{ data: { n: number } }, { type: 'ADD' }> = sys.start('counter', counter)
+sys.send(handle, { type: 'ADD' })
+// @ts-expect-error an event the state does not take
+sys.send(handle, { type: 'NOPE' })
+export const n: Promise<number> = waitFor(sys, handle, (shown) => shown.data.n === 1).then((shown) => shown.data.n)
+`
+const VUE = `
+import { createApp, effectScope } from 'vue'
+import { state, system } from '@apackdev/state'
+import { manualClock } from '@apackdev/state/testing'
+import { vueBinding } from '@apackdev/state/vue'
+const sys = system({ clock: manualClock() })
+const counter = state()({ data: { n: 0 }, on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) } })
+sys.start('counter', counter)
+const app = createApp({ render: () => null })
+const binding = vueBinding()
+binding.provide(app, sys)
+const scope = effectScope()
+const bound = scope.run(() => app.runWithContext(() => binding.useState('counter')))
+bound.send({ type: 'ADD' })
+await sys.settled()
+if (bound.state.value.data.n !== 1) throw new Error('a component did not read what it sent')
+scope.stop()
+sys.close()
+`
+const VUE_TYPES = `
+import { vueBinding } from '@apackdev/state/vue'
+import { state } from '@apackdev/state'
+const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
+  data: { n: 0 },
+  on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+const { useState } = vueBinding<{ counter: typeof counter }>()
+export const read = (): number => useState('counter').state.value.data.n
+// @ts-expect-error a name the window does not run
+export const none = () => useState('nobody')
+`
+const TSCONFIG = {
+  compilerOptions: {
+    module: 'nodenext',
+    target: 'es2022',
+    strict: true,
+    noEmit: true,
+    skipLibCheck: false,
+    types: [],
+  },
+  include: ['*.ts'],
+}
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'apack-state-consumer-'))
+try {
+  let tarball = process.argv[2] && path.resolve(process.argv[2])
+  if (!tarball) {
+    const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', work], root))
+    tarball = path.join(work, packed.filename)
+  }
+  if (!fs.existsSync(tarball)) throw new Error(`No tarball at ${tarball}`)
+  const consumer = (name, installs, files) => {
+    const dir = path.join(work, name)
+    fs.mkdirSync(dir)
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, private: true, type: 'module' }))
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(TSCONFIG))
+    npm(['install', '--no-audit', '--no-fund', '--no-package-lock', ...installs], dir)
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text)
+    for (const file of Object.keys(files)) if (file.endsWith('.mjs')) node([file], dir)
+    node([tsc, '-p', '.'], dir)
+    return dir
+  }
+  const bare = consumer('bare', ['--omit=peer', tarball], { 'runs.mjs': RUNS, 'types.ts': TYPES })
+  if (fs.existsSync(path.join(bare, 'node_modules', 'vue'))) throw new Error('the bare consumer was given vue')
+  consumer('full', [tarball, `vue@${manifest.devDependencies.vue}`], {
+    'runs.mjs': RUNS,
+    'vue.mjs': VUE,
+    'types.ts': TYPES,
+    'vue-types.ts': VUE_TYPES,
+  })
+  console.log(`${path.basename(tarball)}: installed, imported and compiled against, with vue and without`)
+} finally {
+  fs.rmSync(work, { recursive: true, force: true })
+}

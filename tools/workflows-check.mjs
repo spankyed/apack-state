@@ -1,4 +1,4 @@
-// Nothing this repository runs puts the package on npm. The package goes out as a `.tgz` on each `legacy` commit's
+// Nothing this repository runs puts the package on npm. The package goes out as a `.tgz` on each `master` and `legacy` commit’s
 // prerelease (`.github/workflows/packages.yml`), and the registry is never written: no workflow, and no script of the
 // manifest a workflow can run, may call a command that writes to a registry, use a tool made to, or hold a token for
 // one. A workflow reads no secret but the `GITHUB_TOKEN`, so no npm token can reach one under any name. It fails

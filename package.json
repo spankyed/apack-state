@@ -41,6 +41,8 @@
   },
   "scripts": {
     "check": "node tools/check.mjs",
+    "workflows:check": "node tools/workflows-check.mjs",
+    "package:smoke": "node tools/package-smoke.mjs",
     "gate": "node tools/gate.mjs",
     "claims:check": "node tools/claims-doc.mjs --check",
     "claims:update": "node tools/claims-doc.mjs --write",
