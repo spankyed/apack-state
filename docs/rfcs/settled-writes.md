@@ -975,8 +975,8 @@ and not when its cases pass.
    - a commit that is durable is never reported lost, whatever was lost before it;
 2. **Sections 2.5 and 2.6, in one change.** `raise` on work, the answer an `internal` event declares (section 7,
    question 6), and the types that refuse an `async` handler and an `async run`. `outside`, `defer` and `sleep` go,
-   `onExit` is left to steps, and three scopes become two (section 2.6). apack-state's own checks and documents move in the same change, so no
-   commit has the old form beside its replacement. Its property:
+   `onExit` is left to steps, and three scopes become two (section 2.6). apack-state's own checks and documents move
+   in the same change, so no commit has the old form beside its replacement. Its property:
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
 3. **Drain, built on the kernel of step 2**, in a change of its own. #182 is read for it and is closed without
    merging. It conflicts with `master`, with #181 and with #186, a merge with #181 resolved by hand hangs one of its
