@@ -4,15 +4,18 @@ Request for comments, December 6, 2026
 
 **Decision requested.** Four changes to two-phase answers ([#181](https://github.com/spankyed/apack-state/pull/181))
 before it merges, a fifth to own-work of every kind that can follow it, and one rule for the durability gate
-([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)). Three
-follow-ups are described so they can be scheduled, and seven questions are left open. Nothing here adds a top-level
+([durability-gate.md](../planned/durability-gate.md), [#186](https://github.com/spankyed/apack-state/pull/186)).
+Section 5 says what that contract asks of graceful drain
+([#182](https://github.com/spankyed/apack-state/pull/182)) and of the planned run combinators. Three follow-ups are
+described so they can be scheduled, and nine questions are left open. Nothing here adds a top-level
 export or a second kind of thing: it is a contract for work a state already declares.
 
 **Evidence status.** A source review. Nothing here is prototyped and no check has been written. What was read:
-apack-state `master` at `6b5ba07`, #181 at `f41e532`, #186's description at `3f858a2`, apack's `monorepo` at
-`1b6afd4107` (`feat/state-cutover-hardening`), hardwood `master` at `3c7f9ff`, and elmdb's v3 umbrella
-([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its `docs/v3/api-decisions.md`. Every block marked
-"after" is an uncompiled sketch. Section 8 lists what was not verified. Section 1 counts apack's sites twice: first
+apack-state `master` at `6b5ba07` with its plan for run combinators, #181 at `f41e532`, #182 at `fb5c994`, #186's
+description at `3f858a2`, apack's `monorepo` at `1b6afd4107` (`feat/state-cutover-hardening`), hardwood `master` at
+`3c7f9ff`, and elmdb's v3 umbrella ([elmdb#299](https://github.com/spankyed/elmdb/pull/299)) with its
+`docs/v3/api-decisions.md`. Every block marked
+"after" is an uncompiled sketch. Section 9 lists what was not verified. Section 1 counts apack's sites twice: first
 by one helper's name, and then by the pattern, read from the syntax tree of every source file under `packages/*/src`.
 
 ## 1. The problem: a write is given the contract of a read
@@ -281,7 +284,7 @@ work: async ({ packId, systemIds }, { ask }) => {
 }
 ```
 
-This is sites 777, 970 and 979. It depends on a question apack has to answer (section 6, question 4): the bus is
+This is sites 777, 970 and 979. It depends on a question apack has to answer (section 7, question 4): the bus is
 reached as `{ peer: 'bus' }` today, and `ask` takes a system's name or a handle.
 
 ### 2.5. Work may ask its own state
@@ -295,7 +298,7 @@ what it answers with `answered(value, next?)`, the export that already pairs an 
 rejects with what the handler threw, whose step is undone, and with `Cancelled` if the state is left first. It is
 admitted by the work's own token, so work that has been replaced asks nothing.
 
-This is not the scoped `commit(fn)` of section 7. The change has a name, its handler is in the state's table where the
+This is not the scoped `commit(fn)` of section 8. The change has a name, its handler is in the state's table where the
 graph reads it, and what goes in and what comes back are data.
 
 Before, the start of a restart in `terminal.ts`:
@@ -352,7 +355,7 @@ How an `internal` event says what it answers, so that the promise is typed, is q
 Two K sites, 611 and 677, also take a second claim, on the pack id a manifest names, in the middle of the work. They
 are question 5.
 
-`COMMIT_TRUST` in the commit feature was found and not read; it is in section 8.
+`COMMIT_TRUST` in the commit feature was found and not read; it is in section 9.
 
 What goes from apack once the sites are moved: both `commitInStep` helpers and `dispatchStep`, `CommitSettlement`,
 `afterCommittedOperation`, `pendingCommits`, `pendingSteps`, the `active` flag, the eleven internal events whose
@@ -399,7 +402,7 @@ not cover what that install left on disk.
 
 The rule proposed: **the launch of a write is an output, and waits for `D` as an answer does. The launch of a read
 does not.** A read launched ahead of `D` costs nothing, since a `lost` commit stops the system and its result is
-dropped. In the leaving queue this is one more kind of entry.
+dropped. In the leaving queue this is one more kind of entry. Section 5.1 adds another: a drain's resolving.
 
 It can be modelled now. The model runs against the contract (a watermark that only moves forward, or `lost` from one
 commit on) on `checks/store.mts`'s schedule-controlled frontier, and does not touch elmdb. Only the check on elmdb
@@ -407,16 +410,109 @@ itself waits for v3.
 
 What it costs is that a write's start waits for one group sync. The gate already says an answer does.
 
-## 5. Follow-ups, described and not requested
+## 5. Where the contract meets drain and the run combinators
 
-### 5.1. One path for own-work
+Two pieces of work outside this RFC touch the same contract. Graceful drain
+([#182](https://github.com/spankyed/apack-state/pull/182)) holds it from the host's side, and the planned run
+combinators ([run-combinators.md](../planned/run-combinators.md)) depend on it. This section proposes cases for #182's
+checks, one more entry for the gate rule of section 4, and text for the combinators' plan when it is taken up. It
+changes neither.
+
+### 5.1. Graceful drain
+
+`sys.drain(handle)` is what a host awaits before it reloads, disables or uninstalls a pack. What it does with each
+thing a state holds, from #182's `docs/api.md` and its kernel:
+
+| What the state holds | On drain |
+|---|---|
+| `follows`, `loads`, `arms` | Stopped at once |
+| `run` | Interrupted, and its body and cleanup waited for |
+| `calls` in flight, open `answers` | Left to finish, and waited for |
+| A `send`, `tell` or `ask` from outside | Turned away; an ask is answered `unavailable` |
+| What the state raises itself, and what a child it started reports | Taken |
+| Async `defer`, `onExit` and `outside` releases | Waited for |
+
+That is section 1's split, reads dropped and writes settled, held at the place a state is taken down. With it, each
+way a write can be left unsettled has an answer:
+
+| How the write is left | What settles it |
+|---|---|
+| Its asker leaves | Section 2.1 |
+| Its pack is reloaded, disabled or uninstalled | #182's drain |
+| The process ends | Sections 3 and 4 |
+
+`stop` stays the one way to give a write up on purpose.
+
+#182 is cut from `master` and #181 is not in it. Five things have to be decided where they meet:
+
+1. **A drain should wait for the work, not for the question.** #182 counts a state as busy while it has a call
+   pending, a question open, a `run` body or a load in flight, or a handler's or a release's promise that has not
+   ended. Under section 2.1 a write whose asker has left has no question and is still owed its `done`. So a two-phase
+   answer's work would be counted from its launch until its `done` has committed, whether or not anyone still asks.
+2. **A `call` made while draining is dropped, and nothing is told.** The kernel takes the item and starts nothing
+   (`if (top.owner.draining) return MADE`), and does the same for `arm`. An operation written as a chain, in which one
+   call's `done` makes the next call, is cut between its phases. Written as one piece of work that asks its own state
+   (section 2.5), it is not: what a state raises is still taken while it drains, and the drain waits for the work. This
+   is question 8.
+3. **`run` is interrupted.** That is a read's contract. A `run` body that writes is cut at every reload, which is
+   question 3 seen from the host's side. Which of apack's `run` bodies write was not counted.
+4. **A drain should resolve at the watermark.** As #182 stands it resolves when the work has settled in memory. What
+   the host does next, deleting the files of a pack it uninstalled or loading new code over rows the old code wrote, is
+   a write outside the store that depends on those commits. By section 4's rule a drain's resolving is an output: it
+   waits for `D` to pass the last commit of the states it drained.
+5. **A drain has no deadline of its own.** A call that never ends holds it until the host's `signal` aborts. The host
+   then has `stop`, which gives the write up, and what is left on disk is found by the reconciliation of section 3
+   when the system starts. This is text for `guarantees.md`.
+
+The bus's `afterStop` in section 1's census is this wait written as a callback: `TEARDOWN_PACK` carries a function to
+call once the pack's systems have stopped. Awaiting `sys.drain(handle)` says the same with no function in an event.
+Whether the bus can use it as it stands was not traced.
+
+### 5.2. The run combinators
+
+The plan adds `race`, `all`, `timeout`, `retry` and `stream` to the work scope. Each branch is a function given a scope
+of its own (`signal`, `ask`, `sleep`, `outside`), so a branch that is given up has its waits ended then, and not when
+the work ends. It waits on call sites: "three places in apack race waits of the scope, fan out with a bound, or put a
+deadline on a part of some work that then goes on."
+
+**Its trigger has not been met.** In apack's backend feature code there is no `Promise.race`, `Promise.any` or
+`Promise.allSettled`, and there are 11 `Promise.all`, every one over reads. One bounds itself by hand, in batches
+(`codex/sessions.ts`), and it is in a service a state calls, not in a state's own work. One is in a state's handler
+(`open-file-watcher.ts`, `CHECK`), with no bound, and with `if (signal.aborted) return` written after it.
+
+**Most of its kernel cost is in #182.** The plan's first cost is "a tree of branch scopes inside the kernel, ended in
+order". #182's engine has that tree: `fork` starts a child whose ending does not end its siblings, and a parent is
+closed after its children. The kernel in #182 uses the engine for the root of each `run` and never calls `fork`. What
+is left is what the [owned-execution RFC](owned-execution.md) names: "Today the kernel binds an ask to the enclosing
+work signal", so an `ask` or a `sleep` made in a branch has still to be bound to the branch.
+
+Three things the contract asks of the plan:
+
+1. **Combinators over an ask need section 2.1.** Every race lost, deadline passed and sibling failed is an asker
+   leaving. As #181 stands that skips `done`, so `timeout(5000, (s) => s.ask(packs, 'install', args))` would leave a
+   pack half installed whenever the deadline passed before `done` had committed. With section 2.1 the branch is given
+   up and the answerer still settles.
+2. **`retry` over a write runs it twice.** With section 2.1 the first attempt settles after its asker has gone, and
+   the second attempt then runs. A retried write needs a key the answerer can refuse a second time, which is section
+   3's third kind, or `retry` repeats only a failure that came before `prepare` committed. This is question 9.
+3. **A branch does not ask its own state.** The plan's branch scope has no `raise`, and section 2.5 should not add
+   one. A branch can be given up between its question and the answer: the step commits and the work never learns what
+   it answered. For a whole piece of work that happens only when its state is left. For a branch it would happen at
+   every race lost.
+
+The plan is written for `async run`. Sections 2.4 and 2.5 give `work` an `ask` and a `raise`, so a combinator may be
+called wherever work runs, with one scope type for all of it. That is a change of wording in the plan.
+
+## 6. Follow-ups, described and not requested
+
+### 6.1. One path for own-work
 
 #181 adds two queue items of its own, `answer-done` and `answer-cancel`, beside the `done` and `progress` that `calls`
 and `loads` already deliver. A two-phase answer is a call with a question attached. Run on the calls path, it would be
 keyed and deduped as a call is, and would show in `snapshot.pending`, so a `prepare` could refuse `busy` from what is
 pending with no registry of claims beside the state.
 
-### 5.2. An event's payload is data
+### 6.2. An event's payload is data
 
 A function in an event's payload would not compile. That is a constraint on the types `on`, `internal`, `tell`,
 `raise` and `broadcast` take, and it makes the helper in section 1 unwritable. It is also what a kept state or an
@@ -427,7 +523,7 @@ It comes after apack has moved its sites, not before: the 22 events of section 1
 next pin. And the rule has one thing to decide first. `commit.UPDATE_BASE_DIRECTORY` and `COMMIT_TRUST` carry a
 `RepositoryHandle`, an object with methods that is not a function, and the type has to say whether that is data.
 
-### 5.3. Telling `done` what changed while it waited
+### 6.3. Telling `done` what changed while it waited
 
 #181's guarantees say that "any state invariant that could change while `work` was in flight must be re-checked
 against fresh `data` in `done`." For rows, the store can answer that. hardwood's `Db::read_tracked` returns the ranges
@@ -437,7 +533,7 @@ refused, because by then the work has happened and still has to be settled.
 
 It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions do not yet say.
 
-## 6. Open questions
+## 7. Open questions
 
 1. **Is a returned refusal too easy to write by accident?** `return refuse(...)` and `throw refuse(...)` differ by one
    word and by whether the step is kept. The other choice is a second name for the kept one, which the zero-export
@@ -452,7 +548,8 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
    outside, a step that settles) would mean no handler goes on past its step, and the `await` trick would have nothing
    to use. Against it, [generators-take-and-update.md](../wont-do/generators-take-and-update.md) counts 16 `run`
    bodies and about 40 `async` handlers in apack, and declined a second way to write work for that reason. This RFC
-   does not propose it.
+   does not propose it. Drain adds a reason to ask: #182 interrupts `run` and lets `calls` and `answers` finish
+   (section 5.1), so a write made in `run` is cut at every reload.
 4. **Does the bus answer asks?** Section 2.4 needs it to, or teardown stays a `tell` with an event that replies.
 5. **Sites 611 and 677.** They claim a second pack id found in the middle of the work. With section 2.5 the claim
    can be a step the work asks for, if the callback that makes it can wait for one; otherwise that one claim stays
@@ -464,8 +561,14 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
    after `prepare` has committed and before `work` has started. If both are then skipped, what `prepare` wrote and
    said stands with nothing to settle it. The other rule is that `done` is owed once `prepare` has committed, and is
    given an outcome that says the work never ran.
+8. **Is a call made while draining dropped?** #182 drops it and tells nobody (section 5.1). One other rule: a call
+   made by the `done` of work the drain is waiting for is taken, since it goes on with an operation that is under
+   way. Another: it is dropped and traced, and an operation of more than one phase is written as one piece of work.
+9. **What may `retry` repeat?** Section 5.2 has why a retried write runs twice once section 2.1 holds. Either a write
+   that can be retried takes a key its answerer refuses a second time, or `retry` repeats only what failed before
+   `prepare` committed (`unavailable`, or turned away while draining), which the outcome would have to say.
 
-## 7. Considered and not proposed
+## 8. Considered and not proposed
 
 - **A scoped `commit(fn)` inside work.** It is a change to a state that no event names, which is what
   [generators-take-and-update.md](../wont-do/generators-take-and-update.md) declined as `update()`.
@@ -473,39 +576,53 @@ It waits on elmdb v3 giving those ranges to JavaScript, which its API decisions 
 - **A new kind of thing called an effect.** What is proposed is a contract for work that `calls` and two-phase
   `answers` already declare. There is still one primitive.
 
-## 8. What was not verified
+## 9. What was not verified
 
 - Whether `acceptInstalledPack` sends through `tell` before the commit at the K sites.
 - Whether any R broadcast could go without a window showing something stale. Nine sites exist only to send again a
   list that is held in a registry object, outside any state, where no view can follow it.
 - How #186's kernel orders own-work launches. Section 4 goes by its description and by the design document.
-- How much of #181's kernel path the calls path would replace (section 5.1).
+- How much of #181's kernel path the calls path would replace (section 6.1).
 - The terminal's 12 call sites one by one. The restart's three were read; the other nine were counted. Whether each
   is reached from work a state declares was not checked, and one reached from elsewhere gets nothing from section 2.5
   until it is.
 - `COMMIT_TRUST` in the commit feature: what its step does and what waits for it.
 - Whether there is a function-carrying event the census missed. It reads type literals with a `type` member; an event
   typed some other way would not be seen.
+- #182's checks were not run, and #181 and #182 were not merged to try them together. Section 5.1 is from reading the
+  two changes side by side.
+- Whether #186 holds a drain's resolving until `D`. #182 is cut from `master`, where there is no gate.
+- Whether the bus can await `sys.drain` in place of `afterStop`.
+- Which of apack's 16 `run` bodies write.
+- Section 5.2's count of `Promise` combinators is a search of the text of `default-setup/src/features`,
+  `apack-host/src/features` and `apack-host/src/bus`, with each line it found read. Deadlines in the services under
+  those features (`codex/app-server.ts`) were seen and not read.
 - Whether what backs hardwood's `durable` and `wait_durable` is final. Both are in the door on `master`; the kernel
   under them was not read.
 
-## 9. Sequence and gates
+## 10. Sequence and gates
 
-1. **The model first.** Four properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
+1. **The model first.** Six properties, under `@apackdev/orderings`, on the memory store, exhaustively where that is
    feasible and from a seed where it is not:
    - every write that was launched is settled exactly once while its state is active, whatever the asker does;
    - what work asks of its own state is answered at that step's commit, and never from a step that was undone;
    - a thrown refusal leaves no row and no word of its step, and a returned one leaves both;
-   - with a frontier, no write is launched by a step whose commit `D` has not passed, and none by a step that is lost.
+   - with a frontier, no write is launched by a step whose commit `D` has not passed, and none by a step that is lost;
+   - a drain does not resolve while a write launched under it is unsettled, whether or not its asker is still there;
+   - with a frontier, a drain does not resolve before `D` has passed the last commit of what it drained.
 2. **#181, with sections 2.1 to 2.4**, each a small case of its own in `checks/answer-check.mts`. Section 2.5 is a
    change to own-work of every kind and can follow it.
-3. **The gate rule of section 4**, in #186 or after it.
-4. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
-5. **The follow-ups of section 5**, each when its trigger is met.
+3. **#182, after #181.** Both change `src/kernel.ts` and five of the same other files, so the second is rebuilt on
+   the first, and what a drain waits for is decided by section 2.1. Points 1, 2 and 5 of section 5.1 are cases in
+   `checks/owned-execution-check.mts`.
+4. **The gate rule of section 4**, in #186 or after it, with point 4 of section 5.1.
+5. **apack moves its 37 sites** and deletes what section 2 lists. That is apack's plan and not this repository's.
+6. **The follow-ups of section 6**, each when its trigger is met. The run combinators wait for theirs, and for
+   section 2.1 to be in.
 
 A decision taken from this RFC changes `docs/plan.md` and `docs/design.md` in the change that builds it.
 
-## 10. Where this points
+## 11. Where this points
 
 Not proposed, and written down because the five changes lean the same way.
 
@@ -516,6 +633,11 @@ leaves out restarting from rows after a lost commit for the same reason.
 
 All four of those are one cost: something outside happened while the step was still being worked out. A kernel whose
 step takes a configuration and one input and gives back a new configuration and a list of outputs, with every launch,
-subscription and send among the outputs, would owe none of them. Section 2.3, section 4 and section 5.2 each move one
+subscription and send among the outputs, would owe none of them. Section 2.3, section 4 and section 6.2 each move one
 thing onto that list. hardwood is built that way, as "a machine over a narrow seam" that "sees no system", with a
 reference beside it and a model of every protocol, and its plan records what the models found before there was code.
+
+#182 is one more reading of the same cost. Its drain asks one question, what is still held under this owner, and to
+answer it the change adds a record for each owner, three collections and a count beside the records, a flag on each
+load and a check at each place something ends. In a kernel whose configuration lists what is held and by whom, that
+is one read of the list, and the combinators ask only that the list be a tree.
