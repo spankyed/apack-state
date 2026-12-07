@@ -486,8 +486,13 @@ and starts the pack.
 
 After a crash of the process at any point of a replacement, boot ends with the old build whole or the new one whole.
 Two edges of the repair were found, both apack's. A first install cut short between the rename and the record leaves
-a whole build with no record, which for a pack the app ships reads as the user's own. And a leftover is repaired only
-when the process that left it is gone, by its pid, so a boot that is given that pid skips it.
+a whole build with no record, which for a pack the app ships reads as the user's own. And a leftover whose pid is
+the booting app's own is never repaired, even when it was written before this boot: the test for that pid comes
+before the test of when it was written (`parseStagingDir`, `packs/staging.ts`).
+
+A pack whose start fails inside `COMMIT_INSTALL` has nothing undone by the step. The failure is caught where the
+pack is started and reported as "installed but", so the step is kept, with the rows of an `onInit` that had
+succeeded and of the migrations that ran before the failure.
 
 **An answer about files is true only once the files are synced.** The gate (section 4) holds an answer until the
 store has synced the step's commit, and that commit says nothing about a file. Work that writes outside the store
@@ -780,12 +785,20 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
 1. **Is a returned refusal too easy to write by accident?** Yes, as a bare `return refuse(...)`. The kept refusal is
    spelled `return answered(refuse(...), next?)`, which says on the line that the step is kept and lets it carry a
    change, and a bare returned refusal is a thrown one. #181 at `d74a46d` builds it so.
-2. **Does `cancel(name)` on a call that writes still skip `done`?** Yes, and nothing changes. apack's backend cancels
-   four calls. Two are an `fs.stat` (`open-file-watcher.ts:284` and `:285`). Two are a git fetch (`fetchIfDue` at
-   `commit.ts:454`, `postWriteFetch` at `pull-request.ts:255`), whose work takes no signal and so runs on, and whose
-   `done` only reports. No site cancels a call whose `done` it needs. `cancel` keeps its one meaning, that the result
-   is not wanted, and a write whose `done` is owed is written as a two-phase answer. The windows' state files have
-   about a hundred more uses and were not read.
+2. **Does `cancel(name)` on a call that writes still skip `done`?** Yes: `cancel` keeps its one meaning, that the
+   result is not wanted. What changes is apack, which cancels calls that write.
+   - The backend cancels four calls. Two are an `fs.stat` (`open-file-watcher.ts:284` and `:285`). Two are a git
+     fetch (`fetchIfDue` at `commit.ts:454`, `postWriteFetch` at `pull-request.ts:255`), whose work takes no signal
+     and so runs on, and whose `done` only reports.
+   - The windows' states cancel 63. For 45 the work only reads. For 18 it asks a backend system that writes, and
+     most are a cancel followed by the same call again, which is right for a read and wrong for a write: the first
+     write still happens and its `done` is skipped. Two leave the surface wrong. In the database surface a second
+     `transaction` or `import` cancels the first and is itself refused as busy, so a row is deleted, the list is not
+     read again, and the error shown is "busy" (`database/fe/state.ts:296`, `:302`, `:381`). In the commit panel a
+     tag push cancels a tag delete whose `done` is what reloads the list, so a deleted tag stays listed
+     (`commit/state.ts:913`).
+   - So a call that writes is not cancelled to make room for another. It is left to finish, and the second is
+     refused or waits. That is 15 sites of apack's to change, and nothing of the kernel's.
 3. **What does `run` become under section 2.6?** apack has 16: ten synchronous and six `async`.
    - Of the six, two start and stop a file watcher (`git-watcher-actor.ts:107` and `:206`) and keep `run`. Four write
      and move under `calls`: restoring terminals (`terminal.ts:1591`), refreshing a snapshot, which may write git's
@@ -835,8 +848,11 @@ Each was left open in an earlier draft. Four needed apack read, and five needed 
   and `durable` and not read through. That a worker's own handle works on hardwood today is the hardwood session's
   reading of its door tests, not checked here.
 - Section 3's account of apack's installs was read through at `1b6afd4107`, `replaceDir`, `preparePack` and
-  `recoverStagingDirs` included. Not read: `recordIsStale`, so how a pid given to another live process behaves, and
-  what is undone when a pack's start fails inside `COMMIT_INSTALL`.
+  `recoverStagingDirs` included, with `recordIsStale` and what a failed start leaves.
+- The windows' 63 uses of `cancel` were found by searching for `cancel(` and classified by the backend handler each
+  call asks. Not read: the bodies of the note and library imports and exports, and of `deleteTag` and `pushTag`;
+  whether a button is disabled while its call is pending, which decides whether a cancel followed by the same call
+  can be reached; and the busy refusal's order, which is read and was not run.
 - How much of #181's kernel path the calls path would replace (section 6.1).
 - The terminal's 12 call sites were read one by one. All are awaited and are reached from work a state declares, two
   of them through `scope.outside` in a `run`. One thing section 2.5 does not cover by itself: a restart's promise is
