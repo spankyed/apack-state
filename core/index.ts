@@ -1645,7 +1645,7 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
   const first = flying()
   if (first === undefined) return
   if (first.kind === 'answer') {
-    if (first.from !== undefined) w.out.push({ kind: 'progress', to: first.from, name: first.name, updates })
+    if (first.from !== undefined) w.out.push({ kind: 'progress', to: first.from, updates })
     return
   }
   for (const [at, update] of updates.entries()) {
@@ -2432,8 +2432,7 @@ const KEYS = Object.freeze([
 const UNSEEN: ReadonlySet<string> = new Set(['order', 'dirty'])
 
 const finish = (w: Working, before: Config): Stepped => {
-  // An input that ran no handler is no step, unless it handed an asker progress, which leaves the system
-  if (w.handled.length === 0 && !w.out.some((output) => output.kind === 'progress')) {
+  if (w.handled.length === 0) {
     const was = open(before)
     // `order` only names places, and what is `dirty` only says where to look, so an input that moved nothing else
     // gives back the configuration it was given
@@ -2460,7 +2459,6 @@ const finish = (w: Working, before: Config): Stepped => {
     if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: output.event.type })
     else if (output.kind === 'answer')
       sent.push({ kind: 'answer', to: output.to, outcome: output.outcome.ok ? 'ok' : output.outcome.failure.kind })
-    else if (output.kind === 'progress') sent.push({ kind: 'progress', to: output.to, name: output.name })
   }
   outputs.push({
     kind: 'log',

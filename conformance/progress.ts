@@ -85,7 +85,7 @@ export const progress: readonly Case[] = [
 
   // holds: work.progress-in-order
   {
-    name: 'progress of an ask’s work goes to its asker in a step that runs no handler, and work with nobody to tell says nothing',
+    name: 'progress of an ask’s work goes to its asker in no step, and work with nobody to tell says nothing',
     run: (kernel) => {
       let ran = 0
       const state = define({
@@ -96,22 +96,14 @@ export const progress: readonly Case[] = [
           r: { run: { work: () => {}, progress: () => void ran++ } },
         },
       })
-      const b = bench(kernel, { limits: { steps: 8 } })
+      const b = bench(kernel, { limits: { steps: 7 } })
       const write = only(b.start('s', state), 'launch').work
       equal([progressed(b, write, 1), ran], [[], 0], 'work whose state declares no progress says nothing')
 
       const save = only(b.ask('s', 'SAVE', 'asker'), 'launch').work
       const told = progressed(b, save, 1, 2)
-      equal(
-        of(told, 'progress'),
-        [{ kind: 'progress', to: 'asker', name: 'SAVE', updates: [1, 2] }],
-        'what an ask’s work says is for its asker',
-      )
-      equal(
-        [logOf(told)?.handled, logOf(told)?.sent],
-        [[], [{ kind: 'progress', to: 'asker', name: 'SAVE' }]],
-        'in a step that runs no handler, since it leaves the system',
-      )
+      equal(told, [{ kind: 'progress', to: 'asker', updates: [1, 2] }], 'what an ask’s work says is for its asker')
+      equal(logOf(told), undefined, 'and takes no step')
 
       const other = only(b.ask('s', 'SAVE', 'other'), 'launch').work
       b.step({ kind: 'asker-gone', from: 'other' })
@@ -122,7 +114,7 @@ export const progress: readonly Case[] = [
       const standing = only(b.settle(write), 'launch').work
       progressed(b, standing, 'in time')
       equal(ran, 1, 'standing work’s progress runs its handler')
-      equal(logOf(b.settle(other))?.number, 8, 'the last step the system is allowed is taken')
+      equal(logOf(b.settle(other))?.number, 7, 'the last step the system is allowed is taken')
       equal([progressed(b, standing, 'past the limit'), ran], [[], 1], 'and past the limit on steps none does')
     },
   },

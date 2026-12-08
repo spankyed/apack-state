@@ -308,8 +308,7 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
   `release`, a handler that is no function.
 - **Progress.** A batch of what work reported is one input. An answer's goes to its asker as an output and is no
-  step that runs no handler, so that its log lists it (`sent`); a state's own work's runs the `progress` its `write`
-  or `run` declares, once for each update, in one step.
+  step; a state's own work's runs the `progress` its `write` or `run` declares, once for each update, in one step.
   A handler of progress that drops the work ends the batch. Past the limit on steps, or once the work has settled
   or was dropped, it is ignored. Each update is a handler run and counts against the step's budget: a batch that
   would pass it halts the step, and the rest of the batch is dropped with what the step had queued.
@@ -417,8 +416,8 @@ Settled in it, each a claim in [claims.md](claims.md):
   which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: a
   plain object or array frozen through with the input, and any other value as it was given, never read. What
   handles work's result or a timer's expiry says the step the work was launched or the timer set in (`since`). And a
-  step's log lists what it sent, answered and handed an asker as progress, in the order of its outputs, with no
-  payload (`sent`).
+  step's log lists what the step sent and answered, in the order of its outputs, with no payload (`sent`). Progress
+  handed to an asker is no step, so no step's log lists it.
 
 Reconciling, in the contract and the reference:
 
@@ -720,9 +719,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   launched by a handler that could be the cause.
 - **`cause` is said only within a step.** What was kept in an earlier step and is handled now names no cause, since
   the entry it would name is in another step's log; `origin` is what carries across.
-- **`sent` lists progress handed to an asker**, since it leaves the system as a send does. An input that only hands
-  an asker progress is a step for that, which runs no handler: it takes a step number and counts against `steps`,
-  and leaves through the gate as any step's outputs do.
+- **Progress handed to an asker is no step, so `sent` does not list it**, though it leaves the system as a send
+  does. Logging it would make each batch a step that runs no handler: a step number, a count against `steps`, and a
+  pass through the gate, which is durability work for something that writes nothing. `sent` lists what a step
+  sends: tells of peers and answers.
 - **A forwarded ask's progress is passed on** to whoever asked, in order, as legacy's forwarding through work's `ask`
   did: work's `ask` takes a `progress` sink, and `forward`'s work reports what it is handed as its own. `forward(to)`
   compiles only to an ask whose progress is within this ask's, so what is passed on is typed through.

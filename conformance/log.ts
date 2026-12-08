@@ -1,6 +1,6 @@
 // What a step's log says of where what it handled came from, and of what it sent.
 import { awaits, define, Refusal, type Handled } from '../contract/index.ts'
-import { bench, logOf, only, type Case } from './bench.ts'
+import { bench, logOf, of, only, type Case } from './bench.ts'
 import { equal } from './expect.ts'
 
 /** The log's entries as `kind name`, with the place of each one's cause where it names one. */
@@ -154,7 +154,7 @@ export const log: readonly Case[] = [
 
   // holds: log.sent
   {
-    name: 'a step’s log lists what it sent out, answered and reported to askers, in order, with no payload',
+    name: 'a step’s log lists what it sent out and answered, in order, with no payload, and progress takes no step',
     run: (kernel) => {
       const state = define({
         on: {
@@ -199,10 +199,11 @@ export const log: readonly Case[] = [
       const slow = only(b.ask('s', 'SLOW', 'c', undefined), 'launch').work
       equal(logOf(b.settle(slow))?.sent, [{ kind: 'answer', to: 'c', outcome: 'ok' }], 'what an answer’s done answers')
       const long = only(b.ask('s', 'LONG', 'd', undefined), 'launch').work
+      const reported = b.step({ kind: 'progress', work: long, updates: [{ secret: 1 }] })
       equal(
-        logOf(b.step({ kind: 'progress', work: long, updates: [{ secret: 1 }] }))?.sent,
-        [{ kind: 'progress', to: 'd', name: 'LONG' }],
-        'what an ask’s work reported, which leaves the system too, with its asker and the ask',
+        [of(reported, 'progress').length, logOf(reported)],
+        [1, undefined],
+        'progress handed to an asker is no step, so no step’s log lists it',
       )
       equal(logOf(b.event('s', 'QUIET'))?.sent, [], 'and a step that sent nothing lists nothing')
     },

@@ -179,7 +179,7 @@ export const awaiting: readonly Case[] = [
       b.step({ kind: 'progress', work: launch.work, updates: ['half'] })
       equal(
         of(b.all, 'progress').at(-1),
-        { kind: 'progress', to: 'p', name: 'PLAIN', updates: ['half'] },
+        { kind: 'progress', to: 'p', updates: ['half'] },
         'its progress goes to the asker',
       )
       const stopped = b.stop('s')
@@ -275,7 +275,7 @@ export const awaiting: readonly Case[] = [
         for (const update of reported) b.step({ kind: 'progress', work: launch.work, updates: [update] })
         equal(
           of(b.all, 'progress').filter((output) => output.to === asker),
-          reported.map((update) => ({ kind: 'progress', to: asker, name, updates: [update] })),
+          reported.map((update) => ({ kind: 'progress', to: asker, updates: [update] })),
           `${name}: and each reaches whoever asked this one`,
         )
       }

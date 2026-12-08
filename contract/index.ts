@@ -648,10 +648,10 @@ export interface Handled {
 
 /** Something a step sent out of the system: never a payload. */
 export interface Sent {
-  readonly kind: 'send' | 'answer' | 'progress'
+  readonly kind: 'send' | 'answer'
   /** The peer, or the asker's token. */
   readonly to: string
-  /** What a send's event is, or the ask progress is reported to. */
+  /** What a send's event is. */
   readonly name?: string
   /** How an answer went: `ok`, or the kind of its failure. */
   readonly outcome?: string
@@ -675,7 +675,7 @@ export interface StepLog {
   readonly changed: Readonly<Record<string, Changed>>
   /** How many outputs of each kind the step made. */
   readonly left: Readonly<Record<string, number>>
-  /** What it sends to peers, answers and reports to askers, in the order of its outputs. */
+  /** What it sends to peers and answers, in the order of its outputs. */
   readonly sent: readonly Sent[]
 }
 
@@ -722,8 +722,8 @@ export type Output =
   | { readonly kind: 'untimer'; readonly timer: number }
   | { readonly kind: 'send'; readonly peer: string; readonly event: AnyEvent }
   | { readonly kind: 'answer'; readonly to: string; readonly outcome: Outcome }
-  /** What the work of the ask `name` reported, for whoever asked. */
-  | { readonly kind: 'progress'; readonly to: string; readonly name: string; readonly updates: readonly unknown[] }
+  /** What the work of an ask reported, for whoever asked. */
+  | { readonly kind: 'progress'; readonly to: string; readonly updates: readonly unknown[] }
   | {
       readonly kind: 'defect'
       readonly message: string

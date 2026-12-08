@@ -1567,7 +1567,7 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
   const work = flying()
   if (work === undefined) return
   if (work.kind === 'answer') {
-    if (work.from !== undefined) w.out.push({ kind: 'progress', to: work.from, name: work.name, updates })
+    if (work.from !== undefined) w.out.push({ kind: 'progress', to: work.from, updates })
     return
   }
   for (const [at, update] of updates.entries()) {
@@ -2177,8 +2177,7 @@ const checkInvariants = (w: Working, refs: readonly string[]): void => {
 }
 
 const finish = (w: Working, before: Config): Stepped => {
-  // An input that ran no handler is no step, unless it handed an asker progress, which leaves the system
-  if (w.handled.length === 0 && !w.out.some((output) => output.kind === 'progress')) {
+  if (w.handled.length === 0) {
     return { config: w.cfg === open(before) ? before : close(w.cfg), outputs: w.out }
   }
   const changed: Record<string, Changed> = Object.create(null)
@@ -2201,7 +2200,6 @@ const finish = (w: Working, before: Config): Stepped => {
     if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: output.event.type })
     if (output.kind === 'answer')
       sent.push({ kind: 'answer', to: output.to, outcome: output.outcome.ok ? 'ok' : output.outcome.failure.kind })
-    else if (output.kind === 'progress') sent.push({ kind: 'progress', to: output.to, name: output.name })
   }
   outputs.push({
     kind: 'log',

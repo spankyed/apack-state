@@ -344,7 +344,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.progress-in-order',
-    says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. An answer’s is handed to its asker in a step that runs no handler.',
+    says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored.',
     from: `${GUARANTEES}, Atomicity and delivery`,
     needs: BEHAVIOUR,
   },
@@ -714,7 +714,7 @@ export const CLAIMS = [
   },
   {
     id: 'log.sent',
-    says: 'A step’s log lists what it sent out of the system, in the order of its outputs: each send with its peer and its event’s type, each answer with its asker and `ok` or the kind it failed as, and each batch of progress handed to an asker with the asker and the ask’s name, never a payload. An input that hands an asker progress is a step for that, though it runs no handler.',
+    says: 'A step’s log lists what the step sends out of the system, in the order of its outputs: each tell of a peer with the peer and its event’s type, and each answer with its asker and `ok` or the kind it failed as, never a payload. Progress handed to an asker leaves the system too, but in no step, so no step’s log lists it.',
     from: 'core-kernel parity, item 7',
     needs: BEHAVIOUR,
   },
