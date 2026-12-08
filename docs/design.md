@@ -688,7 +688,7 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   that field, which is the same value where a step did not change it.
 - **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it
   waiting, for the test's own deadline to end.
-- **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
+- **A system is made for a kernel**, `runtime(kernel)`; the package's own `system` is made for `core/`.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
   over when it is asked for its commit.
