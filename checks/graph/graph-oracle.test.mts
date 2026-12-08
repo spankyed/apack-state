@@ -2,13 +2,14 @@
 // contract: a graph that says it is complete names everything the kernel does, provided the program's values are what
 // their declared types say.
 //
-// The honest grammar keeps them so: each of its programs is read strictly and run on the reference kernel, and where
-// the graph says it is complete, its initials and its moves name where the kernel went, a move back to where it was
-// among them; where it says a state is never entered or that nothing arms a timer, the kernel did not enter it or arm
-// it. The kernel refuses none of them: what an honest program gives it is a state's or a timer's name. The whole
-// grammar adds the constructs that lie (`LIES`): the analyser reads each without throwing, a graph that does not name
-// what the kernel did is only ever one of a program that lies, and one the kernel refuses gave it what names no state
-// or timer (`KERNEL_REFUSED_THE_NAME`), and lies.
+// The honest grammar keeps them so: each of its programs is read strictly and run on the reference kernel, the work of
+// each call it launches settled, and where the graph says it is complete, its initials and its moves name where the
+// kernel went, a move back to where it was and a call's `done` among them, and its timers and calls those the kernel
+// armed and launched; where it says a state is never entered, that nothing arms a timer or that nothing calls a call,
+// the kernel did not enter it, arm it or launch it. The kernel refuses none of them: what an honest program gives it is
+// a state's, a timer's or a call's name. The whole grammar adds the constructs that lie (`LIES`): the analyser reads
+// each without throwing, a graph that does not name what the kernel did is only ever one of a program that lies, and
+// one the kernel refuses gave it what names no state, timer or call (`KERNEL_REFUSED_THE_NAME`), and lies.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
@@ -21,6 +22,7 @@
 import { ok, strictEqual } from 'node:assert'
 import { run } from './cases.mts'
 import {
+  CALL_KINDS,
   classOf,
   decode,
   encode,
@@ -61,7 +63,7 @@ const said = (program: Program, seen: Seen | undefined): string => {
     : seen.kind !== 'read'
       ? `${seen.kind}: ${seen.why}`
       : (seen.unsound?.said ??
-        `read as the kernel runs it (at ${seen.ran.at}, armed ${seen.ran.armed.join(', ') || 'nothing'})`)
+        `read as the kernel runs it (at ${seen.ran.at}, armed ${seen.ran.armed.join(', ') || 'nothing'}, called ${seen.ran.called.join(', ') || 'nothing'})`)
   return `${what}\n  ${encode(program)}\n${shown(program)}`
 }
 
@@ -115,12 +117,47 @@ run([
       compiled(programs, seen)
       strictEqual(refusals(programs, seen), 0, 'an honest program gives the kernel a state')
       // What the check looked at: complete graphs of each thing a name reaches, where enough seeds are read to have one.
-      if (seeds >= SEEDS)
+      if (seeds >= SEEDS) {
         for (const sink of SINKS)
           ok(
             seen.some((one, i) => programs[i]!.sink === sink && one.kind === 'read' && one.graph.complete),
             `no ${sink} program was read complete`,
           )
+        // And of calls: each kind, of work its own and of an ask, run to its `done`'s move, a call said never called
+        // with the state only its `done` enters, and a `call` handed on, which the graph says it could not read.
+        for (const kind of CALL_KINDS)
+          for (const ask of [false, true])
+            ok(
+              seen.some(
+                (one, i) =>
+                  programs[i]!.calls?.kind === kind &&
+                  programs[i]!.calls?.ask === ask &&
+                  one.kind === 'read' &&
+                  one.graph.complete &&
+                  one.ran.done.length > 0,
+              ),
+              `no ${ask ? 'ask ' : ''}${kind} call was read complete and run to its done`,
+            )
+        ok(
+          seen.some(
+            (one) =>
+              one.kind === 'read' &&
+              one.graph.complete &&
+              one.graph.findings.some((f) => /^nothing calls \w+, so nothing enters \w+$/.test(f.message)),
+          ),
+          'no call was said never called, with the state only it enters',
+        )
+        ok(
+          seen.some(
+            (one, i) =>
+              programs[i]!.calls?.handed === true &&
+              one.kind === 'read' &&
+              one.ran.called.length > 0 &&
+              one.graph.findings.some((f) => /which calls .* calls$/.test(f.message)),
+          ),
+          'no call handed on was run and said not read',
+        )
+      }
       const failing = seen.flatMap((one, i) => (fails(one) ? [i] : []))
       // The first few are shrunk on their own, and a class among them that is not known fails the case before the rest
       // are shrunk: a change that makes many programs fail anew is told from the classes known by a few of them.
@@ -137,7 +174,7 @@ run([
     },
   ],
   [
-    `of the programs of seeds ${first} to ${first + seeds - 1}, the analyser reads each, and one whose graph does not name the state the kernel went to or the timer it armed lies`,
+    `of the programs of seeds ${first} to ${first + seeds - 1}, the analyser reads each, and one whose graph does not name the state the kernel went to, the timer it armed or the call it launched lies`,
     async () => {
       const programs = Array.from({ length: seeds }, (_, i) => generate(first + i))
       const seen = await examine(programs)

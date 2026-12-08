@@ -852,8 +852,9 @@ definition, as long as the program's values are what their types say. What it ca
 finding where it is, and the graph is then not complete; what that hides is what it could do from where it is. Two
 checks hold it to the reference: `inspect-graph.test.mts` runs states that move for every reason a state can and
 sets each move beside the graph, and `graph-oracle.test.mts` writes programs from seeds, reads each strictly and runs
-it, and fails where a complete graph of a program that does not lie misses where the kernel went. A value whose type
-is wrong at run time is outside it, and nothing catches it where it runs.
+it, settling the work of each call it launches, and fails where a complete graph of a program that does not lie misses
+where the kernel went, a timer it armed or a call it launched, or where any graph says the kernel never does what it
+did. A value whose type is wrong at run time is outside it, and nothing catches it where it runs.
 
 The API is the one apack calls: `analyseGraphs`, `composeGraphs`, `formatGraphs`, `runGraphCli`, and the types
 `StateGraph`, `GraphFinding`, `GraphEdge`, `SystemGraph`, `GraphOptions` and `ComposeOptions`. Two answers a tool that

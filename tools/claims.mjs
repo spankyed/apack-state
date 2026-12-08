@@ -1066,7 +1066,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.dead-is-said',
-    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. Where a complete graph says a state or a timer is so, the kernel running the program does not enter the state or arm the timer.',
+    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. Where a complete graph says so, the kernel running the program does not enter the state, arm the timer or launch the call’s work.',
     from: GRAPH,
     needs: ANALYSED,
   },

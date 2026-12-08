@@ -1,6 +1,6 @@
 // Programs written from a seed, for `checks/graph/graph-oracle.test.mts` to hold the graph analyser to the kernel: each
-// is a state `g` whose `initial`, whose `GO` handler's move, or whose `GO` handler's `arm` takes a name through a chain
-// of constructs drawn from the grammar below. The same seed writes the same program.
+// is a state `g` whose `initial`, whose `GO` handler's move, or whose `GO` handler's `arm` or `call` takes a name
+// through a chain of constructs drawn from the grammar below. The same seed writes the same program.
 //
 // The grammar is split by the analyser's contract: it is held to be complete where a program's values are what their
 // declared types say. The honest grammar (`generate(seed, true)`) is every construct that keeps them so; `LIES` are the
@@ -26,8 +26,8 @@ import type { StateGraph } from '../../graph/index.ts'
 import { analyseGraphs } from './analyser.mts'
 import { drive, root, tsconfig } from './graph-helpers.mts'
 
-/** What the program's name reaches: the state `g` starts at, where `GO` moves it, or the timer `GO` arms. */
-export const SINKS = ['initial', 'move', 'arm'] as const
+/** What the program's name reaches: the state `g` starts at, where `GO` moves it, the timer `GO` arms or the call it calls. */
+export const SINKS = ['initial', 'move', 'arm', 'call'] as const
 export type Sink = (typeof SINKS)[number]
 /** What a node is: a name (`S`), an object holding names at `x` and `y` (`O`), or what a handler returns (`R`). */
 type Sort = 'S' | 'O' | 'R'
@@ -45,9 +45,22 @@ export interface Node {
   readonly says?: string
 }
 
+/**
+ * The kind of both calls a `call` program declares, whether each is the ask form, `kind('svc', 'PING', …)`, and
+ * whether `GO` hands its `call` to a function that calls it rather than calling it itself.
+ */
+export interface Calls {
+  readonly kind: (typeof CALL_KINDS)[number]
+  readonly ask: boolean
+  readonly handed: boolean
+}
+export const CALL_KINDS = ['single', 'each', 'many'] as const
+
 /** How `GO`'s handler is put in the definition, with what each of its handlers reaches. */
 export interface Program {
   readonly sink: Sink
+  /** For a `call` program, what its calls are. */
+  readonly calls?: Calls
   /** How the handler is put in place; for `initial`, whether it is a function of the data (`fn`) or a name (`name`). */
   readonly install: string
   readonly body: readonly Node[]
@@ -69,7 +82,10 @@ const random = (seed: number): (() => number) => {
 
 const STATES = ['a', 'b', 'c'] as const
 const TIMERS = ['u', 'v'] as const
-const namesOf = (sink: Sink): readonly string[] => (sink === 'arm' ? TIMERS : STATES)
+/** The calls of a `call` program: `m`'s `done` moves to `b`, and `n`'s to `c`. */
+const CALLS = ['m', 'n'] as const
+const DONE_TO: Readonly<Record<string, string>> = { m: 'b', n: 'c' }
+const namesOf = (sink: Sink): readonly string[] => (sink === 'arm' ? TIMERS : sink === 'call' ? CALLS : STATES)
 
 /** Each construct: its sort, the sorts of what it is made of, how many variants it has, and what it needs. */
 interface Construct {
@@ -239,9 +255,11 @@ export const generate = (seed: number, honest = false): Program => {
     const install = pick(['fn', 'fn', 'name'])
     return { sink, install, body: [grow('S', install === 'fn' ? 1 : 0, 0)], data }
   }
+  const calls: Calls | undefined =
+    sink === 'call' ? { kind: pick(CALL_KINDS), ask: next() < 0.5, handed: next() < 0.3 } : undefined
   const install = weighted(Object.entries(INSTALLS))
   const body = Array.from({ length: INSTALLS[install]!.handlers }, () => grow(sink === 'move' ? 'R' : 'S', 1, 0))
-  return { sink, install, body, data }
+  return { sink, ...(calls ? { calls } : {}), install, body, data }
 }
 
 /** A type as written: the names it may be, or `any`. */
@@ -771,21 +789,29 @@ const statement = (line: string): string => (/^[([`]/.test(line) ? `;${line}` : 
 /** A program as TypeScript source, importing the kernel from `index`. */
 export const write = (program: Program, index: string): string => {
   const w = new Writer()
-  const { sink, install, body, data } = program
+  const { sink, install, body, data, calls } = program
   const fields = [`data: { k: '${data.k}', f: ${data.f} }`]
   let a = '{}'
   let first = ''
   /** A handler for `GO`: typed where it is written apart from the definition, read in context where it is in it. */
   const handler = (n: Node, apart: boolean): Written => {
     const { stmts, value } = w.within(() => (sink === 'move' ? resultOf(w, n, 1) : nameOf(w, n, 1)))
-    const params = apart ? `(_e: E, { data, arm }: Scope)` : `(_e, { data, arm })`
+    const verb = sink === 'call' ? 'call, cancel' : 'arm'
+    const params = apart ? `(_e: E, { data, ${verb} }: Scope)` : `(_e, { data, ${verb} })`
     const returns = !apart ? '' : sink === 'move' ? `: { at: ${typed(value.type)} }` : ': void'
     // A name typed `any` may be the name of a timer set for each key, which the door types as taking a key after it.
+    // A call for each key is called with its key, and a name typed `any` as an `arm` is. Taking back `n` first takes
+    // back nothing, and reaches it all the same. A `call` handed on is called by the function it is handed to.
     const end =
       sink === 'move'
-        ? `return ${value.expr}`
-        : `arm(${value.expr}${value.type === 'any' ? ', undefined as never' : ''})`
-    const lines = [...stmts, end].map((line) => `    ${statement(line)}`).join('\n')
+        ? [`return ${value.expr}`]
+        : sink === 'call'
+          ? [
+              `cancel('n')`,
+              `${calls!.handed ? '((on: typeof call) => on' : 'call'}(${value.expr}${calls!.kind === 'each' ? `, 'k'` : value.type === 'any' ? ', undefined as never' : ''})${calls!.handed ? ')(call)' : ''}`,
+            ]
+          : [`arm(${value.expr}${value.type === 'any' ? ', undefined as never' : ''})`]
+    const lines = [...stmts, ...end].map((line) => `    ${statement(line)}`).join('\n')
     return { expr: `${params}${returns} => {\n${lines}\n  }`, type: value.type }
   }
   if (sink === 'initial') {
@@ -848,15 +874,25 @@ export const write = (program: Program, index: string): string => {
   }
   fields.push(
     `arms: ({ single }) => ({ u: single({ after: 5, expired: () => undefined }), v: single({ after: 5, expired: () => undefined }) })`,
-    `states: { a: ${a}, b: {}, c: {} }`,
   )
-  return `import { state } from '${index}'
+  // Each call's work is its own, or an ask of `svc`, and its `done` moves to a state only it enters.
+  if (calls) {
+    const made = (name: string): string =>
+      `${calls.kind}(${calls.ask ? `'svc', 'PING', ` : ''}{ ${calls.ask ? '' : 'work: async () => 1, '}done: () => ({ at: '${DONE_TO[name]}' }) })`
+    fields.push(`calls: ({ ${calls.kind} }) => ({ ${CALLS.map((name) => `${name}: ${made(name)}`).join(', ')} })`)
+  }
+  fields.push(`states: { a: ${a}, b: {}, c: {} }`)
+  const declared = calls ? `; calls: { ${CALLS.map((name) => `${name}: '${calls.kind}'`).join('; ')} }` : ''
+  const net = calls?.ask
+    ? `\ntype Net = { here: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; peers: {}; views: {} }`
+    : ''
+  return `import { ${calls?.ask ? 'stateIn' : 'state'} } from '${index}'
 import type { Scope as Scoped } from '${index}'
-type S = { data: { k: 'x' | 'y'; f: boolean }; arms: { u: 'single'; v: 'single' }; states: { a: {}; b: {}; c: {} } }
-type E = { type: 'GO' }
+type S = { data: { k: 'x' | 'y'; f: boolean }; arms: { u: 'single'; v: 'single' }${declared}; states: { a: {}; b: {}; c: {} } }
+type E = { type: 'GO' }${net}
 type Scope = Scoped<S, '', E, never> | Scoped<S, 'a', E, never>
 ${w.top.map(statement).join('\n')}
-export const g = state<S, E>()({
+export const g = ${calls?.ask ? 'stateIn<Net>()' : 'state'}<S, E>()({
   ${first}${fields.join(',\n  ')},
 })
 `
@@ -911,7 +947,9 @@ export const sizeOf = (program: Program): number => places(program).length
 
 /**
  * A program as a line: `<sink> <install> <data> <node> ; <node>`, each node `kind.variant@{is>says}(kids)`, where `@`
- * says it is declared in the function body. `decode` reads it back, so a program found failing can be written down.
+ * says it is declared in the function body, and the sink of a `call` program is `call-<kind>`, with `-ask` after it for the
+ * ask form and `-handed` where `GO` hands its `call` on. `decode` reads it back, so a program found failing can be
+ * written down.
  */
 export const encode = (program: Program): string => {
   const node = (n: Node): string => {
@@ -919,11 +957,16 @@ export const encode = (program: Program): string => {
     const head = `${n.k}${GRAMMAR[n.k]!.variants > 1 ? `.${n.v}` : ''}${n.p ? '@' : ''}${names}`
     return n.kids.length ? `${head}(${n.kids.map(node).join(', ')})` : head
   }
-  return `${program.sink} ${program.install} ${program.data.k}${program.data.f ? 1 : 0} ${program.body.map(node).join(' ; ')}`
+  const { calls } = program
+  const sink = calls
+    ? [program.sink, calls.kind, ...(calls.ask ? ['ask'] : []), ...(calls.handed ? ['handed'] : [])].join('-')
+    : program.sink
+  return `${sink} ${program.install} ${program.data.k}${program.data.f ? 1 : 0} ${program.body.map(node).join(' ; ')}`
 }
 /** The program a line written by `encode` is. */
 export const decode = (line: string): Program => {
-  const [sink, install, data, ...rest] = line.split(' ')
+  const [written, install, data, ...rest] = line.split(' ')
+  const [sink, kind, ...flags] = written!.split('-')
   const text = rest.join(' ')
   let at = 0
   const node = (): Node => {
@@ -950,7 +993,15 @@ export const decode = (line: string): Program => {
     body.push(node())
   }
   if (at !== text.length) throw new Error(`${line} goes on after ${at}`)
-  return { sink: sink as Sink, install: install!, body, data: { k: data![0] as 'x' | 'y', f: data![1] === '1' } }
+  return {
+    sink: sink as Sink,
+    ...(kind
+      ? { calls: { kind: kind as Calls['kind'], ask: flags.includes('ask'), handed: flags.includes('handed') } }
+      : {}),
+    install: install!,
+    body,
+    data: { k: data![0] as 'x' | 'y', f: data![1] === '1' },
+  }
 }
 /** A program's constructs, without the names it moves to or its data: the class seeds that fail the same way share. */
 export const classOf = (program: Program): string =>
@@ -986,13 +1037,15 @@ const INDEX = join(root, 'package', 'index.ts').replaceAll('\\', '/')
 export const READING = 100
 
 /**
- * Where the kernel put a program's state, whether `GO` moved it (a move to where it was is a move), and which of its
- * timers it has armed.
+ * Where the kernel put a program's state, whether `GO` moved it (a move to where it was is a move), which of its
+ * timers it has armed, which of its calls `GO` launched, and where each of those moved it once its work had settled.
  */
 export interface Went {
   readonly at: string
   readonly moved: boolean
   readonly armed: readonly string[]
+  readonly called: readonly string[]
+  readonly done: ReadonlyArray<{ readonly on: string; readonly to: string }>
 }
 /** What the kernel did with a program, or why it refused: it would not start it, or said something went wrong. */
 type Ran = Went | { readonly refused: string }
@@ -1012,11 +1065,12 @@ export type Seen =
 export const fails = (seen: Seen): boolean => seen.kind === 'analyser threw' || (seen.kind === 'read' && !!seen.unsound)
 /**
  * The kernel refusing a name a program gave it, which is the one refusal a program the grammar writes may come to: what
- * `initial` gave is no state's name, what a handler gave is no state's, or what it armed is no timer's. Anything else
+ * `initial` gave is no state's name, what a handler gave is no state's, what it armed is no timer's, or what it called
+ * is no call's. Anything else
  * the kernel says is a program that never reached what the graph says of it.
  */
 export const KERNEL_REFUSED_THE_NAME =
-  /^g: .*(?:g has no state \S+|g starts in .*, which is not one of its states|no timer \S+ is declared on it or above it)$/
+  /^g: .*(?:g has no state \S+|g starts in .*, which is not one of its states|no timer \S+ is declared on it or above it|it calls no \S+, and nor does a state above it)$/
 
 /** An analyser: `analyseGraphs`, or another to set beside it. */
 export type Analyser = (
@@ -1049,26 +1103,49 @@ const runOn = async (file: string, sink: Sink): Promise<Ran> => {
   const kernel = drive()
   kernel.step({ kind: 'start', ref: 'g', state: g })
   const started = kernel.logs.length
-  if (sink !== 'initial') kernel.step({ kind: 'event', to: 'g', event: { type: 'GO' } })
+  const launched =
+    sink === 'initial'
+      ? []
+      : kernel
+          .step({ kind: 'event', to: 'g', event: { type: 'GO' } })
+          .flatMap((output) => (output.kind === 'launch' ? [output.work] : []))
+  const moved = kernel.logs.slice(started).some((step) => step.changed['g']?.moved === true)
+  const armed = kernel.armed()
+  // Each work launched settles, and the `done` that runs says which call it was, and where it moved `g`.
+  const called: string[] = []
+  const done: Array<{ on: string; to: string }> = []
+  for (const work of launched) {
+    const before = kernel.logs.length
+    kernel.step({ kind: 'settled', work, outcome: { ok: true, value: 'k' } })
+    for (const step of kernel.logs.slice(before))
+      for (const each of step.handled) {
+        if (each.kind !== 'done' || each.ref !== 'g') continue
+        called.push(each.name)
+        const to = step.changed['g']
+        if (to?.moved && to.at !== undefined) done.push({ on: `${each.name} (done)`, to: to.at })
+      }
+  }
   if (kernel.defects.length) return { refused: kernel.defects.join('; ') }
   const at = kernel.at('g')
   if (at === undefined) return { refused: 'g is not running' }
-  return {
-    at,
-    moved: kernel.logs.slice(started).some((step) => step.changed['g']?.moved === true),
-    armed: kernel.armed(),
-  }
+  return { at, moved, armed, called, done }
 }
 
 /**
- * What the graph's defects say is never done: the states never entered and the timers nothing arms, each as a cause
- * (`c is never entered`, `nothing arms u`) or as what follows from one (`…, so nothing enters c; nothing arms v`).
+ * What the graph's defects say is never done: the states never entered, the timers nothing arms and the calls nothing
+ * calls, each as a cause (`c is never entered`, `nothing arms u`, `nothing calls n`) or as what follows from one (`…, so
+ * nothing enters c; nothing arms v; nothing calls m`).
  */
 export const deniedIn = (
   graph: StateGraph,
-): { readonly states: ReadonlySet<string>; readonly timers: ReadonlySet<string> } => {
+): {
+  readonly states: ReadonlySet<string>
+  readonly timers: ReadonlySet<string>
+  readonly calls: ReadonlySet<string>
+} => {
   const states = new Set<string>()
   const timers = new Set<string>()
+  const calls = new Set<string>()
   const listed = (list: string): string[] => list.split(', ').filter((name) => /^\w+$/.test(name))
   for (const { kind, message } of graph.findings) {
     if (kind !== 'defect') continue
@@ -1078,11 +1155,15 @@ export const deniedIn = (
       for (const name of listed(list!)) states.add(name)
     for (const [, list] of message.matchAll(/nothing arms (\w+(?:, \w+)*)/g))
       for (const name of listed(list!)) timers.add(name)
+    for (const [, list] of message.matchAll(/nothing calls (\w+(?:, \w+)*)/g))
+      for (const name of listed(list!)) calls.add(name)
   }
-  return { states, timers }
+  return { states, timers, calls }
 }
 /** The timers a graph says are armed, by name. */
 const armedIn = (graph: StateGraph): string[] => graph.arms.map((entry) => entry.name)
+/** The calls a graph says can be called, by name. */
+const calledIn = (graph: StateGraph): string[] => graph.calls.map((line) => line.slice(0, line.indexOf(':')))
 
 /**
  * Where the graph does not name what the kernel did: what is wrong, said; or nothing, where the graph names it all. A
@@ -1114,6 +1195,17 @@ export const unsoundness = (program: Program, graph: StateGraph, ran: Went): Uns
     if (denied.timers.has(name)) return { said: `GO arms ${name}, which the graph says nothing arms` }
     if (graph.complete && !armedIn(graph).includes(name))
       return { said: `complete, reads arms ${JSON.stringify(armedIn(graph))}, the kernel armed ${name}` }
+  }
+  for (const name of ran.called) {
+    if (denied.calls.has(name)) return { said: `GO calls ${name}, which the graph says nothing calls` }
+    if (graph.complete && !calledIn(graph).includes(name))
+      return { said: `complete, reads calls ${JSON.stringify(calledIn(graph))}, the kernel called ${name}` }
+  }
+  for (const { on, to } of ran.done) {
+    if (denied.states.has(to)) return { said: `${on} moves the kernel to ${to}, which the graph says is never entered` }
+    const read = graph.moves.filter((m) => m.on === on).flatMap((m) => m.to)
+    if (graph.complete && !read.includes(to))
+      return { said: `complete, reads ${on} → ${JSON.stringify(read)}, the kernel moved to ${to}` }
   }
   return undefined
 }
