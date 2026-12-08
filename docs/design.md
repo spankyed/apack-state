@@ -700,23 +700,27 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   in `Matches`. A net is refused where it is named, by each definition held to it and by `system<N>()`, and a system
   held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the net is named by the type
   argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. What
-  `state` and `stateIn` make carries the names it is refused for, under the same field, which holds `true` where there
-  are none (`State`'s `R`, read by `RefusedFor`). It is one mechanism, not a table of starts beside it: an entry
-  `starts` built carries what its state is refused for (`BuiltStart`), and what the definition built is read with it
-  (`DefinedStarts`), so a parent is refused for what a child it was given was made with, however its shape names the
-  child. A table of starts would say what was built; only the names make a refused state disagree with `AnyState` and
-  with any state written by hand, whose `R` is `never`. So widening hides nothing. Taken as any state, as one written
-  by hand, in a table of them or by a parameter of one, it is refused and the names are given. apack's registry of
-  pack systems is that table (`PackSystemLogic`, a `Record` of `AnyState`). Where the names hang on the state's own
-  asks, shape or net as a type parameter, they are read again over that parameter's constraint, which declares no such
-  arguments, so the state widens as one written by hand does. What is read is written under one name, `ArgsRefused`,
-  so a function that returns one still emits its declarations. That leaves these limits, each named where it is met.
+  `state` and `stateIn` make carries the names it is refused for, under the same field, as a record of them, and
+  `never` where there are none (`State`'s `R`, written by `ArgsRefused` and read by `NamesIn`). It is one mechanism,
+  not a table of starts beside it: an entry `starts` built carries what its state is refused for (`BuiltStart`), and
+  what the definition built is read with it (`DefinedStarts`), so a parent is refused for what a child it was given
+  was made with, however its shape names the child. A table of starts would say what was built; only the names make a
+  refused state disagree with `AnyState` and with any state written by hand, whose `R` is `never`. So widening hides
+  nothing. Taken as a state refused for nothing, as any state, as one written by hand, in a table of them or by a
+  parameter of one, it is refused and the names are given. apack's registry of pack systems is that table
+  (`PackSystemLogic`, a `Record` of `AnyState`). That holds in a function generic over the state's asks, shape, net or
+  what it starts: there what it is refused for is a record whose names are not yet read, and a record is not `never`,
+  so the state is refused until they are known; returned as made, it compiles, and started there it is held to
+  nothing until then, as apack's test support starts the state it is given. Taken as a state whose `R` is `unknown`
+  or `any`, which is how a type says any state at all, a refused state is not refused, since every `R` is one of
+  those; such a state is refused wherever it is started instead, by `start`, by `startFor` and as an entry `starts`
+  built, naming the fix (`Untold`), and a shape cannot name it, so no parent starts it. What is read is written under
+  one name, `ArgsRefused`, so a function that returns one still emits its declarations. That leaves these limits, each
+  named where it is met.
   - A function generic over a net is held to nothing, as any generic definition is, so made with one it refuses
     nothing itself.
-  - A state made in a function generic over what it starts, where the parameter is not its own asks, shape or net
-    (a parent of a parameter), cannot be taken as any state there until the parameter is known: what it is refused
-    for is not read over a constraint it does not name. Started there, it is held to nothing until then, so such
-    code starts it rather than widening it, as apack's test support starts the state it is given.
+  - A state made in a function generic over its asks, shape, net or what it starts, and started there, is held to
+    nothing until they are known, as every generic definition is; the function refuses nothing itself.
   - A state written by hand, a declared type or a cast, carries no names, since no value made it. It is refused
     where it is started, and nowhere it is widened.
   - A `starts` whose builder is typed `any` builds what carries nothing, as `any` checks nothing.

@@ -48,7 +48,6 @@ export {
   type Outcome,
   type PreparedWith,
   type Read,
-  type RefusedFor,
   type Scope,
   type Shape,
   type ShapeOf,

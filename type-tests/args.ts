@@ -447,6 +447,8 @@ type Fix = keyof ArgsDeclared<{}, Undef & Unset>
 type Named<S, A, N extends Net = never> = ArgsDeclared<S, A, N> extends { readonly [W in Fix]: infer X } ? X : never
 type Why = DeclaredArgs<Unset['UNSET']> extends Refused<infer W> ? W : 'none'
 type Fixed = 'an ask or a view that takes nothing declares no `args`'
+type Told<R> = ArgsDeclared<{}, {}, never, {}, R> extends { readonly [W in Fix]: infer X } ? X : never
+type ToldFix = 'a state typed with `unknown` or `any` for what it is refused for: start it as `state` made it'
 // holds: handler.net-checked
 export const naming = [
   (): Check<Same<Fix, Fixed>> => true,
@@ -460,6 +462,10 @@ export const naming = [
   (): Check<Same<Named<{}, {}, Viewed<{ args: void; rows: 1 }>>, 'items.count'>> => true,
   // and it is nothing where there is nothing to refuse
   (): Check<Same<ArgsDeclared<{ starts: { kid: State<{}, never, Svc> } }, Svc, Nothing>, unknown>> => true,
+  // A state typed with `unknown` or `any` for what it is refused for is held to the fix of starting it as made
+  (): Check<Same<Told<unknown>, ToldFix>> => true,
+  (): Check<Same<Told<any>, ToldFix>> => true,
+  (): Check<Same<Told<never>, never>> => true,
 ]
 
 // A contract is held to the same, as is a state's type that was declared outside a definition, each said with the fix
@@ -590,7 +596,11 @@ export function quietIn<A extends Asks>(kid: State<{}, never, A>) {
   return stateIn<{ here: {}; views: {} }>()<{}>()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 }
 /** The names what `state` or `stateIn` made is refused for, as it carries them. */
-type Carried<T> = T extends { readonly [W in Fix]?: infer R } ? Extract<R, string> : never
+type Carried<T> = T extends { readonly [W in Fix]?: infer R }
+  ? R extends { readonly names: infer X }
+    ? X
+    : never
+  : never
 // holds: handler.net-checked
 export const deep = [
   // @ts-expect-error a definition whose shape says nothing of what it starts
@@ -672,7 +682,7 @@ const plainUndef: State<{}, never, {}> = quietUndef
 const definedUndef = state<{}, never, Undef>()({})
 // @ts-expect-error and what one held to a net made, for the net's
 const nettedUndef = stateIn<Netted<Undef>>()<{}>()({})
-declare const eventedUndef: State<{}, { type: 'GO' }, Undef, 'VOID'>
+declare const eventedUndef: State<{}, { type: 'GO' }, Undef, { readonly names: 'VOID' }>
 function anyParent(kid: AnyState) {
   return state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 }
@@ -716,26 +726,29 @@ export const registry: Readonly<Record<string, AnyState>> = {
   // @ts-expect-error
   defined: definedUndef,
 }
-// A state made generic over its asks, its shape or its net is taken as any state while they are not known, as one
-// written by hand is
-export function widenAsks<A extends Asks>(): Readonly<Record<string, AnyState>> {
-  return { made: genericAsks<A>(), defined: state<{}, never, A>()({}) }
+// A state made generic over its asks, its shape, its net or what it starts is refused where that function takes it as
+// a state refused for nothing, since what it is refused for is not known there; returned as made, it compiles
+// (`genericAsks`), and started there it is held to nothing until that is known, as apack's test support starts the
+// state it is given, through a parent whose shape names it (`startHosted`)
+export function widenAsks<A extends Asks>(): AnyState {
+  // @ts-expect-error
+  return state<{}, never, A>()({})
 }
 export function widenShape<S extends Shape>(def: never): AnyState {
+  // @ts-expect-error
   return state<S>()(def)
 }
 export function widenNet<N extends Net>(options: never): AnyState {
+  // @ts-expect-error
   return stateIn<N>(options)<{}>()({})
 }
-export function widenHand<A extends Asks>(kid: State<{}, never, A>): AnyState {
-  return kid
-}
-// A state generic over what it starts, where neither its asks nor its shape is the type parameter, reads what it is
-// refused for over the parameter where it is made, so taken as any state there it is refused until it is known;
-// started there, it is held to nothing until then, as apack's test support starts one (a parent whose shape names it)
 export function widenQuiet<A extends Asks>(kid: State<{}, never, A>): AnyState {
   // @ts-expect-error
   return quietOf(kid)
+}
+// One written by hand carries nothing, so it is taken as any state there
+export function widenHand<A extends Asks>(kid: State<{}, never, A>): AnyState {
+  return kid
 }
 export function startHosted<E extends AnyEvent, A extends Asks = Asks>(machine: State<{}, E, A, never>) {
   const host = state<{ starts: { target: typeof machine } }, AnyEvent>()({
@@ -743,6 +756,38 @@ export function startHosted<E extends AnyEvent, A extends Asks = Asks>(machine: 
   })
   return [sys.start('host', host), sys.start('machine', machine)] as const
 }
+export function startMade<A extends Asks>() {
+  return sys.start('made', state<{}, never, A>()({}))
+}
+
+// A state whose `R` is `unknown` or `any` says nothing of what it is refused for, so a refused state is taken as one;
+// it is refused wherever it is started: by a system, for an owner, by a function generic over what it is, from a table
+// of them and as an entry `starts` built. A shape cannot name one. One whose `R` is `never`, and one made, start
+const untold: State<{}, never, Asks, unknown> = madeUndef
+const untoldTable: Readonly<Record<string, State<Shape, AnyEvent, Asks, unknown>>> = { made: madeUndef }
+declare const neverKid: State<{}, never, Svc, never>
+export function startUntold<E extends AnyEvent, A extends Asks>(given: State<{}, E, A, unknown>) {
+  // @ts-expect-error
+  return sys.start('untold', given)
+}
+// holds: handler.net-checked
+export const untoldStarts = [
+  // @ts-expect-error
+  sys.start('untold', untold),
+  // @ts-expect-error
+  sys.startFor('owner', 'untoldFor', untold),
+  // @ts-expect-error
+  sys.start('fromTable', untoldTable['made']!),
+  // @ts-expect-error
+  sys.start('any', madeUndef as State<{}, never, Asks, any>),
+  // @ts-expect-error
+  state()({ starts: (start) => ({ untold: start({ state: untold }) }) }),
+  // @ts-expect-error
+  state<{ starts: { untold: typeof untold } }>()({ starts: (start) => ({ untold: start({ state: untold }) }) }),
+  sys.start('never', neverKid),
+  sys.start('made', genericAsks<Svc>()),
+  state()({ starts: (start) => ({ kid: start({ state: neverKid }) }) }),
+]
 
 // A factory typed without `this`, a binding or a parameter, makes a system of a net whose arguments are `undefined`
 // or `void` unrefused; each of its members is refused where it is used, called on it or taken from it
