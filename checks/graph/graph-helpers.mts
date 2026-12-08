@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript-6'
-import type { AnyEvent, Config, Def, Input, Output, StepLog } from '../../contract/index.ts'
+import type { AnyEvent, Config, Def, Input, Kernel, Output, Setup, StepLog } from '../../contract/index.ts'
+import { core } from '../../core/index.ts'
 import type { StateGraph } from '../../graph/index.ts'
 import { reference } from '../../reference/index.ts'
 import { analyseGraphs, runGraphCli } from './analyser.mts'
@@ -178,6 +179,49 @@ const unnamed = (graph: StateGraph, from: string, on: string, to: string | undef
   if (to === undefined || (on !== '(start)' && to === from)) return []
   if (on !== '(start)' && graph.unknown.some((each) => each.on === on)) return []
   return named(graph, on, to) ? [] : [`${from} ${on} ${to}`]
+}
+/**
+ * A source's last state `g` as the tool reads it, and as each kernel runs it, created with `setup`: started, then sent
+ * each event of `send`. Each run is what the kernel did, in order: each timer it set or cleared (`timer`, `untimer`),
+ * each work it launched or aborted (`launch`, `abort`), and each defect.
+ */
+export const onBothKernels = async (
+  source: string,
+  send: readonly string[],
+  setup: Setup = {},
+): Promise<{ readonly graph: StateGraph; readonly runs: Record<'reference' | 'core', readonly string[]> }> => {
+  const work = mkdtempSync(join(tmpdir(), 'apack-graph-kernels-'))
+  try {
+    const file = join(work, 'states.ts')
+    writeFileSync(file, `${PRELUDE}${source}`)
+    const graph = (analyseGraphs([file], { tsconfig }).get(file) ?? []).at(-1)!
+    const compiled = join(work, 'states.run.mjs')
+    writeFileSync(
+      compiled,
+      ts.transpileModule(`${PRELUDE}${source}`, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      }).outputText,
+    )
+    const mod = (await import(pathToFileURL(compiled).href)) as { g: Def }
+    const runOn = (kernel: Kernel): string[] => {
+      let config = kernel.create(setup)
+      const did: string[] = []
+      const step = (input: Record<string, unknown>): void => {
+        const { config: next, outputs } = kernel.step(config, { ...input, at: 0 } as Input)
+        config = next
+        for (const output of outputs) {
+          if (['timer', 'untimer', 'launch', 'abort'].includes(output.kind)) did.push(output.kind)
+          if (output.kind === 'defect') did.push(`defect ${output.message}`)
+        }
+      }
+      step({ kind: 'start', ref: 'g', state: mod.g })
+      for (const type of send) step({ kind: 'event', to: 'g', event: { type } })
+      return did
+    }
+    return { graph, runs: { reference: runOn(reference), core: runOn(core) } }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
 }
 export const ranUnder = async (
   source: string,

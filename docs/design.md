@@ -892,9 +892,14 @@ What it reads:
   a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from
   there. A step leaves by the handler's own move; by the moves out of the state an `exit` runs as it is left; by what
   the handler, `setup` or `exit` raises, taken in the same step by a handler that leaves, or that raises what one that
-  leaves takes; and by a state's `entered`, which its `setup` raises once it has run. Where every run leaves by one of
-  these, whichever state inside the declaring one is the case when what was raised is taken, and no handler on the
-  way throws, it neither arms nor calls. Where some run may leave, by those or by what the states the step enters and
+  leaves takes; and by a state's `entered`, which its `setup` raises once it has run. Only the first two cannot be
+  halted: a move is made whole, its exits with it, while what a step queued is taken only until its budget halts it,
+  and a halted step keeps what it ran (**Limits**, under
+  [What the contract has so far](#what-the-contract-has-so-far)). The budget is the kernel's, set at `create`, and
+  nothing in a definition says it. So where every run leaves by its own move, or by the move that leaves an `exit`'s
+  state, it neither arms nor calls. Where every run leaves by what it queued, whichever state inside the declaring one
+  is the case when that is taken, and no handler on the way throws, it is read as armed or called and said as
+  uncertain, for the budget. Where some run may leave, by any of those or by what the states the step enters and
   leaves raise, what was raised or postponed before it, or what a state machine it started sends back, which of them
   arms or calls is not read: it is read as armed or called, and said as uncertain.
 - **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the

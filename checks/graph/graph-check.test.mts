@@ -16,6 +16,7 @@ import {
   findingsIn,
   graphsIn,
   messages,
+  onBothKernels,
   root,
   runCli,
   strictGraphsIn,
@@ -1349,7 +1350,7 @@ export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BA
   ],
   // holds: graph.dead-is-said
   [
-    'an exit, or what is given `onExit`, of a state inside the one that declares a call calls it where some move out of the state stays in the declaring one; where every move out leaves that one too, or what the exit raises is taken by a handler that leaves it, it is never launched, and where some may it is called and said',
+    'an exit, or what is given `onExit`, of a state inside the one that declares a call calls it where some move out of the state stays in the declaring one; where every move out leaves that one too it is never launched, where some may it is called and said, and where what the exit raises is taken by a handler that leaves it, it is called and said for the budget, which may halt the step first',
     () => {
       const exitIn = (place: string, on: string, idle: string, events: string, done = 'got'): string => `
 type T = { states: { idle: {}; p: { calls: { x: 'single' }; states: { s: {}; t: {} } }; got: {} } }
@@ -1384,6 +1385,18 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             leaves,
             '{}',
             "{ type: 'BACK' }",
+          ),
+        ),
+        dead,
+      )
+      // An exit that raises what leaves `p` is taken back with the move that leaves `p.s`, where that move leaves `p` too.
+      deepStrictEqual(
+        read(
+          exitIn(
+            "states: { s: { exit: ({ call, raise }) => { call('x'); raise({ type: 'AWAY' }) } }, t: {} },",
+            `${leaves}, AWAY: () => ({ at: 'idle' })`,
+            '{}',
+            "{ type: 'BACK' } | { type: 'AWAY' }",
           ),
         ),
         dead,
@@ -1467,7 +1480,8 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
           false,
         ],
       )
-      // The same exit, raising what `p` leaves by, takes it back whichever state in `p` takes what it raised.
+      // The same exit, raising what `p` leaves by, takes it back whichever state in `p` takes what it raised, unless
+      // the step is halted before that is taken.
       deepStrictEqual(
         read(
           exitIn(
@@ -1477,13 +1491,37 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             "{ type: 'NEXT' } | { type: 'AWAY' }",
           ),
         ),
-        dead,
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether the step in which exit in p.s calls x is halted by its budget before it leaves p, which declares it: leaving it takes x back',
+          ],
+          false,
+        ],
+      )
+      // What is given `onExit` is named so where some move out of `p.s` stays in `p`.
+      deepStrictEqual(
+        read(
+          exitIn(
+            "states: { s: { setup: ({ onExit }) => { onExit(({ call }) => { call('x') }) }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },",
+            "BACK: () => ({ at: 'idle' })",
+            enters,
+            "{ type: 'BACK' } | { type: 'NEXT' }",
+          ),
+        ),
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether leaving p.s leaves p where onExit in p.s calls x, which p declares: leaving it takes x back',
+          ],
+          false,
+        ],
       )
     },
   ],
   // holds: graph.dead-is-said
   [
-    'a timer or a call a step arms or calls is never begun where the step raises what is taken, whichever state inside the one that declares it is the case, by a handler that leaves that one, or that raises what one that leaves takes; where the handler that takes it stays, it is begun',
+    'a timer or a call a step arms or calls is begun and said for its budget where the step raises what is taken, whichever state inside the one that declares it is the case, by a handler that leaves that one, or that raises what one that leaves takes: a halted step keeps it; where the handler that takes it stays, it is begun',
     () => {
       const raising = (handlers: string): string =>
         inS("{ type: 'LEAVE' } | { type: 'AWAY' } | { type: 'TWO' }", `on: { ${handlers} },`)
@@ -1496,11 +1534,14 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
           g!.complete,
         ]
       }
-      const deadXT: [readonly string[], readonly string[], string[], boolean] = [
-        [],
-        [],
-        ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'],
-        true,
+      const halted = (by = 'LEAVE'): [readonly string[], readonly string[], string[], boolean] => [
+        ['x in s: work, single'],
+        ['t'],
+        [
+          `could not statically read whether the step in which ${by} in s calls x is halted by its budget before it leaves s, which declares it: leaving it takes x back`,
+          `could not statically read whether the step in which ${by} in s arms t is halted by its budget before it leaves s, which declares it: leaving it takes t back`,
+        ],
+        false,
       ]
       deepStrictEqual(
         raised(
@@ -1508,7 +1549,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             "LEAVE: (_, { call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) }, AWAY: () => ({ at: 'idle' })",
           ),
         ),
-        deadXT,
+        halted(),
       )
       // Raised before the call, and taken after the handler's own move inside `s`.
       deepStrictEqual(
@@ -1517,7 +1558,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             "LEAVE: (_, { call, arm, raise }) => { raise({ type: 'AWAY' }); call('x'); arm('t'); return { at: 's.b' } }, AWAY: () => ({ at: 'idle' })",
           ),
         ),
-        deadXT,
+        halted(),
       )
       // Taken by a handler that raises what a handler that leaves takes.
       deepStrictEqual(
@@ -1526,7 +1567,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             "LEAVE: (_, { call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) }, AWAY: (_, { raise }) => { raise({ type: 'TWO' }) }, TWO: () => ({ at: 'idle' })",
           ),
         ),
-        deadXT,
+        halted(),
       )
       // However each is written: after a function that returns, as `void`, by an arrow, and entering `s` again, which
       // leaves it, past a function that throws.
@@ -1536,7 +1577,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
             "LEAVE: (_, { call, arm, raise }) => { const kept = [1].map((n) => { return n }); call('x'); arm('t'); void raise({ type: 'AWAY' }) }, AWAY: (_, { raise }) => void raise({ type: 'TWO' }), TWO: () => { const later = () => { throw new Error('later') }; void later; return { at: 's' as const } }",
           ),
         ),
-        deadXT,
+        halted(),
       )
       // In a state with no state inside it.
       const [alone] = graphsIn(`
@@ -1553,8 +1594,11 @@ export const g = state<Alone, { type: 'GO' } | { type: 'LEAVE' } | { type: 'AWAY
     got: {},
   },
 })`)
-      deepStrictEqual(alone!.calls, [])
-      deepStrictEqual(dead(messages(alone!)), ['nothing calls x in s, so nothing enters got'])
+      deepStrictEqual(alone!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        messages(alone!).filter((said) => said.includes(' x ')),
+        [halted()[2][0]],
+      )
       // Where the handler that takes it stays in `s`, the call is launched, and an `internal` one takes what is raised
       // before an `on` one of the same state.
       const stays: [readonly string[], readonly string[], string[], boolean] = [
@@ -1674,7 +1718,7 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
   ],
   // holds: graph.dead-is-said
   [
-    "a `setup` takes back what it arms or calls where its state's `entered` leaves the state that declares it on every run, and an `entered` where what it raises is taken by a handler that does; where the `entered` stays, it is begun, and where it may do either, begun and said",
+    "what a `setup` arms or calls, where its state's `entered` leaves the state that declares it on every run, or what it always raises is taken by a handler that does, and what an `entered` does where what it raises is, is begun and said for the budget, which may halt the step before the `entered` or what is raised runs; where the `entered` stays, it is begun, and where it may do either, begun and said",
     () => {
       const entered = (s: string): [readonly string[], readonly string[], string[], boolean] => {
         const [g] = graphsIn(inS("{ type: 'AWAY' }", s))
@@ -1685,15 +1729,31 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
           g!.complete,
         ]
       }
+      const halted = (by: string): [readonly string[], readonly string[], string[], boolean] => [
+        ['x in s: work, single'],
+        ['t'],
+        [
+          `could not statically read whether the step in which ${by} in s calls x is halted by its budget before it leaves s, which declares it: leaving it takes x back`,
+          `could not statically read whether the step in which ${by} in s arms t is halted by its budget before it leaves s, which declares it: leaving it takes t back`,
+        ],
+        false,
+      ]
       deepStrictEqual(
         entered("setup: ({ call, arm }) => { call('x'); arm('t') },\n      entered: () => ({ at: 'idle' }),"),
-        [[], [], ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'], true],
+        halted('setup'),
       )
       deepStrictEqual(
         entered(
           "entered: ({ call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) },\n      on: { AWAY: () => ({ at: 'idle' }) },",
         ),
-        [[], [], ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'], true],
+        halted('entered'),
+      )
+      // What a `setup` raises on every run is taken as its `entered` is: by a handler that leaves, once it has run.
+      deepStrictEqual(
+        entered(
+          "setup: ({ call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) },\n      on: { AWAY: () => ({ at: 'idle' }) },",
+        ),
+        halted('setup'),
       )
       deepStrictEqual(entered("setup: ({ call }) => { call('x') },\n      entered: () => ({ at: 's.b' }),"), [
         ['x in s: work, single'],
@@ -1715,6 +1775,84 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
           false,
         ],
       )
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    'a step halted by its budget keeps what it armed and called before what it queued could leave: the graph says each such timer and call is begun, and both kernels arm and launch',
+    async () => {
+      const program = (events: string, s: string, idle = "{ on: { GO: () => ({ at: 's' }) } }"): string => `
+type T = { states: { idle: {}; s: { calls: { x: 'single' }; arms: { t: 'single' }; states: { a: {}; b: {} } }; got: {}; late: {} } }
+export const g = state<T, { type: 'GO' } | ${events}>()({
+  initial: 'idle',
+  states: {
+    idle: ${idle},
+    s: {
+      initial: 'a',
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: 'got' }) }) }),
+      arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'late' }) }) }),
+      ${s}
+      states: { a: {}, b: {} },
+    },
+    got: {},
+    late: {},
+  },
+})`
+      const halt = (budget: number): string =>
+        `defect the step ran ${budget} handlers, and its budget is ${budget}, so it was halted with more to handle`
+      const said = (by: string, does: string, name: string): string =>
+        `could not statically read whether the step in which ${by} in s ${does} ${name} is halted by its budget before it leaves s, which declares it: leaving it takes ${name} back`
+      for (const [source, send, setup, by, ran] of [
+        // A thousand raised before the one that leaves: the default budget is spent first.
+        [
+          program(
+            "{ type: 'EV' } | { type: 'E' } | { type: 'F' }",
+            "on: { EV: (_, { arm, call, raise }) => { arm('t'); call('x'); for (let i = 0; i < 1000; i++) raise({ type: 'F' }); raise({ type: 'E' }) }, E: () => ({ at: 'got' }), F: () => {} },",
+          ),
+          ['GO', 'EV'],
+          {},
+          'EV',
+          ['timer', 'launch', halt(1000)],
+        ],
+        // The move into `s` raised a thousand before its `entered`, which leaves.
+        [
+          program(
+            "{ type: 'F' }",
+            "setup: ({ arm, call }) => { arm('t'); call('x') },\n      entered: () => ({ at: 'got' }),\n      on: { F: () => {} },",
+            "{ on: { GO: (_, { raise }) => { for (let i = 0; i < 1000; i++) raise({ type: 'F' }); return { at: 's' } } } }",
+          ),
+          ['GO'],
+          {},
+          'setup',
+          ['timer', 'launch', halt(1000)],
+        ],
+        // A budget of one handler halts the step before what it raised is taken.
+        [
+          program(
+            "{ type: 'EV' } | { type: 'E' }",
+            "on: { EV: (_, { arm, call, raise }) => { arm('t'); call('x'); raise({ type: 'E' }) }, E: () => ({ at: 'got' }) },",
+          ),
+          ['GO', 'EV'],
+          { limits: { budget: 1 } },
+          'EV',
+          ['timer', 'launch', halt(1)],
+        ],
+      ] as const) {
+        const { graph, runs } = await onBothKernels(source, send, setup)
+        deepStrictEqual(graph.calls, ['x in s: work, single'], source)
+        deepStrictEqual(
+          graph.arms.map((timer) => timer.name),
+          ['t'],
+          source,
+        )
+        deepStrictEqual(
+          messages(graph).filter((each) => / (x|t) /.test(each)),
+          [said(by, 'arms', 't'), said(by, 'calls', 'x')],
+          source,
+        )
+        strictEqual(graph.complete, false)
+        deepStrictEqual(runs, { reference: ran, core: ran }, source)
+      }
     },
   ],
   // holds: graph.complete-names-every-move

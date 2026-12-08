@@ -804,9 +804,12 @@ const analyseState = (
    * leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by any
    * route (`step.withdraws-what-it-ends`): the handler's own move; the moves out of the state an `exit` runs as it is
    * left; what is raised, by it or by a handler of what it raised, and taken in the same step; and a state's `entered`,
-   * raised once its `setup` has run. What every run takes back is not begun. What some run may take back, by any of
-   * those, by what a state entered or left in the step raises, by what was raised or postponed before it, or by what a
-   * state machine it started sends back, is begun and said uncertain; what no run takes back is begun.
+   * raised once its `setup` has run. Only the first two cannot be halted: a move is made whole, its exits with it,
+   * while what a step queued is taken only until its budget halts it, which keeps what it ran. So what every run
+   * takes back by its own move, or by the move that leaves an exit's state, is not begun. What every run takes back by
+   * what it queued is begun and said uncertain for the budget. What some run may take back, by any route, by what a
+   * state entered or left in the step raises, by what was raised or postponed before it, or by what a state machine
+   * it started sends back, is begun and said uncertain; what no run takes back is begun.
    */
   const settleBegun = (): void => {
     const keyOf = (path: string, table: string, on: string): string => `${path}\0${table}\0${on}`
@@ -951,16 +954,29 @@ const analyseState = (
             node,
           )
       }
+      // What leaves by what the step queued is taken only where the step is not halted first: its budget is the
+      // kernel's, set where nothing here reads it, and a halted step keeps what it ran.
+      const mayBeHalted = (label: string): void => {
+        made.add(key)
+        noteUncertain(
+          `could not statically read whether the step in which ${label} ${does} is halted by its budget before it leaves ${declaring}, which declares it: ${takenBack}`,
+          node,
+        )
+      }
       const raised = (from: TS.Node | undefined): string[] =>
         !from || tellsOwn.has(from) ? ['*'] : (raisedBy.get(from) ?? []).map((each) => each.type)
       if (at.leaves !== undefined) {
         // An exit, and what is given `onExit`, runs in each step that leaves its state, and in no other.
         const exit = by !== undefined && exitOf.has(by) ? by : undefined
         const label = where(at.leaves, exit ? 'exit' : 'onExit')
-        if (exit && surelyTaken(alwaysRaised(exit), declaring)) continue
         const { to, unknown } = movesOutOf(at.leaves)
         const stay = to.filter((target) => inside(target, declaring)).length
+        // The move that leaves the state runs its exits whole, and is not halted partway.
         if (!unknown && !stay) continue
+        if (exit && surelyTaken(alwaysRaised(exit), declaring)) {
+          mayBeHalted(label)
+          continue
+        }
         if (unknown || stay < to.length) {
           made.add(key)
           noteUncertain(
@@ -976,7 +992,10 @@ const analyseState = (
       if (by && setup !== undefined) {
         // A `setup` runs as its state is entered, and its `entered` is raised once it has run.
         const entered = withEntered.has(setup) ? [enteredEvent(setup)] : []
-        if (surelyTaken([...alwaysRaised(by), ...entered], declaring)) continue
+        if (surelyTaken([...alwaysRaised(by), ...entered], declaring)) {
+          mayBeHalted(where(setup, 'setup'))
+          continue
+        }
         begin(where(setup, 'setup'), [...raised(by), ...entered], true, true)
         continue
       }
@@ -987,8 +1006,12 @@ const analyseState = (
       }
       const { to, unknown } = handlerAt(goes.path, goes.on, goes.table)
       const outside = [...to].filter((target) => !inside(target, declaring))
+      // A handler's own move is made once it returns, so no budget comes between it and its leaving.
       if (!unknown && outside.length && outside.length === to.size && goes.stays === false) continue
-      if (surelyTaken(alwaysRaised(by), declaring)) continue
+      if (surelyTaken(alwaysRaised(by), declaring)) {
+        mayBeHalted(where(goes.path, goes.on))
+        continue
+      }
       if (unknown) {
         made.add(key)
         continue
