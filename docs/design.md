@@ -548,23 +548,26 @@ Reconciling, in the contract and the reference:
   beside one asked from `y` that sets `x`, is a circle where it would close. Asking again is what the reconcile does
   where a field the declaration is asked from changed and `args` now gives something other than what the key was
   asked with (`Object.is` of the fields, `same` of what `args` gives). A circle is one defect, which names the
-  declaration, the fields the step set, the delivery that led to it where that is another's, and the fix: set the
-  field in the `done` of a call, which a later step takes and so hears nothing (`reconcile.circle-kept`). What the
-  step changed is kept, what the declaration has live goes on, and it is taken to be asked for what `args` now gives,
-  so it is asked again only when a later step gives something else. A change that leaves `args` giving `null`,
-  `undefined` or `false` ends what it has, as it would anywhere; one that drops the key from `each` ends that key's;
-  one where `each` or `args` throws is a declaration that cannot be asked. A start delivers nothing, so it is never
-  one. This is legacy's rule (`settle`, whose `hearing` is the delivery until the step ends and whose `because`
-  follows what led to what), which apack's uses need: a reword cleared where its message could not be read, a flow
-  cleared where it was deleted, a tab dropped where its thread is gone. It departs from legacy in one way, which is
-  strictly more permissive and changes no behaviour: a change after which `args` gives what it gave, as a declaration
-  with no `args` always does, is no defect, where legacy reported one for any change to a field the declaration is
-  asked from. Legacy kept that change too and did not ask again for it, so only the defect differs. It is kept
-  because the reconcile compares what `args` gives and never asks the same again, so nothing could go round, and
-  reporting it would mean comparing the fields beside `args` for a defect that names nothing to fix. None of apack's
-  declarations relies on it: every one that sets a field it is asked from, as `type-tests/circle-apack.ts` writes it,
-  is kept with no defect under legacy's reporting as under this. The door refuses at compile time each circle its
-  types can see, and the graph says what it can read of the rest (The door and the exemplars; The graph analyser).
+  declaration, the fields the step changed, against what the same run of the state held as the step began, the
+  delivery that led to it where that is another's, and the fix: set the field in the `done` of a call, which a later
+  step takes and so hears nothing (`reconcile.circle-kept`). Where the step changed none of them, its `args` gave
+  something else for the same fields, reading what it is not asked from, and the defect says to make it read only
+  those. What the step changed is kept, what the declaration has live goes on, and it is taken to be asked for what
+  `args` now gives, so it is asked again only when a later step gives something else. A change that leaves `args`
+  giving `null`, `undefined` or `false` ends what it has, as it would anywhere; one that drops the key from `each`
+  ends that key's; one where `each` or `args` throws is a declaration that cannot be asked. A start delivers nothing,
+  so it is never one. This is legacy's rule (`settle`, whose `hearing` is the delivery until the step ends and whose
+  `because` follows what led to what), which apack's uses need: a reword cleared where its message could not be read,
+  a flow cleared where it was deleted, a tab dropped where its thread is gone. It departs from legacy in one way,
+  which is strictly more permissive and changes no behaviour: a change after which `args` gives what it gave, as a
+  declaration with no `args` always does, is no defect, where legacy reported one for any change to a field the
+  declaration is asked from. Legacy kept that change too and did not ask again for it, so only the defect differs. It
+  is kept because the reconcile compares what `args` gives and never asks the same again, so nothing could go round,
+  and reporting it would mean comparing the fields beside `args` for a defect that names nothing to fix. None of
+  apack's declarations relies on it: every one that sets a field it is asked from, as `type-tests/circle-apack.ts`
+  writes it, is kept with no defect under legacy's reporting as under this. The door refuses at compile time each
+  circle its types can see, and the graph says what it can read of the rest (The door and the exemplars; The graph
+  analyser).
 - **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
   key alone. Several of one read in one step are one. A read the step itself launched has not begun to run, so a
   reload leaves it be. A handler that fails takes its reload with it.
@@ -827,10 +830,15 @@ What reading apack for them found:
   what of it asks again. `@apackdev/state/graph` says it where it can read it (The graph analyser). Refusing these by
   their types would refuse programs the kernel takes, which no program may be.
 - **Nothing else delivers what could be a circle.** A start delivers nothing: what its state reports is an event, and
-  that event's handler may set what the start is asked from. A call is called, not asked from fields, so its `done`
-  and `progress` may set what its `args` read. Holds, `write`, `run` and timers are asked from no field. An `args`
-  that reads the data whole asks nothing again where there is no `from`: a follow's or a load's is given only what
-  `from` names, and a start's reads its starter's data once. The door refuses none of them, and the graph says none.
+  that event's handler may set what the start is asked from, which starts it anew in the same step. What ends that is
+  the step's budget: a state whose setup reports `X`, and whose parent handles `X` by setting `x` to `x + 1` with no
+  guard, is started again and reports again within the one step until the step has run `limits.budget` handlers, 1000
+  unless `create` is given another, and is halted, a defect that says how many it ran. Each round is two handlers,
+  the start and the event, so `x` has risen by about 500 when it halts. A call is called, not asked from fields, so
+  its `done` and `progress` may set what its `args` read. Holds, `write`, `run` and timers are asked from no field.
+  An `args` that reads the data whole asks nothing again where there is no `from`: a follow's or a load's is given
+  only what `from` names, and a start's reads its starter's data once. The door refuses none of them, and the graph
+  says none.
 - **TypeScript 7 says an ask load's circle as the error of its last overload.** A load that asks is two overloads, a
   system's and a peer's, and TypeScript 7 reports a circle in either as "No overload matches this call" with the last
   overload's error, which is the peer's. TypeScript 6 names the circle under the overload it is of. The refusal is

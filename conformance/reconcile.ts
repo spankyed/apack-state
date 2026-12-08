@@ -1028,6 +1028,156 @@ export const reconcile: readonly Case[] = [
     },
   },
 
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle names the fields the step changed, and not one an earlier step changed while args gave the same',
+    run: (kernel) => {
+      const num = (data: Data, field: string): number => data[field] as number
+      const state = define({
+        data: { a: 1, b: 1 },
+        loads: {
+          sum: {
+            from: ['a', 'b'],
+            args: (data) => ({ sum: num(data, 'a') + num(data, 'b') }),
+            work,
+            done: () => ({ data: { b: 5 } }),
+          },
+        },
+        on: { SET: () => ({ data: { a: 2, b: 0 } }) },
+      })
+      const b = bench(kernel)
+      const launched = only(b.start('s', state), 'launch')
+      const set = b.event('s', { type: 'SET' })
+      equal([of(set, 'defect'), of(set, 'launch')], [[], []], 'a change after which args gives the same asks nothing')
+      const out = b.settle(launched.work, DONE)
+      equal(
+        [handledOf(out), b.read('s')?.data, of(out, 'launch')],
+        [['done s sum ok'], { a: 2, b: 5 }, []],
+        'the done that changes the sum is a circle: kept, and nothing launched',
+      )
+      equal(
+        of(out, 'defect').map((defect) => defect.message),
+        [
+          "s loads sum is asked from the field 'b', which its own delivery set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'b' in the done of a call instead, which a later step takes",
+        ],
+        'it names the field the step set, and not the one the event set before it',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle names a field the step set back to what an earlier step changed it from',
+    run: (kernel) => {
+      let n = 0
+      const state = define({
+        data: { page: 1 },
+        loads: {
+          list: {
+            from: ['page'],
+            args: () => ({ n }),
+            work,
+            done: () => {
+              n++
+              return { data: { page: 1 } }
+            },
+          },
+        },
+        on: { PAGE: set('page') },
+      })
+      const b = bench(kernel)
+      const launched = only(b.start('s', state), 'launch')
+      equal(of(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent), 'launch'), [], 'args gives the same for page 2')
+      const out = b.settle(launched.work, DONE)
+      equal([b.read('s')?.data, of(out, 'launch')], [{ page: 1 }, []], 'the done sets it back, and is a circle')
+      equal(
+        of(out, 'defect').map((defect) => defect.message),
+        [
+          "s loads list is asked from the field 'page', which its own delivery set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'page' in the done of a call instead, which a later step takes",
+        ],
+        'it names the field, which the step changed from what it held as the step began',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle whose step left every field as it began says that its args reads something else',
+    run: (kernel) => {
+      let n = 0
+      const back: Def = { setup: ({ report }) => report({ type: 'BACK' }) }
+      const state = define({
+        data: { page: 1, show: false },
+        starts: { kid: { from: ['show'], args: (data) => (data['show'] === true ? {} : null), state: back } },
+        loads: {
+          list: {
+            from: ['page'],
+            args: () => ({ n }),
+            work,
+            done: () => {
+              n++
+              return { data: { page: 2, show: true } }
+            },
+          },
+        },
+        on: { BACK: () => ({ data: { page: 1 } }) },
+      })
+      const b = bench(kernel)
+      const out = b.settle(only(b.start('s', state), 'launch').work, DONE)
+      equal(
+        [handledOf(out), b.read('s')?.data, of(out, 'launch')],
+        [['done s list ok', 'start s/kid start ok', 'event s BACK ok'], { page: 1, show: true }, []],
+        'what the started state reports sets page back as the step began, after the done was asked for page 2',
+      )
+      equal(
+        of(out, 'defect').map((defect) => defect.message),
+        [
+          's loads list asks for something else in the step that heard its own delivery, though no field it is asked from changed: a circle, so what it has goes on as it was until a later step asks it for something else. Make its args read only the fields it is asked from',
+        ],
+        'no field changed, so it names the args',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle through three declarations is refused where it closes, each asked once again',
+    run: (kernel) => {
+      const next =
+        (field: string) =>
+        (_outcome: unknown, { data }: { data: Data }) => ({
+          data: { [field]: (data[field] as number) + 1 },
+        })
+      const read = (field: string) => (data: Data) => ({ [field]: data[field] })
+      const state = define({
+        data: { x: 1, y: 1, z: 1 },
+        loads: {
+          a: { from: ['x'], args: read('x'), work, done: next('y') },
+          b: { from: ['y'], args: read('y'), work, done: next('z') },
+          c: { from: ['z'], args: read('z'), work, done: next('x') },
+        },
+      })
+      const b = bench(kernel)
+      const [a] = of(b.start('s', state), 'launch')
+      ok(a !== undefined, 'each launches')
+      const first = b.settle(a!.work, DONE)
+      const second = b.settle(only(first, 'launch').work, DONE)
+      const third = b.settle(only(second, 'launch').work, DONE)
+      equal(
+        [b.read('s')?.data, of(third, 'launch'), of(third, 'defect').length],
+        [{ x: 2, y: 2, z: 2 }, [], 1],
+        'c, asked again by b, asked again by a, would ask a again: refused there',
+      )
+      equal(
+        of(third, 'defect').map((defect) => defect.message),
+        [
+          "s loads a is asked from the field 'x', which the delivery of s loads c, which asking it led to, set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'x' in the done of a call instead, which a later step takes",
+        ],
+        'naming the delivery that closed it',
+      )
+    },
+  },
+
   // holds: reconcile.circle-kept
   {
     name: 'the fix a circle names, a field set in the done of a call, asks the declaration again in the step that takes it',
