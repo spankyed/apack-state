@@ -324,3 +324,18 @@ export const refusing = [
     }),
   }),
 ]
+
+// A net that says nothing of peers has none: its states are told by name, and no peer is
+type Bare = { here: { logs: { events: { type: 'LINE'; line: string } } }; views: {} }
+export const bare = [
+  stateIn<Bare>()<S, E>()({
+    data,
+    on: {
+      GO: (_event, { tell }) => {
+        tell('logs', { type: 'LINE', line: 'x' })
+        // @ts-expect-error a peer of a net that has none
+        tell({ peer: 'logs' }, { type: 'LINE', line: 'x' })
+      },
+    },
+  }),
+]

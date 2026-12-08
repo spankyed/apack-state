@@ -96,14 +96,17 @@ export type Peer<E extends AnyEvent = AnyEvent> =
   | ((event: E, tie: Tie) => void)
   | { readonly tell: (to: string, event: E, how?: Sending) => void }
 
-/** The names a system held to `N` gives its peers: those `N` declares, or any where it is held to none. */
+/**
+ * The names a system held to `N` gives its peers: those `N` declares, none where it declares no peers, or any where
+ * it is held to no net.
+ */
 export type PeerName<N extends Net> = [N] extends [never] ? string : keyof N['peers'] & string
 
 /** What a peer of that name is told, each event as it is, readonly: any event where the system is held to no net. */
 export type PeerEvent<N extends Net, K extends string> = [N] extends [never]
   ? AnyEvent
   : K extends keyof N['peers']
-    ? N['peers'][K]['events'] extends infer E
+    ? NonNullable<N['peers']>[K]['events'] extends infer E
       ? E extends AnyEvent
         ? Readonly<E>
         : never

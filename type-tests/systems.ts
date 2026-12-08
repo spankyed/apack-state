@@ -14,12 +14,14 @@ type App = {
   }
   views: {}
 }
-type Alone = { here: {}; peers: {}; views: {} }
+type Alone = { here: {}; views: {} }
+type Empty = { here: {}; peers: {}; views: {} }
 
 const typed = system<App>()
 const window = system<App>()
 const untyped = system()
 const alone = system<Alone>()
+const empty = system<Empty>()
 
 // holds: package.typed-peers
 export const peers = [
@@ -40,8 +42,10 @@ export const peers = [
   typed.peer('unknown', () => {}),
   // @ts-expect-error a peer that takes other events than its net says
   typed.peer('audit', (_event: { type: 'STEP_RECORDED'; id: string; detail: string }) => {}),
-  // @ts-expect-error a net that declares no peers takes no peer
+  // @ts-expect-error a net that says nothing of peers has none, and takes no peer
   alone.peer('runHistory', () => {}),
+  // @ts-expect-error as one that declares none takes none
+  empty.peer('runHistory', () => {}),
   // A system held to no net takes any name, as a callback or a port
   untyped.peer('anything', (event) => event.type satisfies string),
   untyped.peer('anything', { tell: (name, event) => [name, event.type] }),

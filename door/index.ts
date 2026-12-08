@@ -60,7 +60,7 @@ type None = Record<never, never>
  */
 export interface Net {
   readonly here: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
-  readonly peers: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
+  readonly peers?: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
   readonly views: Readonly<Record<string, Readonly<Record<string, { readonly args: unknown; readonly rows: unknown }>>>>
 }
 
@@ -90,7 +90,10 @@ type Tell<N extends Net> = [N] extends [never]
   ? (to: string | Peer, event: AnyEvent) => void
   : {
       <K extends keyof N['here'] & string>(to: Single<K>, event: N['here'][K]['events']): void
-      <K extends keyof N['peers'] & string>(to: { readonly peer: Single<K> }, event: N['peers'][K]['events']): void
+      <K extends keyof N['peers'] & string>(
+        to: { readonly peer: Single<K> },
+        event: NonNullable<N['peers']>[K]['events'],
+      ): void
       /** A state this one started takes what its definition says, which its address does not carry. */
       (to: Started, event: AnyEvent): void
     }

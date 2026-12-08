@@ -705,7 +705,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.typed-peers',
-    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none, and the peer of a name is told that peer’s events, narrowed by their type and readonly. A system held to no net takes any name, as a function or a port.',
+    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, and the peer of a name is told that peer’s events, narrowed by their type and readonly. A system held to no net takes any name, as a function or a port.',
     from: PARITY,
     needs: PACKAGE_TYPES,
   },

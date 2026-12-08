@@ -187,8 +187,9 @@ What a system adds for a program, each held by a claim:
   update is an input. `windowFrame` is the frame of a window: a paint while it shows, a turn while it is hidden.
 - **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
   is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
-- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, each told that
-  peer's events, readonly. One held to none takes any name. A peer is a function or a port, so the port of a
+- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it
+  declares none or says nothing of peers, each told that peer's events, readonly. One held to no net takes any
+  name. A peer is a function or a port, so the port of a
   transport is a peer as it is. A system held to a net is a `System` for whatever takes one.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
   for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
@@ -455,10 +456,10 @@ contract's definition back, having checked it. The shape says the fields of each
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
 - **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
-  of its system with the events and asks each takes, the peers of its system, and the views it may follow. What a
-  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an
-  event that state does not take and rows of another type do not compile. Neither does a name that may be one of
-  several, nor work written for no net, which could ask any name.
+  of its system with the events and asks each takes, the peers of its system, which a net with none need not name,
+  and the views it may follow. What a handler tells, what its work asks and what it follows are then held to it: a
+  name the net does not have, an event that state does not take and rows of another type do not compile. Neither
+  does a name that may be one of several, nor work written for no net, which could ask any name.
 - **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
   the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
   event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
