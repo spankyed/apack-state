@@ -1,7 +1,7 @@
 // What a program checks a state against, and reads a state's value as: a contract a state is held to both ways, and a
 // value as it is read, which nothing writes.
 import type { AnyEvent } from '../contract/index.ts'
-import type { Asks, AskShape, State } from '../door/index.ts'
+import type { ArgsOf, Asks, AskShape, DeclaredArgs, NoArgs, Refused, State } from '../door/index.ts'
 
 /** What `Matches<T, C>` holds a state to. Each part that is left out is held to nothing, but for `events` and `asks`. */
 export interface StateContract {
@@ -56,10 +56,18 @@ type ProgressOf<Q> = Q extends { readonly progress: infer P } ? P : never
 
 /** What is wrong with one ask the state and the contract both have, or `never`. */
 type AskMismatch<K extends string, Q extends AskShape, CQ extends AskShape> =
-  | (Same<Q['args'], CQ['args']> extends true ? never : `state ask "${K}" args do not match the contract`)
+  | (Same<ArgsOf<Q>, ArgsOf<CQ>> extends true ? never : `state ask "${K}" args do not match the contract`)
   | (Same<Q['answer'], CQ['answer']> extends true ? never : `state ask "${K}" answer does not match the contract`)
   | (Same<RefusalsOf<Q>, RefusalsOf<CQ>> extends true ? never : `state ask "${K}" refuses do not match the contract`)
   | (Same<ProgressOf<Q>, ProgressOf<CQ>> extends true ? never : `state ask "${K}" progress does not match the contract`)
+
+/**
+ * Each ask of a table, the state's or the contract's, whose arguments are declared `undefined` or `void` alone, said
+ * with the fix: an ask that takes nothing declares none.
+ */
+type ArgsUndeclared<Whose extends string, A> = {
+  [K in keyof A & string]: DeclaredArgs<A[K]> extends Refused<string> ? `${Whose} ask "${K}": ${NoArgs}` : never
+}[keyof A & string]
 
 /** What is wrong with the events a state takes, held to `CE` and allowed `Allow` as well. */
 type EventMismatch<E extends AnyEvent, CE extends AnyEvent, Allow extends AnyEvent> =
@@ -146,6 +154,8 @@ type AnyPart<C> = true extends { [K in keyof C]: IsAny<C[K]> }[keyof C] ? true :
 type Mismatch<S, E extends AnyEvent, A extends Asks, C extends StateContract> =
   | EventMismatch<E, Part<C, 'events', never>, Part<C, 'allow', never>>
   | AsksMismatch<A, Part<C, 'asks', Record<never, never>>>
+  | ArgsUndeclared<'state', A>
+  | ArgsUndeclared<'contract', Part<C, 'asks', Record<never, never>>>
   | ('reports' extends keyof C ? ReportsMismatch<S, Part<C, 'reports', never>> : never)
   | ('given' extends keyof C ? GivenMismatch<S, Part<C, 'given', never>> : never)
 
@@ -153,8 +163,9 @@ type Mismatch<S, E extends AnyEvent, A extends Asks, C extends StateContract> =
  * Whether the state `T` is what the contract `C` says, both ways: `true` where it is, and where it is not, a sentence
  * for each thing that differs, naming it. It takes every event `events` names and no other but those `allow` lets
  * it, with the same fields; answers every ask `asks` names and no other, with the same arguments, answer, refusals
- * and progress; and, where the contract says, reports what `reports` names and must be given what `given` names. A
- * union of states is each held to it. What is no state, a state that takes any event or answers any ask, and a
+ * and progress; and, where the contract says, reports what `reports` names and must be given what `given` names. An
+ * ask of either whose arguments are `undefined` or `void` alone is said with the fix, to declare none. A union of
+ * states is each held to it. What is no state, a state that takes any event or answers any ask, and a
  * contract that is `any` are each said to be so, and are never `true`.
  */
 export type Matches<T, C extends StateContract> =
@@ -168,7 +179,7 @@ export type Matches<T, C extends StateContract> =
           ? 'value is not a State'
           : [T] extends [never]
             ? 'value is not a State'
-            : T extends State<infer S, infer E, infer A>
+            : T extends State<infer S, infer E, infer A, unknown>
               ? Untyped<S, E, A> extends true
                 ? 'state is untyped (AnyState or any events/asks)'
                 : [Mismatch<S, E, A, C>] extends [never]

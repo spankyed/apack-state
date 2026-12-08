@@ -1,6 +1,6 @@
 // What a program imports: the door it writes states through, and the system that runs them.
 import { core } from '../core/index.ts'
-import type { Net } from '../door/index.ts'
+import type { Net, NetArgsDeclared } from '../door/index.ts'
 import { runtime, type Clock, type Options as RuntimeOptions, type System } from '../runtime/index.ts'
 
 export {
@@ -27,6 +27,7 @@ export {
   type AnyState,
   type AnswerScope,
   type AnsweredWith,
+  type ArgsRefused,
   type ArmShape,
   type AskEnded,
   type AskFailed,
@@ -140,7 +141,12 @@ const made = runtime(core)
 
 /**
  * Makes a system: the states a program starts, on the store, the clock and the views it is given. Held to a net `N`,
- * its peers are the ones `N` declares.
+ * its peers are the ones `N` declares. A net that declares arguments of `undefined` or `void` alone is refused where it
+ * is named, with the fix: the refusal is what `this` must be, since the net is named by the type argument alone, its
+ * options may be left out, and a bound on `N` that named it would be one `N` is circular in.
  */
-export const system = <N extends Net = never>(options: Options = {}): System<N> =>
-  made<N>({ ...options, clock: options.clock ?? realClock })
+export const system: <N extends Net = never>(this: NetArgsDeclared<N>, options?: Options) => System<N> = <
+  N extends Net = never,
+>(
+  options: Options = {},
+): System<N> => made<N>({ ...options, clock: options.clock ?? realClock })
