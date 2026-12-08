@@ -107,7 +107,7 @@ type None = Record<never, never>
  */
 export interface Net {
   readonly here: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
-  readonly peers: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
+  readonly peers?: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
   readonly views: Readonly<Record<string, Readonly<Record<string, { readonly args: unknown; readonly rows: unknown }>>>>
 }
 
@@ -145,7 +145,7 @@ type Tell<N extends Net> = [N] extends [never]
       <K extends keyof N['here'] & string>(to: Single<K>, event: Read<N['here'][K]['events']>): void
       <K extends keyof N['peers'] & string>(
         to: { readonly peer: Single<K> },
-        event: Read<N['peers'][K]['events']>,
+        event: Read<NonNullable<N['peers']>[K]['events']>,
       ): void
       /** A state this one started takes what its definition says, which its address does not carry. */
       (to: Started<unknown>, event: AnyEvent): void
@@ -976,10 +976,16 @@ type Passes<Kind, In, Args> = [In] extends [Nothing]
         : false
       : false
 
-type AskCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Ended> = Policy<Kind> &
+type AskCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Ended, P> = Policy<Kind> &
   (Passes<Kind, In, Args> extends true
     ? { readonly args?: CallArgs<R, H, Kind, In, Args | Read<Args>> }
-    : { readonly args: CallArgs<R, H, Kind, In, Args | Read<Args>> }) & {
+    : { readonly args: CallArgs<R, H, Kind, In, Args | Read<Args>> }) &
+  ([P] extends [never]
+    ? { readonly progress?: undefined }
+    : {
+        /** A step for each update the ask reports, in the order reported and before its `done`. */
+        readonly progress?: (this: void, update: P, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+      }) & {
     /** A step once the ask has ended, while the state is active: given its answer, or why there is none. */
     readonly done: (this: void, outcome: Ended, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
   }
@@ -1009,7 +1015,7 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
   ? <In = Nothing>(
       to: string | Peer,
       name: string,
-      call: AskCall<R, H, E, I, Kind, In, unknown, AnyEnded>,
+      call: AskCall<R, H, E, I, Kind, In, unknown, AnyEnded, unknown>,
     ) => Called<Kind, In>
   : ([keyof NetOf<R>['peers']] extends [never]
       ? unknown
@@ -1024,7 +1030,8 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
             Kind,
             In,
             Shaped<AsksOfPeer<NetOf<R>, K>[Q]>['args'],
-            AskEnded<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>
+            AskEnded<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>,
+            ProgressOf<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>
           >,
         ) => Called<Kind, In>) & {
       <K extends keyof NetOf<R>['here'] & string, Q extends keyof AsksOf<NetOf<R>, K> & string, In = Nothing>(
@@ -1038,7 +1045,8 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
           Kind,
           In,
           Shaped<AsksOf<NetOf<R>, K>[Q]>['args'],
-          AskEnded<Shaped<AsksOf<NetOf<R>, K>[Q]>>
+          AskEnded<Shaped<AsksOf<NetOf<R>, K>[Q]>>,
+          ProgressOf<Shaped<AsksOf<NetOf<R>, K>[Q]>>
         >,
       ): Called<Kind, In>
     })
@@ -1402,9 +1410,20 @@ const calling =
         if (typeof args === 'function') return (args as Fn)(...(kind === 'each' ? [key] : []), ...box, data)
         return box.length > 0 ? box[0] : own ? undefined : {}
       },
+      // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
       work: own
         ? work
-        : (input: unknown, scope: WorkScope) => scope.ask(built[0] as string | Peer, built[1] as string, input),
+        : (input: unknown, scope: WorkScope) =>
+            scope.ask(
+              built[0] as string | Peer,
+              built[1] as string,
+              input,
+              typeof progress === 'function'
+                ? (updates: readonly unknown[]) => {
+                    for (const update of updates) scope.progress(update)
+                  }
+                : undefined,
+            ),
     }
     if (typeof progress === 'function') made['progress'] = unboxed(progress as Fn)
     if (typeof done === 'function') {

@@ -168,9 +168,56 @@ checkpoint has made it durable, on the clock, and on promises.
 
 What a program imports is `package/`: the door, `system`, a binding for Vue components (`useState` reads a state by
 name or by a handle and is told when a step that changed it leaves; every component reading one address shares one
-box, and the system is listened to once) and what a test uses (a clock moved by hand, a wait for a state to be
-some way, a guard that keeps defects, and two systems joined as a backend and its window are). The package is
-built by `tsc -b` and holds the layers a program runs, and none a check does.
+box, and the system is listened to once), `windowFrame`, and what a test uses (a clock moved by hand, a wait for a
+state to be some way, a guard that keeps defects, two systems joined as a backend and its window are, and runs of
+events drawn from a seed). The package is built by `tsc -b` and holds the layers a program runs, and none a check
+does.
+
+What a system adds for a program, each held by a claim:
+
+- **An ask is delivered as something, and its answer is done inside it.** `ask` and a port's `ask` take a
+  `delivery`, and the system's `deliver(delivery, run)` runs inside it each step the ask begins and each step the
+  settling of its answer's work begins, so what an answer reads of its delivery, the client that asked say, is
+  the same in its `prepare` and its `done`. The kernel says whose work it is: a `launch` names the ask it answers
+  as `asked`, which no host could work out, since a kept ask's work is launched in the step another input began.
+  That `prepare` is run inside that input's delivery, not its own ask's; its work is done in its own.
+- **Progress is handed over once a frame, by the host.** Given `frame(run)`, the host gathers what each piece of
+  work reports until the frame comes into one `progress` input, so a state takes it in one step. The kernel is not
+  told of frames: a frame decides only how updates are grouped, which is the host's to do. Without `frame`, each
+  update is an input. `windowFrame` is the frame of a window: a paint while it shows, a turn while it is hidden.
+- **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
+  is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
+- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it
+  declares none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net
+  takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
+  net is a `System` for whatever takes one.
+- **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
+  step is run inside, the frame, a peer that is a function, what is told the system closed, and in the testing kit
+  what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
+  window gives `windowFrame`. Each is typed `this: void` and called through a local. **A port is an object, not a
+  function**: `peer` and `attach` alike call its members as its methods, so a port written as a class is one, and
+  `Port`'s members declare no `this`.
+- **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
+  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
+- **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran
+  what waited on a commit entered the kernel inside the step, so apack queued such sends and flushed them on a
+  microtask. Here a send made while a step runs waits its turn: the host takes it after that step and before the
+  call that began the step returns (`package.commit-hook-sends-in-turn`). So the store's own commit hook does what
+  `afterTransact` was for, with no step more and nothing scheduled later. apack's sources do not call
+  `afterTransact`; the queue in its window shell is the code this makes unnecessary.
+- **The package's `system` runs on the real clock unless given one.** The runtime layer is compiled against no
+  platform, so `runtime(kernel)` keeps requiring a clock; the package, which runs on one, gives it.
+- **A test waits for a state, bounded.** `waitFor` is given up at once when the state is not running, as legacy's
+  was, and later when it stops, the system closes, a signal aborts or a number of that state's own steps pass, so
+  a test is not left waiting for its own deadline and how busy other states are does not decide it. A wait begun
+  before its state starts is given up, since it could not tell a state not yet started from one that has stopped.
+  `fromEvents` sends a state runs of events drawn from a seed, each once the step the one before began has left,
+  so work that settles at once lands between two events, and holds what must hold after each. It runs that one
+  order: the package does not see `@apackdev/orderings`, which a test that wants every order uses on the
+  simulated host.
+- **A component's template is checked.** `type-tests/vue-templates` is a component as the app writes one, and
+  vue-tsc refuses each line marked as an error. vue-tsc reads a template through the compiler's JavaScript API,
+  which TypeScript 7 does not have, so it runs on TypeScript 6, installed beside it (`tools/templates.mjs`).
 
 A loop, and the only code that awaits:
 
@@ -557,10 +604,10 @@ contract's definition back, having checked it. The shape says the fields of each
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
 - **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
-  of its system with the events and asks each takes, the peers of its system, and the views it may follow. What a
-  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an
-  event that state does not take and rows of another type do not compile. Neither does a name that may be one of
-  several, nor work written for no net, which could ask any name.
+  of its system with the events and asks each takes, the peers of its system, which a net with none need not name,
+  and the views it may follow. What a handler tells, what its work asks and what it follows are then held to it: a
+  name the net does not have, an event that state does not take and rows of another type do not compile. Neither
+  does a name that may be one of several, nor work written for no net, which could ask any name.
 - **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
   the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
   event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
@@ -661,11 +708,11 @@ What reading apack for them found:
   plain string.
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
-  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. An ask relays no
-  progress, so a call written as one has no `progress`. When work's `ask` relays the ask's progress (#216), a call
-  written as an ask gains a `progress` typed as the ask's: whichever of the two lands second adds it. A call has no
-  `from` and no `each` field: it is asked by a handler rather than by a field changing, and its key is what the
-  handler names, so its `args` reads the data whole, through `Read`, and what it was called with as read too.
+  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Work's `ask` passes
+  on what the ask reports, so a call written as one has a `progress`, given each update in its own step and typed
+  as the ask's progress; an ask that reports nothing gives its call none. A call has no `from` and no `each` field:
+  it is asked by a handler rather than by a field changing, and its key is what the handler names, so its `args`
+  reads the data whole, through `Read`, and what it was called with as read too.
   `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
@@ -730,8 +777,6 @@ about one of these.
 - **A handler above a state has to give that state's given fields** whenever it moves, since the door cannot tell
   whether the move enters the state or stays in it.
 - **Timer names are plain strings at the door**, where the names in `postpones` are checked.
-- **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's
-  progress into one input, as above, or the kernel is told of frames.
 
 ## Decided while the owner was away
 
@@ -806,9 +851,8 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   free in how it keeps a value, and what a component compares by identity changes only when the state does.
 - **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares
   that field, which is the same value where a step did not change it.
-- **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it
-  waiting, for the test's own deadline to end.
-- **A system is made for a kernel**, `runtime(kernel)`; the package's own `system` is made for `core/`.
+- **A system is made for a kernel**, `runtime(kernel)`, which is given a clock; the package's `system` is
+  `runtime(core)` on the real clock unless it is given one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
   over when it is asked for its commit.

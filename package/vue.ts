@@ -22,7 +22,7 @@ import {
 } from 'vue'
 import type { AnyEvent } from '../contract/index.ts'
 import type { Asks, Read, Shape, State } from '../door/index.ts'
-import { address, type Handle, type Shown, type System } from '../runtime/index.ts'
+import { address, type Handle, type Owned, type Shown, type System } from '../runtime/index.ts'
 
 const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
 
@@ -31,7 +31,7 @@ export type Child = <S extends Shape = Shape, E extends AnyEvent = AnyEvent, A e
   name: string,
   key?: string,
   of?: State<S, E, A>,
-) => Handle<S, E, A>
+) => Owned<S, E, A>
 
 /** A running state, as a component has it. */
 export interface Bound<V, E extends AnyEvent> {
@@ -91,7 +91,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
   const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
     state,
     send: (event) => system.send({ ref: refOf() }, event as never),
-    child: ((name: string, key?: string) => ({ ref: address(refOf(), name, key) })) as Child,
+    child: ((name: string, key?: string) => system.at(address(refOf(), name, key))) as Child,
   })
 
   /** Reads a state the window runs, by name. It keeps the last it read through a stop, until the state runs again. */

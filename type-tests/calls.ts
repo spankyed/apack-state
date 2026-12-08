@@ -9,9 +9,12 @@ type Asks = {
   COMMIT: { args: { message: string; amend?: boolean }; answer: string }
   STAGE_HUNK: { args: { path: string; hunk: number }; answer: void }
   UPLOAD: { args: { file: string }; answer: string }
+  SYNC: { args: {}; answer: string; progress: number }
 }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 const inNet = stateIn<Net>()
+type PeerNet = { here: {}; peers: { remote: { events: never; asks: Asks } }; views: {} }
+const withPeer = stateIn<PeerNet>()
 declare const flag: boolean
 
 // ---- Calls ----
@@ -390,6 +393,45 @@ export const callsReadOnly = [
         },
       }),
     }),
+  }),
+]
+
+// holds: call.built-by-kind
+export const askProgress = [
+  inNet<{ data: { seen: number }; calls: { sync: 'single'; ping: 'single' } }, never>()({
+    data: { seen: 0 },
+    calls: ({ single }) => ({
+      // What the ask reports is given to the call's `progress`, as the ask says it is
+      sync: single('svc', 'SYNC', {
+        progress: (update, { data }) => ({ data: { seen: data.seen + update } }),
+        done: () => {},
+      }),
+      ping: single('svc', 'PING', { done: () => {} }),
+    }),
+  }),
+  inNet<{ calls: { sync: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // @ts-expect-error and nothing else
+      sync: single('svc', 'SYNC', { progress: (_update: string) => {}, done: () => {} }),
+    }),
+  }),
+  inNet<{ calls: { ping: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // @ts-expect-error an ask that reports nothing gives its call no progress
+      ping: single('svc', 'PING', { progress: () => {}, done: () => {} }),
+    }),
+  }),
+  withPeer<{ calls: { sync: 'single'; ping: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // A peer's ask is typed the same
+      sync: single({ peer: 'remote' }, 'SYNC', { progress: (update) => void update.toFixed(), done: () => {} }),
+      // @ts-expect-error and gives nothing where it reports nothing
+      ping: single({ peer: 'remote' }, 'PING', { progress: () => {}, done: () => {} }),
+    }),
+  }),
+  // A state whose net is not known takes a progress of whatever its ask reports
+  state<{ calls: { sync: 'single' } }>()({
+    calls: ({ single }) => ({ sync: single('svc', 'SYNC', { progress: (update) => void update, done: () => {} }) }),
   }),
 ]
 

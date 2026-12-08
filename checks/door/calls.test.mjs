@@ -7,6 +7,7 @@ import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { bench, of, only } from '../../conformance/bench.ts'
 import { state } from '../../door/index.ts'
+import { host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -120,6 +121,49 @@ for (const [name, kernel] of kernels) {
         ],
       ],
       'an ask called with nothing asks with no args, and its done is given the answer, or the work’s failure as the ask’s',
+    )
+  })
+
+  test(`${name}: a call written as an ask is given what the ask reports, in order, before how it ended`, async () => {
+    const seen = []
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+    })
+    h.start(
+      'svc',
+      state()({
+        answers: {
+          SYNC: {
+            prepare: () => undefined,
+            work: (_input, { progress }) => (progress(1), progress(2), 'synced'),
+            done: (outcome) => outcome.ok && outcome.value,
+          },
+        },
+      }),
+    )
+    h.start(
+      's',
+      state()({
+        calls: ({ single }) => ({
+          sync: single('svc', 'SYNC', {
+            progress: (update) => void seen.push(update),
+            done: (outcome) => void seen.push(outcome),
+          }),
+          quiet: single('svc', 'SYNC', { done: (outcome) => void seen.push(outcome) }),
+        }),
+        on: { GO: (_event, { call }) => call('sync'), QUIET: (_event, { call }) => call('quiet') },
+      }),
+    )
+    await h.send('s', { type: 'GO' })
+    await h.settled()
+    await h.send('s', { type: 'QUIET' })
+    await h.settled()
+    equal(
+      seen,
+      [1, 2, { ok: true, value: 'synced' }, { ok: true, value: 'synced' }],
+      'each update as its own step, and one with no step for them is given its end alone',
     )
   })
 }

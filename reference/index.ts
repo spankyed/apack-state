@@ -1706,7 +1706,8 @@ const launchAnswer = (
       },
     ],
   }
-  w.out.push({ kind: 'launch', work: id, ref, fn, input })
+  // Its work answers the ask, so the launch names it: the host runs what settles it inside that ask's delivery
+  w.out.push({ kind: 'launch', work: id, ref, fn, input, ...(asked.from === undefined ? {} : { asked: asked.from }) })
 }
 
 /**
