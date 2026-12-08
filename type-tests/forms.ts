@@ -82,7 +82,23 @@ export const entering = [
       empty: {},
     },
   }),
+  stateIn<{ here: {}; peers: {}; views: Record<never, never> }>()<{ data: { n: number } }>()({
+    data: { n: 0 },
+    // @ts-expect-error nor in a net
+    entered: () => () => {},
+  }),
 ]
+// Where what it gives is `any`, the compiler cannot tell, and it is refused as the step runs
+declare const unread: any
+export const enteringUnread = state<Loading, E>()({
+  data: { ready: false, count: 0 },
+  initial: 'loading',
+  states: {
+    loading: { entered: () => unread },
+    shown: { data: { since: given } },
+    empty: {},
+  },
+})
 // holds: door.entered-steps
 // Each refusal says why, as what the compiler says of it
 type Refusal<T> = T extends Refused<infer W> ? W : 'none'

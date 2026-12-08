@@ -1002,17 +1002,10 @@ const analyseState = (
         const read = entered && handlerAt(entered.path, entered.on, entered.table)
         const outside = read ? [...read.to].filter((target) => !inside(target, declaring)) : []
         // The move an `entered` gives is made once the move has entered everything, and is not made where one an
-        // `entered` around it gave first has left its state
+        // `entered` around it gave first has left its state. One that never returns, throwing, keeps nothing the
+        // move did
         const first = [...enteredMoves].some((path) => path !== setup && around(path, setup))
-        if (
-          read &&
-          !read.unknown &&
-          !first &&
-          outside.length &&
-          outside.length === read.to.size &&
-          entered.stays === false
-        )
-          continue
+        if (read && !read.unknown && !first && outside.length === read.to.size && entered.stays === false) continue
         if (surelyTaken(alwaysRaised(by), declaring)) {
           mayBeHalted(label)
           continue

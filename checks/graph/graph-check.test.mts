@@ -1689,7 +1689,7 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
   ],
   // holds: graph.dead-is-said
   [
-    'what an `entered` arms or calls, where the move it gives leaves the state that declares it on every run and no `entered` around it may move first, is never made; where what it always raises is taken by a handler that leaves, it is begun and said for the budget, which may halt the step before that is taken; where its move stays, it is begun, and where it may do either, or an `entered` around it may move first, begun and said',
+    'what an `entered` arms or calls, where the move it gives leaves the state that declares it on every run and no `entered` around it may move first, is never made; where what it always raises is taken by a handler that leaves, it is begun and said for the budget, which may halt the step before that is taken; where its move stays, it is begun, and where it may do either, or an `entered` around it may move first, begun and said; and one that always throws, which keeps nothing the move did, begins nothing',
     () => {
       const entered = (s: string, inner?: string): [readonly string[], readonly string[], string[], boolean] => {
         const [g] = graphsIn(inS("{ type: 'AWAY' }", s, inner))
@@ -1734,6 +1734,30 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
         entered("entered: ({ call, data }) => (call('x'), data.k ? { at: 'idle' as const } : undefined),"),
         [['x in s: work, single'], [], ['nothing arms t in s, so nothing enters late', said('s')], false],
       )
+      deepStrictEqual(
+        entered("entered: ({ call, data }) => (call('x'), data.k ? { at: 'idle' as const } : { at: 's.b' as const }),"),
+        [['x in s: work, single'], [], ['nothing arms t in s, so nothing enters late', said('s')], false],
+      )
+      // And so where a move it may give could not be read, though every one that could leaves
+      deepStrictEqual(
+        entered(
+          "entered: ({ call, data }) => { call('x'); if (data.k) return { at: 'idle' as const }; return { at: data.where as string } },",
+        ),
+        [['x in s: work, single'], [], ['nothing arms t in s', said('s')], false],
+      )
+      deepStrictEqual(entered("entered: ({ call, data }) => (call('x'), { at: data.where as string }),"), [
+        ['x in s: work, single'],
+        [],
+        ['nothing arms t in s', said('s')],
+        false,
+      ])
+      // One that always throws keeps nothing the move did
+      deepStrictEqual(entered("entered: ({ call }) => { call('x'); throw new Error('no') },"), [
+        [],
+        [],
+        ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'],
+        true,
+      ])
       // Where one around it moves first and leaves its state, the move it gives is not made
       deepStrictEqual(
         entered(
@@ -1741,6 +1765,22 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
           "{ a: { entered: ({ call }) => (call('x'), { at: 'idle' as const }) }, b: {} }",
         ),
         [['x in s: work, single'], [], ['nothing arms t in s, so nothing enters late', said('s.a')], false],
+      )
+      // An `entered` around it that moves nowhere does not move first
+      deepStrictEqual(
+        entered(
+          'entered: () => undefined,',
+          "{ a: { entered: ({ call }) => (call('x'), { at: 'idle' as const }) }, b: {} }",
+        ),
+        [[], [], ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'], true],
+      )
+      // And so where one around it could not be read, which may move first, and arm anything
+      deepStrictEqual(
+        entered(
+          'entered: ({} as any),',
+          "{ a: { entered: ({ call }) => (call('x'), { at: 'idle' as const }) }, b: {} }",
+        ),
+        [['x in s: work, single'], ['t'], [said('s.a')], false],
       )
     },
   ],
@@ -1888,9 +1928,13 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
             "{ a: { entered: () => ({ at: 'idle' }) }, b: {} }",
           ),
         ],
-        // `s.b` is entered, and its `entered` leaves, raises what leaves, or is not written
-        // out; `s.a` is left, and its exit raises what leaves.
+        // `s.b` is entered, and its `entered` leaves, may move where it is not read, raises what leaves, or is not
+        // written out; `s.a` is left, and its exit raises what leaves.
         ['IN', inS("{ type: 'IN' }", `on: { ${into} },`, "{ a: {}, b: { entered: () => ({ at: 'idle' }) } }")],
+        [
+          'IN',
+          `declare const where: string\n${inS("{ type: 'IN' }", `on: { ${into} },`, '{ a: {}, b: { entered: () => ({ at: where }) } }')}`,
+        ],
         [
           'IN',
           inS(

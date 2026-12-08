@@ -891,16 +891,18 @@ for (const [name, kernel] of kernels) {
     sys.start('pack/log', state()({ on: { LINE: (event) => void heard.push(`log ${event.line}`) } }))
     let send
     const kid = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } })()({
-      data: { path: 'p' },
+      data: { path: 'p', noted: false },
       initial: 'open',
       on: { CLOSE: () => ({ at: 'closed' }) },
       states: {
         open: {
-          effect: ({ data, tell, report }) => {
+          internal: { NOTED: (_, { data }) => ({ data: { ...data, noted: true } }) },
+          effect: ({ data, tell, report, raise }) => {
             send = { tell, report }
             tell('shell', { type: 'OPENED', path: data.path })
             tell('log', { type: 'LINE', line: data.path })
             report({ type: 'READY', path: data.path })
+            raise({ type: 'NOTED' })
           },
         },
         closed: {},
@@ -922,6 +924,7 @@ for (const [name, kernel] of kernels) {
     )
     equal(sys.read(parent).data.ready, ['p'], 'and its starter is reported to')
     const child = sys.child(parent, 'kid')
+    equal(sys.read(child).data.noted, true, 'and its state keeps the internal handlers it declares')
     sys.send(child, { type: '@apackdev/state/effect open', to: 'log', event: { type: 'LINE', line: 'outside' } })
     await sys.settled()
     equal(heard.length, 2, 'what is sent from outside under the type it sends with is not it')
