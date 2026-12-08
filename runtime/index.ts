@@ -18,6 +18,7 @@ import {
   type StartKey,
   type State,
   type TakesNothing,
+  type Written,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
@@ -204,7 +205,7 @@ export interface Options {
 
 /** What a program's `ask` is given after the name: what it asks with, left out where the ask takes nothing, and how. */
 type AskedBy<Q extends AskShape> = [
-  args: NoInfer<Read<Q['args']>>,
+  args: NoInfer<Read<Written<Q['args']>>>,
   progress?: (updates: readonly Q['progress'][]) => void,
   how?: Delivering,
 ] extends infer Given extends unknown[]

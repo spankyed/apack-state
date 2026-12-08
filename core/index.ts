@@ -17,6 +17,7 @@ import {
   type Data,
   type Def,
   defined,
+  noArgs,
   type Exit,
   type Follows,
   forwarding,
@@ -2540,8 +2541,9 @@ const askFor = (
   key: string | undefined,
 ): Omit<Wanted, 'at'> | undefined => {
   const given = declared.args
-  const args = given === undefined ? (kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
-  if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
+  const none = noArgs(given)
+  const args = none ? (kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
+  if (!none && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
   freeze(args)

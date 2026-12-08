@@ -1,6 +1,6 @@
 // What the door's builders of calls and timers hand a kernel, on both kernels: a timer of each kind with and without
 // options, a call's handlers given what it was called with or nothing, and a call written as an ask, whose `done` is
-// given how the ask ended.
+// given how the ask ended. An `args` that is no function, a call's or any declaration's, is handed on to be refused.
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok } from 'node:assert'
@@ -101,13 +101,25 @@ for (const [name, kernel] of kernels) {
     )
   })
 
-  test(`${name}: what is no table of options, or not where the builder reads it, is handed on to the kernel, which refuses it`, () => {
+  test(`${name}: what is no table of options, or not where the builder reads it, or an args that is no function, is handed on to the kernel, which refuses it`, () => {
     for (const [what, build] of [
       ['a timer', { arms: ({ single }) => ({ t: single(5) }) }],
       ['a call', { calls: ({ single }) => ({ c: single(5) }) }],
       ['an ask', { calls: ({ single }) => ({ c: single('svc', 'GET', 5) }) }],
       // Its own work is built from one argument and an ask from three: two are neither, whatever the first is
       ['two arguments', { calls: ({ single }) => ({ c: single({ work: () => {} }, 'GET') }) }],
+      // An `args` that is no function, and not `undefined`, which is none, is the call's to be refused for
+      ['a call whose args is no function', { calls: ({ single }) => ({ c: single({ args: 5, work: () => {} }) }) }],
+      ['an ask whose args is no function', { calls: ({ single }) => ({ c: single('svc', 'GET', { args: 5 }) }) }],
+      [
+        'a follow whose args is no function',
+        { follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args: 5 }) }) },
+      ],
+      [
+        'a load whose args is no function',
+        { loads: (load) => ({ l: load('svc', 'GET', { args: 5, done: () => {} }) }) },
+      ],
+      ['a start whose args is no function', { starts: (start) => ({ c: start({ state: state()({}), args: 5 }) }) }],
     ]) {
       const b = bench(kernel)
       const out = b.start('s', state()(build))
@@ -178,7 +190,40 @@ for (const [name, kernel] of kernels) {
           { ok: false, failure },
         ],
       ],
-      'an ask called with nothing asks with no args, and its done is given the answer, or the work’s failure as the ask’s',
+      'an ask called with nothing asks with {}, and its done is given the answer, or the work’s failure as the ask’s',
+    )
+  })
+
+  test(`${name}: the work of a call of the state's own, called with nothing, is given nothing, where an ask's asks with {}`, async () => {
+    const inputs = []
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+    })
+    h.start(
+      's',
+      state()({
+        calls: ({ single }) => ({
+          own: single({ work: (input) => void inputs.push(['own', input]) }),
+          written: single({ args: undefined, work: (input) => void inputs.push(['written', input]) }),
+        }),
+        on: {
+          OWN: (_event, { call }) => call('own'),
+          WRITTEN: (_event, { call }) => call('written'),
+        },
+      }),
+    )
+    await h.send('s', { type: 'OWN' })
+    await h.send('s', { type: 'WRITTEN' })
+    await h.settled()
+    equal(
+      inputs,
+      [
+        ['own', undefined],
+        ['written', undefined],
+      ],
+      'its work is handed undefined, its args left out or written undefined',
     )
   })
 

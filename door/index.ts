@@ -13,6 +13,7 @@ import {
   type given,
   isAnswered,
   isAwaits,
+  noArgs,
   type Peer,
   type Prepared,
   prepared as preparedPlain,
@@ -236,9 +237,9 @@ type AsksNamed<N extends Net, K> = Named<N, K> extends { readonly asks: infer A 
 type Shaped<Q> = Q extends AskShape ? Q : never
 /**
  * Whether what an ask or a view is given may be left out, the same for every form that asks: where `{}` is all it
- * needs, as an object whose every field may be left out is, or where it is `undefined` and nothing else. Left out,
- * the asker hands `{}`, which is a value of the first and, of the second, what `legacy` handed. A union of
- * `undefined` with anything else is written, since `{}` is a value of neither.
+ * needs, as an object whose every field may be left out is, or where it is `undefined` or `void` and nothing else.
+ * Left out, the asker hands `{}`, which is a value of the first and, of the second, what `legacy` handed. A union of
+ * either with anything else is written, since `{}` is a value of neither.
  */
 export type TakesNothing<Args> = {} extends Args
   ? true
@@ -249,13 +250,19 @@ export type TakesNothing<Args> = {} extends Args
       ? true
       : false
 /**
+ * What is written in an ask's place for its arguments: what they are, with `void` read as `undefined`. A place that
+ * takes `void` may be left out where it stands last, so without this one of text or `void` would be left out where
+ * `TakesNothing` says it is written.
+ */
+export type Written<Args> = Args extends void ? undefined : Args
+/**
  * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
  * a progress. What is written is a value of them, so `undefined` is written only where they take it.
  */
 type AskGiven<Q, P> =
   TakesNothing<Shaped<Q>['args']> extends true
-    ? [] | [args: Read<Shaped<Q>['args']>, progress?: (this: void, updates: readonly P[]) => void]
-    : [args: Read<Shaped<Q>['args']>, progress?: (this: void, updates: readonly P[]) => void]
+    ? [] | [args: Read<Written<Shaped<Q>['args']>>, progress?: (this: void, updates: readonly P[]) => void]
+    : [args: Read<Written<Shaped<Q>['args']>>, progress?: (this: void, updates: readonly P[]) => void]
 type AsksOfPeer<N extends Net, K extends keyof PeersOf<N>> = PeersOf<N>[K] extends {
   readonly asks: infer A extends Asks
 }
@@ -1762,13 +1769,19 @@ const calling =
     const made: Record<string, unknown> = {
       ...present(policy),
       kind,
-      // Given the key first for an `each`, then what it was called with where it was called with anything. An ask
-      // called with nothing asks with `{}`, as every form that leaves its arguments out does
-      args: (input: unknown, data: unknown, key: unknown): unknown => {
-        const box = input as Box
-        if (typeof args === 'function') return (args as Fn)(...(kind === 'each' ? [key] : []), ...box, data)
-        return box.length > 0 ? box[0] : own ? undefined : {}
-      },
+      // Given the key first for an `each`, then what it was called with where it was called with anything. Where
+      // its `args` is no function, left out or written `undefined`, an ask called with nothing asks with `{}`, as
+      // every form that has none does, and its own work is given nothing. What is neither is handed on as it is, for
+      // a kernel to refuse
+      args: noArgs(args)
+        ? (input: unknown): unknown => {
+            const box = input as Box
+            return box.length > 0 ? box[0] : own ? undefined : {}
+          }
+        : typeof args === 'function'
+          ? (input: unknown, data: unknown, key: unknown): unknown =>
+              (args as Fn)(...(kind === 'each' ? [key] : []), ...(input as Box), data)
+          : args,
       // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
       work: own
         ? work

@@ -642,6 +642,13 @@ export const define = <D extends Def>(def: D): D => {
 /** Whether `define` built this definition. */
 export const defined = (def: unknown): boolean => typeof def === 'object' && def !== null && built().has(def)
 
+/**
+ * Whether a declaration's `args` is no function at all: left out, or written `undefined`, which are one thing here.
+ * Every form that asks where a declaration has none asks with `{}`, and each tells that by this, so none of them can
+ * read the key where another reads the value. What is anything else, a function or not, is the declaration's.
+ */
+export const noArgs = (args: unknown): args is undefined => args === undefined
+
 // ---- What a kernel is given ----
 
 /** Each is a whole number or `Infinity`: `budget` and `asks` at least 1, `keep` and `steps` at least 0. */

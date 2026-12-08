@@ -344,6 +344,49 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  test(`${name}: a load, a follow and a call whose args is written undefined are handed {}, as where it is left out`, async (t) => {
+    const followed = []
+    const { sys, defects } = make(t, kernel, {
+      views: (feature, view, args, rows) => (followed.push([view, args]), rows(1), () => {}),
+    })
+    const seen = []
+    const filter = undefined
+    const asker = state()({
+      data: { rows: 0, ended: [] },
+      on: { GO: (_event, { call }) => void call('ping') },
+      loads: (load) => ({
+        page: load('svc', 'PAGE', {
+          args: filter === undefined ? undefined : () => ({ page: filter }),
+          done: ended('page'),
+        }),
+        pinged: load('svc', 'PING', { args: undefined, done: ended('load') }),
+      }),
+      follows: (follow) => ({
+        count: follow({
+          feature: 'f',
+          view: 'count',
+          args: filter === undefined ? undefined : () => ({ page: filter }),
+          updated: (rows) => ({ data: { rows } }),
+        }),
+      }),
+      calls: ({ single }) => ({ ping: single('svc', 'PING', { args: undefined, done: ended('call') }) }),
+    })
+    sys.start('svc', answering(seen))
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    sys.send(a, { type: 'GO' })
+    await sys.settled()
+    equal(
+      Object.fromEntries(sys.read(a).data.ended),
+      { page: 'page 1', load: 'pong', call: 'pong' },
+      'each ask was answered, the page read from {}',
+    )
+    equal(seen, [{}, {}], 'the load and the call each handed {}')
+    equal(sys.read(a).data.rows, 1, 'the view was followed')
+    equal(followed, [['count', {}]], 'with {}')
+    equal(defects, [], 'with no defect')
+  })
+
   test(`${name}: an answer whose arguments may all be left out reads one of them where the asker left them out`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const asker = state()({

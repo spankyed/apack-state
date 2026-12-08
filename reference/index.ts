@@ -19,6 +19,7 @@ import {
   type Declared,
   type Def,
   defined,
+  noArgs,
   type Exit,
   type Follows,
   forwarding,
@@ -2372,8 +2373,9 @@ const DECLARED_NO_ARGS = Object.freeze({})
 /** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
 const askFor = (d: Decl, declared: Declared, data: Data, key: string | undefined): Wanted[number] | undefined => {
   const given = declared.args
-  const args = given === undefined ? (d.kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
-  if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
+  const none = noArgs(given)
+  const args = none ? (d.kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
+  if (!none && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
   freeze(args)

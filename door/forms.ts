@@ -15,6 +15,7 @@ import {
   isAnswered,
   isPrepared,
   type Next,
+  noArgs,
   prepared,
   type Signal,
   type WorkScope,
@@ -331,8 +332,8 @@ export const forms = (def: Def): Def => formsOf(def as Table, '', def) as Def
  */
 export const askLoad = (to: unknown, name: string, options: Table): Table => {
   const { done, progress, ...rest } = options
-  // One that says nothing of what it asks with asks with `{}`, as every form that leaves its arguments out does
-  const given = 'args' in options ? (input: unknown): unknown => input : (): unknown => ({})
+  // One whose `args` is no function, left out or written `undefined`, asks with `{}`, as every form that has none does
+  const given = noArgs(options['args']) ? (): unknown => ({}) : (input: unknown): unknown => input
   return {
     ...rest,
     work: (input: unknown, scope: WorkScope) =>
