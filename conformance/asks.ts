@@ -502,4 +502,36 @@ export const asks: readonly Case[] = [
       equal(ran, [], 'and its done never runs')
     },
   },
+
+  // holds: answer.launch-names-its-ask
+  {
+    name: 'the work of an answer names the ask it answers, a kept one by its own asker, and no other work names one',
+    run: (kernel) => {
+      const work = (): void => {}
+      const state = define({
+        data: { keys: ['k'] },
+        initial: 'open',
+        run: { work },
+        loads: { read: { work, done: () => {} } },
+        answers: { SAVE: { work, done: () => 'saved' } },
+        on: { WAIT: () => ({ at: 'waiting' }), OPEN: () => ({ at: 'open' }) },
+        states: { open: {}, waiting: { postpones: ['SAVE'] } },
+      })
+      const b = bench(kernel)
+      const started = of(b.start('s', state), 'launch')
+      equal(
+        started.map((launch) => 'asked' in launch),
+        [false, false],
+        'what a state runs and loads of its own names no ask',
+      )
+      equal(only(b.ask('s', 'SAVE', 'asker'), 'launch').asked, 'asker', 'an answer’s work names whoever asked')
+      b.event('s', 'WAIT')
+      equal(of(b.ask('s', 'SAVE', 'kept'), 'launch'), [], 'a kept ask launches nothing')
+      equal(
+        only(b.event('s', 'OPEN'), 'launch').asked,
+        'kept',
+        'and once it is handled, in a step another input began, its work names the ask it was kept for',
+      )
+    },
+  },
 ]

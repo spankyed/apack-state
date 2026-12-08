@@ -690,13 +690,17 @@ export interface StepLog {
 export type Output =
   /** Readers and subscribers are shown the new configuration. */
   | { readonly kind: 'publish'; readonly changed: readonly string[] }
-  /** Call `fn(input, { signal })`, and say how it ended as `settled`. */
+  /**
+   * Call `fn(input, { signal })`, and say how it ended as `settled`. The work of an answer names the ask it answers
+   * by its asker's token, as `asked`, so a runtime can say whose a later step about it is. Other work names none.
+   */
   | {
       readonly kind: 'launch'
       readonly work: number
       readonly ref: string
       readonly fn: Work
       readonly input: unknown
+      readonly asked?: string
     }
   /**
    * Call `fn(input, { signal, report })`, keep what it gives under `hold`, and say how it ended as `acquired`.
