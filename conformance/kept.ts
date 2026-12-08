@@ -56,4 +56,32 @@ export const kept: readonly Case[] = [
       equal(once, idle, 'and no more than before it was entered')
     },
   },
+
+  // holds: step.keeps-what-is-live
+  {
+    name: 'a configuration is measured by what it reaches: a field, a place or an entry each, once, and no more',
+    run: (kernel) => {
+      /** How much a configuration keeps with one state running whose data is `data`. */
+      const keeping = (data: Record<string, unknown>): number => {
+        const b = bench(kernel)
+        b.start('s', define({ data }))
+        return kernel.size(b.config)
+      }
+      class Point {
+        readonly x = 1
+        readonly y = 2
+      }
+      const shared = { x: 1, y: 2 }
+      equal(
+        [
+          keeping({ list: [1, 2, 3] }) - keeping({ list: [1, 2] }),
+          keeping({ list: [] }) - keeping({ list: {} }),
+          keeping({ point: new Point() }) - keeping({ point: null }),
+          keeping({ a: shared, b: shared }) - keeping({ a: shared, b: null }),
+        ],
+        [1, 0, 0, 0],
+        'one more place keeps one more, a list keeps nothing but its places, what is not plain counts nothing, and what is held twice is counted once',
+      )
+    },
+  },
 ]

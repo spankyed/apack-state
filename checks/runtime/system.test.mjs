@@ -313,6 +313,11 @@ for (const [name, kernel] of kernels) {
       2,
       'tied where it says what caused it, and not where not',
     )
+    equal(
+      logs.filter(([, from]) => from !== undefined).at(-1)?.[2].handled[0]?.origin,
+      tie,
+      'and the entry of the handler that took what it was told carries the tie as its origin',
+    )
     equal([defects, told], [[], []], 'with no defect')
   })
 

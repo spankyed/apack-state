@@ -170,6 +170,10 @@ export const log: readonly Case[] = [
           NO: () => new Refusal('busy', 'later'),
           SLOW: { work: () => 0, done: () => 0 },
           LONG: () => awaits(() => 0),
+          TELLS: (_args, { tell }) => {
+            tell({ peer: 'window' }, { type: 'SHOWN' })
+            return 'told'
+          },
         },
       })
       const b = bench(kernel)
@@ -184,6 +188,14 @@ export const log: readonly Case[] = [
       )
       equal(logOf(b.ask('s', 'OK', 'a', undefined))?.sent, [{ kind: 'answer', to: 'a', outcome: 'ok' }], 'an answer')
       equal(logOf(b.ask('s', 'NO', 'b', undefined))?.sent, [{ kind: 'answer', to: 'b', outcome: 'busy' }], 'a refusal')
+      equal(
+        logOf(b.ask('s', 'TELLS', 'e', undefined))?.sent,
+        [
+          { kind: 'send', to: 'window', name: 'SHOWN' },
+          { kind: 'answer', to: 'e', outcome: 'ok' },
+        ],
+        'what one handler sent and answered, in the order of its outputs',
+      )
       const slow = only(b.ask('s', 'SLOW', 'c', undefined), 'launch').work
       equal(logOf(b.settle(slow))?.sent, [{ kind: 'answer', to: 'c', outcome: 'ok' }], 'what an answer’s done answers')
       const long = only(b.ask('s', 'LONG', 'd', undefined), 'launch').work

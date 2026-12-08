@@ -562,6 +562,8 @@ What reading apack for them found:
 - **What an answer awaits is typed through the answer.** `awaits(work, then?, failed?)` on the answer's scope holds
   the value work gives to `then`, and what `then` answers, or the value where there is no `then`, to the ask's answer,
   through a chain of them. An `awaits` from the contract, which is held to no ask, does not compile as an answer.
+  What a two-phase answer's `prepare` awaits, bare or beside a change, is held to the ask in the same way and is no
+  input of its work's: the work's input is what `prepare` hands on otherwise.
   `forward(to)` compiles only to a state or peer of the net whose ask of that name takes this ask's arguments and
   answers and refuses within what this ask may; a state this one started is forwarded to as any address is, since
   its address does not carry its definition.

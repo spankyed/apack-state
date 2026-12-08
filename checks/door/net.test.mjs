@@ -5,7 +5,7 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
-import { state, stateIn } from '../../door/index.ts'
+import { answered, state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -499,6 +499,19 @@ for (const [name, kernel] of kernels) {
           ),
         FORWARD: (_args, { forward }) => forward('notes'),
         KID: (_args, { forward, child }) => forward(child('kid')),
+        FAILS: (_args, { awaits }) =>
+          awaits(
+            () => {
+              throw new Error('no')
+            },
+            undefined,
+            (_failure, { tell, awaits }) => (
+              tell({ peer: 'window' }, { type: 'FAILED' }),
+              awaits(({ ask }) => ask('notes', 'AGAIN', 1))
+            ),
+          ),
+        BESIDE: (_args, { awaits }) => answered(awaits(({ ask }) => ask('notes', 'GET', 1))),
+        TWO: { work: () => 1, done: (_out, { awaits }) => awaits(({ ask }) => ask('notes', 'GET', 2)) },
       },
       on: { READ: (_event, scope) => void read.push(scope.read(scope.child('kid'))?.data) },
       states: {
@@ -510,7 +523,10 @@ for (const [name, kernel] of kernels) {
             ),
           },
         },
-        b: {},
+        b: {
+          exit: ({ tell }) => tell({ peer: 'window' }, { type: 'LEFT' }),
+          on: { BACK: () => ({ at: 'a' }) },
+        },
       },
     })
     const b = bench(kernel)
@@ -543,6 +559,23 @@ for (const [name, kernel] of kernels) {
     b.event('pack/s', 'READ')
     equal(read, [{ n: 7 }], 'a read of what child gave reads that state')
     equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and what runs at exit tells the name resolved')
+    equal(only(b.event('pack/s', 'BACK'), 'send').peer, 'pack/window', 'as does an exit')
+
+    asked.length = 0
+    const failing = only(b.ask('pack/s', 'FAILS', 'me'), 'launch').work
+    const failed = b.settle(failing, { ok: false, failure: { kind: 'failed', message: 'no' } })
+    equal(only(failed, 'send').peer, 'pack/window', 'what runs when awaited work fails tells the name resolved')
+    await run(failed)
+    equal(asked, ['pack/notes'], 'and what it awaits in turn asks it')
+
+    asked.length = 0
+    await run(b.ask('pack/s', 'BESIDE', 'me'))
+    equal(asked, ['pack/notes'], 'what an answer awaits beside a change asks the name resolved')
+
+    asked.length = 0
+    const two = only(b.ask('pack/s', 'TWO', 'me'), 'launch').work
+    await run(b.settle(two, { ok: true, value: 1 }))
+    equal(asked, ['pack/notes'], 'as does what a two-phase answer’s done awaits')
   })
 
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {

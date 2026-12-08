@@ -467,6 +467,12 @@ export interface Built<Kind extends string> {
   readonly [BUILT]: Kind
 }
 
+/**
+ * What prepare hands its work, of all it may return: what it awaits, or answers beside a change, is the answer's and
+ * no input. `never` where that is all it returns, since the work then never runs.
+ */
+type Handed<In> = In extends Awaits | Answered ? never : In
+
 interface Phases<
   R,
   H extends string,
@@ -482,12 +488,12 @@ interface Phases<
     args: Q['args'],
     scope: AnswerScope<R, H, E, I, Q, K>,
   ) =>
-    | Settled<In>
+    | Settled<Handed<In>>
     | PreparedWith<In, Next<R, H> | undefined>
     | Awaiting<Q>
     | AnsweredWith<Settled<Q['answer']> | Refusal | Awaiting<Q>, Next<R, H> | undefined>
   /** What it reports is for whoever asked, and is what the ask says its progress is. */
-  readonly work: Work<In, Out, Q extends { readonly progress: infer P } ? P : never, NetOf<R>>
+  readonly work: Work<Handed<In>, Out, Q extends { readonly progress: infer P } ? P : never, NetOf<R>>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
     outcome: Outcome<Out>,
@@ -781,23 +787,23 @@ export const state =
 type Fn = (...given: unknown[]) => unknown
 type Table = Readonly<Record<string, unknown>>
 
+/** What `read` is handed, as the address it reads: the one a `Started` holds, and anything else as it is. */
+const address = (to: unknown): string => {
+  try {
+    const started: unknown = (to as Readonly<Record<string, unknown>>)['started']
+    return (typeof started === 'string' ? started : to) as never
+  } catch {
+    // What cannot be read, `null` and `undefined` among it, is the kernel's to refuse, in a scope that fails its
+    // handler
+    return to as never
+  }
+}
+
 /**
  * Whom a handler in a net tells or its work asks, as each is to be handed on: a name resolved, a peer's name
  * resolved, and the address a `Started` holds. What is none of these is handed on as it is, to be refused as it
  * would be.
  */
-/** What `read` is handed, as the address it reads: the one a `Started` holds, and anything else as it is. */
-const address = (to: unknown): string => {
-  if (to === null || typeof to !== 'object') return to as never
-  try {
-    const started: unknown = (to as Readonly<Record<string, unknown>>)['started']
-    return (typeof started === 'string' ? started : to) as never
-  } catch {
-    // What cannot be read is the kernel's to refuse, in a scope that fails its handler
-    return to as never
-  }
-}
-
 const whom = (to: unknown, named: (name: string) => string): string | Peer => {
   if (typeof to === 'string') return named(to)
   if (to === null || to === undefined) return to as never

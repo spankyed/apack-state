@@ -217,11 +217,46 @@ export const awaiting = [
     answers: (answer) => ({
       // A two-phase answer's prepare and done may await too
       GET: answer('GET', {
-        prepare: (_args, { awaits }) => awaits(async () => 1),
-        work: async () => 1,
+        // What it awaits is no input of the work's, which is what it hands on otherwise
+        prepare: (args, { awaits }) => (args.by > 0 ? awaits(async () => 1) : args.by),
+        work: async (input) => input + 1,
         done: (_outcome, { awaits }) => awaits(async () => 2),
       }),
+      SAVE: answer('SAVE', {
+        prepare: (args, { awaits }) =>
+          args.text === ''
+            ? answered(
+                awaits(async () => true),
+                { at: 'b' },
+              )
+            : args.text,
+        work: async (input) => input.length > 0,
+        done: () => true,
+      }),
     }),
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({
+      GET: answer('GET', {
+        // @ts-expect-error what another ask awaits answers within that ask's answer
+        prepare: () => another,
+        work: async () => 1,
+        done: () => 1,
+      }),
+    }),
+  }),
+  define({
+    ...base,
+    answers: {
+      // A failure handled where nothing makes the answer of what the work gives
+      GET: (_args, { awaits }) =>
+        awaits(
+          async () => 1,
+          undefined,
+          (failure, { refuse }) => refuse('missing', failure.message),
+        ),
+    },
   }),
   define({
     ...base,
@@ -281,6 +316,7 @@ type Pack = {
     chatty: { events: never; asks: { GET: { args: { by: number }; answer: 1; progress: string } } }
   }
   peers: {
+    far: { events: never; asks: { SAVE: { args: { text: string }; answer: boolean; progress: { done: number } } } }
     backend: { events: never; asks: { GET: { args: { by: number }; answer: number } } }
     wrong: { events: never; asks: { GET: { args: { by: number }; answer: string } } }
   }
@@ -335,6 +371,20 @@ export const passing = [
             for (const update of updates) progress(update)
           })
           return ended.ok ? ended.value : false
+        }),
+    },
+  }),
+  // And so is what a peer's ask reports, or a state's this one started, whose definition its address does not carry
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask, progress }) => {
+          const ended = await ask({ peer: 'far' }, 'SAVE', args, (updates) => {
+            for (const update of updates) progress({ done: update.done })
+          })
+          const started = await ask(kid, 'SAVE', args, (updates) => void updates.length)
+          return ended.ok && started.ok ? ended.value : false
         }),
     },
   }),
