@@ -142,6 +142,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'handler.called-unbound',
+    says: 'Every function a definition gives is called unbound: one that declares a `this` does not compile, wherever it goes, a handler, an answer or its phases, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded and the function its table is built in, `initial`, `setup`, a timer’s `expired` and an invariant.',
+    from: 'legacy types, `this: void` on every callback',
+    needs: TYPES,
+  },
+  {
     id: 'handler.innermost-first',
     says: 'Of the states on the active path that handle an event or an ask, the innermost handles it.',
     from: `${PAPER} §4.2`,
@@ -222,6 +228,30 @@ export const CLAIMS = [
     id: 'data.follows-the-path',
     says: 'The fields a handler may read and write are those of the states on its active path, and a move that leaves a required field ungiven does not compile.',
     from: `${PAPER} §4.1`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.read-only-through',
+    says: 'What an author is handed of data cannot be written: in a handler’s or any scope, in `initial`, in an `args` and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of an object is not assigned however far in it is. What was read is handed on as it is wherever a value of its type goes: raised, told, reported, given back as a change, answered, reported as progress, sent and started with.',
+    from: 'legacy types, `Read`',
+    needs: TYPES,
+  },
+  {
+    id: 'data.invariant-typed',
+    says: 'An invariant of a state reads the value of its run while that state is active: where it is, typed as a path at or inside that state, and the fields of the states on that path, narrowed by where it is. It reads no field of a state off that path, a compound state none of a child’s until it knows which child it is at, changes nothing it reads, takes no scope, and gives whether it holds or why not as text.',
+    from: 'legacy type-tests, invariants.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'data.field-one-owner',
+    says: 'A state does not declare a field, with a value or as given, that a state around it declares, however far in it is and however the value written for it is typed, and the refusal names each such field. States beside each other may each declare a field of one name.',
+    from: 'legacy types, `NoShadowed`',
+    needs: TYPES,
+  },
+  {
+    id: 'data.given-typed',
+    says: 'A field a shape marks as given is given wherever its state is entered, by a move, by the state that starts it and by whoever starts it in a system, whether or not the shape writes it as one that may be left out, and is given a value of its type: `undefined` only where its type says it may be.',
+    from: 'legacy type-tests, starts.ts',
     needs: TYPES,
   },
   {
@@ -312,6 +342,12 @@ export const CLAIMS = [
     from: `${GUARANTEES}, Atomicity and delivery`,
     needs: BEHAVIOUR,
   },
+  {
+    id: 'work.no-progress-unneeded',
+    says: 'Work that declares no progress is handed none: it is called with its signal and its way to ask alone, and what stands for progress in its scope is `undefined`, which cannot be called or used as a value. Work that declares progress is handed somewhere to report it.',
+    from: 'legacy type-tests, own-work.ts',
+    needs: TYPES,
+  },
 
   // ---- A write of a state's own ----
   {
@@ -376,6 +412,18 @@ export const CLAIMS = [
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
   },
+  {
+    id: 'answer.two-phase-is-its-states',
+    says: 'A two-phase answer the builder made is the answer of the state it was made for: it is no answer of a state of another shape, nor of another state of the same root, and a table of answers written as it is, not through the builder, takes steps and no two-phase answer.',
+    from: 'legacy type-tests, answers.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'answer.refusal-is-an-error',
+    says: '`isRefusal` takes only an `Error` that carries a refusal’s mark, so what it takes is narrowed to a refusal and so to an `Error`, and what it does not take is left as it was. A value that carries the mark and is no `Error` is no refusal: an answerer that returns one answers it as a value, and one that throws it has failed.',
+    from: 'legacy type-tests, refusals.ts',
+    needs: { types: 2, conformance: 1 },
+  },
 
   // ---- Postponement ----
   {
@@ -439,6 +487,12 @@ export const CLAIMS = [
     says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.from-narrows-args',
+    says: 'What is started, followed or loaded is asked from the fields its `from` names, which are fields its state has, and its `args` is given those fields and no other: an empty table for `from: []`. One declared for each key of a field names that field, a list of text or a table, as `each`, is given its key first and then the fields named, or its key alone where it names none, and is not also asked from that field. A `from` of `undefined` is none, one that may be `undefined` may give no fields, and one typed `any` gives none. Whether there is one or one for each key cannot go by a value, a misspelt option is refused, and the fields may be given outright as type arguments.',
+    from: 'legacy type-tests, follows.ts, loads.ts and starts.ts',
+    needs: TYPES,
   },
 
   // ---- What a state holds ----

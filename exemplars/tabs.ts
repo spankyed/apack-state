@@ -18,6 +18,7 @@ const tab = (read: Read) =>
     data: { path: given, text: null },
     loads: (load) => ({
       file: load({
+        from: ['path'],
         args: (data) => data.path,
         work: (path: string, { signal }) => read(path, () => signal.aborted),
         done: (outcome, { data, report }) => {
@@ -37,9 +38,8 @@ export const editor = (read: Read) =>
     data: { open: [], ready: [] },
     starts: (start) => ({
       tab: start({
-        from: ['open'],
-        each: (data) => data.open,
-        args: (_data, path) => ({ path }),
+        each: 'open',
+        args: (path) => ({ path }),
         state: tab(read),
       }),
     }),
