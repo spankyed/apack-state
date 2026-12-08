@@ -1397,6 +1397,30 @@ export const edges: readonly Case[] = [
         of(twice, 'defect')[0]?.message.includes('ran the handler twice'),
         'and the defect says the store ran it twice',
       )
+      // One that keeps the second run's refusal to itself is not believed either
+      let hush = false
+      const hushing = bench(kernel, {
+        unit: <T>(run: () => T): T => {
+          if (!hush) return run()
+          const value = run()
+          try {
+            run()
+          } catch {}
+          return value
+        },
+      })
+      hushing.start('s', counting)
+      hush = true
+      const hushed = hushing.event('s', 'GO')
+      equal(
+        [logOf(hushed)?.handled[0]?.outcome, hushing.read('s')?.data, of(hushed, 'send')],
+        ['threw', { n: 0 }, []],
+        'a unit that runs the handler twice and keeps the refusal to itself fails it all the same',
+      )
+      ok(
+        of(hushed, 'defect')[0]?.message.includes('ran the handler twice'),
+        'and the defect says the store ran it twice',
+      )
 
       // A call after the unit has returned runs nothing, whether or not the unit ran the handler before it returned
       for (const before of [true, false]) {
