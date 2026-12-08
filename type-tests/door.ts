@@ -136,10 +136,15 @@ export const synchronous = [
     // @ts-expect-error a handler of what the state raised is a step as any other
     internal: { TICK: async () => {} },
   }),
-  define({
+  state<S & { arms: { idle: 'single' } }, E, A>()({
     ...base,
     // @ts-expect-error and so is what runs when a timer expires
-    arms: { idle: { after: 1, expired: async () => {} } },
+    arms: ({ single }) => ({ idle: single({ after: 1, expired: async () => {} }) }),
+  }),
+  state<S & { calls: { save: 'single' } }, E, A>()({
+    ...base,
+    // @ts-expect-error and what runs when a call is done
+    calls: ({ single }) => ({ save: single({ work: () => 1, done: async () => {} }) }),
   }),
   define({
     ...base,
@@ -409,12 +414,12 @@ export const postponed = [
 export const notCancelled = [
   define({
     ...base,
-    // @ts-expect-error a handler is given nothing that cancels work
+    // @ts-expect-error a handler cancels only a call its shape names, and a write is none
     on: { INC: (_event, scope) => void scope.cancel('save') },
   }),
   define({
     ...base,
-    // @ts-expect-error and nothing that starts work beside what its state declares
+    // @ts-expect-error and calls only those, so it starts no work beside what its state declares
     on: { INC: (_event, scope) => void scope.call('save') },
   }),
   define({
@@ -607,10 +612,11 @@ const maybe = state<MaybeShape, E>()({
 const later: string[] & { then: () => void } = Object.assign(['a'], { ['then' as const]: () => {} })
 type ParentShape = { data: { keys: string[]; page: number; rows: string[] } }
 const parent = state<ParentShape, never, {}, Ready>()
+const reading = state<ParentShape & { loads: { read: 'single' } }, never, {}, Ready>()
 const fields = { data: { keys: [] as string[], page: 0, rows: [] as string[] } }
 
 export const declared = [
-  parent({
+  reading({
     ...fields,
     internal: { READY: (event, { child }) => void child('kid', event.id) },
     starts: (start) => ({
@@ -624,7 +630,7 @@ export const declared = [
         args: (data) => data.page,
         feature: 'f',
         view: 'v',
-        updated: (rows: string[], { key, reload }) => (reload('read', key), { data: { rows } }),
+        updated: (rows: string[], { reload }) => (reload('read'), { data: { rows } }),
       }),
     }),
     loads: (load) => ({

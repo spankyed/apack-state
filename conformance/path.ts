@@ -18,9 +18,9 @@ export const path: readonly Case[] = [
       const marked = (name: string): Pick<Def, 'setup' | 'arms'> => ({
         setup: ({ arm }) => {
           entered.push(name)
-          arm('t')
+          arm(name)
         },
-        arms: { t: { after: 1, expired: () => {} } },
+        arms: { [name]: { after: 1, expired: () => {} } },
       })
       const state = define({
         ...marked('root'),
@@ -174,7 +174,7 @@ export const path: readonly Case[] = [
         'a start that does not give the field starts nothing',
       )
       b.start('s', state, { id: 7 })
-      equal(b.read('s'), { at: 'a', data: { id: 7 } }, 'and one that gives it starts')
+      equal(b.read('s'), { at: 'a', data: { id: 7 }, pending: {}, armed: {} }, 'and one that gives it starts')
 
       const refused = b.event('s', carrying('IN', {}))
       equal(
@@ -183,7 +183,11 @@ export const path: readonly Case[] = [
         'a move that does not give the entered state’s field is refused',
       )
       b.event('s', carrying('IN', { name: 'n' }))
-      equal(b.read('s'), { at: 'b', data: { id: 7, name: 'n' } }, 'and one that gives it is made')
+      equal(
+        b.read('s'),
+        { at: 'b', data: { id: 7, name: 'n' }, pending: {}, armed: {} },
+        'and one that gives it is made',
+      )
 
       const unset = b.event('s', 'UNSET')
       equal([b.read('s')?.data['id'], of(unset, 'defect').length], [7, 1], 'and a field is not set back to the mark')
@@ -250,7 +254,7 @@ export const path: readonly Case[] = [
         )
       }
       b.start('s', define({ data: { n: 0 }, initial: 'a', states: { a: { data: { m: 1 } } } }))
-      equal(b.read('s'), { at: 'a', data: { n: 0, m: 1 } }, 'and one with nothing wrong is')
+      equal(b.read('s'), { at: 'a', data: { n: 0, m: 1 }, pending: {}, armed: {} }, 'and one with nothing wrong is')
       const beside = define({
         initial: 'w',
         states: {

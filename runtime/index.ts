@@ -2,7 +2,7 @@
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
 import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
-import type { AskEnded, Asks, AskShape, DataAt, Paths, Shape, State } from '../door/index.ts'
+import type { AskEnded, Asks, AskShape, DataAt, InFlight, Paths, Shape, State } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
 export type { Clock, Store, Tie }
@@ -17,10 +17,14 @@ export interface Handle<S extends Shape = Shape, E extends AnyEvent = never, A e
   readonly [HANDLE]?: { readonly shape: S; readonly takes: (event: E) => void; readonly asks: A }
 }
 
-/** What a reader is shown of a state: where it is, and the fields of the states on the way there. */
-export type Shown<S> = [Paths<S>] extends [never]
+/**
+ * What a reader is shown of a state: where it is, the fields of the states on the way there, and what the calls,
+ * reads and timers its shape names have in flight.
+ */
+export type Shown<S> = ([Paths<S>] extends [never]
   ? { readonly at: ''; readonly data: Readonly<DataAt<S, ''>> }
-  : { [P in Paths<S>]: { readonly at: P; readonly data: Readonly<DataAt<S, P>> } }[Paths<S>]
+  : { [P in Paths<S>]: { readonly at: P; readonly data: Readonly<DataAt<S, P>> } }[Paths<S>]) &
+  InFlight<S>
 
 /** What a state must be given to be started: nothing, where its shape marks no field as given. */
 export type Giving<S> = S extends { readonly given: infer G } ? [given: G] : []

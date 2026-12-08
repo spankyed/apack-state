@@ -24,10 +24,26 @@ export type AnyEvent = { readonly type: string }
  */
 export type Data = Readonly<Record<string, unknown>>
 
-/** What a reader sees of one running state: where it is, as a path from its root (`''` at the root), and its data. */
+/**
+ * What one call or load has in flight: whether it has, for a single call and a load with no `each`; the keys that
+ * have, each `true`, for an `each`; and how many have, those waiting for a slot included, for a `many` call.
+ */
+export type Pending = boolean | number | Readonly<Record<string, true>>
+
+/** Whether one timer is set, or, for one set for each key, the keys it is set for, each `true`. */
+export type Armed = boolean | Readonly<Record<string, true>>
+
+/**
+ * What a reader sees of one running state: where it is, as a path from its root (`''` at the root), its data, and
+ * what it has in flight. `pending` names every call and every load its definition declares, in any of its states,
+ * and `armed` every timer; one whose state is not active has nothing in flight. The tables of names and of keys
+ * have no prototype, so a name or a key is never read as something an object inherits.
+ */
 export interface Value {
   readonly at: string
   readonly data: Data
+  readonly pending: Readonly<Record<string, Pending>>
+  readonly armed: Readonly<Record<string, Armed>>
 }
 
 /** Marks a field of `data` that whoever enters the state, or starts it, must give. */
@@ -68,10 +84,25 @@ export interface StepScope {
   readonly raise: (event: AnyEvent) => void
   /** Tells a state of this system, handled later in this step, or a peer, which is sent it when the step leaves. */
   readonly tell: (to: string | Peer, event: AnyEvent) => void
-  /** Sets a timer declared under `arms` on this state or one above it. `ms` is needed where it declares no `after`. */
-  readonly arm: (name: string, ms?: number) => void
-  /** Takes a timer back. */
-  readonly disarm: (name: string) => void
+  /**
+   * Sets a timer declared under `arms` on this state or one above it. `ms` is needed where it declares no `after`.
+   * `key` names which of a timer declared for each key, and is given to no other.
+   */
+  readonly arm: (name: string, ms?: number, key?: string) => void
+  /** Takes a timer back: for one declared for each key, the key named, or every key where none is. */
+  readonly disarm: (name: string, key?: string) => void
+  /**
+   * Calls a call declared under `calls` on this state or one above it, once the handler has returned and its change
+   * is made: its `args` is given `input` and the data as the change left it. `key` names which of an `each`, and is
+   * given to no other. It is launched when the step leaves, and undone with a handler that fails.
+   */
+  readonly call: (name: string, input?: unknown, key?: string) => void
+  /**
+   * Takes back a call in flight, and drops one waiting for a slot, once the handler has returned, in the order it
+   * was written among its calls. Its `done` never runs. For an `each` the key named, or every key where none is; for
+   * a `many`, every one.
+   */
+  readonly cancel: (name: string, key?: string) => void
   /**
    * Hands the state that started this one an event, handled later in this step as one that state raised. A state
    * nothing started has nobody to hand it to, and it is ignored.
@@ -291,6 +322,20 @@ export interface Loads extends Declared {
   readonly work: Work
   readonly done: (outcome: WorkOutcome, scope: KeyedScope) => Next | void
   readonly progress?: (update: unknown, scope: KeyedScope) => Next | void
+  /** For one with an `each`: how many keys may be read at once. The rest wait for a slot, in the order asked. */
+  readonly concurrency?: number
+  /**
+   * Asks it again `ms` after each read settles, with what it was asked, for as long as it is asked for: a timer of
+   * its own for each key, set as the read's `done` runs. `first: 'after'` waits `ms` before the first read too, as
+   * the state is entered and as a key is added; a reload, or args that change, reads at once. At least 1.
+   */
+  readonly every?: number | Poll
+}
+
+/** How often a load is asked again, and whether it waits before its first read. */
+export interface Poll {
+  readonly ms: number
+  readonly first?: 'immediately' | 'after'
 }
 
 /**
@@ -301,7 +346,36 @@ export interface Arm {
   readonly after?: number
   /** What setting it does while it is set: start it again (the default), or nothing. */
   readonly whenArmed?: 'restart' | 'ignore'
-  readonly expired: (scope: StepScope) => Next | void
+  /** One timer for each key it is set for, each with its own `whenArmed`. Without it, one. */
+  readonly each?: true
+  /** Runs as a handler of the state that declares it, given the key it was set for. */
+  readonly expired: (scope: KeyedScope) => Next | void
+}
+
+/** The scope of a call's handlers: the key it was called for, and the input it was called with. */
+export type CallScope = KeyedScope & { readonly input: unknown }
+
+/**
+ * Work a handler calls by name, launched once the step that calls it leaves. A `single` call is one at a time, an
+ * `each` one at a time for each key, and a `many` as many as are called. It belongs to the state that declares it:
+ * leaving that state takes back what it has in flight and what waits, and its `done` never runs.
+ */
+export interface Call {
+  readonly kind: 'single' | 'each' | 'many'
+  /**
+   * What calling a `single`, or an `each` under a key, does while one is in flight or waiting: nothing (the
+   * default, traced), or take that one back and launch anew.
+   */
+  readonly whenPending?: 'ignore' | 'restart'
+  /** For an `each` or a `many`: how many may run at once. The rest wait for a slot, in the order called. */
+  readonly concurrency?: number
+  /** A part of the step that calls it: what its work is given. Without it, the work is given `input`. */
+  readonly args?: (input: unknown, data: Data, key: string | undefined) => unknown
+  readonly work: Work
+  /** Takes each update the work reports, in a step, in the order reported. */
+  readonly progress?: (update: unknown, scope: CallScope) => Next | void
+  /** Runs in a step of its own once the work has settled, while the state is active. Without it, a failure is a defect. */
+  readonly done?: (outcome: WorkOutcome, scope: CallScope) => Next | void
 }
 
 // ---- A definition ----
@@ -323,7 +397,17 @@ export interface Def {
   readonly answers?: Readonly<Record<string, Answerer | TwoPhase>>
   /** Names of events and asks kept, unhandled, while this state is active. */
   readonly postpones?: readonly string[]
+  /**
+   * Timers, by name. A state declares no timer that a state above it declares, and states that share a name declare
+   * it alike, each or not: a definition that does otherwise is not started. A timer is read under `armed`, apart from
+   * calls and loads, so it may share a name with one.
+   */
   readonly arms?: Readonly<Record<string, Arm>>
+  /**
+   * Work its handlers call, by name. Calls and loads are read under one `pending`: a state declares no call or load
+   * whose name a state above it, or itself, declares for either, and states that share a name declare it alike.
+   */
+  readonly calls?: Readonly<Record<string, Call>>
   readonly holds?: Readonly<Record<string, Hold>>
   readonly write?: Write
   readonly run?: Run
@@ -370,7 +454,7 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
 }
 
 /** The tables of a definition whose entries are tables themselves. */
-const NESTED = ['answers', 'arms', 'holds', 'starts', 'follows', 'loads'] as const
+const NESTED = ['answers', 'arms', 'calls', 'holds', 'starts', 'follows', 'loads'] as const
 const TABLES = ['data', 'on', 'internal', 'invariants', 'write', 'run', ...NESTED] as const
 
 /**
@@ -530,6 +614,10 @@ export interface Changed {
   readonly moved: boolean
   /** Where the state is now, or `undefined` once it has stopped. */
   readonly at: string | undefined
+  /** Whether what its calls and loads have in flight is other than it was before the step. */
+  readonly pending: boolean
+  /** Whether the timers it has set are other than they were before the step. */
+  readonly armed: boolean
 }
 
 /** One step, with nothing a handler was given or gave. */
@@ -547,7 +635,11 @@ export interface StepLog {
 
 /** One thing for the runtime to do, once the step that made it may leave. They are in the order to do them. */
 export type Output =
-  /** Readers and subscribers are shown the new configuration. */
+  /**
+   * Readers and subscribers are shown the new configuration. `changed` names each state whose place, data or what
+   * it has in flight is other than before. An input that ran no handler and changed only what is in flight, work
+   * that settled with no `done` to run, makes this and no log.
+   */
   | { readonly kind: 'publish'; readonly changed: readonly string[] }
   /** Call `fn(input, { signal })`, and say how it ended as `settled`. */
   | {

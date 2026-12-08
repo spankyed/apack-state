@@ -59,6 +59,7 @@ export const FAMILIES = {
   reconcile: 'What exists follows from data',
   held: 'What a state holds',
   timer: 'Timers',
+  call: 'Calls',
   gate: 'The durability gate',
   drain: 'Drain and stop',
   handle: 'Handles',
@@ -213,6 +214,18 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'data.names-shared-alike',
+    says: 'A state declares no call, read or timer whose name a state above it declares, and no call named as a read of its own: calls and reads are shown under one `pending`, and timers apart under `armed`, so a call and a timer may share a name. States that share a name declare it alike: a call of one kind, a read that is one or one for each key, a timer that is one or one for each key. A definition that does otherwise is not started, and a reader of a name sees the declaration of the state that is active.',
+    from: 'review of the calls parity design',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.names-checked-by-door',
+    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it.',
+    from: 'legacy type-tests, calls.ts, arms.ts and loads.ts',
+    needs: TYPES,
+  },
+  {
     id: 'data.frozen',
     says: 'Every plain object and array in a state’s data is frozen through, from before anything sees it, whether or not its top was frozen already. What a handler returns as data is the kernel’s from then on: it is frozen whether or not the change is made, and a change that is refused is never made.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
@@ -252,9 +265,21 @@ export const CLAIMS = [
   },
   {
     id: 'publish.reads-are-stable',
-    says: 'A state whose place and data no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, whatever order they were started in: the names that are array indices, whole numbers below 4294967295 written with no leading zero, first and in their order, and the rest in code-unit order. That is the order an object keeps its keys in once they are entered in code-unit order. Both are so whichever kernel runs them.',
+    says: 'A state whose place, data and what it has in flight no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, whatever order they were started in: the names that are array indices, whole numbers below 4294967295 written with no leading zero, first and in their order, and the rest in code-unit order. That is the order an object keeps its keys in once they are entered in code-unit order. Both are so whichever kernel runs them.',
     from: 'review of pull request 211',
     needs: HOSTED,
+  },
+  {
+    id: 'publish.in-flight',
+    says: 'A reader sees, by name, every call and read a state’s definition declares, in any of its states, under `pending`, and every timer under `armed`: whether a single call, a read with no `each` or a timer has one in flight, the keys that have for one for each key, and how many a `many` call has, those waiting for a slot included. One whose state is not active has nothing in flight. A step that changes only what is in flight names the state as changed, and work that settles with no handler to run is shown to readers in a step that logs nothing.',
+    from: `${API}, Value`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'publish.in-flight-typed',
+    says: 'What a reader is shown in flight is typed by the shape: `boolean` for a single call, a read that is one and a timer that is one, the keys for one for each key, and a number for a `many` call, read-only. A shape that names no call or read has no `pending`, and one that names no timer no `armed`. An invariant reads them typed the same way.',
+    from: 'legacy type-tests, calls.ts and arms.ts',
+    needs: TYPES,
   },
   {
     id: 'publish.rows-before-messages',
@@ -435,6 +460,24 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'reconcile.loads-take-turns',
+    says: 'A read for each key with a `concurrency` reads that many keys at once, and the rest wait for a slot in the order they were asked for, each counting as in flight. One no longer asked for while it waits is dropped unread. A read with no `each` takes no `concurrency`, and one is a whole number at least 1.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.loads-poll',
+    says: "A read with `every` is read again that long after each read settles, with what it was asked, for as long as it is asked for: a timer of its own for each key, set as the read’s `done` runs and taken back with its state. With `first: 'after'` it waits before its first read too, and is not in flight while it does. A reload, or args that change, take its timer back and read at once. It is polled at least 1 apart, by a number.",
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.reload-named-by-shape',
+    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`.',
+    from: 'legacy type-tests, loads.ts',
+    needs: TYPES,
+  },
+  {
     id: 'reconcile.circle-refused',
     says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
@@ -485,6 +528,75 @@ export const CLAIMS = [
     says: 'A handler sets only a timer its state or a state above it declares, for the time it gives or else the time declared: a number of milliseconds, not negative and not infinite. Anything else fails the handler.',
     from: `${API}, Def keys`,
     needs: BEHAVIOUR,
+  },
+
+  {
+    id: 'timer.keyed',
+    says: 'A timer declared for each key is one timer for each key it is set for, each restarted or ignored on its own when set again, and expiring with its key. Taking it back with a key takes back that one, and with none every one. A timer that is one is set and taken back with no key, and one for each key with one.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'timer.named-by-shape',
+    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. What expires is given the key and a scope that sets timers.',
+    from: 'legacy type-tests, arms.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'timer.built-by-kind',
+    says: 'A state whose shape names timers defines them, and one that names none defines none. Each is built as its shape names it: `single` or `each`, with an `after` where the shape declares how long and with none where each setting says. Options that may be `undefined`, an `after` that may be, and options of type `any` declare neither. A key that is no option, a `whenArmed` other than restart or ignore, and a bare number or function do not compile, written out or held in a constant.',
+    from: 'legacy type-tests, arms.ts',
+    needs: TYPES,
+  },
+
+  // ---- Calls ----
+  {
+    id: 'call.after-the-handler',
+    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.when-pending',
+    says: "Calling a `single` call, or an `each` under a key, while one is in flight or waiting does nothing and says so in the trace, or with `whenPending: 'restart'` takes that one back and launches anew. A `many` call is launched each time it is called. A call taken back never runs its `done`.",
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.concurrency',
+    says: 'An `each` or `many` call with a `concurrency` runs that many at once, and the rest wait for a slot in the order called. One waiting counts as in flight.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.cancel',
+    says: 'A cancel takes back what is in flight and drops what waits, once the handler has returned, in the order written among its calls: for an `each` the key named or every key, and for a `many` every one. No `done` runs for what it took back.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.belongs-to-its-state',
+    says: 'A call belongs to the state that declares it, whichever handler on or under it called it: its `progress` and `done` run as handlers of that state while it is active, and leaving it takes back what it has in flight and drops what waits, oldest first. A call with no `done` whose work fails is a defect.',
+    from: `${GUARANTEES}, Cancellation`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.declared',
+    says: 'A handler calls only a call its state or a state above it declares, with a key where it is one for each key and with none where it is not; anything else fails the handler. A call is declared with a kind, work, functions where it has handlers, a `whenPending` only where it is no `many`, and a `concurrency` of a whole number at least 1 only where it is no `single`; a definition that declares one otherwise is not started.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.named-by-shape',
+    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key.',
+    from: 'legacy type-tests, calls.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'call.built-by-kind',
+    says: 'A state whose shape names calls defines them, and one that names none defines none. Each is built as its shape names it, `single`, `each` or `many`, as work of the state’s own or as an ask of a state its net names: `whenPending` restarts or ignores and is not on a `many`, `concurrency` is a number and not on a `single`, and `args` is given the key, the input and the data as the kind has them and is needed where the ask does not take the input as it is. Its handlers are given the key only for one for each key, and the input, read-only, only where the shape names one; an ask’s `done` is given how the ask ended, and work with no `args` is given the input.',
+    from: 'legacy type-tests, calls.ts and own-work.ts',
+    needs: TYPES,
   },
 
   // ---- The durability gate ----

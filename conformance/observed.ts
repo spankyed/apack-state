@@ -27,12 +27,18 @@ export const observed: readonly Case[] = [
       const out = b.event('first', 'GO')
       equal(
         kernel.snapshot(before),
-        { first: { at: '', data: { n: 0 } }, second: { at: '', data: { n: 0 } } },
+        {
+          first: { at: '', data: { n: 0 }, pending: {}, armed: {} },
+          second: { at: '', data: { n: 0 }, pending: {}, armed: {} },
+        },
         'the configuration before reads as before',
       )
       equal(
         kernel.snapshot(b.config),
-        { first: { at: '', data: { n: 1 } }, second: { at: '', data: { n: 1 } } },
+        {
+          first: { at: '', data: { n: 1 }, pending: {}, armed: {} },
+          second: { at: '', data: { n: 1 }, pending: {}, armed: {} },
+        },
         'the one after has all of the step',
       )
       equal(kernel.read(before, 'second')?.data, { n: 0 }, 'one state read from the one before is as it was')

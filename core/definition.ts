@@ -5,7 +5,7 @@
 // The tables of a state are chained to those of the state above it: a table holds what its own state declares and
 // has the table above as its prototype. A name is then found on the innermost state that declares it, which is the
 // order the contract gives, and a state costs only its own declarations to read.
-import type { Arm, Data, Declared, Def, Hold, Run, Value, Write } from '../contract/index.ts'
+import type { Arm, Call, Data, Declared, Def, Hold, Loads, Run, Value, Write } from '../contract/index.ts'
 import { table } from './value.ts'
 
 /** What takes an event or an ask on a path: a state that postpones it, or the innermost handler of it. */
@@ -20,6 +20,24 @@ export interface Route {
 export interface Armed {
   readonly depth: number
   readonly arm: Arm
+}
+
+export interface Called {
+  readonly depth: number
+  readonly call: Call
+}
+
+/** How a reader sees one name: a call of a kind, a load for no key or for each, or a timer for no key or for each. */
+export type Sort = 'single' | 'each' | 'many'
+
+/**
+ * How a reader is shown what a definition has in flight: each call and load its states declare under `pending`, and
+ * each timer under `armed`, in the order its states declare them, the root first and each before the states inside
+ * it.
+ */
+export interface Flight {
+  readonly pending: Table<Sort>
+  readonly armed: Table<Sort>
 }
 
 /** Where on a path something is declared: the depth of the state, and its place among what that state declares. */
@@ -68,6 +86,8 @@ export interface Node {
   readonly asks: Table<Route>
   /** The timers that may be set from it. Chained. */
   readonly arms: Table<Armed>
+  /** The calls that may be called from it. Chained. */
+  readonly calls: Table<Called>
   readonly holds: readonly (readonly [string, Hold])[]
   readonly write: Write | undefined
   readonly run: Run | undefined
@@ -80,6 +100,8 @@ export interface Node {
   readonly loads: Table<Found>
   /** What on the way down to it is asked from each field. Chained, each entry holding those above it. */
   readonly reads: Table<readonly Found[]>
+  /** For the root of a definition, what a reader is shown of what it has in flight. */
+  readonly flight: Flight | undefined
 }
 
 /** A declaration: an own enumerable key of a definition, and nothing it inherits. */
@@ -100,11 +122,37 @@ const set = <T>(table: Record<string, T>, name: string, value: T): void => {
 
 const fn = (value: unknown): boolean => typeof value === 'function'
 const maybe = (value: unknown): boolean => value === undefined || fn(value)
+/** A count of slots: a whole number of at least 1. */
+const whole = (value: unknown): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+
+/** What a reader sees by its name alone: timers under `armed`, and calls and loads together under `pending`. */
+const NAMED = Object.freeze(['arms', 'calls', 'loads'] as const)
+
+/** How a reader sees what a state declares under a name, as the message that refuses two that differ says it. */
+const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): string =>
+  kind === 'arms'
+    ? (declared as Arm).each
+      ? 'a timer for each key'
+      : 'a timer'
+    : kind === 'calls'
+      ? `a ${(declared as Call).kind} call`
+      : (declared as Loads).each === undefined
+        ? 'a load'
+        : 'a load for each key'
+
+/** The names a definition reads by, as far as it has been read. */
+interface Names {
+  /** By where a reader sees each and its name: how the first state to declare it declares it, and where. */
+  readonly sorts: Map<string, { readonly where: string; readonly sort: string }>
+  /** Those the states above the one being read declare, and where. */
+  readonly above: ReadonlyMap<string, string>
+}
 const TABLES = Object.freeze([
   'on',
   'internal',
   'answers',
   'arms',
+  'calls',
   'holds',
   'starts',
   'follows',
@@ -120,7 +168,7 @@ const HANDLERS = Object.freeze(['on', 'internal'] as const)
 /** The entries of a table a state declares, or none where it declares no such table. */
 const entriesOf = (
   def: Def,
-  key: 'holds' | 'answers' | 'on' | 'internal' | 'arms' | 'invariants' | 'starts' | 'follows' | 'loads',
+  key: 'holds' | 'answers' | 'on' | 'internal' | 'arms' | 'calls' | 'invariants' | 'starts' | 'follows' | 'loads',
 ): [string, unknown][] => Object.entries<unknown>(decl(def, key) ?? {})
 
 /**
@@ -166,6 +214,30 @@ const uncallable = (def: Def, where: string): string | undefined => {
     const whenArmed = arm['whenArmed']
     if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore')
       return `${where} arms ${name} to ${String(whenArmed)} when it is set, which is neither restart nor ignore`
+    const each = arm['each']
+    if (each !== undefined && each !== true)
+      return `${where} arms ${name} for each key as ${String(each)}, which is not true`
+  }
+  for (const [name, call] of entriesOf(def, 'calls')) {
+    if (!table(call)) return `${where} calls ${name} with what is not a declaration`
+    const kind = call['kind']
+    if (kind !== 'single' && kind !== 'each' && kind !== 'many')
+      return `${where} calls ${name} as ${String(kind)}, which is not single, each or many`
+    if (!fn(call['work'])) return `${where} calls ${name} with no work`
+    if (!maybe(call['args']) || !maybe(call['progress']) || !maybe(call['done']))
+      return `${where} calls ${name} with an args, progress or done that is not a function`
+    const whenPending = call['whenPending']
+    if (whenPending !== undefined) {
+      if (kind === 'many') return `${where} calls ${name} with a whenPending, which a many call does not take`
+      if (whenPending !== 'restart' && whenPending !== 'ignore')
+        return `${where} calls ${name} to ${String(whenPending)} when it is pending, which is neither restart nor ignore`
+    }
+    const concurrency = call['concurrency']
+    if (concurrency !== undefined) {
+      if (kind === 'single') return `${where} calls ${name} with a concurrency, which a single call does not take`
+      if (!whole(concurrency))
+        return `${where} calls ${name} with a concurrency of ${String(concurrency)}, which is not a whole number of at least 1`
+    }
   }
   for (const [name, holds] of entriesOf(def, 'invariants')) {
     if (!fn(holds)) return `${where} declares an invariant ${name} that is not a function`
@@ -189,6 +261,19 @@ const uncallable = (def: Def, where: string): string | undefined => {
       if (kind === 'loads') {
         if (!fn(declared['work']) || !fn(declared['done'])) return `${what} with no work or no done`
         if (!maybe(declared['progress'])) return `${what} with a progress that is not a function`
+        const concurrency = declared['concurrency']
+        if (concurrency !== undefined) {
+          if (declared['each'] === undefined) return `${what} with a concurrency, which a load for no key does not take`
+          if (!whole(concurrency))
+            return `${what} with a concurrency of ${String(concurrency)}, which is not a whole number of at least 1`
+        }
+        const every = declared['every']
+        const ms = table(every) ? every['ms'] : every
+        if (every !== undefined && !(typeof ms === 'number' && Number.isFinite(ms) && ms >= 1))
+          return `${what} every ${String(ms)}, which is not a time to wait of at least 1`
+        const first = table(every) ? every['first'] : undefined
+        if (first !== undefined && first !== 'immediately' && first !== 'after')
+          return `${what} first ${String(first)}, which is neither immediately nor after`
       }
     }
   }
@@ -209,6 +294,7 @@ const build = (
   writes: string | undefined,
   /** The definitions reached as states another starts, each read once however often it is reached. */
   seen: Map<Def, Slot>,
+  names: Names = { sorts: new Map(), above: new Map() },
 ): Node | string => {
   if (!table(def)) return `${where} is not a definition`
   if (decl(def, 'write') !== undefined) {
@@ -238,6 +324,22 @@ const build = (
       declared.push({ kind, name, declared: one as Declared, from, child: undefined })
     }
   }
+  const below = new Map(names.above)
+  for (const kind of NAMED) {
+    for (const [name, one] of entriesOf(def, kind)) {
+      const under = kind === 'arms' ? 'armed' : 'pending'
+      const named = `${under}\u0000${name}`
+      const above = below.get(named)
+      if (above !== undefined)
+        return `${where} declares ${name} under ${kind}, which ${above === where ? 'it' : above} declares already under ${under}`
+      below.set(named, where)
+      const sort = sortOf(kind, one as Arm | Call | Loads)
+      const first = names.sorts.get(named)
+      if (first === undefined) names.sorts.set(named, { where, sort })
+      else if (first.sort !== sort)
+        return `${where} declares ${name} as ${sort}, and ${first.where} as ${first.sort}: states that share a name declare it alike`
+    }
+  }
   for (const [at, one] of declared.entries()) {
     if (one.kind !== 'starts') continue
     // A state may start one of its own kind, so a definition is read once however often it is reached
@@ -257,9 +359,9 @@ const build = (
   const initial = decl(def, 'initial')
   if ((inner === undefined) !== (initial === undefined))
     return `${where} declares states without initial, or initial without states`
-  const names = inner === undefined ? [] : Object.keys(inner)
+  const kids = inner === undefined ? [] : Object.keys(inner)
   if (inner !== undefined) {
-    if (names.length === 0) return `${where} declares no state under states`
+    if (kids.length === 0) return `${where} declares no state under states`
     if (typeof initial === 'string' && !Object.prototype.propertyIsEnumerable.call(inner, initial))
       return `${where} starts in ${initial}, which is not one of its states`
   }
@@ -268,6 +370,7 @@ const build = (
   const inside = chained(above?.inside)
   const asks = chained(above?.asks)
   const arms = chained(above?.arms)
+  const calls = chained(above?.calls)
   const on = decl(def, 'on')
   if (on !== undefined) {
     for (const type of Object.keys(on)) {
@@ -298,6 +401,10 @@ const build = (
   if (timers !== undefined) {
     for (const name of Object.keys(timers)) set(arms, name, { depth, arm: timers[name] as Arm })
   }
+  const callable = decl(def, 'calls')
+  if (callable !== undefined) {
+    for (const name of Object.keys(callable)) set(calls, name, { depth, call: callable[name] as Call })
+  }
 
   const starts = chained(above?.starts)
   const loads = chained(above?.loads)
@@ -322,6 +429,7 @@ const build = (
     inside: Object.freeze(inside),
     asks: Object.freeze(asks),
     arms: Object.freeze(arms),
+    calls: Object.freeze(calls),
     holds: Object.entries(decl(def, 'holds') ?? {}),
     write: decl(def, 'write'),
     run: decl(def, 'run'),
@@ -331,9 +439,10 @@ const build = (
     starts: Object.freeze(starts),
     loads: Object.freeze(loads),
     reads: Object.freeze(reads),
+    flight: undefined,
   }
   if (inner !== undefined && states !== undefined) {
-    for (const name of names) {
+    for (const name of kids) {
       if (name.includes('.') || name === '') return `${where} has a state named \`${name}\``
       const made = build(
         inner[name] as Def,
@@ -343,13 +452,46 @@ const build = (
         node,
         writes,
         seen,
+        { sorts: names.sorts, above: below },
       )
       if (typeof made === 'string') return made
       set(states, name, made)
     }
     Object.freeze(states)
   }
-  return Object.freeze(node)
+  return Object.freeze(depth === 0 ? { ...node, flight: flightOf(node) } : node)
+}
+
+/** What a reader is shown of what a definition has in flight, read from its states. */
+const flightOf = (root: Node): Flight => {
+  // States that share a name declare it alike, so the first to declare it says how it is shown
+  const pending: Record<string, Sort> = Object.create(null)
+  const armed: Record<string, Sort> = Object.create(null)
+  const visit = (node: Node): void => {
+    for (const [name, arm] of entriesOf(node.def, 'arms') as [string, Arm][])
+      armed[name] ??= arm.each ? 'each' : 'single'
+    for (const [name, call] of entriesOf(node.def, 'calls') as [string, Call][]) pending[name] ??= call.kind
+    for (const [name, load] of entriesOf(node.def, 'loads') as [string, Loads][])
+      pending[name] ??= load.each === undefined ? 'single' : 'each'
+    for (const name of Object.keys(node.states ?? {})) visit(node.states?.[name] as Node)
+  }
+  visit(root)
+  return Object.freeze({ pending: Object.freeze(pending), armed: Object.freeze(armed) })
+}
+
+/**
+ * What a reader is shown of a definition where nothing is in flight: tables with no prototype, made anew for each
+ * state started, so that no two states, and no two names, are shown one object. It costs by the names declared.
+ */
+export const nothingOf = (flight: Flight): Pick<Value, 'pending' | 'armed'> => {
+  const table = (sorts: Table<Sort>): Readonly<Record<string, never>> => {
+    const shown: Record<string, unknown> = Object.create(null)
+    for (const name of Object.keys(sorts)) {
+      shown[name] = sorts[name] === 'many' ? 0 : sorts[name] === 'each' ? Object.freeze(Object.create(null)) : false
+    }
+    return Object.freeze(shown) as Readonly<Record<string, never>>
+  }
+  return { pending: table(flight.pending), armed: table(flight.armed) }
 }
 
 /**
