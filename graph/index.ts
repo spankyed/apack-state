@@ -3,12 +3,13 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type * as TS from 'typescript'
-import { analyseFile } from './analyse.ts'
+import { analyseFile, findDefinitions } from './analyse.ts'
 import { composeGraphs } from './compose.ts'
 import { createCachedProgram, loadTs, loadTsFrom, readConfigOptions } from './program.ts'
-import { createGraphEnv } from './types.ts'
+import { createGraphEnv, type GraphEnv } from './types.ts'
 
 export { composeGraphs } from './compose.ts'
+export { STATE_KEYS, type StateEntryOptions, type StateKey } from './tables.ts'
 
 /** Options for analysing state graphs from TypeScript source files. */
 export interface GraphOptions {
@@ -291,11 +292,13 @@ const loadMatchingTs = (baseDir: string, sample: TS.SourceFile | undefined): Ret
   }
 }
 
-const analyseWithProgram = (
-  files: readonly string[],
-  program: TS.Program,
-  options: GraphOptions,
-): ReadonlyMap<string, readonly StateGraph[]> => {
+/** The files asked for, each with its source in the program it is read in, and what reads that program. */
+interface ReadFiles {
+  readonly env: GraphEnv
+  readonly sources: ReadonlyArray<readonly [file: string, source: TS.SourceFile]>
+}
+
+const readWithProgram = (files: readonly string[], program: TS.Program): ReadFiles | undefined => {
   const byResolved = new Map<string, string[]>()
   for (const raw of files) {
     const abs = resolve(raw)
@@ -317,26 +320,12 @@ const analyseWithProgram = (
     resolved[0] ? dirname(resolved[0]) : process.cwd(),
     sources[0]?.[1] ?? program.getSourceFiles()[0],
   )
-  if (!sources.length) return new Map()
-  const env = createGraphEnv(ts, program)
-  const results = new Map<string, readonly StateGraph[]>()
-  for (const [file, sf] of sources) results.set(file, analyseFile(env, file, sf!, options))
-  return results
+  if (!sources.length) return undefined
+  return { env: createGraphEnv(ts, program), sources: sources.map(([file, sf]) => [file, sf!] as const) }
 }
 
-/**
- * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by unique `resolve(file)`
- * path). Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`,
- * `forNet<Net>()`, or any alias all work identically. When `options.program` is omitted, throws naming each path that
- * is not there, is a directory, cannot be read, or is not read as source under the compiler options; when
- * `options.program` is supplied, files are looked up directly in `program` (throwing for any file absent from it, or
- * if `program` was created by an incompatible TypeScript version).
- */
-export function analyseGraphs(
-  files: readonly string[],
-  options?: GraphOptions,
-): ReadonlyMap<string, readonly StateGraph[]> {
-  if (options?.program) return analyseWithProgram(files, options.program as TS.Program, options)
+const readFiles = (files: readonly string[], options: GraphOptions | undefined): ReadFiles | undefined => {
+  if (options?.program) return readWithProgram(files, options.program as TS.Program)
   const resolved = [...new Set(files.map((file) => resolve(file)))]
   // A path that is not a file it can read is refused, each one named: read as a file with no states in it, it would
   // pass for one.
@@ -373,8 +362,72 @@ export function analyseGraphs(
     throw new Error(
       notSource.map((file) => `${file} is not a file TypeScript reads as source under its compiler options`).join('\n'),
     )
+  return { env, sources: resolved.map((file) => [file, program.getSourceFile(file)!] as const) }
+}
+
+/**
+ * Analyses one or more TypeScript files and returns the state graphs found in each (keyed by unique `resolve(file)`
+ * path). Detects state definitions by their resolved `State<S, E, A, G>` return type, so `state`, `hostState`,
+ * `forNet<Net>()`, or any alias all work identically. When `options.program` is omitted, throws naming each path that
+ * is not there, is a directory, cannot be read, or is not read as source under the compiler options; when
+ * `options.program` is supplied, files are looked up directly in `program` (throwing for any file absent from it, or
+ * if `program` was created by an incompatible TypeScript version).
+ */
+export function analyseGraphs(
+  files: readonly string[],
+  options?: GraphOptions,
+): ReadonlyMap<string, readonly StateGraph[]> {
+  const read = readFiles(files, options)
   const results = new Map<string, readonly StateGraph[]>()
-  for (const file of resolved) results.set(file, analyseFile(env, file, program.getSourceFile(file)!, options))
+  for (const [file, sf] of read?.sources ?? []) results.set(file, analyseFile(read!.env, file, sf, options))
+  return results
+}
+
+/** A state definition, where it is written. */
+export interface StateDefinition {
+  /** 1-based location of the call that makes it, which is where its graph's `location` is. */
+  readonly file: string
+  readonly line: number
+  readonly column: number
+  /**
+   * The call that makes it, `state<S>()(definition)` or `stateIn<N>()<S>()(definition)`: a `CallExpression` of the
+   * program it was found in, whose one argument is the definition. Typed structurally, as `GraphOptions.program` is.
+   */
+  readonly call: unknown
+  /**
+   * The directive written before it that silences the compiler there (`@ts-expect-error` or `@ts-ignore`), where one
+   * is. Its graph is not read, `onSkipped` is told of it, and no definition inside it is listed.
+   */
+  readonly suppressed?: string
+}
+
+/**
+ * The state definitions in each file (keyed as `analyseGraphs` keys them), in the order they are written, each one
+ * `analyseGraphs` reads a graph of, and each one it skips. A call is a definition when what it makes is the package's
+ * `State` and what it calls is the package's `state` or `stateIn`, or a function a declaration file says takes a
+ * definition: what it is handed does not decide it. Reads the files and throws as `analyseGraphs` does.
+ */
+export function findStateDefinitions(
+  files: readonly string[],
+  options?: Pick<GraphOptions, 'tsconfig' | 'program'>,
+): ReadonlyMap<string, readonly StateDefinition[]> {
+  const read = readFiles(files, options)
+  const results = new Map<string, readonly StateDefinition[]>()
+  for (const [file, sf] of read?.sources ?? []) {
+    results.set(
+      file,
+      findDefinitions(read!.env, sf).map(({ node, suppressed }) => {
+        const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        return {
+          file,
+          line: pos.line + 1,
+          column: pos.character + 1,
+          call: node,
+          ...(suppressed ? { suppressed } : {}),
+        }
+      }),
+    )
+  }
   return results
 }
 

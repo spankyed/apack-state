@@ -742,6 +742,18 @@ export const CLAIMS = [
     needs: ANALYSED,
   },
   {
+    id: 'graph.definitions-found',
+    says: 'The definitions `findStateDefinitions` lists in a file are those `analyseGraphs` reads a graph of, each where that graph is, and those it skips, each with the directive that skips it, in the order they are written. A call is one by what it makes and what it calls, whatever it is handed, and each is a call of the program it was found in.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.keys-said',
+    says: '`STATE_KEYS` says every key of a definition the contract has, and every option of each kind of entry, each in one group: run in a step, a function of the state’s data, run outside any step, or a value. The analyser reads what each table hears with from it.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
     id: 'graph.complete-names-every-move',
     says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
     from: GRAPH,

@@ -17,6 +17,7 @@ import {
   type SpreadCache,
   type TableKind,
 } from './literal.ts'
+import { CALLS_HEAR, STATE_KEYS, type StateKey } from './tables.ts'
 import { graphText, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
@@ -56,12 +57,30 @@ const DEEPEST = 64
 /** A handler written so that where it goes is not read. */
 const UNREAD = Symbol('unread')
 
-/** The tables of declarations a state's builder returns, an entry for each name. */
-const BUILT_KINDS = ['starts', 'follows', 'loads', 'calls', 'holds'] as const
-type BuiltKind = (typeof BUILT_KINDS)[number]
-const isBuiltKind = (name: string): name is BuiltKind => (BUILT_KINDS as readonly string[]).includes(name)
+type Keys = typeof STATE_KEYS
+/**
+ * The tables of declarations a state's builder returns, an entry for each name: the door's, and `calls`, which it has
+ * not got and which is read already.
+ */
+type BuiltKind =
+  | { [K in keyof Keys]: Keys[K] extends { readonly holds: 'entries'; readonly built: true } ? K : never }[keyof Keys]
+  | 'calls'
 /** The state's own work, one to a state, which what its key is handed makes. */
-type OwnKind = 'write' | 'run'
+type OwnKind = { [K in keyof Keys]: Keys[K] extends { readonly holds: 'entry' } ? K : never }[keyof Keys]
+const DOOR_KEYS = Object.keys(STATE_KEYS) as Array<keyof Keys>
+const BUILT_KINDS: readonly BuiltKind[] = [
+  ...DOOR_KEYS.filter((key): key is Exclude<BuiltKind, 'calls'> => {
+    const read: StateKey = STATE_KEYS[key]
+    return read.holds === 'entries' && read.built === true
+  }),
+  'calls',
+]
+const isBuiltKind = (name: string): name is BuiltKind => (BUILT_KINDS as readonly string[]).includes(name)
+const OWN_KINDS = DOOR_KEYS.filter((key): key is OwnKind => STATE_KEYS[key].holds === 'entry')
+/** What each table of declarations made by a builder hears with: the option, and where its scope is given. */
+const HEARS = Object.fromEntries(
+  [...BUILT_KINDS, ...OWN_KINDS].map((kind) => [kind, kind === 'calls' ? CALLS_HEAR : STATE_KEYS[kind].options.steps]),
+) as Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>>
 
 interface TimerEntry {
   readonly key: string
@@ -1171,26 +1190,19 @@ const analyseState = (
     if (nexts.length) read(nexts, path, label, here, table, node)
   }
 
-  /** What each entry of a table of declarations hears with, by the table's name. */
-  const HEARD: Readonly<Record<string, readonly string[]>> = {
-    calls: ['done', 'progress'],
-    loads: ['done', 'progress'],
-    follows: ['updated'],
-    holds: ['acquired', 'failed'],
-  }
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
       const kinds = real(env, typeOf(env, property))
       const type = kinds[0]
       if (!type) continue
-      const heard = Object.hasOwn(HEARD, property.name) ? HEARD[property.name] : undefined
-      if (heard) {
+      if (isBuiltKind(property.name)) {
         for (const entry of entriesOf(type))
-          for (const each of heard) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
+          for (const each of Object.keys(HEARS[property.name]))
+            heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
       }
-      if (property.name === 'write' || property.name === 'run') {
-        for (const each of ['done', 'progress'])
+      if ((OWN_KINDS as readonly string[]).includes(property.name)) {
+        for (const each of Object.keys(HEARS[property.name as OwnKind]))
           heardByType.push({ path, on: `${property.name} (${each})`, table: property.name })
       }
       if (property.name === 'on' || property.name === 'internal') {
@@ -1653,17 +1665,6 @@ const analyseState = (
     noteUncertain(`could not statically read state ${subLabel}`, inner)
     hideTable(path, subLabel)
     scan(inner, here)
-  }
-
-  /** What each table of declarations made by a builder hears with: the option, and where its scope is given. */
-  const HEARS: Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>> = {
-    follows: { updated: 1 },
-    loads: { done: 1, progress: 1 },
-    calls: { done: 1, progress: 1 },
-    holds: { acquired: 0, failed: 1 },
-    starts: {},
-    write: { done: 1, progress: 1 },
-    run: { done: 1, progress: 1 },
   }
 
   /**
@@ -2449,6 +2450,39 @@ const readAskRefuses = (env: GraphEnv, askType: TS.Type | undefined): Readonly<R
 }
 
 /** Discovers and analyses every state definition in a single `SourceFile`. */
+/** A definition the package's `state` or `stateIn` makes, as it is found in a file. */
+export interface FoundDefinition {
+  /** The call that makes it, handed the definition. */
+  readonly node: TS.CallExpression
+  /** The package's file that declares its `State`, and what it is a `State` of: its shape, its events and its asks. */
+  readonly made: { readonly library: TS.SourceFile; readonly args: readonly TS.Type[] }
+  /** The directive written before it that silences the compiler there, where one is: its graph is not read. */
+  readonly suppressed?: string
+}
+
+/**
+ * Every definition made in a file, in the order they are written, inside one another included but for those inside one
+ * a directive silences the compiler for. A call is one when what it makes is the package's `State` and what it calls
+ * is the package's builder, or a function a declaration file says takes its definition: not by what it is handed.
+ */
+export const findDefinitions = (env: GraphEnv, source: TS.SourceFile): readonly FoundDefinition[] => {
+  const { ts, checker } = env
+  const found: FoundDefinition[] = []
+  const visit = (node: TS.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments.length === 1) {
+      const made = stateTypeOf(env, checker.getTypeAtLocation(node))
+      if (made && isStateBuilderCall(env, node, made.library)) {
+        const suppressed = leadingSuppressDirective(ts, source, node)
+        found.push(suppressed ? { node, made, suppressed } : { node, made })
+        if (suppressed) return
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return found
+}
+
 export const analyseFile = (
   env: GraphEnv,
   file: string,
@@ -2466,24 +2500,21 @@ export const analyseFile = (
     }
     return cache
   }
-  const visitCall = (node: TS.CallExpression): boolean => {
-    const made = stateTypeOf(env, checker.getTypeAtLocation(node))
-    const stateFile = made?.library
-    if (!made || !isStateBuilderCall(env, node, stateFile)) return false
-    const directive = leadingSuppressDirective(ts, source, node)
-    if (directive) {
+  for (const { node, made, suppressed } of findDefinitions(env, source)) {
+    const stateFile = made.library
+    if (suppressed) {
       const pos = source.getLineAndCharacterOfPosition(node.getStart(source))
       options?.onSkipped?.({
         kind: 'uncertain',
         file,
         line: pos.line + 1,
         column: pos.character + 1,
-        message: `suppressed by ${directive} directive`,
+        message: `suppressed by ${suppressed} directive`,
       })
-      return true
+      continue
     }
     const [shapeType, eventType, askType] = made.args
-    if (!shapeType) return false
+    if (!shapeType) continue
     const builder = unwrapConst(env, node.expression)
     const firstTypeArg = ts.isCallExpression(builder) ? builder.typeArguments?.[0] : undefined
     const titleNode = firstTypeArg && checker.getTypeFromTypeNode(firstTypeArg) === shapeType ? firstTypeArg : undefined
@@ -2514,13 +2545,7 @@ export const analyseFile = (
       stateFile,
       node,
     })
-    return false
   }
-  const visit = (node: TS.Node): void => {
-    if (ts.isCallExpression(node) && node.arguments.length === 1 && visitCall(node)) return
-    ts.forEachChild(node, visit)
-  }
-  visit(source)
   disambiguateTitles(pending)
   return pending.map((entry) =>
     analyseState(

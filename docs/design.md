@@ -560,8 +560,22 @@ it, and fails where a complete graph of a program that does not lie misses where
 is wrong at run time is outside it, and nothing catches it where it runs.
 
 The API is the one apack calls: `analyseGraphs`, `composeGraphs`, `formatGraphs`, `runGraphCli`, and the types
-`StateGraph`, `GraphFinding`, `GraphEdge`, `SystemGraph`, `GraphOptions` and `ComposeOptions`. Where a field no longer
-means what it did:
+`StateGraph`, `GraphFinding`, `GraphEdge`, `SystemGraph`, `GraphOptions` and `ComposeOptions`. Two answers a tool that
+walks definitions itself needs are the analyser's, so it asks for them rather than keeping copies:
+
+- **`findStateDefinitions(files, { tsconfig | program })`** lists the definitions in each file, each with where it is
+  (where its graph's `location` is), the call that makes it, a node of the program read, and the directive that skips
+  it where one does. They are the definitions `analyseGraphs` reads and skips: a call is one by what it makes, the
+  door's `State`, and by what it calls, the door's `state` or `stateIn` or a function a declaration file says takes a
+  definition. What it is handed does not decide it. The door's mark that says a type is a `State` is the door's
+  private key, and nothing outside the analyser reads it.
+- **`STATE_KEYS`** says what each key of a definition holds, as the door reads it: a value, a step, handlers by name,
+  entries of options, the state's own work or the states inside it, which keys a builder may give, and, for each kind
+  of entry, which options run in a step (with where each is handed its scope), which are functions of the state's
+  data, which run outside a step, and which are values. The analyser reads what each table hears with from it, and
+  `graph-definitions.test.mts` holds it to the contract's `Def` and the entries' types.
+
+Where a field no longer means what it did:
 
 - **`GraphEdge.kind` has no `broadcast`**: a broadcast is a tell of a peer.
 - **`GraphEdge.targetKind` is `'system'` or `'peer'`**, where it was `'system'` or `'surface'`. A peer is resolved
@@ -577,8 +591,9 @@ What it does not read yet, each where it would go:
 
 - **A builder written as a method, or as an arrow with a block body**, is not read, and is said as uncertain.
 - **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
-  `HEARS` and `CALL_HELPERS`, with their `concurrency` and `whenPending`); keyed timers are read already, by `each`;
-  `effect`, `entered`, `awaits`, `exit` and `read`, each an entry of the switch in `declarations()` and of `HEARS`;
+  `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
+  `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect`, `entered`, `awaits`, `exit`
+  and `read`, each an entry of the switch in `declarations()` and of `STATE_KEYS`;
   `forward`, a branch of the pass-through nudge (`passThroughSlot`); and the ask form of a load,
   `load(to, ASK, options)`, which is read already.
 
@@ -588,12 +603,14 @@ apack's two validators run on it from a copy, outside this repository, of `valid
 - **`validate-graphs.ts`** relies on `analyseGraphs` with `tsconfig` and `onSkipped`, a graph's `title`, `location`,
   `events`, `startedChildren` and findings with their file, line and column, and `composeGraphs` wired by feature id
   and `surface:<id>`. All of it holds.
-- **`validate-machine-handlers.ts` finds no machine.** Its `stateTypeDeclFile` looks for a type named `State` with the
-  properties `def` and `_`, which the rewrite's `State` does not have; finding it by the door's brand instead is a
-  change to the validator. With that change, its walk does not know the rewrite's tables: `holds` and `write` are not
-  walked, `run` is taken as a handler and its work is held to a handler's rules, an `answers` builder is scanned
-  whole, work included, `prepare` and `acquired` are not handlers it knows, and its message says `scope.broadcast`,
-  which the rewrite has not got.
+- **`validate-machine-handlers.ts` finds no machine** as it is. Its `stateTypeDeclFile` looks for a type named `State`
+  with the properties `def` and `_`, which the rewrite's `State` does not have, and its walk knows legacy's keys:
+  `holds` and `write` are not walked, `run` is taken as a handler, an `answers` builder is scanned whole, work
+  included, and `prepare` and `acquired` are not handlers it knows. Copied as it is, 18 of the 21 cases pass.
+- **With the validator asking the analyser**, all 21 pass: it takes its definitions from `findStateDefinitions` over
+  the program it builds, in place of its own test for a `State`, and walks each by `STATE_KEYS`, holding to the
+  handler rules each option `STATE_KEYS` says runs in a step or is a function of the state's data, and nothing it says
+  runs outside one. Its message still names `scope.broadcast`, which the rewrite has not got; no case reads it.
 
 ## Open
 

@@ -1,0 +1,169 @@
+// What a tool that walks definitions asks the analyser for: where each definition in a file is, and what each key of
+// one holds.
+//
+//   node --test checks/graph/graph-definitions.test.mts
+import './typescript.mjs'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import type * as TS from 'typescript'
+// Direct import: a `ts.Program` and the nodes of one cannot be cloned to the thread `./analyser.mts` reads on.
+import {
+  analyseGraphs,
+  findStateDefinitions,
+  STATE_KEYS,
+  type GraphFinding,
+  type StateDefinition,
+} from '../../graph/index.ts'
+import { loadTs, readConfigOptions } from '../../graph/program.ts'
+import { run } from './cases.mts'
+import { door, root, tsconfig, written } from './graph-helpers.mts'
+
+const ts = loadTs(root)
+
+/** Where each definition is, and the directive it is skipped by, as a line of text. */
+const at = (each: StateDefinition): string =>
+  `${each.line}:${each.column}${each.suppressed ? ` ${each.suppressed}` : ''}`
+/** The line of a source that holds `text`, 1-based. */
+const lineOf = (source: string, text: string): number => {
+  const index = source.split('\n').findIndex((line) => line.includes(text))
+  ok(index >= 0, `no line holds ${text}`)
+  return index + 1
+}
+
+/**
+ * Definitions handed what a program makes them with besides a table written out: a handler a factory makes from what
+ * it is given, a table spread in, the definition held in a name, and a child defined where it is started. Beside them,
+ * calls that are not definitions: a factory of the program's that returns one, a function of the program's named
+ * `state`, and the builder not yet handed a definition.
+ */
+const HANDED = `
+import { makeSave, extra, held, type Held } from './made.ts'
+type Net = { here: {}; peers: {}; views: {} }
+type Ev = { type: 'SAVE'; title: string } | { type: 'PING' }
+const state_ = stateIn<Net>()
+function makeCounter(n: number) {
+  return state<{ data: { n: number } }>()({ data: { n } })
+}
+const local = () => {
+  const state = (def: unknown) => def
+  return state({ on: {} })
+}
+export const injected = state_<{}, Ev>()({
+  on: { ...extra, SAVE: makeSave({ persist: (title: string) => title.length }) },
+})
+export const named = state<Held, { type: 'GO' }>()(held)
+export const parent = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  states: { a: { starts: (start) => ({ kid: start({ state: state<{ data: { k: number } }>()({ data: { k: 1 } }) }) }) } },
+})
+export const counted = makeCounter(1)
+export const other = local()
+export const unmade = state<{}>()
+// @ts-expect-error: the shape names a field the definition does not give
+export const silenced = state<{ data: { n: number } }>()({ data: {} , inner: state<{}>()({}) })
+`
+const MADE = {
+  'made.ts': `import { state } from '${door}'
+export const makeSave = (deps: { persist: (title: string) => number }) => (ev: { title: string }) => {
+  deps.persist(ev.title)
+}
+export const extra = { PING: () => {} }
+export type Held = { states: { a: {}; b: {} } }
+export const held = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+`,
+}
+
+run([
+  // holds: graph.definitions-found
+  [
+    'a definition is found however it is handed what it is made of, where its graph is, and nothing else is one',
+    () => {
+      written(HANDED, MADE, (file) => {
+        const source = ts.sys.readFile(file)!
+        const found = findStateDefinitions([file], { tsconfig }).get(file)!
+        const skipped: GraphFinding[] = []
+        const graphs = analyseGraphs([file], { tsconfig, onSkipped: (each) => skipped.push(each) }).get(file)!
+        // Each found and not skipped is a graph, where the graph is.
+        deepStrictEqual(
+          found.filter((each) => !each.suppressed).map((each) => [each.file, each.line, each.column]),
+          graphs.map((graph) => [graph.location?.file, graph.location?.line, graph.location?.column]),
+        )
+        deepStrictEqual(
+          found.filter((each) => each.suppressed).map((each) => [each.line, each.column]),
+          skipped.map((each) => [each.line, each.column]),
+        )
+        const column = (line: number, text: string): string =>
+          `${line}:${source.split('\n')[line - 1]!.indexOf(text) + 1}`
+        deepStrictEqual(found.map(at), [
+          column(lineOf(source, 'return state<'), 'state<'),
+          column(lineOf(source, 'export const injected'), 'state_<'),
+          column(lineOf(source, 'export const named'), 'state<'),
+          column(lineOf(source, 'export const parent'), 'state<'),
+          column(lineOf(source, 'kid: start'), 'state<'),
+          `${column(lineOf(source, 'export const silenced'), 'state<')} @ts-expect-error`,
+        ])
+        // What makes each is the call found, handed its definition.
+        const handed = found.map((each) => (each.call as TS.CallExpression).arguments.map((arg) => arg.getText()))
+        ok(handed[1]![0]!.includes('makeSave({ persist'), handed[1]![0])
+        deepStrictEqual(handed[2], ['held'])
+      })
+    },
+  ],
+  // holds: graph.definitions-found
+  [
+    'the definitions of a program it is handed are found in that program, each call one of its nodes',
+    () => {
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
+      written(HANDED, MADE, (file) => {
+        const program = ts.createProgram([file], configOptions)
+        const found = findStateDefinitions([file], { program }).get(file)!
+        deepStrictEqual(found.map(at), findStateDefinitions([file], { tsconfig }).get(file)!.map(at))
+        const source = program.getSourceFile(file)
+        for (const each of found) strictEqual((each.call as TS.CallExpression).getSourceFile(), source)
+      })
+    },
+  ],
+  // holds: graph.keys-said
+  [
+    'every key of a definition the contract has is said, as the door reads it, and each option of each entry',
+    () => {
+      // The contract, read by the compiler: `Def` and what each of its tables holds an entry of.
+      const contract = `${root}/contract/index.ts`
+      const program = ts.createProgram([contract], { ...readConfigOptions(ts, tsconfig, true), noEmit: true })
+      const checker = program.getTypeChecker()
+      const declared = (name: string): TS.Type => {
+        const symbol = checker
+          .getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(contract)!)!)
+          .find((each) => each.name === name)
+        ok(symbol, `the contract declares ${name}`)
+        return checker.getDeclaredTypeOfSymbol(symbol)
+      }
+      const keysOf = (type: TS.Type): string[] =>
+        type
+          .getProperties()
+          .map((each) => each.name)
+          .sort()
+      const def = declared('Def')
+      deepStrictEqual(Object.keys(STATE_KEYS).sort(), keysOf(def))
+      // An entry of each table, or the entry, whose options are said.
+      const entryOf = (key: string): TS.Type => {
+        const held = checker.getNonNullableType(checker.getTypeOfSymbol(def.getProperty(key)!))
+        const index = checker.getIndexInfosOfType(held)[0]?.type
+        const entry = index ?? held
+        // An answer is a function or options: the options are the entry whose options are said.
+        const options = entry.isUnion() ? entry.types.find((each) => each.getCallSignatures().length === 0) : entry
+        ok(options, `${key} holds options`)
+        return options
+      }
+      let said = 0
+      for (const [key, read] of Object.entries(STATE_KEYS)) {
+        if (!('options' in read)) continue
+        const { steps, ofData, outside, values } = read.options
+        const groups = [...Object.keys(steps), ...ofData, ...outside, ...values]
+        deepStrictEqual([...groups].sort(), keysOf(entryOf(key)), key)
+        strictEqual(new Set(groups).size, groups.length, `${key} says each option once`)
+        said++
+      }
+      ok(said >= 8, `${said} kinds of entry said`)
+    },
+  ],
+])
