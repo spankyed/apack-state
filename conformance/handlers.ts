@@ -159,6 +159,7 @@ export const handlers: readonly Case[] = [
       const kept: StepScope[] = []
       const state = define({
         arms: { t: { after: 1, expired: () => {} } },
+        calls: { c: { kind: 'single', work: () => {} } },
         on: { KEEP: (_event, scope) => void kept.push(scope), LATE: () => void ran.push('LATE'), PING: () => {} },
       })
       const b = bench(kernel)
@@ -171,6 +172,8 @@ export const handlers: readonly Case[] = [
         () => scope.tell({ peer: 'p' }, { type: 'LATE' }),
         () => scope.arm('t'),
         () => scope.disarm('t'),
+        () => scope.call('c'),
+        () => scope.cancel('c'),
         () => scope.read(scope.ref),
         () => scope.onExit(() => void ran.push('exit')),
       ]
@@ -181,8 +184,8 @@ export const handlers: readonly Case[] = [
       const next = b.event('s', 'PING')
       equal(ran, [], 'nothing it was used for is handled')
       equal(
-        [of(next, 'send'), of(next, 'timer'), logOf(next)?.handled.length],
-        [[], [], 1],
+        [of(next, 'send'), of(next, 'timer'), of(next, 'launch'), logOf(next)?.handled.length],
+        [[], [], [], 1],
         'or leaves with a later step',
       )
       b.stop('s')
@@ -240,12 +243,12 @@ export const handlers: readonly Case[] = [
           `${what}: the handler is refused, and what it raised is not handled`,
         )
         equal(of(out, 'defect').length, 1, `${what}: it is a defect`)
-        equal(b.read('s'), { at: 'a', data: { n: 0 } }, `${what}: nothing changed`)
+        equal(b.read('s'), { at: 'a', data: { n: 0 }, pending: {}, armed: {} }, `${what}: nothing changed`)
       }
       equal(ran, [], 'nothing a refused handler raised ran')
 
       const made = b.event('s', Object.assign({ type: 'RETURN' }, { value: { at: 'b', data: { n: 1 } } }))
-      equal([b.read('s'), ran], [{ at: 'b', data: { n: 1 } }, ['SAID']], 'and a change is made')
+      equal([b.read('s'), ran], [{ at: 'b', data: { n: 1 }, pending: {}, armed: {} }, ['SAID']], 'and a change is made')
       equal(logOf(made)?.handled.length, 2, 'with what its handler raised')
 
       for (const name of ['LATER', 'SAVE', 'NOW', 'EARLY', 'GIVEN']) {
@@ -259,7 +262,7 @@ export const handlers: readonly Case[] = [
         )
         equal(
           b.read('s'),
-          { at: 'b', data: { n: 1 } },
+          { at: 'b', data: { n: 1 }, pending: {}, armed: {} },
           `${name}: a promise is no answer and no input, and no change is made`,
         )
       }

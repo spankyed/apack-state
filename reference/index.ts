@@ -9,6 +9,8 @@ import {
   type AnswerScope,
   type AnyEvent,
   type Arm,
+  type Armed,
+  type Call,
   type Awaits,
   awaits,
   type Changed,
@@ -36,6 +38,7 @@ import {
   type Outcome,
   type Output,
   type Peer,
+  type Pending,
   Refusal,
   type Sent,
   type Settled,
@@ -81,8 +84,10 @@ interface WorkEntry {
   /** The entry of the state that declares it. */
   readonly entry: number
   readonly where: string
-  readonly kind: 'answer' | 'write' | 'run' | 'load'
+  readonly kind: 'answer' | 'write' | 'run' | 'load' | 'call'
   readonly name: string
+  /** The key a read or a call is for, where it has one. */
+  readonly key: string | undefined
   /** The runs it is owed under: its state's, and those that state was started under. */
   readonly line: readonly number[]
   /** Whoever its state belongs to, which a drain waits by. */
@@ -92,6 +97,7 @@ interface WorkEntry {
   readonly aborted: boolean
   /** An answer's asker, until it leaves. */
   readonly from: string | undefined
+  /** An answer's args, or what a call was called with. */
   readonly args: unknown
   /** The work that made the ask this answers, where work did. */
   readonly by: number | undefined
@@ -122,8 +128,35 @@ interface TimerEntry {
   readonly entry: number
   readonly ref: string
   readonly name: string
+  readonly key: string | undefined
+  /** Whether it is a load's, which asks the load again when it expires, and not one a handler set. */
+  readonly poll: boolean
   /** The step it was set in. */
   readonly step: number
+}
+
+/** A call or a read that waits for a slot, kept until one of its declaration's settles or it is taken back. */
+interface Waiting {
+  readonly id: number
+  readonly kind: 'call' | 'load'
+  readonly ref: string
+  readonly entry: number
+  readonly name: string
+  readonly key: string | undefined
+  /** What a call was called with, and what its work is given. */
+  readonly input: unknown
+  readonly given: unknown
+}
+
+/** What a handler asked of a call, done once the handler has returned and its change is made. */
+interface Calling {
+  readonly kind: 'call' | 'cancel'
+  readonly ref: string
+  /** The entry of the state that declares the call. */
+  readonly entry: number
+  readonly name: string
+  readonly input: unknown
+  readonly key: string | undefined
 }
 
 /** What is to run when an entry of a state is left, given to `onExit`. */
@@ -229,6 +262,8 @@ interface Cfg {
   readonly work: readonly WorkEntry[]
   readonly holds: readonly HoldEntry[]
   readonly timers: readonly TimerEntry[]
+  /** Calls waiting for a slot, in the order called. */
+  readonly waiting: readonly Waiting[]
   readonly kept: readonly Kept[]
   readonly stopping: readonly Stopping[]
   readonly decls: readonly Decl[]
@@ -264,6 +299,8 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
+  /** Calls the step launched and then took back itself: what it would send of them is not sent, so none is run. */
+  readonly unlaunched: number[]
   readonly queue: Queued[]
   head: number
   readonly handled: Handled[]
@@ -273,6 +310,10 @@ interface Working {
   halted: boolean
   /** The reads handlers asked to launch again, until the step has handled everything. */
   reloads: Reload[]
+  /** What the handler running asked of calls, done once it has returned. */
+  readonly calling: Calling[]
+  /** The reads this step ended to ask again, each as `[entry, name, key]`: they are read at once, and do not wait. */
+  readonly again: Set<string>
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
   readonly since: number
   /** The handler running now, where one is. */
@@ -339,6 +380,9 @@ const defsOn = (root: Def, path: readonly string[]): Def[] => {
 
 const whereOf = (ref: string, path: readonly string[]): string => (path.length === 0 ? ref : `${ref}:${path.join('.')}`)
 
+/** A count of slots: a whole number of at least 1. */
+const whole = (value: unknown): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+
 /** What is wrong with what a state declares to be called: each must be a function where one is needed. */
 const uncallable = (def: Def, where: string): string | undefined => {
   const fn = (value: unknown): boolean => typeof value === 'function'
@@ -348,6 +392,7 @@ const uncallable = (def: Def, where: string): string | undefined => {
     'internal',
     'answers',
     'arms',
+    'calls',
     'holds',
     'starts',
     'follows',
@@ -393,6 +438,30 @@ const uncallable = (def: Def, where: string): string | undefined => {
     const whenArmed = arm['whenArmed']
     if (whenArmed !== undefined && whenArmed !== 'restart' && whenArmed !== 'ignore')
       return `${where} arms ${name} to ${String(whenArmed)} when it is set, which is neither restart nor ignore`
+    const each = arm['each']
+    if (each !== undefined && each !== true)
+      return `${where} arms ${name} for each key as ${String(each)}, which is not true`
+  }
+  for (const [name, call] of Object.entries<unknown>(decl(def, 'calls') ?? {})) {
+    if (!table(call)) return `${where} calls ${name} with what is not a declaration`
+    const kind = call['kind']
+    if (kind !== 'single' && kind !== 'each' && kind !== 'many')
+      return `${where} calls ${name} as ${String(kind)}, which is not single, each or many`
+    if (!fn(call['work'])) return `${where} calls ${name} with no work`
+    if (!maybe(call['args']) || !maybe(call['progress']) || !maybe(call['done']))
+      return `${where} calls ${name} with an args, progress or done that is not a function`
+    const whenPending = call['whenPending']
+    if (whenPending !== undefined) {
+      if (kind === 'many') return `${where} calls ${name} with a whenPending, which a many call does not take`
+      if (whenPending !== 'restart' && whenPending !== 'ignore')
+        return `${where} calls ${name} to ${String(whenPending)} when it is pending, which is neither restart nor ignore`
+    }
+    const concurrency = call['concurrency']
+    if (concurrency !== undefined) {
+      if (kind === 'single') return `${where} calls ${name} with a concurrency, which a single call does not take`
+      if (!whole(concurrency))
+        return `${where} calls ${name} with a concurrency of ${String(concurrency)}, which is not a whole number of at least 1`
+    }
   }
   for (const [name, holds] of Object.entries(decl(def, 'invariants') ?? {})) {
     if (!fn(holds)) return `${where} declares an invariant ${name} that is not a function`
@@ -416,6 +485,19 @@ const uncallable = (def: Def, where: string): string | undefined => {
       if (kind === 'loads') {
         if (!fn(declared['work']) || !fn(declared['done'])) return `${what} with no work or no done`
         if (!maybe(declared['progress'])) return `${what} with a progress that is not a function`
+        const concurrency = declared['concurrency']
+        if (concurrency !== undefined) {
+          if (declared['each'] === undefined) return `${what} with a concurrency, which a load for no key does not take`
+          if (!whole(concurrency))
+            return `${what} with a concurrency of ${String(concurrency)}, which is not a whole number of at least 1`
+        }
+        const every = declared['every']
+        const ms = table(every) ? every['ms'] : every
+        if (every !== undefined && !(typeof ms === 'number' && Number.isFinite(ms) && ms >= 1))
+          return `${what} every ${String(ms)}, which is not a time to wait of at least 1`
+        const first = table(every) ? every['first'] : undefined
+        if (first !== undefined && first !== 'immediately' && first !== 'after')
+          return `${what} first ${String(first)}, which is neither immediately nor after`
       }
     }
   }
@@ -427,12 +509,40 @@ const uncallable = (def: Def, where: string): string | undefined => {
   return undefined
 }
 
+/** What a reader sees by its name alone: timers under `armed`, and calls and loads together under `pending`. */
+const NAMED = ['arms', 'calls', 'loads'] as const
+
+/**
+ * How a reader sees what a state declares under a name, which every state that shares the name declares alike. A
+ * load is a load whether it is one or one for each key: states that share its name may differ in that.
+ */
+const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): string =>
+  kind === 'arms'
+    ? (declared as Arm).each
+      ? 'a timer for each key'
+      : 'a timer'
+    : kind === 'calls'
+      ? `${(declared as Call).kind === 'each' ? 'an' : 'a'} ${(declared as Call).kind} call`
+      : 'a load'
+
+/** Where a reader sees a name: timers apart from calls and loads. */
+const underOf = (kind: (typeof NAMED)[number]): string => (kind === 'arms' ? 'armed' : 'pending')
+
+/** The names a definition reads by, as far as it has been checked. */
+interface Names {
+  /** By where a reader sees each and its name: how the first state to declare it declares it, and where. */
+  readonly sorts: Map<string, { readonly where: string; readonly sort: string }>
+  /** Those the states above the one being checked declare, and where. */
+  readonly above: ReadonlyMap<string, string>
+}
+
 const wrong = (
   def: Def,
   above: readonly string[],
   where: string,
   writes?: string,
   seen = new Set<Def>(),
+  names: Names = { sorts: new Map(), above: new Map() },
 ): string | undefined => {
   if (!table(def)) return `${where} is not a definition`
   if (decl(def, 'write') !== undefined) {
@@ -454,6 +564,21 @@ const wrong = (
       }
     }
   }
+  const below = new Map(names.above)
+  for (const kind of NAMED) {
+    for (const [name, declared] of Object.entries<Arm | Call | Loads>(decl(def, kind) ?? {})) {
+      const named = JSON.stringify([underOf(kind), name])
+      const above = below.get(named)
+      if (above !== undefined)
+        return `${where} declares ${name} under ${kind}, which ${above === where ? 'it' : above} declares already under ${underOf(kind)}`
+      below.set(named, where)
+      const sort = sortOf(kind, declared)
+      const first = names.sorts.get(named)
+      if (first === undefined) names.sorts.set(named, { where, sort })
+      else if (first.sort !== sort)
+        return `${where} declares ${name} as ${sort}, and ${first.where} as ${first.sort}: states that share a name declare it alike`
+    }
+  }
   for (const [name, starts] of Object.entries(decl(def, 'starts') ?? {})) {
     // A state may start one of its own kind, so a definition is checked once however often it is reached
     if (seen.has(starts.state)) continue
@@ -466,13 +591,16 @@ const wrong = (
   if ((states === undefined) !== (initial === undefined))
     return `${where} declares states without initial, or initial without states`
   if (states === undefined) return undefined
-  const names = Object.keys(states)
-  if (names.length === 0) return `${where} declares no state under states`
+  const inner = Object.keys(states)
+  if (inner.length === 0) return `${where} declares no state under states`
   if (typeof initial === 'string' && own(states, initial) === undefined)
     return `${where} starts in ${initial}, which is not one of its states`
-  for (const name of names) {
+  for (const name of inner) {
     if (name.includes('.') || name === '') return `${where} has a state named \`${name}\``
-    const found = wrong(own(states, name) as Def, [...above, ...fields], `${where}.${name}`, writes, seen)
+    const found = wrong(own(states, name) as Def, [...above, ...fields], `${where}.${name}`, writes, seen, {
+      sorts: names.sorts,
+      above: below,
+    })
     if (found !== undefined) return found
   }
   return undefined
@@ -568,7 +696,86 @@ const visible = (r: Running, depth: number): Data => {
   return Object.freeze(data)
 }
 
-const valueOf = (r: Running): Value => Object.freeze({ at: r.path.join('.'), data: r.data })
+/** Every state of a definition, the root first and each before the states inside it. */
+const statesOf = (def: Def): Def[] => [
+  def,
+  ...Object.keys(decl(def, 'states') ?? {}).flatMap((name) => statesOf(must(own(decl(def, 'states'), name)))),
+]
+
+/**
+ * The keys some of what is in flight is for, as a table of `true` with no prototype, in the order they were called,
+ * asked or set: by the id of each, which is given as it is.
+ */
+const keysOf = (
+  held: readonly { readonly id: number; readonly key: string | undefined }[],
+): Readonly<Record<string, true>> => {
+  const table: Record<string, true> = Object.create(null)
+  for (const { key } of [...held].sort((a, b) => a.id - b.id)) table[must(key)] = true
+  return Object.freeze(table)
+}
+
+/**
+ * What a reader sees of a running state: where it is, its data, and what each call and load its definition declares
+ * has in flight and each timer it declares is set for. A call or a read waiting for a slot is in flight; work
+ * that was dropped is only waited for, and is not, and nor is a read waiting to be asked again.
+ */
+const valueOf = (cfg: Cfg, r: Running): Value => {
+  const pending: Record<string, Pending> = Object.create(null)
+  const armed: Record<string, Armed> = Object.create(null)
+  const held = (kind: 'call' | 'load', name: string): { readonly id: number; readonly key: string | undefined }[] => [
+    ...cfg.work.filter((work) => work.ref === r.ref && work.flying && work.kind === kind && work.name === name),
+    ...cfg.waiting.filter((waiting) => waiting.ref === r.ref && waiting.kind === kind && waiting.name === name),
+  ]
+  for (const def of statesOf(r.def)) {
+    for (const [name, arm] of Object.entries(decl(def, 'arms') ?? {})) {
+      const set = cfg.timers.filter((timer) => !timer.poll && timer.ref === r.ref && timer.name === name)
+      armed[name] = arm.each ? keysOf(set) : set.length > 0
+    }
+    for (const [name, call] of Object.entries(decl(def, 'calls') ?? {})) {
+      const calls = held('call', name)
+      pending[name] = call.kind === 'many' ? calls.length : call.kind === 'each' ? keysOf(calls) : calls.length > 0
+    }
+    for (const [name, load] of Object.entries(decl(def, 'loads') ?? {})) {
+      // What is in flight is the active state's, and shown as it declares it: one is for no key. Where nothing is,
+      // the name is shown as the first state to declare it does, as states beside each other may differ in that
+      const loads = held('load', name)
+      const first = loads[0]
+      if (first !== undefined) pending[name] = first.key === undefined ? true : keysOf(loads)
+      else if (!(name in pending)) pending[name] = load.each === undefined ? false : keysOf([])
+    }
+  }
+  return Object.freeze({
+    at: r.path.join('.'),
+    data: r.data,
+    pending: Object.freeze(pending),
+    armed: Object.freeze(armed),
+  })
+}
+
+/**
+ * What a running state has in flight, as one list for its calls and loads and one for its timers, by name and under
+ * each name in the order a reader is shown its keys: two configurations show a state the same `pending` (or `armed`)
+ * where they give it the same list. A state that is not running has nothing in flight.
+ */
+const flightOf = (cfg: Cfg, ref: string): { readonly pending: string[]; readonly armed: string[] } => {
+  const r = cfg.running[ref]
+  if (r === undefined) return { pending: [], armed: [] }
+  const value = valueOf(cfg, r)
+  const listed = (table: Readonly<Record<string, Pending | Armed>>): string[] =>
+    Object.keys(table)
+      .sort()
+      .flatMap((name) => {
+        const held = table[name]
+        return typeof held === 'object'
+          ? Object.keys(held).map((key) => JSON.stringify([name, key]))
+          : typeof held === 'number'
+            ? Array.from({ length: held }, () => JSON.stringify([name]))
+            : held
+              ? [JSON.stringify([name])]
+              : []
+      })
+  return { pending: listed(value.pending), armed: listed(value.armed) }
+}
 
 const setRunning = (w: Working, r: Running | undefined, ref: string): void => {
   const running: Record<string, Running> = Object.assign(Object.create(null), w.cfg.running)
@@ -641,7 +848,9 @@ const leave = (w: Working, ref: string, leaving: readonly number[], stopping: bo
     }
     w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => timer.entry !== entry) }
 
-    for (const work of w.cfg.work.filter((work) => work.entry === entry && work.flying)) {
+    // Oldest first: what waited for a slot is as old as the call or the read that made it
+    const dropped = w.cfg.work.filter((work) => work.entry === entry && work.flying).sort((a, b) => a.id - b.id)
+    for (const work of dropped) {
       abort(w, work.id)
       gone(w, (_from, by) => by === work.id, workEnded)
       if (work.kind === 'answer') {
@@ -670,7 +879,11 @@ const leave = (w: Working, ref: string, leaving: readonly number[], stopping: bo
       work: w.cfg.work.map((work) =>
         work.entry === entry && work.flying ? { ...work, flying: false, from: undefined } : work,
       ),
+      // A call waiting for a slot was never launched, and is owed nothing
+      waiting: w.cfg.waiting.filter((waiting) => waiting.entry !== entry),
     }
+    // Nor is a call this step launched: a step that leaves the state of its own call takes it back
+    for (const work of dropped) if (work.kind === 'call') unlaunch(w, work.id)
 
     w.cfg = {
       ...w.cfg,
@@ -770,6 +983,7 @@ const enter = (w: Working, ref: string, depth: number): void => {
           where,
           kind,
           name: kind,
+          key: undefined,
           line: r.line,
           owner: r.owner,
           flying: true,
@@ -925,6 +1139,163 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   place(w, r, keep, target, give as Data, false)
 }
 
+// ---- Calls, and what waits for a slot ----
+
+/** The declaration a call or a read is made from, with the state that declares it, or nothing once that is left. */
+const slotted = (
+  w: Working,
+  ref: string,
+  entry: number,
+  kind: 'call' | 'load',
+  name: string,
+): { r: Running; depth: number; declared: Call | Loads } | undefined => {
+  const r = w.cfg.running[ref]
+  const depth = r === undefined ? -1 : r.entered.indexOf(entry)
+  if (r === undefined || depth < 0) return undefined
+  const declared = own<Call | Loads>(
+    decl(must(defsOn(r.def, r.path)[depth]), kind === 'call' ? 'calls' : 'loads'),
+    name,
+  )
+  return { r, depth, declared: must(declared) }
+}
+
+/**
+ * Launches what waits for a slot of one declaration, in the order it waits, while fewer of it are in flight than
+ * its concurrency allows. Without one, everything waiting is launched.
+ */
+const fill = (w: Working, ref: string, entry: number, kind: 'call' | 'load', name: string): void => {
+  const found = slotted(w, ref, entry, kind, name)
+  if (found === undefined) return
+  const { r, depth, declared } = found
+  const limit = declared.concurrency ?? Number.POSITIVE_INFINITY
+  for (;;) {
+    const flying = w.cfg.work.filter(
+      (work) => work.entry === entry && work.kind === kind && work.name === name && work.flying,
+    ).length
+    const next = w.cfg.waiting.find((one) => one.entry === entry && one.kind === kind && one.name === name)
+    if (next === undefined || flying >= limit) return
+    const work: WorkEntry = {
+      id: next.id,
+      run: r.run,
+      ref,
+      entry,
+      where: whereOf(ref, r.path.slice(0, depth)),
+      kind,
+      name,
+      key: next.key,
+      line: r.line,
+      owner: r.owner,
+      flying: true,
+      aborted: false,
+      from: undefined,
+      args: next.input,
+      by: undefined,
+      chain: [],
+      step: w.number,
+      awaits: undefined,
+    }
+    w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => one !== next), work: [...w.cfg.work, work] }
+    w.out.push({ kind: 'launch', work: next.id, ref, fn: declared.work, input: next.given })
+  }
+}
+
+/** Puts a call or a read in line for a slot of its declaration, and launches what there is a slot for. */
+const queue = (w: Working, waiting: Waiting): void => {
+  w.cfg = { ...w.cfg, waiting: [...w.cfg.waiting, waiting] }
+  fill(w, waiting.ref, waiting.entry, waiting.kind, waiting.name)
+}
+
+/** Drops work in flight: it is told to stop, answers nobody, and is only waited for from here. */
+const drop = (w: Working, dropped: readonly WorkEntry[]): void => {
+  for (const work of dropped) {
+    abort(w, work.id)
+    gone(w, (_from, by) => by === work.id, workEnded)
+  }
+  const ids = dropped.map((work) => work.id)
+  w.cfg = { ...w.cfg, work: w.cfg.work.map((work) => (ids.includes(work.id) ? { ...work, flying: false } : work)) }
+}
+
+/**
+ * Takes calls back. One this step launched has not left it, so it is not launched at all, and is owed nothing: what
+ * a step takes back of its own is never run. One launched before is dropped.
+ */
+const takeBack = (w: Working, calls: readonly WorkEntry[]): void => {
+  drop(w, calls)
+  for (const work of calls) unlaunch(w, work.id)
+}
+
+/** Forgets dropped work this step launched: it leaves the step neither launched nor aborted, and is owed nothing. */
+const unlaunch = (w: Working, id: number): void => {
+  if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
+  w.unlaunched.push(id)
+  settled(w, id, { ok: true, value: undefined })
+}
+
+/**
+ * Does what handlers asked of calls since `from`, in the order they asked, once the handler has returned and its
+ * change is made. A call whose state the change left is not made. What it throws, the handler has thrown.
+ */
+const dispatch = (w: Working, from: number): void => {
+  for (const calling of w.calling.splice(from)) {
+    const { ref, entry, name, key } = calling
+    const found = slotted(w, ref, entry, 'call', name)
+    if (found === undefined) {
+      const did = calling.kind === 'call' ? 'called' : 'cancelled'
+      w.out.push({ kind: 'trace', about: 'dropped', line: `${ref}: ${name} was ${did} by a state its handler left` })
+      continue
+    }
+    const { r, depth } = found
+    const declared = found.declared as Call
+    // Without a key, a cancel is of every one of the name
+    const mine = (one: { readonly entry: number; readonly name: string; readonly key: string | undefined }): boolean =>
+      one.entry === entry && one.name === name && (key === undefined || one.key === key)
+    const flying = w.cfg.work.filter((work) => work.kind === 'call' && work.flying && mine(work))
+    const waiting = w.cfg.waiting.filter((one) => one.kind === 'call' && mine(one))
+    if (calling.kind === 'call') {
+      const held = declared.kind !== 'many' && flying.length + waiting.length > 0
+      if (held && declared.whenPending !== 'restart') {
+        const which = key === undefined ? name : `${name} for ${key}`
+        w.out.push({
+          kind: 'trace',
+          about: 'ignored',
+          line: `${whereOf(ref, r.path.slice(0, depth))}: ${which} is in flight, so it was not called again`,
+        })
+        continue
+      }
+      const { args } = declared
+      const given = args === undefined ? calling.input : args(calling.input, visible(r, depth), key)
+      if (thenable(given)) throw new Error(`the args of ${name} is synchronous, and gives what could be awaited`)
+      freeze(given)
+      if (held) {
+        takeBack(w, flying)
+        w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => !waiting.includes(one)) }
+      }
+      queue(w, { id: nextId(w), kind: 'call', ref, entry, name, key, input: calling.input, given })
+      continue
+    }
+    takeBack(w, flying)
+    w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => !waiting.includes(one)) }
+    fill(w, ref, entry, 'call', name)
+  }
+}
+
+/** How often a load is asked again, and whether it waits before its first read, where it is. */
+const pollOf = (loads: Loads): { readonly ms: number; readonly after: boolean } | undefined => {
+  const every = loads.every
+  if (every === undefined) return undefined
+  return typeof every === 'number' ? { ms: every, after: false } : { ms: every.ms, after: every.first === 'after' }
+}
+
+/** Sets the timer that asks a read again. */
+const poll = (w: Working, d: Decl, key: string | undefined, ms: number): void => {
+  const id = nextId(w)
+  w.cfg = {
+    ...w.cfg,
+    timers: [...w.cfg.timers, { id, entry: d.entry, ref: d.ref, name: d.name, key, poll: true, step: w.number }],
+  }
+  w.out.push({ kind: 'timer', timer: id, after: ms })
+}
+
 // ---- Handlers ----
 
 /** What a scope is for, beyond its state: the ask its handler answers, or the leaving of its state. */
@@ -975,6 +1346,24 @@ function within<T>(
     }
     throw new Error(`${where}: no timer ${name} is declared on it or above it`)
   }
+  const callAt = (name: string): { call: Call; entry: number } => {
+    const now = current(w, ref)
+    const defs = defsOn(now.def, now.path)
+    for (let d = Math.min(depth, defs.length - 1); d >= 0; d--) {
+      const call = own(decl(must(defs[d]), 'calls'), name)
+      if (call !== undefined) return { call, entry: must(now.entered[d]) }
+    }
+    throw new Error(`${where}: it calls no ${name}, and nor does a state above it`)
+  }
+  /**
+   * What is declared for each key is named with a key, which is text, and what is not with none. Where `every` is
+   * allowed, one declared for each key may be named with none, which is every key.
+   */
+  const keyed = (what: string, each: boolean, key: unknown, every: boolean): void => {
+    if (!each && key !== undefined) throw new Error(`${where}: ${what} is not one for each key, and is named with none`)
+    if (each && (key === undefined ? !every : typeof key !== 'string'))
+      throw new Error(`${where}: ${what} is one for each key, and is named with a key, which is text`)
+  }
   /** The entry of the state, this one or one above it, that declares `name` under `kind`. */
   const declares = (kind: 'starts' | 'loads', name: string): number => {
     const now = current(w, ref)
@@ -984,12 +1373,15 @@ function within<T>(
     }
     throw new Error(`${where}: it ${kind} no ${name}, and nor does a state above it`)
   }
-  const takeBack = (entry: number, name: string): boolean => {
-    const set = w.cfg.timers.find((timer) => timer.entry === entry && timer.name === name)
-    if (set === undefined) return false
-    w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => timer !== set) }
-    w.out.push({ kind: 'untimer', timer: set.id })
-    return true
+  /** Takes back a timer: the one set for `key`, or, with none, every one of the name, in the order they were set. */
+  const takeBack = (entry: number, name: string, key: string | undefined): void => {
+    const set = w.cfg.timers.filter(
+      (timer) =>
+        !timer.poll && timer.entry === entry && timer.name === name && (key === undefined || timer.key === key),
+    )
+    if (set.length === 0) return
+    w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => !set.includes(timer)) }
+    for (const timer of set) w.out.push({ kind: 'untimer', timer: timer.id })
   }
   /** What a handler says is an event, or the handler has failed. */
   const said = (event: unknown): void => {
@@ -1005,14 +1397,14 @@ function within<T>(
     ref,
     at: r.path.join('.'),
     data: visible(r, depth),
-    snapshot: valueOf(r),
+    snapshot: valueOf(w.cfg, r),
     now: w.now,
     read: held((at: string) => {
       alive()
       if (typeof at !== 'string' || (at !== ref && !at.startsWith(`${ref}/`)))
         throw new Error(`${where}: it reads itself and what runs under its address, and ${String(at)} is neither`)
       const there = w.cfg.running[at]
-      return there === undefined ? undefined : valueOf(there)
+      return there === undefined ? undefined : valueOf(w.cfg, there)
     }),
     onExit: held((fn: Exit) => {
       alive()
@@ -1037,25 +1429,44 @@ function within<T>(
       if (typeof peer !== 'string') throw new Error(`${where}: what it told is neither an address nor a peer`)
       w.out.push({ kind: 'send', peer, event })
     }),
-    arm: held((name, ms) => {
+    arm: held((name, ms, key) => {
       alive()
       stays('sets no timer')
       const { arm, entry } = timerAt(name)
+      keyed(`the timer ${name}`, arm.each === true, key, false)
       const after = ms ?? arm.after
       if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) {
         throw new Error(`${where}: the timer ${name} is set for ${String(after)}, which is not a time to wait`)
       }
-      const set = w.cfg.timers.some((timer) => timer.entry === entry && timer.name === name)
+      const set = w.cfg.timers.some(
+        (timer) => !timer.poll && timer.entry === entry && timer.name === name && timer.key === key,
+      )
       if (set && arm.whenArmed === 'ignore') return
-      takeBack(entry, name)
+      takeBack(entry, name, key)
       const id = nextId(w)
-      w.cfg = { ...w.cfg, timers: [...w.cfg.timers, { id, entry, ref, name, step: w.number }] }
+      w.cfg = { ...w.cfg, timers: [...w.cfg.timers, { id, entry, ref, name, key, poll: false, step: w.number }] }
       w.out.push({ kind: 'timer', timer: id, after })
     }),
-    disarm: held((name) => {
+    disarm: held((name, key) => {
       alive()
       stays('takes no timer back')
-      takeBack(timerAt(name).entry, name)
+      const { arm, entry } = timerAt(name)
+      keyed(`the timer ${name}`, arm.each === true, key, true)
+      takeBack(entry, name, key)
+    }),
+    call: held((name, input, key) => {
+      alive()
+      const { call, entry } = callAt(name)
+      keyed(`the call ${name}`, call.kind === 'each', key, false)
+      // What it is called with is the kernel's from here, as what a handler returns is
+      freeze(input)
+      w.calling.push({ kind: 'call', ref, entry, name, input, key })
+    }),
+    cancel: held((name, key) => {
+      alive()
+      const { call, entry } = callAt(name)
+      keyed(`the call ${name}`, call.kind === 'each', key, true)
+      w.calling.push({ kind: 'cancel', ref, entry, name, input: undefined, key })
     }),
     report: held((event) => {
       alive()
@@ -1162,10 +1573,12 @@ const run = (
   const saved = {
     cfg: w.cfg,
     out: w.out.length,
+    unlaunched: w.unlaunched.length,
     queue: w.queue.length,
     changes: w.changes.length,
     reloads: w.reloads.length,
     handled: w.handled.length,
+    calling: w.calling.length,
   }
   const moves = w.cfg.running[record.ref]?.moves
   // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed, and
@@ -1186,6 +1599,7 @@ const run = (
       ran = true
       try {
         body()
+        dispatch(w, saved.calling)
       } catch (error) {
         threw = true
         thrown.error = error
@@ -1205,10 +1619,12 @@ const run = (
     const error = thrown.error
     w.cfg = saved.cfg
     w.out.length = saved.out
+    w.unlaunched.length = saved.unlaunched
     w.queue.length = saved.queue
     w.changes.length = saved.changes
     w.reloads.length = saved.reloads
     w.handled.length = saved.handled
+    w.calling.length = saved.calling
     const refused = error instanceof Refused || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)
@@ -1276,6 +1692,7 @@ const launchAnswer = (
         where: whereOf(ref, r.path.slice(0, r.entered.indexOf(asked.entry))),
         kind: 'answer',
         name: asked.name,
+        key: undefined,
         line: r.line,
         owner: r.owner,
         flying: true,
@@ -1505,14 +1922,39 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   if (work.kind === 'load') {
     if (w.refusing) return
     const declared = must(own(decl(def, 'loads'), work.name))
+    const d = declaredAt(w, work.entry, 'loads', work.name)
+    // Asked again once the read has settled, so two of one key are never in flight
+    const every = pollOf(declared)
+    if (every !== undefined) poll(w, d, work.key, every.ms)
     const { done } = declared
-    return deliver(w, declaredAt(w, work.entry, 'loads', work.name), work.id, 'done', work.step, (scope) =>
-      done(outcome, scope),
-    )
+    deliver(w, d, work.id, 'done', work.step, (scope) => done(outcome, scope))
+    return fill(w, work.ref, work.entry, 'load', work.name)
   }
   const unhandled = (): void => {
     if (!outcome.ok)
-      defect(w, `${work.where}: its run failed and it declares no done: ${outcome.failure.message}`, { ref: r.ref })
+      defect(
+        w,
+        `${work.where}: its ${work.kind === 'call' ? work.name : 'run'} failed and it declares no done: ${outcome.failure.message}`,
+        {
+          ref: r.ref,
+        },
+      )
+  }
+  if (work.kind === 'call') {
+    const done = must(own(decl(def, 'calls'), work.name)).done
+    if (done === undefined) unhandled()
+    // Past the limit no handler runs, and nothing waiting is launched
+    if (w.refusing) return
+    if (done !== undefined) {
+      handle(w, { ref: r.ref, kind: 'done', name: work.name }, () =>
+        apply(
+          w,
+          r.ref,
+          within(w, r.ref, depth, (scope) => done(outcome, { ...scope, key: work.key, input: work.args })),
+        ),
+      )
+    }
+    return fill(w, work.ref, work.entry, 'call', work.name)
   }
   if (w.refusing) {
     if (work.from !== undefined)
@@ -1600,6 +2042,18 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
     const r = current(w, work.ref)
     const depth = r.entered.indexOf(work.entry)
     const def = must(defsOn(r.def, r.path)[depth])
+    if (work.kind === 'call') {
+      const handler = must(own(decl(def, 'calls'), work.name)).progress
+      if (handler === undefined) return
+      handle(w, { ref: r.ref, kind: 'progress', name: work.name }, () =>
+        apply(
+          w,
+          r.ref,
+          within(w, r.ref, depth, (scope) => handler(update, { ...scope, key: work.key, input: work.args })),
+        ),
+      )
+      continue
+    }
     if (work.kind === 'load') {
       const handler = must(own(decl(def, 'loads'), work.name)).progress
       if (handler === undefined) return
@@ -1626,6 +2080,24 @@ const expired = (w: Working, id: number): void => {
   if (timer === undefined) return
   w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((other) => other !== timer) }
   if (w.refusing) return
+  if (timer.poll) {
+    // The read is asked again with what it was asked: what it is asked from has not changed, or it would have been
+    const d = declaredAt(w, timer.entry, 'loads', timer.name)
+    const live = must(d.live.find((live) => live.key === timer.key))
+    const id = nextId(w)
+    // What a declaration has live is in the order it was launched, and this is launched now
+    setDecl(w, d, { live: [...d.live.filter((one) => one !== live), { ...live, id }] })
+    return queue(w, {
+      id,
+      kind: 'load',
+      ref: d.ref,
+      entry: d.entry,
+      name: d.name,
+      key: live.key,
+      input: undefined,
+      given: live.args,
+    })
+  }
   const r = current(w, timer.ref)
   const depth = r.entered.indexOf(timer.entry)
   const { expired } = must(own(decl(must(defsOn(r.def, r.path)[depth]), 'arms'), timer.name))
@@ -1633,7 +2105,7 @@ const expired = (w: Working, id: number): void => {
     apply(
       w,
       r.ref,
-      within(w, r.ref, depth, (scope) => expired(scope)),
+      within(w, r.ref, depth, (scope) => expired({ ...scope, key: timer.key })),
     ),
   )
 }
@@ -1927,7 +2399,7 @@ const askAgain = (w: Working, d: Decl, key: string, threw: () => void): Decl => 
 
 /** Begins one thing a declaration asks for: starts the state, follows the view, or launches the read. */
 const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
-  const { declared, where } = declarationOf(w, d)
+  const { declared } = declarationOf(w, d)
   const r = current(w, d.ref)
   if (d.kind === 'starts') {
     const ref = childRef(d.ref, d.name, item.key)
@@ -1946,27 +2418,13 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
     const { feature, view } = declared as Follows
     w.out.push({ kind: 'follow', follow: id, ref: d.ref, feature, view, args: item.args })
   } else {
-    const entry: WorkEntry = {
-      id,
-      run: r.run,
-      ref: d.ref,
-      entry: d.entry,
-      where,
-      kind: 'load',
-      name: d.name,
-      line: r.line,
-      owner: r.owner,
-      flying: true,
-      aborted: false,
-      from: undefined,
-      args: undefined,
-      by: undefined,
-      chain: [],
-      step: w.number,
-      awaits: undefined,
+    const every = pollOf(declared as Loads)
+    // One that waits before its first read is read when its timer expires, unless this step asks it again
+    if (every?.after && !w.again.has(JSON.stringify([d.entry, d.name, item.key]))) poll(w, d, item.key, every.ms)
+    else {
+      const waiting = { kind: 'load', ref: d.ref, entry: d.entry, name: d.name, key: item.key } as const
+      queue(w, { ...waiting, id, input: undefined, given: item.args })
     }
-    w.cfg = { ...w.cfg, work: [...w.cfg.work, entry] }
-    w.out.push({ kind: 'launch', work: id, ref: d.ref, fn: (declared as Loads).work, input: item.args })
   }
   setDecl(w, d, { live: [...declaredAt(w, d.entry, d.kind, d.name).live, { ...item, id, ref: undefined }] })
 }
@@ -1976,17 +2434,21 @@ const end = (w: Working, d: Decl, live: Live): void => {
   if (d.kind === 'starts') stopAlone(w, current(w, must(live.ref)))
   else if (d.kind === 'follows') w.out.push({ kind: 'unfollow', follow: live.id })
   else {
-    const work = w.cfg.work.find((work) => work.id === live.id && work.flying)
-    if (work !== undefined) {
-      abort(w, work.id)
-      gone(w, (_from, by) => by === work.id, workEnded)
-      w.cfg = {
-        ...w.cfg,
-        work: w.cfg.work.map((other) => (other.id === work.id ? { ...other, flying: false } : other)),
-      }
+    const work = w.cfg.work.filter((work) => work.id === live.id && work.flying)
+    drop(w, work)
+    // What waits for a slot or for its timer is owed nothing
+    const timers = w.cfg.timers.filter(
+      (timer) => timer.poll && timer.entry === d.entry && timer.name === d.name && timer.key === live.key,
+    )
+    for (const timer of timers) w.out.push({ kind: 'untimer', timer: timer.id })
+    w.cfg = {
+      ...w.cfg,
+      waiting: w.cfg.waiting.filter((one) => one.id !== live.id),
+      timers: w.cfg.timers.filter((timer) => !timers.includes(timer)),
     }
   }
   setDecl(w, d, { live: declaredAt(w, d.entry, d.kind, d.name).live.filter((other) => other.id !== live.id) })
+  if (d.kind === 'loads') fill(w, d.ref, d.entry, 'load', d.name)
 }
 
 /**
@@ -2012,8 +2474,10 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
       // One that could not be asked goes on as it was, which is not launched again
       if (!went) continue
       for (const live of d.live) {
-        // What this step launched has not begun to run, so it reads what a reload would
+        // What this step launched, and what waits for a slot, has not begun to run, so it reads what a reload would
         if ((key !== undefined && live.key !== key) || live.id > w.since) continue
+        if (w.cfg.waiting.some((one) => one.id === live.id)) continue
+        w.again.add(JSON.stringify([d.entry, d.name, live.key]))
         end(w, d, live)
         did = true
       }
@@ -2038,6 +2502,7 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     for (const live of d.live) {
       const want = d.wanted.find((item) => item.key === live.key)
       if (phase === 'again' ? want === undefined || same(want.args, live.args) : want !== undefined) continue
+      if (phase === 'again') w.again.add(JSON.stringify([d.entry, d.name, live.key]))
       end(w, d, live)
       did = true
     }
@@ -2172,7 +2637,7 @@ const checkInvariants = (w: Working, refs: readonly string[]): void => {
   for (const ref of refs) {
     const r = w.cfg.running[ref]
     if (r === undefined) continue
-    const value = valueOf(r)
+    const value = valueOf(w.cfg, r)
     defsOn(r.def, r.path).forEach((def, depth) => {
       for (const [name, holds] of Object.entries(decl(def, 'invariants') ?? {})) {
         const where = whereOf(ref, r.path.slice(0, depth))
@@ -2194,9 +2659,43 @@ const checkInvariants = (w: Working, refs: readonly string[]): void => {
   }
 }
 
+/**
+ * The states whose calls, loads or timers a reader sees other than before the step, and which of the two: those
+ * in `changes` first, in the order they changed, then the rest by address.
+ */
+const flown = (w: Working, before: Cfg): Map<string, { pending: boolean; armed: boolean }> => {
+  const refs = [...new Set([...Object.keys(before.running), ...Object.keys(w.cfg.running)])].sort()
+  const order = [...new Set(w.changes.map((change) => change.ref))]
+  const flight = new Map<string, { pending: boolean; armed: boolean }>()
+  for (const ref of [...order, ...refs.filter((ref) => !order.includes(ref))]) {
+    const then = flightOf(before, ref)
+    const now = flightOf(w.cfg, ref)
+    const pending = !same(then.pending, now.pending)
+    const armed = !same(then.armed, now.armed)
+    if (pending || armed) flight.set(ref, { pending, armed })
+  }
+  return flight
+}
+
+/** What the step sends: without the launch, nor the abort, of a call it took back itself. */
+const unsent = (w: Working): void => {
+  if (w.unlaunched.length === 0) return
+  const ids = new Set(w.unlaunched)
+  const kept = w.out.filter(
+    (output) => !(output.kind === 'launch' && ids.has(output.work)) && !(output.kind === 'abort' && ids.has(output.id)),
+  )
+  w.out.length = 0
+  w.out.push(...kept)
+}
+
 const finish = (w: Working, before: Config): Stepped => {
+  unsent(w)
+  const flight = flown(w, open(before))
   if (w.handled.length === 0) {
-    return { config: w.cfg === open(before) ? before : close(w.cfg), outputs: w.out }
+    const config = w.cfg === open(before) ? before : close(w.cfg)
+    // What is in flight changed with no handler run: readers are shown it, and no step is logged
+    if (flight.size === 0) return { config, outputs: w.out }
+    return { config, outputs: [{ kind: 'publish', changed: [...flight.keys()] }, ...w.out] }
   }
   const changed: Record<string, Changed> = Object.create(null)
   for (const { ref, fields, moved } of w.changes) {
@@ -2205,7 +2704,12 @@ const finish = (w: Working, before: Config): Stepped => {
       fields: [...new Set([...(so?.fields ?? []), ...fields])].sort(),
       moved: moved || (so?.moved ?? false),
       at: w.cfg.running[ref]?.path.join('.'),
+      pending: flight.get(ref)?.pending ?? false,
+      armed: flight.get(ref)?.armed ?? false,
     }
+  }
+  for (const [ref, { pending, armed }] of flight) {
+    changed[ref] ??= { fields: [], moved: false, at: w.cfg.running[ref]?.path.join('.'), pending, armed }
   }
   const refs = Object.keys(changed)
   checkInvariants(w, refs)
@@ -2261,6 +2765,7 @@ const create = (setup: Setup = {}): Config =>
     work: [],
     holds: [],
     timers: [],
+    waiting: [],
     kept: [],
     stopping: [],
     decls: [],
@@ -2366,6 +2871,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
+    unlaunched: [],
     queue: [],
     head: 0,
     handled: [],
@@ -2373,6 +2879,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     reloads: [...cfg.reloads],
+    calling: [],
+    again: new Set(),
     since: cfg.ids,
     doing: undefined,
     places: [],
@@ -2469,7 +2977,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
 
 const snapshot = (config: Config): Readonly<Record<string, Value>> => {
   const all: Record<string, Value> = Object.create(null)
-  for (const r of Object.values(open(config).running)) all[r.ref] = valueOf(r)
+  const cfg = open(config)
+  for (const r of Object.values(cfg.running)) all[r.ref] = valueOf(cfg, r)
   return Object.freeze(all)
 }
 
@@ -2492,8 +3001,9 @@ export const reference: Kernel = {
   create,
   step,
   read: (config, ref) => {
-    const r = open(config).running[ref]
-    return r === undefined ? undefined : valueOf(r)
+    const cfg = open(config)
+    const r = cfg.running[ref]
+    return r === undefined ? undefined : valueOf(cfg, r)
   },
   snapshot,
   idle: (config) => {

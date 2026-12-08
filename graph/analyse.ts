@@ -19,7 +19,7 @@ import {
   type SpreadCache,
   type TableKind,
 } from './literal.ts'
-import { CALLS_HEAR, STATE_KEYS, type StateKey } from './tables.ts'
+import { STATE_KEYS, type StateKey } from './tables.ts'
 import { graphText, type PlacedEntry } from './text.ts'
 import {
   enclosingFunction,
@@ -69,28 +69,22 @@ const DEEPEST = 64
 const UNREAD = Symbol('unread')
 
 type Keys = typeof STATE_KEYS
-/**
- * The tables of declarations a state's builder returns, an entry for each name: the door's, and `calls`, which it has
- * not got and which is read already.
- */
-type BuiltKind =
-  | { [K in keyof Keys]: Keys[K] extends { readonly holds: 'entries'; readonly built: true } ? K : never }[keyof Keys]
-  | 'calls'
+/** The tables of declarations a state's builder returns, an entry for each name. */
+type BuiltKind = {
+  [K in keyof Keys]: Keys[K] extends { readonly holds: 'entries'; readonly built: true } ? K : never
+}[keyof Keys]
 /** The state's own work, one to a state, which what its key is handed makes. */
 type OwnKind = { [K in keyof Keys]: Keys[K] extends { readonly holds: 'entry' } ? K : never }[keyof Keys]
 const DOOR_KEYS = Object.keys(STATE_KEYS) as Array<keyof Keys>
-const BUILT_KINDS: readonly BuiltKind[] = [
-  ...DOOR_KEYS.filter((key): key is Exclude<BuiltKind, 'calls'> => {
-    const read: StateKey = STATE_KEYS[key]
-    return read.holds === 'entries' && read.built === true
-  }),
-  'calls',
-]
+const BUILT_KINDS = DOOR_KEYS.filter((key): key is BuiltKind => {
+  const read: StateKey = STATE_KEYS[key]
+  return read.holds === 'entries' && read.built === true
+})
 const isBuiltKind = (name: string): name is BuiltKind => (BUILT_KINDS as readonly string[]).includes(name)
 const OWN_KINDS = DOOR_KEYS.filter((key): key is OwnKind => STATE_KEYS[key].holds === 'entry')
 /** What each table of declarations made by a builder hears with: the option, and where its scope is given. */
 const HEARS = Object.fromEntries(
-  [...BUILT_KINDS, ...OWN_KINDS].map((kind) => [kind, kind === 'calls' ? CALLS_HEAR : STATE_KEYS[kind].options.steps]),
+  [...BUILT_KINDS, ...OWN_KINDS].map((kind) => [kind, STATE_KEYS[kind].options.steps]),
 ) as Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>>
 
 interface TimerEntry {
@@ -495,13 +489,17 @@ const analyseState = (
   const startsDeclared: Array<{ readonly name: string; readonly within: string }> = []
   const eachStarts = new Set<string>()
   /**
-   * The timers and the states started that the definition declares, by its type: what its `arms` table names, and
-   * what its `starts` builder returns, in each state its `states` holds.
+   * The timers and the states started that the definition declares, by its type: what its `arms` table, or what its
+   * `arms` builder returns, names, and what its `starts` builder returns, in each state its `states` holds.
    */
   const surveyDef = (of: TS.Type, within: string, depth = 1): void => {
     const armed = of.getProperty('arms')
     if (armed) {
-      for (const each of real(env, typeOf(env, armed)).flatMap((table) => table.getProperties())) {
+      const tables = real(env, typeOf(env, armed)).flatMap((table) => {
+        const signatures = table.getCallSignatures()
+        return signatures.length ? signatures.flatMap((signature) => real(env, signature.getReturnType())) : [table]
+      })
+      for (const each of tables.flatMap((table) => table.getProperties())) {
         const entry: TimerEntry = { key: timerKey(within, each.name), name: each.name, within }
         if (byTimerKey.has(entry.key)) continue
         declaredTimers.push(entry)
@@ -1641,13 +1639,18 @@ const analyseState = (
     return `concurrency ${limit ?? shown(raw)}`
   }
 
-  /** A timer's entry in its state's `arms`: what it is armed for, how it takes being armed again, and its `expired`. */
-  const readArmEntry = (entry: TS.PropertyAssignment, entryName: string, path: string): void => {
+  /**
+   * A timer's entry in its state's `arms`: what it is armed for, how it takes being armed again, and its `expired`.
+   * `given` is its options as written, or, where what the table is handed made it, its call, whose options are what it
+   * is given and which is one for each key where it is `each`.
+   */
+  const readArmEntry = (given: TS.Expression, entryName: string, path: string, made?: string): void => {
     const expired = expiredOf(timerKey(path, entryName))
-    const armOpts = unwrapTransparentOrFreeze(env, entry.initializer)
+    const armOpts = unwrapTransparentOrFreeze(env, made ? (given as TS.CallExpression).arguments[0] : given)
     let msLabel = 'ms at arm'
     let ignoredWhileArmed = false
-    let keyed = false
+    let keyed = made === 'each'
+    if (made) scan((given as TS.CallExpression).expression, expired)
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
@@ -1703,7 +1706,8 @@ const analyseState = (
       if (returned.length) read(returned, path, `${entryName} (expired)`, expired, 'arms', expiredProp)
       if (expiredFound?.overwrittenByUnread) handlerAt(path, `${entryName} (expired)`, 'arms').unknown = true
     } else {
-      scan(entry.initializer, expired)
+      const options = made ? (given as TS.CallExpression).arguments[0] : given
+      if (options) scan(options, expired)
       if (armOpts && !isNothing(armOpts)) {
         // Options written elsewhere: what is read of them is what their type says, for the moves listed.
         unreadHandler(expired)
@@ -1990,7 +1994,10 @@ const analyseState = (
     readDeclaration(entry.initializer, name, entryName, path, here, entry)
   }
 
-  /** A state's `arms`, a table of its timers by name, each written out as an object or named. */
+  /**
+   * A state's `arms`: a table of its timers by name, or a builder returning one, each of whose entries is made by what
+   * it is handed; an entry of a table written out is an object or named.
+   */
   const readArmsTable = (made: TS.Node | undefined, property: TS.Node, path: string): void => {
     const unplaced = someExpiredIn(path)
     // What could not be read may name a timer the type does not, whose expired may go anywhere while it is active.
@@ -1998,42 +2005,55 @@ const analyseState = (
       for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
       unreadHandler(unplaced, where(path, 'arms'))
     }
-    if (!made || !ts.isObjectLiteralExpression(made)) {
-      noteUncertain(`could not statically read ${where(path, 'arms')}`, made ?? property)
+    const built = builderOf(property, made)
+    const tables = built ? built.returned : [made && ts.isObjectLiteralExpression(made) ? made : undefined]
+    const unread = tables.find((table) => !table || !ts.isObjectLiteralExpression(table))
+    if (unread !== undefined || tables.includes(undefined)) {
+      noteUncertain(`could not statically read ${where(path, 'arms')}`, unread ?? made ?? property)
       dropArms((arm) => arm.in === path)
       unreadTimers()
       scan(property, unplaced)
       return
     }
-    for (const item of flattenObjectLiteral(env, made, spreadCache)) {
-      if (item.kind === 'unread') {
-        noteUncertain(unreadPropNote(item.node, where(path, 'arms')), item.node)
-        if (!isNonComputedProtoProp(env, item.node)) dropArms((arm) => arm.in === path)
-        unreadTimers()
-        scan(item.node, unplaced)
-        continue
+    for (const table of tables as TS.ObjectLiteralExpression[])
+      for (const item of flattenObjectLiteral(env, table, spreadCache)) {
+        if (item.kind === 'unread') {
+          noteUncertain(unreadPropNote(item.node, where(path, 'arms')), item.node)
+          if (!isNonComputedProtoProp(env, item.node)) dropArms((arm) => arm.in === path)
+          unreadTimers()
+          scan(item.node, unplaced)
+          continue
+        }
+        timerNodes.set(timerKey(path, item.name), item.node.name)
+        // A timer written where the definition's type names none (a spread of `any` beside it makes that type `any`)
+        // is declared by what is written.
+        if (!byTimerKey.has(timerKey(path, item.name))) {
+          const entry: TimerEntry = { key: timerKey(path, item.name), name: item.name, within: path }
+          // In the place of its state among the states the shape declares, as the type would have put it.
+          const later = declaredTimers.findIndex((timer) => declared.indexOf(timer.within) > declared.indexOf(path))
+          declaredTimers.splice(later < 0 ? declaredTimers.length : later, 0, entry)
+          byTimerKey.set(entry.key, entry)
+        }
+        const expired = byTimerKey.has(timerKey(path, item.name)) ? expiredOf(timerKey(path, item.name)) : unplaced
+        const call = built && ts.isPropertyAssignment(item.node) ? unwrapParens(ts, item.node.initializer) : undefined
+        const madeBy =
+          call &&
+          ts.isCallExpression(call) &&
+          call.arguments.length <= 1 &&
+          !call.arguments.some((arg) => ts.isSpreadElement(arg)) &&
+          madeByHelper(env, call.expression, built!.fn, 'arms', spreadCache)
+            ? helperOf(call.expression)
+            : undefined
+        if (item.kind === 'accessor' || !ts.isPropertyAssignment(item.node) || (built && !madeBy)) {
+          noteUncertain(`could not statically read ${where(path, `arms.${item.name}`)}`, item.node)
+          dropArms((_, key) => key === timerKey(path, item.name))
+          unreadHandler(expired)
+          handlerAt(path, `${item.name} (expired)`, 'arms').unknown = true
+          scan(item.node, expired)
+          continue
+        }
+        readArmEntry(madeBy ? (call as TS.CallExpression) : item.node.initializer, item.name, path, madeBy)
       }
-      timerNodes.set(timerKey(path, item.name), item.node.name)
-      // A timer written where the definition's type names none (a spread of `any` beside it makes that type `any`)
-      // is declared by what is written.
-      if (!byTimerKey.has(timerKey(path, item.name))) {
-        const entry: TimerEntry = { key: timerKey(path, item.name), name: item.name, within: path }
-        // In the place of its state among the states the shape declares, as the type would have put it.
-        const later = declaredTimers.findIndex((timer) => declared.indexOf(timer.within) > declared.indexOf(path))
-        declaredTimers.splice(later < 0 ? declaredTimers.length : later, 0, entry)
-        byTimerKey.set(entry.key, entry)
-      }
-      const expired = byTimerKey.has(timerKey(path, item.name)) ? expiredOf(timerKey(path, item.name)) : unplaced
-      if (item.kind === 'accessor' || !ts.isPropertyAssignment(item.node)) {
-        noteUncertain(`could not statically read ${where(path, `arms.${item.name}`)}`, item.node)
-        dropArms((_, key) => key === timerKey(path, item.name))
-        unreadHandler(expired)
-        handlerAt(path, `${item.name} (expired)`, 'arms').unknown = true
-        scan(item.node, expired)
-        continue
-      }
-      readArmEntry(item.node, item.name, path)
-    }
   }
 
   /** A state's own `write` or `run`: what its key is handed makes it, from one object written out. */

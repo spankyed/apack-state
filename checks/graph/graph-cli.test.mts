@@ -278,12 +278,12 @@ export const badHandler = state<S, { type: 'GO' }>()({
   },
   states: { a: {}, b: {} },
 })
-export const badArm = state<{ states: { a: {} } }>()({
+export const badArm = state<{ arms: { t: 'single' }; states: { a: {} } }>()({
   initial: 'a',
-  arms: {
+  arms: ({ single }) => ({
     // @ts-expect-error deliberate bad arm option
-    t: { after: 'soon', expired: () => {} },
-  },
+    t: single({ after: 'soon', expired: () => {} }),
+  }),
   states: { a: {} },
 })
 export const badTable = state<{ states: { a: {} } }>()({

@@ -53,7 +53,7 @@ alias.on.GO = armsU
  * `GO`, as written, does nothing. What `b` adds is in `b`, and what is written before the state in `before`.
  */
 const twoSharing = (b: string, before = ''): string => `type Moves = { type: 'GO' } | { type: 'MOVE' }
-type Two = { states: { a: {}; b: {} } }
+type Two = { states: { a: { arms: { u: 'single' } }; b: {} } }
 const armsInA = (_e: unknown, { arm }: Scope<Two, 'a', Moves, never>): void => {
   arm('u')
 }
@@ -62,7 +62,7 @@ ${before}
 export const g = state<Two, Moves>()({
   initial: 'b',
   states: {
-    a: { arms: { u: { after: 5, expired: () => {} } }, ...shared },
+    a: { arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), ...shared },
     b: { ...shared, ${b} },
   },
 })
@@ -1026,21 +1026,21 @@ export const g = mk()({
   [
     'a timer whose expired writes its own entry through this throws, and expired is read as written',
     async () => {
-      const source = `type Timed = { states: { a: {}; b: {} } }
+      const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const g = state<Timed, { type: 'GO' }>()({
   initial: 'a',
   setup: ({ arm }) => {
     arm('t')
   },
-  arms: {
-    t: {
+  arms: ({ single }) => ({
+    t: single({
       after: 5,
       expired(this: unknown, { arm }) {
         ;(this as { expired: () => { at: 'b' } }).expired = () => ({ at: 'b' })
         arm('t')
       },
-    },
-  },
+    }),
+  }),
   states: { a: {}, b: {} },
 })
 `

@@ -10,7 +10,6 @@ import {
   type Awaits,
   define,
   type Def,
-  type Exit,
   type given,
   isAnswered,
   isAwaits,
@@ -36,7 +35,7 @@ import {
   type Unwritten,
 } from './from.ts'
 import type { Givable, Read } from './read.ts'
-import type { Unshadowed } from './shadow.ts'
+import type { Refused, Unshadowed } from './shadow.ts'
 
 export type { Read } from './read.ts'
 export type { Refused } from './shadow.ts'
@@ -49,7 +48,11 @@ export interface AskShape {
   readonly answer: unknown
   /** The kinds it may refuse as: their names, or each with the fields a refusal of that kind carries. */
   readonly refuses?: string | Readonly<Record<string, object>>
-  /** What its work may report to whoever asked, while it runs. An ask that names none reports nothing. */
+  /**
+   * What its work may report to whoever asked, while it runs, read as `Required` reads it: marking it optional adds
+   * no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is reported as declared,
+   * `undefined` included. An ask that names none, or names only `undefined`, reports nothing.
+   */
   readonly progress?: unknown
 }
 export type Asks = Readonly<Record<string, AskShape>>
@@ -68,7 +71,34 @@ export interface Shape {
   readonly progress?: unknown
   /** What it reports to the state that started it. A state that names none reports nothing. */
   readonly reports?: AnyEvent
+  /** The work its handlers call, by name. A state whose shape names none calls nothing. */
+  readonly calls?: Readonly<Record<string, CallShape>>
+  /** Its timers, by name. A state whose shape names none sets none. */
+  readonly arms?: Readonly<Record<string, ArmShape>>
+  /** Its standing reads a handler may launch again, by name. A read the shape does not name is not launched again. */
+  readonly loads?: Readonly<Record<string, LoadShape>>
 }
+
+/**
+ * A call, as a shape names it: one at a time (`single`), one at a time for each key (`each`), or as many as are
+ * called (`many`); written bare where it is called with nothing, and as `{ single: In }` where it is called with `In`.
+ */
+export type CallShape =
+  | 'single'
+  | 'each'
+  | 'many'
+  | { readonly single: unknown }
+  | { readonly each: unknown }
+  | { readonly many: unknown }
+
+/**
+ * A timer, as a shape names it: one (`single`) or one for each key (`each`). Written bare, it declares how long it
+ * waits; as `{ single: 'at arm' }`, each setting of it says.
+ */
+export type ArmShape = 'single' | 'each' | { readonly single: 'at arm' } | { readonly each: 'at arm' }
+
+/** A standing read, as a shape names it: one, or one for each key its `each` gives. */
+export type LoadShape = 'single' | 'each'
 
 type None = Record<never, never>
 
@@ -314,9 +344,156 @@ export type Next<R, H extends string> =
         : { readonly at: P; readonly data: Givable<Needed<R, P, H>> & Partial<Givable<DataAt<R, P>>> }
     }[Paths<R>]
 
+// ---- What is called, set and read again by name ----
+
+/** The three tables of names a shape declares. */
+type Named = 'calls' | 'arms' | 'loads'
+
+/** What the shape `S` declares itself under `T`. */
+type Declares<S, T extends Named> = S extends { readonly [K in T]: infer D } ? (D extends object ? D : None) : None
+
+/** What the states on the path `P` under `S` declare under `T`, `S`'s own included: what a handler there may name. */
+type DeclaredAt<S, T extends Named, P extends string> = Declares<S, T> &
+  (P extends '' ? None : P extends `${infer K}.${infer Rest}` ? DeclaredAt<Sub<S, K>, T, Rest> : Declares<Sub<S, P>, T>)
+
+/** The names the states above the one at `P` under `S` declare under `T`, and not the state's own. */
+type Above<S, T extends Named, P extends string> = P extends ''
+  ? never
+  : P extends `${infer K}.${infer Rest}`
+    ? (keyof Declares<S, T> & string) | Above<Sub<S, K>, T, Rest>
+    : keyof Declares<S, T> & string
+
+/** How many of a call may be in flight at once, as its shape names it. */
+type CallKind<C> = C extends string ? C : keyof C & ('single' | 'each' | 'many')
+
+declare const NOTHING: unique symbol
+/** What a call is called with where its shape names nothing: no input at all, which no value is. */
+export type Nothing = typeof NOTHING
+
+/** What a call is called with: the `In` of `{ single: In }`, and nothing where it is written bare. */
+type CallInput<C> = C extends string ? Nothing : C[keyof C & ('single' | 'each' | 'many')]
+
+/**
+ * What every one of the calls `C` is called with, where a name may be any of several: what each of them takes. Each
+ * input is kept whole, so a call that takes one of two values takes either.
+ */
+type Taken<C> = (C extends unknown ? (input: CallInput<C>) => void : never) extends (input: infer In) => void
+  ? In
+  : never
+
+/** What `call` is given after a name: nothing, an input, or for an `each` a key first. Names that differ take nothing. */
+type CallRest<C> = [C] extends [never]
+  ? []
+  : [CallKind<C>] extends ['each']
+    ? [key: string, ...Calling<C>]
+    : [CallKind<C>] extends ['single'] | ['many']
+      ? Calling<C>
+      : never
+type Calling<C> = [C] extends [string] ? [] : [C] extends [object] ? [input: Taken<C>] : never
+
+/** Which timers declare how long they wait, one or one for each key. */
+type EachArm = 'each' | { readonly each: 'at arm' }
+type ArmRest<C> = [C] extends [never]
+  ? []
+  : [C] extends ['each']
+    ? [key: string, ms?: number]
+    : [C] extends [EachArm]
+      ? [key: string, ms: number]
+      : [C] extends ['single']
+        ? [ms?: number]
+        : [C] extends ['single' | { readonly single: 'at arm' }]
+          ? [ms: number]
+          : never
+
+/** What taking back or launching again is given after a name: a key or none where every name is one for each key. */
+type KeyOrNone<C, Each> = [C] extends [never] ? [] : [C] extends [Each] ? [key?: string] : []
+
+/** The calls, timers and reads a handler of the state at `H` may name, and what each takes. */
+interface ByName<R, H extends string> {
+  /**
+   * Calls a call this state or one above it declares, once the handler has returned and its change is made: with
+   * its input where its shape names one, and for an `each` its key first.
+   */
+  readonly call: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
+    name: K,
+    ...rest: CallRest<DeclaredAt<R, 'calls', H>[K]>
+  ) => void
+  /** Takes a call back, once the handler has returned: for an `each` the key named, or every key where none is. */
+  readonly cancel: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
+    name: K,
+    ...rest: KeyOrNone<CallKind<DeclaredAt<R, 'calls', H>[K]>, 'each'>
+  ) => void
+  /**
+   * Sets a timer this state or one above it declares: for an `each` the key first, and how long it waits where its
+   * shape says each setting says, or else may.
+   */
+  readonly arm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(
+    name: K,
+    ...rest: ArmRest<DeclaredAt<R, 'arms', H>[K]>
+  ) => void
+  /** Takes a timer back: for an `each` the key named, or every key where none is. */
+  readonly disarm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(
+    name: K,
+    ...rest: KeyOrNone<DeclaredAt<R, 'arms', H>[K], EachArm>
+  ) => void
+  /**
+   * Launches a read this state or one above it declares again, once this step has handled everything: for one with
+   * an `each` the key named, or every key where none is. A read its shape does not name is not launched again.
+   */
+  readonly reload: <K extends keyof DeclaredAt<R, 'loads', H> & string>(
+    name: K,
+    ...rest: KeyOrNone<DeclaredAt<R, 'loads', H>[K], 'each'>
+  ) => void
+}
+
+/** What one call or read has in flight, by how many may be: whether it has, the keys that have, or how many. */
+type PendingOf<Kind> = Kind extends 'each' ? Readonly<Record<string, true>> : Kind extends 'many' ? number : boolean
+
+/** One state's calls, as a reader sees what they have in flight. */
+type PendingTable<S> = {
+  readonly [K in keyof Declares<S, 'calls'>]: PendingOf<CallKind<Declares<S, 'calls'>[K]>>
+}
+
+/** Every read declared under `S` with how many it is, in any of its states. */
+type LoadSorts<S> =
+  | { [K in keyof Declares<S, 'loads'> & string]: readonly [K, Declares<S, 'loads'>[K]] }[keyof Declares<S, 'loads'> &
+      string]
+  | (S extends { readonly states: infer T } ? { [K in keyof T]: LoadSorts<T[K]> }[keyof T] : never)
+
+/**
+ * The reads, as a reader sees what they have in flight. States beside each other may declare a read under one name
+ * as one and as one for each key, so such a name is shown as either.
+ */
+type LoadsPending<S> = { readonly [L in LoadSorts<S> as L[0]]: PendingOf<L[1]> }
+type ArmedTable<S> = {
+  readonly [K in keyof Declares<S, 'arms'>]: Declares<S, 'arms'>[K] extends EachArm
+    ? Readonly<Record<string, true>>
+    : boolean
+}
+
+/** `T` with its fields read one by one, as an editor shows them. */
+type Flat<T> = { readonly [K in keyof T]: T[K] }
+
+/** Every state's calls, `S`'s and those under it. */
+type AllPending<S> =
+  | PendingTable<S>
+  | (S extends { readonly states: infer T } ? { [K in keyof T]: AllPending<T[K]> }[keyof T] : never)
+type AllArmed<S> =
+  | ArmedTable<S>
+  | (S extends { readonly states: infer T } ? { [K in keyof T]: AllArmed<T[K]> }[keyof T] : never)
+
+/**
+ * What a reader is shown of what a state of the shape `S` has in flight: under `pending` every call and read its
+ * shape names, in any of its states, and under `armed` every timer. A shape that names none has neither.
+ */
+export type InFlight<S> = (keyof (Meet<AllPending<S>> & LoadsPending<S>) extends never
+  ? None
+  : { readonly pending: Flat<Meet<AllPending<S>> & LoadsPending<S>> }) &
+  (keyof Meet<AllArmed<S>> extends never ? None : { readonly armed: Flat<Meet<AllArmed<S>>> })
+
 // ---- What a handler is given ----
 
-export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEvent> extends ByName<R, H> {
   readonly ref: string
   readonly at: string
   /** The fields of the states on its path, frozen through: nothing of them is written, at any depth. */
@@ -337,14 +514,10 @@ export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEve
   /** Queues an event for this state, handled in this step once the handler has returned. */
   readonly raise: (event: Read<E | I>) => void
   readonly tell: Tell<NetOf<R>>
-  readonly arm: (name: string, ms?: number) => void
-  readonly disarm: (name: string) => void
   /** Hands the state that started this one an event: one its shape says it reports. */
   readonly report: (event: Read<Reported<R>>) => void
   /** The address of a state declared under `starts` on this state or one above it. */
   readonly child: (name: string, key?: string) => [NetOf<R>] extends [never] ? string : Started
-  /** Launches a read declared under `loads` again, once this step has handled everything. */
-  readonly reload: (name: string, key?: string) => void
 }
 
 /**
@@ -389,8 +562,14 @@ export type Awaiting<Q extends AskShape> = Awaits & {
   readonly [AWAITING]: readonly [answer: Q['answer'], refuses: Refuses<Q>]
 }
 
-/** What the work of an ask may report to whoever asked: what the ask declares, and nothing where it declares none. */
-type ProgressOf<Q> = Q extends { readonly progress: infer P } ? P : never
+/**
+ * What the work of an ask may report to whoever asked: its `progress` as `Required` reads it, so marking it optional
+ * adds no `undefined` and a type the ask declares is kept as declared; and nothing where it declares none, or declares
+ * only `undefined`. Each member of an ask whose shape is a union reports what that member declares.
+ */
+type ProgressOf<Q> = Q extends unknown ? Reportable<Required<Q>[keyof Q & 'progress']> : never
+/** A progress type that is only `undefined` is no progress at all; `any`, which takes every value, is any progress. */
+type Reportable<P> = 0 extends 1 & P ? P : [P] extends [undefined] ? never : P
 
 interface Awaiter<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> {
   /** What the work gives is the answer, and a failure of it answers `failed` where `failed` is not given. */
@@ -546,7 +725,7 @@ interface Phases<
     | Awaiting<Q>
     | AnsweredWith<Answer<Q> | Refusal | Awaiting<Q>, Next<R, H> | undefined>
   /** What it reports is for whoever asked, and is what the ask says its progress is. */
-  readonly work: Work<Handed<In>, Out, Q extends { readonly progress: infer P } ? P : never, NetOf<R>>
+  readonly work: Work<Handed<In>, Out, ProgressOf<Q>, NetOf<R>>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
     this: void,
@@ -734,6 +913,22 @@ interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends An
   ): Built<'follow'>
 }
 
+/** How often a read is asked again: every `ms`, and whether it waits that long before its first read too. */
+export type Every = number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
+
+/** How often a read is asked again, and for one for each key how many keys may be read at once. */
+type Pace<Many> = {
+  readonly every?: Every | undefined
+} & ([Many] extends [string]
+  ? {
+      /** How many keys may be read at once. The rest wait for a slot, in the order asked. */
+      readonly concurrency?: number | undefined
+    }
+  : {
+      /** One read is one at a time: only a read for each key has a number of them to hold to. */
+      readonly concurrency?: undefined
+    })
+
 interface LoadBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
   <
     In = undefined,
@@ -743,9 +938,340 @@ interface LoadBuilder<R, H extends string, E extends AnyEvent, I extends AnyEven
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
     From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
   >(
-    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P>,
-  ): Built<'load'>
+    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P> & Pace<Many>,
+  ): Built<[Many] extends [string] ? 'load each' : 'load single'>
 }
+
+// ---- Calls ----
+
+/** The scope of a call's handlers: its key, for an `each`, and what it was called with, where it is called with any. */
+export type CallScope<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In> = Scope<R, H, E, I> &
+  (Kind extends 'each' ? { readonly key: string } : unknown) &
+  ([In] extends [Nothing] ? unknown : { readonly input: Read<In> })
+
+/**
+ * A call's `args`, a part of the step that calls it: given its key first for an `each`, then what it was called with
+ * where it is called with something, then the data as the step's change left it.
+ */
+type CallArgs<R, H extends string, Kind, In, Args> = (
+  this: void,
+  ...given: [
+    ...(Kind extends 'each' ? [key: string] : []),
+    ...([In] extends [Nothing] ? [] : [input: Read<In>]),
+    data: Read<DataAt<R, H>>,
+  ]
+) => Settled<Args>
+
+/** What a call with no `args` hands its work: what it was called with, or nothing. */
+type CallHanded<In> = [In] extends [Nothing] ? undefined : Read<In>
+
+/** What calling one already in flight does, and how many may run at once, as each kind takes them. */
+type Policy<Kind> = Kind extends 'single'
+  ? { readonly whenPending?: 'ignore' | 'restart' | undefined; readonly concurrency?: undefined }
+  : Kind extends 'each'
+    ? { readonly whenPending?: 'ignore' | 'restart' | undefined; readonly concurrency?: number | undefined }
+    : { readonly whenPending?: undefined; readonly concurrency?: number | undefined }
+
+type OwnCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Out, P> = Policy<Kind> & {
+  readonly work: Work<Args, Out, P, NetOf<R>>
+  /** A step for each update the work reports, in the order reported and before its `done`. */
+  readonly progress?: (this: void, update: P, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+  /** A step once the work has settled, while the state is active. Without it, work that fails is a defect. */
+  readonly done?: (this: void, outcome: Outcome<Out>, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+}
+
+/**
+ * Whether an ask can be given what a call is called with as it is: `{}` where it is called with nothing, and its
+ * input where that is an object the ask takes. A call for each key is told which by its key, so its `args` says how.
+ */
+type Passes<Kind, In, Args> = [In] extends [Nothing]
+  ? {} extends Args
+    ? true
+    : false
+  : Kind extends 'each'
+    ? false
+    : [In] extends [object]
+      ? [Read<In>] extends [Args | Read<Args>]
+        ? true
+        : false
+      : false
+
+type AskCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Ended, P> = Policy<Kind> &
+  (Passes<Kind, In, Args> extends true
+    ? { readonly args?: CallArgs<R, H, Kind, In, Args | Read<Args>> }
+    : { readonly args: CallArgs<R, H, Kind, In, Args | Read<Args>> }) &
+  ([P] extends [never]
+    ? { readonly progress?: undefined }
+    : {
+        /** A step for each update the ask reports, in the order reported and before its `done`. */
+        readonly progress?: (this: void, update: P, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+      }) & {
+    /** A step once the ask has ended, while the state is active: given its answer, or why there is none. */
+    readonly done: (this: void, outcome: Ended, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+  }
+
+/** How an ask of a state whose definition the net does not carry ends: with an answer, or a failure of any kind. */
+type AnyEnded = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly failure: AskFailure }
+
+/** A call, as the builder of its kind made it, called with `In`. */
+export interface Called<Kind extends string, In> extends Built<`call ${Kind}`> {
+  readonly [TYPED]?: (input: In) => In
+}
+
+/**
+ * Builds a call of one kind: work of the state's own, given what `args` makes or else what it was called with, or an
+ * ask of a state its net names, whose `done` is given how the ask ended.
+ */
+type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends string> = {
+  // What its work is handed is what `args` makes, inferred from `args` and from what the work says it takes alike
+  <In = Nothing, Args = unknown, Out = unknown, P = never>(
+    call: OwnCall<R, H, E, I, Kind, In, Args, Out, P> & { readonly args: CallArgs<R, H, Kind, In, Args> },
+  ): Called<Kind, In>
+  // Or without one what it was called with
+  <In = Nothing, Out = unknown, P = never>(
+    call: OwnCall<R, H, E, I, Kind, In, CallHanded<In>, Out, P> & { readonly args?: undefined },
+  ): Called<Kind, In>
+} & ([NetOf<R>] extends [never]
+  ? <In = Nothing>(
+      to: string | Peer,
+      name: string,
+      call: AskCall<R, H, E, I, Kind, In, unknown, AnyEnded, unknown>,
+    ) => Called<Kind, In>
+  : ([keyof NetOf<R>['peers']] extends [never]
+      ? unknown
+      : <K extends keyof NetOf<R>['peers'] & string, Q extends keyof AsksOfPeer<NetOf<R>, K> & string, In = Nothing>(
+          to: { readonly peer: Single<K> },
+          name: Q,
+          call: AskCall<
+            R,
+            H,
+            E,
+            I,
+            Kind,
+            In,
+            Shaped<AsksOfPeer<NetOf<R>, K>[Q]>['args'],
+            AskEnded<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>,
+            ProgressOf<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>
+          >,
+        ) => Called<Kind, In>) & {
+      <K extends keyof NetOf<R>['here'] & string, Q extends keyof AsksOf<NetOf<R>, K> & string, In = Nothing>(
+        to: Single<K>,
+        name: Q,
+        call: AskCall<
+          R,
+          H,
+          E,
+          I,
+          Kind,
+          In,
+          Shaped<AsksOf<NetOf<R>, K>[Q]>['args'],
+          AskEnded<Shaped<AsksOf<NetOf<R>, K>[Q]>>,
+          ProgressOf<Shaped<AsksOf<NetOf<R>, K>[Q]>>
+        >,
+      ): Called<Kind, In>
+    })
+
+interface CallBuilders<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+  readonly single: CallBuilder<R, H, E, I, 'single'>
+  readonly each: CallBuilder<R, H, E, I, 'each'>
+  readonly many: CallBuilder<R, H, E, I, 'many'>
+}
+
+// ---- Timers ----
+
+interface ArmOptions<Sc, Nx> {
+  /** How long it waits, in milliseconds. Without it, each setting of it says. */
+  readonly after?: number | undefined
+  /** What setting it does while it is set: start it again (the default), or nothing. */
+  readonly whenArmed?: 'restart' | 'ignore' | undefined
+  /** A step of the state that declares it, once it has waited. Without it, expiring only takes it back. */
+  readonly expired?: ((this: void, scope: Sc) => Nx | void) | undefined
+}
+type ArmKey = keyof ArmOptions<never, never>
+
+/** The keys of options that are none of a timer's: each refused whatever it holds. */
+type Extra<O> = [Exclude<O extends unknown ? keyof O : never, ArmKey>] extends [never]
+  ? unknown
+  : { readonly [K in Exclude<O extends unknown ? keyof O : never, ArmKey>]: never }
+
+/** What a timer's `after` is in options that may be any of several. */
+type AfterIn<O> = O extends unknown ? ('after' extends keyof O ? O['after' & keyof O] : undefined) : never
+
+/**
+ * Whether options declare how long a timer waits: `declared` where they surely hold an `after`, `at arm` where they
+ * surely hold none, and `unsure` where they may or may not, which is neither.
+ */
+type Waits<O> = 0 extends 1 & O
+  ? 'unsure'
+  : [O] extends [undefined]
+    ? 'at arm'
+    : [NonNullable<O>] extends [{ readonly after: number }]
+      ? undefined extends O
+        ? 'unsure'
+        : 'declared'
+      : [AfterIn<NonNullable<O>>] extends [undefined]
+        ? 'at arm'
+        : 'unsure'
+
+/** A timer, as the builder of its kind made it, with whether its options declare how long it waits. */
+export interface ArmBuilt<Kind extends string, W extends string> extends Built<`arm ${Kind} ${W}`> {}
+
+/** What a shape's timer is defined as. */
+type ArmFor<C> = C extends 'single'
+  ? ArmBuilt<'single', 'declared'>
+  : C extends 'each'
+    ? ArmBuilt<'each', 'declared'>
+    : C extends { readonly each: 'at arm' }
+      ? ArmBuilt<'each', 'at arm'>
+      : ArmBuilt<'single', 'at arm'>
+
+/** Options as a timer takes them: none, where what is given may be `undefined`, or a timer's. */
+type Options<O, Sc, Nx> = undefined extends O ? ArmOptions<Sc, Nx> | undefined : ArmOptions<Sc, Nx>
+
+/**
+ * A timer's options with `expired` any function, which is what `O` is held to: a step held to its scope there would
+ * make a wrong one leave `O` unknown, and the refusal would name how long it waits rather than the step.
+ */
+type Loose = Omit<ArmOptions<never, unknown>, 'expired'> & {
+  readonly expired?: ((...given: never[]) => unknown) | undefined
+}
+
+interface ArmBuilder<Kind extends string, Sc, Nx> {
+  (): ArmBuilt<Kind, 'at arm'>
+  <O extends Loose | undefined>(options: O & Options<O, Sc, Nx> & Extra<O>): ArmBuilt<Kind, Waits<O>>
+}
+
+interface ArmBuilders<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+  readonly single: ArmBuilder<'single', Scope<R, H, E, I>, Next<R, H>>
+  readonly each: ArmBuilder<'each', Keyed<R, H, E, I, string>, Next<R, H>>
+}
+
+// ---- Names a definition declares once ----
+
+/** What the state `S` declares under the names a reader sees in flight, each with how it is declared. */
+type Sorts<S, T extends 'pending' | 'armed', Skip extends string> = T extends 'pending'
+  ? | {
+        [K in Exclude<keyof Declares<S, 'calls'> & string, Skip>]: [K, `call ${CallKind<Declares<S, 'calls'>[K]>}`]
+      }[Exclude<keyof Declares<S, 'calls'> & string, Skip>]
+    | {
+        // A read is a read, one or for each key: states beside each other may differ in that
+        [K in Exclude<keyof Declares<S, 'loads'> & string, Skip>]: [K, 'load']
+      }[Exclude<keyof Declares<S, 'loads'> & string, Skip>]
+  : {
+      [K in Exclude<keyof Declares<S, 'arms'> & string, Skip>]: [
+        K,
+        Declares<S, 'arms'>[K] extends EachArm ? 'for each key' : 'one',
+      ]
+    }[Exclude<keyof Declares<S, 'arms'> & string, Skip>]
+
+/** The names a table holds under `T`. */
+type NamesUnder<S, T extends 'pending' | 'armed'> = T extends 'pending'
+  ? (keyof Declares<S, 'calls'> & string) | (keyof Declares<S, 'loads'> & string)
+  : keyof Declares<S, 'arms'> & string
+
+/** Every name declared under `S` with how, but where a state above declares it, which is refused there instead. */
+type AllSorts<S, T extends 'pending' | 'armed', Skip extends string = never> =
+  | Sorts<S, T, Skip>
+  | (S extends { readonly states: infer C }
+      ? { [K in keyof C]: AllSorts<C[K], T, Skip | NamesUnder<S, T>> }[keyof C]
+      : never)
+
+type IsUnion<T, U = T> = T extends unknown ? ([U] extends [T] ? false : true) : never
+
+/** The names states under `R` declare in more than one way. */
+type Clashing<R, T extends 'pending' | 'armed'> = {
+  [P in AllSorts<R, T>[0]]: IsUnion<Extract<AllSorts<R, T>, [P, unknown]>[1]> extends true ? P : never
+}[AllSorts<R, T>[0]]
+
+/** The names the states above the one at `H` declare under one name a reader sees in flight. */
+type AboveIn<R, H extends string, T extends 'pending' | 'armed'> = T extends 'pending'
+  ? Above<R, 'calls', H> | Above<R, 'loads', H>
+  : Above<R, 'arms', H>
+
+/**
+ * Why a table of the state at `H` that declares `Names` is refused: a name a state above declares, or one states
+ * declare in more than one way. `never` where it is not.
+ */
+type Why<What extends string, R, H extends string, Names extends string, T extends 'pending' | 'armed'> = [
+  Extract<Names, AboveIn<R, H, T>>,
+] extends [never]
+  ? [Extract<Names, Clashing<R, T>>] extends [never]
+    ? never
+    : Refused<`${What} ${Extract<Names, Clashing<R, T>>} is declared as something else, by this state or another, and a name is declared alike wherever it is`>
+  : Refused<`${What} ${Extract<Names, AboveIn<R, H, T>>} is declared by a state above this one`>
+
+type CallsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [keyof Declares<S, 'calls'>] extends [
+  never,
+]
+  ? { readonly calls?: undefined }
+  : [Why<'call', R, H, keyof Declares<S, 'calls'> & string, 'pending'>] extends [never]
+    ? {
+        /** The work its handlers call, by name: one for each its shape names, built as the kind it names. */
+        readonly calls: (
+          this: void,
+          build: CallBuilders<R, H, E, I>,
+        ) => {
+          readonly [K in keyof Declares<S, 'calls'>]: Called<
+            CallKind<Declares<S, 'calls'>[K]>,
+            CallInput<Declares<S, 'calls'>[K]>
+          >
+        }
+      }
+    : { readonly calls: Why<'call', R, H, keyof Declares<S, 'calls'> & string, 'pending'> }
+
+type ArmsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [keyof Declares<S, 'arms'>] extends [
+  never,
+]
+  ? { readonly arms?: undefined }
+  : [Why<'timer', R, H, keyof Declares<S, 'arms'> & string, 'armed'>] extends [never]
+    ? {
+        /** Its timers, by name: one for each its shape names, built as the kind it names. */
+        readonly arms: (
+          this: void,
+          build: ArmBuilders<R, H, E, I>,
+        ) => {
+          readonly [K in keyof Declares<S, 'arms'>]: ArmFor<Declares<S, 'arms'>[K]>
+        }
+      }
+    : { readonly arms: Why<'timer', R, H, keyof Declares<S, 'arms'> & string, 'armed'> }
+
+/** Every name the states under `S` declare under `T`, `S`'s own included. */
+type Everywhere<S, T extends Named> =
+  | (keyof Declares<S, T> & string)
+  | (S extends { readonly states: infer C } ? { [K in keyof C]: Everywhere<C[K], T> }[keyof C] : never)
+
+/**
+ * The names a read the shape does not name may not take, on the state at `H` whose shape is `S`: a call's, wherever
+ * it is declared, as calls and reads are shown under one `pending`, and a read's declared above or below this state.
+ * A read beside it may share its name, one or for each key.
+ */
+type FreeLoadsNot<R, H extends string, S> = Everywhere<R, 'calls'> | Above<R, 'loads', H> | Everywhere<S, 'loads'>
+
+type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [keyof Declares<S, 'loads'>] extends [
+  never,
+]
+  ? {
+      /** Standing reads, by name, under no name its shape gives a call or a read above or below it. */
+      readonly loads?: (
+        this: void,
+        load: LoadBuilder<R, H, E, I>,
+      ) => Readonly<Record<string, Built<'load single'> | Built<'load each'>>> & {
+        readonly [
+          K in FreeLoadsNot<R, H, S>
+        ]?: Refused<`load ${K} is declared as a call, or as a read by a state above or below this one, and a name is declared alike wherever it is`>
+      }
+    }
+  : [Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'>] extends [never]
+    ? {
+        /** Standing reads, by name: one for each its shape names, with an `each` where it names one for each key. */
+        readonly loads: (
+          this: void,
+          load: LoadBuilder<R, H, E, I>,
+        ) => {
+          readonly [K in keyof Declares<S, 'loads'>]: Built<`load ${Declares<S, 'loads'>[K] & string}`>
+        }
+      }
+    : { readonly loads: Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'> }
 
 // ---- A definition ----
 
@@ -815,12 +1341,6 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
       | ((this: void, answer: AnswerBuilder<R, H, E, A, I>) => BuiltAnswers<R, H, E, A, I>)
     /** Names kept, unhandled, while this state is active. */
     readonly postpones?: readonly (E['type'] | (keyof A & string))[]
-    readonly arms?: Readonly<
-      Record<
-        string,
-        { readonly after?: number; readonly whenArmed?: 'restart' | 'ignore'; readonly expired: Step<R, H, E, I> }
-      >
-    >
     readonly holds?: (this: void, hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
     readonly write?: (this: void, write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
     readonly run?: (this: void, run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
@@ -831,14 +1351,17 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
       this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
     ) => Readonly<Record<string, Built<'follow'>>>
-    /** Standing reads, by name. */
-    readonly loads?: (this: void, load: LoadBuilder<R, H, E, I>) => Readonly<Record<string, Built<'load'>>>
     readonly setup?: (this: void, scope: Scope<R, H, E, I>) => undefined
     /** A step run as the state is left, in the step that leaves it: it gives nothing back and waits for nothing. */
     readonly exit?: (this: void, scope: Scope<R, H, E, I>) => undefined
-    /** Read from each step that changed its run while this state is active, which they only observe. */
-    readonly invariants?: Readonly<Record<string, (this: void, value: Seen<R, H>) => boolean | string>>
-  }
+    /**
+     * Read from each step that changed its run while this state is active, which they only observe: where it is, its
+     * data, and what it has in flight.
+     */
+    readonly invariants?: Readonly<Record<string, (this: void, value: Seen<R, H> & InFlight<R>) => boolean | string>>
+  } & CallsKey<R, H, S, E, I> &
+  ArmsKey<R, H, S, E, I> &
+  LoadsKey<R, H, S, E, I>
 
 /**
  * A definition a kernel starts, carrying what it was checked against. Only `state` makes one, so a state that is
@@ -848,8 +1371,94 @@ export type State<S extends Shape, E extends AnyEvent, A extends Asks> = Def & {
   readonly [TYPED]: readonly [S, E, A]
 }
 
+type Fn = (...given: unknown[]) => unknown
+type Table = Readonly<Record<string, unknown>>
+
 const same = <T>(entry: T): T => entry
 const named = <T>(_name: string, entry: T): T => entry
+
+/** The fields of options that hold something: an option written as `undefined` is one not given. */
+const present = (options: Table): Table =>
+  Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined))
+
+/** Expiring a timer whose options say no more: it is taken back, and nothing else. */
+const nothingMore = (): undefined => undefined
+
+/** The builder of a timer of one kind. What is no table of options is handed on as it is, for a kernel to refuse. */
+const timer =
+  (each: boolean) =>
+  (options?: unknown): unknown => {
+    if (options === undefined) return each ? { each: true, expired: nothingMore } : { expired: nothingMore }
+    if (options === null || typeof options !== 'object') return options
+    const made = { expired: nothingMore, ...present(options as Table) }
+    return each ? { ...made, each: true } : made
+  }
+
+/**
+ * What a call is called with, as the door hands it to a kernel: a list of none or one, so that a call that was
+ * given nothing is told from one given `undefined`.
+ */
+type Box = readonly unknown[]
+
+/** A handler of a call's, given what it was called with as its shape says: under `input`, or not at all. */
+const unboxed =
+  (fn: Fn): Fn =>
+  (update: unknown, scope: unknown): unknown => {
+    const { input, ...rest } = scope as Table
+    const box = input as Box
+    return fn(update, box.length > 0 ? { ...rest, input: box[0] } : rest)
+  }
+
+/**
+ * The builder of a call of one kind: `kind(options)` for work of the state's own, and `kind(to, ask, options)` for
+ * an ask, whose work asks and whose `done` is given how the ask ended. What is no table of options is handed on as
+ * it is, for a kernel to refuse.
+ */
+const calling =
+  (kind: 'single' | 'each' | 'many') =>
+  (...built: unknown[]): unknown => {
+    const own = built.length < 2
+    const options = own ? built[0] : built[2]
+    if (options === null || typeof options !== 'object') return options
+    const { args, work, progress, done, ...policy } = options as Table
+    const made: Record<string, unknown> = {
+      ...present(policy),
+      kind,
+      // Given the key first for an `each`, then what it was called with where it was called with anything
+      args: (input: unknown, data: unknown, key: unknown): unknown => {
+        const box = input as Box
+        if (typeof args === 'function') return (args as Fn)(...(kind === 'each' ? [key] : []), ...box, data)
+        return box.length > 0 ? box[0] : own ? undefined : {}
+      },
+      // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
+      work: own
+        ? work
+        : (input: unknown, scope: WorkScope) =>
+            scope.ask(
+              built[0] as string | Peer,
+              built[1] as string,
+              input,
+              typeof progress === 'function'
+                ? (updates: readonly unknown[]) => {
+                    for (const update of updates) scope.progress(update)
+                  }
+                : undefined,
+            ),
+    }
+    if (typeof progress === 'function') made['progress'] = unboxed(progress as Fn)
+    if (typeof done === 'function') {
+      // An ask's work gives how the ask ended, which is what its `done` is given; work that failed is a failure of it
+      const ended = (outcome: unknown, scope: unknown): unknown => {
+        const settled = outcome as { readonly ok: boolean; readonly value?: unknown; readonly failure?: unknown }
+        return (done as Fn)(settled.ok ? settled.value : { ok: false, failure: settled.failure }, scope)
+      }
+      made['done'] = unboxed(own ? (done as Fn) : ended)
+    } else if (done !== undefined) made['done'] = done
+    return made
+  }
+
+const ARMS = { single: timer(false), each: timer(true) }
+const CALLS = { single: calling('single'), each: calling('each'), many: calling('many') }
 
 /** The tables a builder makes each entry of, and what the builder makes of what it is given. */
 const BUILDERS: Readonly<Record<string, (entry: Readonly<Record<string, unknown>>) => unknown>> = {
@@ -862,17 +1471,144 @@ const BUILDERS: Readonly<Record<string, (entry: Readonly<Record<string, unknown>
 }
 
 /** The contract's definition of a typed one: each table a builder made is built, and the rest is as written. */
-const plain = (typed: Readonly<Record<string, unknown>>): Def => {
+const plain = (typed: Table): Def => {
   const def: Record<string, unknown> = { ...typed }
   if (typeof typed['answers'] === 'function') def['answers'] = (typed['answers'] as (build: unknown) => unknown)(named)
   for (const [key, build] of Object.entries(BUILDERS)) {
     if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(build)
   }
-  const states = typed['states'] as Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined
+  if (typeof typed['calls'] === 'function') def['calls'] = (typed['calls'] as (build: unknown) => unknown)(CALLS)
+  if (typeof typed['arms'] === 'function') def['arms'] = (typed['arms'] as (build: unknown) => unknown)(ARMS)
+  const states = typed['states'] as Readonly<Record<string, Table>> | undefined
   if (states !== undefined) {
     def['states'] = Object.fromEntries(Object.keys(states).map((name) => [name, plain(states[name] ?? {})]))
   }
   return def as Def
+}
+
+/**
+ * The same definition, with each handler given the scope `scoped` makes of the one it is given at the place `at`
+ * names, each work made by `worked`, and each follow by `followed`. What a handler gives `onExit` is a handler made
+ * the same way, and so is what an answer awaits: what runs when it settles, with its work made by `awaited`.
+ */
+const through = (
+  def: Def,
+  scoped: (fn: Fn, at: number) => Fn,
+  options: {
+    readonly worked?: (fn: Fn) => Fn
+    readonly followed?: (follow: Table) => Table
+    readonly awaited?: (made: Awaits) => unknown
+  } = {},
+): Def => {
+  const { worked = same, followed = same, awaited = (made: Awaits): unknown => made.work } = options
+  /** A handler whose scope is the argument at `at`. One that answers has what it awaits made the same way. */
+  const step = (fn: unknown, at: number, answers = false): unknown => {
+    if (typeof fn !== 'function') return fn
+    return scoped((...given: unknown[]): unknown => {
+      const scope = given[at] as { readonly onExit?: unknown }
+      const { onExit } = scope
+      if (typeof onExit === 'function') {
+        given[at] = { ...scope, onExit: (exit: unknown) => (onExit as Fn)(step(exit, 0)) }
+      }
+      const gave = (fn as Fn)(...given)
+      return answers ? relay(gave) : gave
+    }, at)
+  }
+  const work = (fn: unknown): unknown => (typeof fn === 'function' ? worked(fn as Fn) : fn)
+  /** What an answer awaits, with its work and what runs when it settles made as the answer is. */
+  const awaiting = (made: Awaits): Awaits =>
+    Object.freeze({
+      ...made,
+      work: awaited(made) as PlainWork,
+      onValue: step(made.onValue, 1, true) as Awaits['onValue'],
+      onFailure: step(made.onFailure, 1, true) as Awaits['onFailure'],
+    })
+  /** What an answer gave, with what it awaits made the same way, bare or beside a change. */
+  const relay = (gave: unknown): unknown => {
+    if (isAwaits(gave)) return awaiting(gave)
+    if (isAnswered(gave) && isAwaits(gave.answer)) return answeredPlain(awaiting(gave.answer), gave.next)
+    return gave
+  }
+  /** Each entry of a table, with the handlers under `steps` given their scope at the place each names. */
+  const each = (table: unknown, steps: Readonly<Record<string, number>>, more?: (entry: Table) => Table): unknown => {
+    if (table === null || typeof table !== 'object') return table
+    return Object.fromEntries(Object.entries(table as Table).map(([name, entry]) => [name, one(entry, steps, more)]))
+  }
+  const one = (
+    entry: unknown,
+    steps: Readonly<Record<string, number>>,
+    more?: (entry: Table) => Table,
+    answers = false,
+  ): unknown => {
+    if (entry === null || typeof entry !== 'object') return entry
+    const made: Record<string, unknown> = { ...(entry as Table) }
+    for (const [key, at] of Object.entries(steps)) if (key in made) made[key] = step(made[key], at, answers)
+    if ('work' in made) made['work'] = work(made['work'])
+    return more === undefined ? made : more(made)
+  }
+  const state = (typed: Table): Table => {
+    const made: Record<string, unknown> = { ...typed }
+    for (const key of ['on', 'internal']) {
+      const table = typed[key]
+      if (table !== null && typeof table === 'object') {
+        made[key] = Object.fromEntries(Object.entries(table as Table).map(([type, fn]) => [type, step(fn, 1)]))
+      }
+    }
+    const answers = typed['answers']
+    if (answers !== null && typeof answers === 'object') {
+      made['answers'] = Object.fromEntries(
+        Object.entries(answers as Table).map(([name, entry]) => [
+          name,
+          typeof entry === 'function' ? step(entry, 1, true) : one(entry, { prepare: 1, done: 1 }, undefined, true),
+        ]),
+      )
+    }
+    made['arms'] = each(typed['arms'], { expired: 0 })
+    made['calls'] = each(typed['calls'], { progress: 1, done: 1 })
+    made['holds'] = each(typed['holds'], { acquired: 0, failed: 1 })
+    for (const key of ['write', 'run']) made[key] = one(typed[key], { progress: 1, done: 1 })
+    made['follows'] = each(typed['follows'], { updated: 1 }, followed)
+    made['loads'] = each(typed['loads'], { progress: 1, done: 1 })
+    made['setup'] = step(typed['setup'], 0)
+    made['exit'] = step(typed['exit'], 0)
+    made['states'] = each(typed['states'], {}, state)
+    for (const key of Object.keys(made)) if (made[key] === undefined && !(key in typed)) delete made[key]
+    return made
+  }
+  return state(def as Table) as Def
+}
+
+/**
+ * The same definition, with what a handler calls and sets handed to a kernel as the contract takes it. A handler
+ * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind.
+ */
+const byKind = (def: Def): Def => {
+  // A name is declared alike wherever it is, or the definition is not started: so its kind is the name's
+  const each = new Set<string>()
+  const keyed = new Set<string>()
+  let calls = false
+  const read = (state: Def): void => {
+    for (const [name, entry] of Object.entries(state.calls ?? {})) {
+      calls = true
+      if (entry?.kind === 'each') each.add(name)
+    }
+    for (const [name, entry] of Object.entries(state.arms ?? {})) if (entry?.each === true) keyed.add(name)
+    for (const inner of Object.values(state.states ?? {})) read(inner)
+  }
+  read(def)
+  // What declares no call and no timer for each key hands on what a handler names as it is
+  if (!calls && keyed.size === 0) return def
+  return through(def, (fn, at) => (...handed: unknown[]): unknown => {
+    const scope = handed[at] as StepScope
+    handed[at] = {
+      ...scope,
+      call: (name: string, ...rest: unknown[]) =>
+        each.has(name) ? scope.call(name, rest.slice(1), rest[0] as string) : scope.call(name, rest),
+      arm: (name: string, ...rest: unknown[]) =>
+        keyed.has(name) ? scope.arm(name, rest[1] as number, rest[0] as string) : scope.arm(name, rest[0] as number),
+    }
+    return fn(...handed)
+  })
 }
 
 /**
@@ -882,12 +1618,9 @@ const plain = (typed: Readonly<Record<string, unknown>>): Def => {
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   (def: Typed<S, '', S, E, A, I> & Unshadowed<S>): State<S, E, A> =>
-    define(plain(def as Readonly<Record<string, unknown>>)) as State<S, E, A>
+    define(byKind(plain(def as Table))) as State<S, E, A>
 
 // ---- A definition that says what it can reach ----
-
-type Fn = (...given: unknown[]) => unknown
-type Table = Readonly<Record<string, unknown>>
 
 /** What `read` is handed, as the address it reads: the one a `Started` holds, and anything else as it is. */
 const address = (to: unknown): string => {
@@ -932,14 +1665,11 @@ const whom = (to: unknown, named: (name: string) => string): string | Peer => {
  * handed through `resolve` first. What `child` gives is an address and no text, and is told as it is.
  */
 const naming = (def: Def, resolve: (name: string) => string): Def => {
-  /**
-   * A handler whose scope is the argument at `at`, given a scope that resolves what it tells. One that answers has
-   * what it awaits given the same: the work resolves whom it asks, and what runs when it settles is a handler too.
-   */
-  const step = (fn: unknown, at: number, answers = false): unknown => {
-    if (typeof fn !== 'function') return fn
-    return (...given: unknown[]): unknown => {
-      const scope = given[at] as Pick<StepScope, 'tell' | 'child' | 'read' | 'onExit'> & Partial<AnswerScopePlain>
+  /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
+  const scoped =
+    (fn: Fn, at: number): Fn =>
+    (...given: unknown[]): unknown => {
+      const scope = given[at] as Pick<StepScope, 'tell' | 'child' | 'read'> & Partial<AnswerScopePlain>
       // A name that is refused has failed the handler, whether or not the handler caught it
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
@@ -956,14 +1686,12 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
         child: (name: string, key?: string) => Object.freeze({ started: scope.child(name, key) }),
         // Text read is an address, which no name is resolved to
         read: (to: unknown) => scope.read(address(to)),
-        onExit: (exit: unknown) => scope.onExit(step(exit, 0) as Exit),
         ...forwarding(scope.forward, named),
       }
-      const gave = (fn as Fn)(...given)
+      const gave = fn(...given)
       if (refused !== undefined) throw refused.error
-      return answers ? relay(gave) : gave
+      return gave
     }
-  }
   /** What `forward` made: whom it asks is resolved already. */
   const forwarded = new WeakSet<Awaits>()
   /** An answer scope's `forward`, resolving whom it forwards to here, once: its work asks that as it is. */
@@ -980,24 +1708,11 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
             return made
           },
         }
-  /** What an answer awaits, with its work and what runs when it settles resolving names as the answer does. */
-  const awaiting = (awaited: Awaits): Awaits =>
-    Object.freeze({
-      ...awaited,
-      work: forwarded.has(awaited) ? awaited.work : (work(awaited.work) as PlainWork),
-      onValue: step(awaited.onValue, 1, true) as Awaits['onValue'],
-      onFailure: step(awaited.onFailure, 1, true) as Awaits['onFailure'],
-    })
-  /** What an answer gave, with what it awaits given names to resolve, bare or beside a change. */
-  const relay = (gave: unknown): unknown => {
-    if (isAwaits(gave)) return awaiting(gave)
-    if (isAnswered(gave) && isAwaits(gave.answer)) return answeredPlain(awaiting(gave.answer), gave.next)
-    return gave
-  }
   /** Work, given a way to ask that resolves whom it asks. */
-  const work = (fn: unknown): unknown => {
-    if (typeof fn !== 'function') return fn
-    return (input: unknown, scope: WorkScope): unknown => {
+  const work =
+    (fn: Fn): Fn =>
+    (input: unknown, scope: unknown): unknown => {
+      const given = scope as WorkScope
       // A name that is refused has failed the work, whether or not the work caught it, as it fails a handler
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
@@ -1013,65 +1728,22 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
         name: string,
         args: unknown,
         progress?: (updates: readonly unknown[]) => void,
-      ): PromiseLike<unknown> => scope.ask(whom(to, named), name, args, progress)
+      ): PromiseLike<unknown> => given.ask(whom(to, named), name, args, progress)
       const failing = <T>(gave: T): T => {
         if (refused !== undefined) throw refused.error
         return gave
       }
-      const gave = (fn as Fn)(input, { ...scope, ask })
+      const gave = fn(input, { ...given, ask })
       const later = gave !== null && typeof gave === 'object' && typeof (gave as Table)['then'] === 'function'
       // What work gave to be awaited is handed on with its failure, so that nothing it rejects with is left unheard
       return later ? (gave as PromiseLike<unknown>).then(failing) : failing(gave)
     }
-  }
-  /** Each entry of a table, with the handlers under `steps` given their scope at the place each names. */
-  const each = (table: unknown, steps: Readonly<Record<string, number>>, more?: (entry: Table) => Table): unknown => {
-    if (table === null || typeof table !== 'object') return table
-    return Object.fromEntries(Object.entries(table as Table).map(([name, entry]) => [name, one(entry, steps, more)]))
-  }
-  const one = (
-    entry: unknown,
-    steps: Readonly<Record<string, number>>,
-    more?: (entry: Table) => Table,
-    answers = false,
-  ): unknown => {
-    if (entry === null || typeof entry !== 'object') return entry
-    const made: Record<string, unknown> = { ...(entry as Table) }
-    for (const [key, at] of Object.entries(steps)) if (key in made) made[key] = step(made[key], at, answers)
-    if ('work' in made) made['work'] = work(made['work'])
-    return more === undefined ? made : more(made)
-  }
-  const state = (typed: Table): Table => {
-    const made: Record<string, unknown> = { ...typed }
-    for (const key of ['on', 'internal']) {
-      const table = typed[key]
-      if (table !== null && typeof table === 'object') {
-        made[key] = Object.fromEntries(Object.entries(table as Table).map(([type, fn]) => [type, step(fn, 1)]))
-      }
-    }
-    const answers = typed['answers']
-    if (answers !== null && typeof answers === 'object') {
-      made['answers'] = Object.fromEntries(
-        Object.entries(answers as Table).map(([name, entry]) => [
-          name,
-          typeof entry === 'function' ? step(entry, 1, true) : one(entry, { prepare: 1, done: 1 }, undefined, true),
-        ]),
-      )
-    }
-    made['arms'] = each(typed['arms'], { expired: 0 })
-    made['holds'] = each(typed['holds'], { acquired: 0, failed: 1 })
-    for (const key of ['write', 'run']) made[key] = one(typed[key], { progress: 1, done: 1 })
-    made['follows'] = each(typed['follows'], { updated: 1 }, (follow) =>
+  return through(def, scoped, {
+    worked: work,
+    followed: (follow) =>
       typeof follow['feature'] === 'string' ? { ...follow, feature: resolve(follow['feature']) } : follow,
-    )
-    made['loads'] = each(typed['loads'], { progress: 1, done: 1 })
-    made['setup'] = step(typed['setup'], 0)
-    made['exit'] = step(typed['exit'], 0)
-    made['states'] = each(typed['states'], {}, state)
-    for (const key of Object.keys(made)) if (made[key] === undefined && !(key in typed)) delete made[key]
-    return made
-  }
-  return state(def as Table) as Def
+    awaited: (made) => (forwarded.has(made) ? made.work : work(made.work as Fn)),
+  })
 }
 
 /**
@@ -1084,6 +1756,6 @@ export const stateIn =
   <N extends Net>(resolve?: (name: string) => string) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   (def: Typed<In<S, N>, '', In<S, N>, E, A, I> & Unshadowed<S>): State<S, E, A> => {
-    const made = plain(def as Readonly<Record<string, unknown>>)
+    const made = byKind(plain(def as Table))
     return define(naming(made, resolve ?? ((name) => name))) as State<S, E, A>
   }

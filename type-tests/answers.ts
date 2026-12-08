@@ -370,3 +370,102 @@ export const twoPhaseApart = [
     },
   }),
 ]
+
+// An ask whose progress is marked optional may still report it, and the work that answers it reports that type
+// without the `undefined` the mark adds; a type it declares is kept as declared; an ask that declares its progress
+// `undefined` has work that reports nothing
+type Reporting = {
+  MAYBE: { args: {}; answer: number; progress?: number }
+  NEVER: { args: {}; answer: number; progress: undefined }
+  WIDE: { args: {}; answer: number; progress: number | undefined }
+  NUL: { args: {}; answer: number; progress?: string | null }
+  NULL: { args: {}; answer: number; progress?: null }
+  OPEN: { args: {}; answer: number; progress?: unknown }
+  ANY: { args: {}; answer: number; progress: any }
+  ANY_MAYBE: { args: {}; answer: number; progress?: any }
+  UNI: { args: { a: 1 }; answer: number; progress: number } | { args: { b: 1 }; answer: number }
+}
+const reporting = state<{ data: { count: number } }, never, Reporting>()
+// holds: work.progress-typed
+export const optionalProgress = [
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      MAYBE: answer('MAYBE', {
+        work: (_input, { progress }) => (progress(1), 1),
+        done: (outcome) => (outcome.ok ? 1 : 0),
+      }),
+      NEVER: answer('NEVER', { work: () => 1, done: () => 1 }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: {
+      // What an answer awaits reports the same, whether its value is the answer or `then` makes one of it
+      MAYBE: (_args, { awaits }) =>
+        flag
+          ? awaits(({ progress }) => (progress(1), 1))
+          : awaits(
+              ({ progress }) => (progress(2), 'two'),
+              (value) => value.length,
+            ),
+    },
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: {
+      MAYBE: (_args, { awaits }) =>
+        flag
+          ? // @ts-expect-error never undefined, in work whose value is the answer
+            awaits(({ progress }) => (progress(undefined), 1))
+          : awaits(
+              // @ts-expect-error nor in work whose value `then` makes one of
+              ({ progress }) => (progress(undefined), 'two'),
+              (value: string) => value.length,
+            ),
+    },
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      MAYBE: answer('MAYBE', {
+        // @ts-expect-error what it reports is the declared type without undefined
+        work: (_input, { progress }) => (progress(undefined), 1),
+        done: () => 1,
+      }),
+      NEVER: answer('NEVER', {
+        // @ts-expect-error and there is nothing to report through
+        work: (_input, { progress }) => (progress(1), 1),
+        done: () => 1,
+      }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      // undefined where it is required and includes it
+      WIDE: answer('WIDE', { work: (_input, { progress }) => (progress(undefined), progress(1), 1), done: () => 1 }),
+      // null where it is optional and includes it
+      NUL: answer('NUL', { work: (_input, { progress }) => (progress(null), progress('x'), 1), done: () => 1 }),
+      // and null where that is all it declares, which is a report as any other value is
+      NULL: answer('NULL', { work: (_input, { progress }) => (progress(null), 1), done: () => 1 }),
+      // and anything at all where it is optional and unknown, undefined included
+      OPEN: answer('OPEN', { work: (_input, { progress }) => (progress(undefined), progress(5), 1), done: () => 1 }),
+      // An ask whose shape is a union reports what the members that declare a progress declare
+      UNI: answer('UNI', { work: (_input, { progress }) => (progress(1), 1), done: () => 1 }),
+      // Where it is any, optional or not, the work may report anything at all
+      ANY: answer('ANY', { work: (_input, { progress }) => (progress(1), progress(undefined), 1), done: () => 1 }),
+      ANY_MAYBE: answer('ANY_MAYBE', { work: (_input, { progress }) => (progress(1), 1), done: () => 1 }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      NUL: answer('NUL', {
+        // @ts-expect-error but not the undefined the mark adds
+        work: (_input, { progress }) => (progress(undefined), 1),
+        done: () => 1,
+      }),
+    }),
+  }),
+]

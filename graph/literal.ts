@@ -187,7 +187,7 @@ const isKernelCall = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache
   isStateDefinitionCall(env, call, cache.library)
 
 /** The tables of declarations a builder returns, each entry made by what the table is handed. */
-const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'holds'])
+const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'arms', 'holds'])
 /** The state's own work, made by what its key is handed, from one object of options. */
 const OWN_WORK: ReadonlySet<string> = new Set(['write', 'run'])
 /** Builders whose returned table and entry option objects stay inside the kernel (`answers`'s `done` returns to the asker, so `'answers'` is excluded from `TABLES`). */
@@ -1051,7 +1051,7 @@ export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCac
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
 
-export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'holds' | 'answers' | 'write' | 'run'
+export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms' | 'holds' | 'answers' | 'write' | 'run'
 
 /** A table builder written out: an arrow, a function expression or a method, called once with what makes entries. */
 export type TableFn = TS.ArrowFunction | TS.FunctionExpression | TS.MethodDeclaration
@@ -1060,8 +1060,11 @@ export type TableFn = TS.ArrowFunction | TS.FunctionExpression | TS.MethodDeclar
 const tableParam = (ts: TsModule, table: TableFn): TS.ParameterDeclaration | undefined =>
   table.parameters.find((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this'))
 
-/** What a table of calls is handed: one of these makes each of its entries. */
-const CALL_HELPERS = new Set(['single', 'each', 'many'])
+/** What a table of calls, and of timers, is handed: one of these makes each of its entries. */
+const HELPERS: Partial<Record<TableKind, ReadonlySet<string>>> = {
+  calls: new Set(['single', 'each', 'many']),
+  arms: new Set(['single', 'each']),
+}
 
 const destructuredHelperKey = (ts: TsModule, decl: TS.BindingElement): string | undefined => {
   if (!decl.propertyName) return ts.isIdentifier(decl.name) ? decl.name.text : undefined
@@ -1134,8 +1137,8 @@ const tableUses = (env: GraphEnv, table: TableFn, cache: SpreadCache): TableUses
 
 /**
  * Whether a declaration is made by what its table or its key is handed: `load(...)` for a function (`answers`,
- * `starts`, `follows`, `loads`, `holds`, `write`, `run`), or `single(...)` / `helpers.single(...)` of what `calls` is
- * handed, where nothing in the table gives that parameter another value or writes what it holds, nor hands the object
+ * `starts`, `follows`, `loads`, `holds`, `write`, `run`), or `single(...)` / `helpers.single(...)` of what `calls` or
+ * `arms` is handed, where nothing in the table gives that parameter another value or writes what it holds, nor hands the object
  * holding them to anything (`tableUses`).
  */
 export const madeByHelper = (
@@ -1148,14 +1151,14 @@ export const madeByHelper = (
   const { ts, checker } = env
   const named = unwrapParens(ts, callee)
   if (!named) return false
-  if (tableKind !== 'calls') {
+  const allowed = HELPERS[tableKind]
+  if (!allowed) {
     if (!ts.isIdentifier(named)) return false
     const symbol = checker.getSymbolAtLocation(named)
     return Boolean(
       symbol && isTableParam(ts, symbol.valueDeclaration, table) && !tableUses(env, table, cache).written.has(symbol),
     )
   }
-  const allowed = CALL_HELPERS
   if (ts.isPropertyAccessExpression(named)) {
     if (!allowed.has(named.name.text)) return false
     const from = unwrapParens(ts, named.expression)

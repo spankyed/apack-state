@@ -260,11 +260,11 @@ export const s = state<Shape, Sent>()({
     async () => {
       const ran = await ranUnder(
         `
-export const s = state<{ states: { p: { states: { c: {} } } } }, { type: 'T' }>()({
+export const s = state<{ states: { p: { arms: { t: 'single' }; states: { c: {} } } } }, { type: 'T' }>()({
   initial: 'p',
   states: {
     p: {
-      arms: { t: { after: 5, expired: () => undefined } },
+      arms: ({ single }) => ({ t: single({ after: 5, expired: () => undefined }) }),
       initial: 'c',
       states: {
         c: {

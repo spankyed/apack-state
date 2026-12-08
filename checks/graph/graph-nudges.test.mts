@@ -373,10 +373,10 @@ type HostEvent =
   | { type: 'OP_RELOAD' }
   | { type: 'PURE_1' }
   | { type: 'PURE_2' }
-type HostShape = { reports: { type: 'NOTE' } }
+type HostShape = { arms: { tick: 'single' }; reports: { type: 'NOTE' } }
 export const host = state<HostShape, HostEvent>()({
   starts: (start) => ({ editor: start({ state: childState }) }),
-  arms: { tick: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ tick: single({ after: 100, expired: () => {} }) }),
   loads: (load) => ({ list: load({ work: async () => 1, done: () => {} }) }),
   on: {
     OP_TELL: (_, { tell, child }) => tell(child('editor'), (tell('audit', { type: 'LOG' }), { type: 'A' })),

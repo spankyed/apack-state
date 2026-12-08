@@ -14,10 +14,10 @@ type Net = {
   peers: { audit: { events: { type: 'LOG' } } }
   views: {}
 }
-type Shape = { states: { a: {}; b: {} } }
+type Shape = { arms: { late: 'single'; later: 'single' }; states: { a: {}; b: {} } }
 export const left = stateIn<Net>()<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { late: { after: 5, expired: () => {} }, later: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ late: single({ after: 5, expired: () => {} }), later: single({ after: 5, expired: () => {} }) }),
   states: {
     a: {
       exit: ({ tell, arm }) => {

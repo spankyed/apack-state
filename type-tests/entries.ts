@@ -303,7 +303,13 @@ export const misspelt = [
 ]
 
 // `reload` is in the scope of every step, and its key is text
-type Reloads = { data: { keys: string[] }; progress: number; states: { on: {} } }
+type Reloads = {
+  data: { keys: string[] }
+  progress: number
+  states: { on: {} }
+  loads: { read: 'single'; each: 'each' }
+  arms: { retry: 'single' }
+}
 type Reload = { type: 'RELOAD' }
 type Refresh = { REFRESH: { args: {}; answer: number }; LATER: { args: {}; answer: number } }
 // holds: reconcile.reload-in-every-step
@@ -322,7 +328,7 @@ export const reloading = [
         done: (_outcome, { reload }) => (reload('read'), 1),
       }),
     }),
-    arms: { retry: { after: 100, expired: ({ reload }) => void reload('read') } },
+    arms: ({ single }) => ({ retry: single({ after: 100, expired: ({ reload }) => void reload('read') }) }),
     run: (run) =>
       run({
         work: () => 1,
@@ -345,6 +351,11 @@ export const reloading = [
   state<Reloads>()({
     data: { keys: [] },
     initial: 'on',
+    loads: (load) => ({
+      read: load({ work: () => 1, done: () => {} }),
+      each: load({ each: 'keys', work: () => 1, done: () => {} }),
+    }),
+    arms: ({ single }) => ({ retry: single({ after: 1, expired: () => {} }) }),
     write: (write) =>
       write({
         work: () => 1,
@@ -356,6 +367,11 @@ export const reloading = [
   state<Reloads, Reload>()({
     data: { keys: [] },
     initial: 'on',
+    loads: (load) => ({
+      read: load({ work: () => 1, done: () => {} }),
+      each: load({ each: 'keys', work: () => 1, done: () => {} }),
+    }),
+    arms: ({ single }) => ({ retry: single({ after: 1, expired: () => {} }) }),
     // @ts-expect-error a key is text
     on: { RELOAD: (_event, { reload }) => void reload('each', 1) },
     states: { on: {} },
@@ -369,7 +385,9 @@ export const reloading = [
         work: (_input, scope) => scope.reload,
         done: () => {},
       }),
+      each: load({ each: 'keys', work: () => 1, done: () => {} }),
     }),
+    arms: ({ single }) => ({ retry: single({ after: 1, expired: () => {} }) }),
     states: { on: {} },
   }),
 ]

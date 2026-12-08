@@ -41,7 +41,7 @@ export const apart = [
 // Every other step raises the same: the handler of what it raised, an answer, a timer, and the handlers of a view's
 // rows and a read's outcome. What a hold reports to its state is one of them too.
 type Get = { GET: { args: {}; answer: number } }
-const answering = state<List, ListEvent, Get, Tick>()
+const answering = state<List & { arms: { t: 'single' } }, ListEvent, Get, Tick>()
 
 // holds: handler.events-apart
 export const everywhere = [
@@ -49,7 +49,7 @@ export const everywhere = [
     data,
     internal: { TICK: (_event, { raise }) => void raise({ type: 'REFRESH' }) },
     answers: { GET: (_args, { raise }) => (raise({ type: 'TICK' }), 1) },
-    arms: { t: { after: 1, expired: ({ raise }) => void raise({ type: 'TICK' }) } },
+    arms: ({ single }) => ({ t: single({ after: 1, expired: ({ raise }) => void raise({ type: 'TICK' }) }) }),
     follows: (follow) => ({
       rows: follow({ feature: 'f', view: 'v', updated: (_rows, { raise }) => void raise({ type: 'TICK' }) }),
     }),
@@ -73,15 +73,15 @@ export const everywhere = [
         return 1
       },
     },
-    arms: {
-      t: {
+    arms: ({ single }) => ({
+      t: single({
         after: 1,
         expired: ({ raise }) => {
           // @ts-expect-error and what a timer raises
           raise({ type: 'TOCK' })
         },
-      },
-    },
+      }),
+    }),
     follows: (follow) => ({
       rows: follow({
         feature: 'f',

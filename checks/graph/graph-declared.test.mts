@@ -30,7 +30,7 @@ const startsAt = (initial: string, before = ''): string =>
 const ARMS = `type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }\ntype Timer = 'keep' | 'drop'\n`
 /** A state `name` that arms what `target` names on `GO`. */
 const arming = (target: string, name = 's'): string =>
-  `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: { keep: { after: 1000, expired: () => {} }, drop: { after: 1000, expired: () => {} } }, on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
+  `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: ({ single }) => ({ keep: single({ after: 1000, expired: () => {} }), drop: single({ after: 1000, expired: () => {} }) }), on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
 /** The timers a graph says can be armed. */
 const armed = (graph: StateGraph): string[] => graph.arms.map((each) => each.name)
 

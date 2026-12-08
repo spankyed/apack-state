@@ -780,7 +780,11 @@ export const write = (program: Program, index: string): string => {
     const { stmts, value } = w.within(() => (sink === 'move' ? resultOf(w, n, 1) : nameOf(w, n, 1)))
     const params = apart ? `(_e: E, { data, arm }: Scope)` : `(_e, { data, arm })`
     const returns = !apart ? '' : sink === 'move' ? `: { at: ${typed(value.type)} }` : ': void'
-    const end = sink === 'move' ? `return ${value.expr}` : `arm(${value.expr})`
+    // A name typed `any` may be the name of a timer set for each key, which the door types as taking a key after it.
+    const end =
+      sink === 'move'
+        ? `return ${value.expr}`
+        : `arm(${value.expr}${value.type === 'any' ? ', undefined as never' : ''})`
     const lines = [...stmts, end].map((line) => `    ${statement(line)}`).join('\n')
     return { expr: `${params}${returns} => {\n${lines}\n  }`, type: value.type }
   }
@@ -843,12 +847,12 @@ export const write = (program: Program, index: string): string => {
     }
   }
   fields.push(
-    `arms: { u: { after: 5, expired: () => undefined }, v: { after: 5, expired: () => undefined } }`,
+    `arms: ({ single }) => ({ u: single({ after: 5, expired: () => undefined }), v: single({ after: 5, expired: () => undefined }) })`,
     `states: { a: ${a}, b: {}, c: {} }`,
   )
   return `import { state } from '${index}'
 import type { Scope as Scoped } from '${index}'
-type S = { data: { k: 'x' | 'y'; f: boolean }; states: { a: {}; b: {}; c: {} } }
+type S = { data: { k: 'x' | 'y'; f: boolean }; arms: { u: 'single'; v: 'single' }; states: { a: {}; b: {}; c: {} } }
 type E = { type: 'GO' }
 type Scope = Scoped<S, '', E, never> | Scoped<S, 'a', E, never>
 ${w.top.map(statement).join('\n')}

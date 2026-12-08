@@ -2,7 +2,7 @@
 // compile, wherever it goes. Each refusal is under the `@ts-expect-error` that fails the build if it compiles.
 // Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, stateIn } from '../door/index.ts'
+import { state, stateIn, type ArmBuilt, type Called, type Nothing } from '../door/index.ts'
 
 type S = { data: { n: number; keys: string[] }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -22,6 +22,13 @@ type Notes = {
   views: { notes: { all: { args: { page: number }; rows: number }; count: { args: undefined; rows: number } } }
 }
 const inNet = stateIn<Notes>()<S, E, A, I>()
+const timed = state<S & { arms: { idle: 'single'; each: 'each' } }, E, A, I>()
+const calling = state<S & { calls: { one: 'single'; keyed: 'each' } }, E, A, I>()
+// What each builder makes, as a function declaring a `this` would return it
+declare const single: () => ArmBuilt<'single', 'declared'>
+declare const each: () => ArmBuilt<'each', 'declared'>
+declare const one: () => Called<'single', Nothing>
+declare const keyed: () => Called<'each', Nothing>
 const either = state<{ data: S['data']; initial: 'a' | 'b'; states: { a: {}; b: {} } }>()
 
 // holds: handler.called-unbound
@@ -108,17 +115,98 @@ export const unbound = [
       }),
     }),
   }),
-  define({
+  timed({
     ...base,
-    arms: {
-      idle: {
+    // @ts-expect-error nor the function timers are built in
+    arms(this: Bound) {
+      void this.a
+      return { idle: single(), each: each() }
+    },
+  }),
+  timed({
+    ...base,
+    arms: (arm) => ({
+      idle: arm.single({
         after: 1,
         // @ts-expect-error nor what runs when a timer expires
         expired(this: Bound) {
           void this.a
         },
-      },
+      }),
+      each: arm.each({ after: 1 }),
+    }),
+  }),
+  timed({
+    ...base,
+    arms: (arm) => ({
+      idle: arm.single({ after: 1 }),
+      each: arm.each({
+        after: 1,
+        // @ts-expect-error or one for each key
+        expired(this: Bound) {
+          void this.a
+        },
+      }),
+    }),
+  }),
+  calling({
+    ...base,
+    // @ts-expect-error nor the function calls are built in
+    calls(this: Bound) {
+      void this.a
+      return { one: one(), keyed: keyed() }
     },
+  }),
+  calling({
+    ...base,
+    calls: (call) => ({
+      one: call.single({
+        // @ts-expect-error nor what a call hands its work
+        args(this: Bound) {
+          return this.a
+        },
+        work: (n) => n,
+      }),
+      keyed: call.each({ work: () => 1 }),
+    }),
+  }),
+  calling({
+    ...base,
+    calls: (call) => ({
+      one: call.single({
+        work: counts,
+        // @ts-expect-error nor what takes what a call's work reports
+        progress(this: Bound) {
+          void this.a
+        },
+      }),
+      keyed: call.each({ work: () => 1 }),
+    }),
+  }),
+  calling({
+    ...base,
+    calls: (call) => ({
+      one: call.single({ work: () => 1 }),
+      keyed: call.each({
+        work: () => 1,
+        // @ts-expect-error nor a call's done
+        done(this: Bound) {
+          void this.a
+        },
+      }),
+    }),
+  }),
+  calling({
+    ...base,
+    calls: (call) => ({
+      one: call.single('peer', 'READ', {
+        // @ts-expect-error nor the done of a call that asks
+        done(this: Bound) {
+          void this.a
+        },
+      }),
+      keyed: call.each({ work: () => 1 }),
+    }),
   }),
   define({
     ...base,

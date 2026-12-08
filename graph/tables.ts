@@ -71,7 +71,18 @@ export const STATE_KEYS = {
   postpones: { holds: 'value' },
   arms: {
     holds: 'entries',
-    options: { steps: { expired: 0 }, ofData: [], outside: [], values: ['after', 'whenArmed'] },
+    built: true,
+    options: { steps: { expired: 0 }, ofData: [], outside: [], values: ['after', 'each', 'whenArmed'] },
+  },
+  calls: {
+    holds: 'entries',
+    built: true,
+    options: {
+      steps: { done: 1, progress: 1 },
+      ofData: [],
+      outside: ['args', 'work'],
+      values: ['concurrency', 'kind', 'whenPending'],
+    },
   },
   holds: {
     holds: 'entries',
@@ -93,13 +104,12 @@ export const STATE_KEYS = {
   loads: {
     holds: 'entries',
     built: true,
-    options: { steps: { done: 1, progress: 1 }, ofData: ['each', 'args'], outside: ['work'], values: ['from'] },
+    options: {
+      steps: { done: 1, progress: 1 },
+      ofData: ['each', 'args'],
+      outside: ['work'],
+      values: ['concurrency', 'every', 'from'],
+    },
   },
   invariants: { holds: 'checks' },
 } as const satisfies Readonly<Record<string, StateKey>>
-
-/**
- * What each entry of `calls` hears with, and the place of the argument it is handed its scope in. The door has not got
- * `calls`, and the analyser reads it already; this is an entry of `STATE_KEYS` once the door has it.
- */
-export const CALLS_HEAR = { done: 1, progress: 1 } as const

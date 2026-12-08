@@ -130,12 +130,12 @@ type Net = {
 }
 const state = stateIn<Net>()
 const kid = state<{}, { type: 'HI' }>()({ on: { HI: () => {} } })
-type PanelShape = { data: { flag: boolean } }
+type PanelShape = { arms: { t: 'single' }; data: { flag: boolean } }
 export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
   data: { flag: false },
   starts: (start) => ({ kid: start({ state: kid }) }),
   loads: (load) => ({ got: load({ work: async () => 1, done: () => {} }) }),
-  arms: { t: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
   run: (run) =>
     run({
       work: async (_, { ask }) => {
@@ -195,11 +195,12 @@ type Net = {
 }
 const state = stateIn<Net>()
 type WatcherShape = {
+  arms: { idle: 'single' }
   states: { active: {}; paused: {} }
 }
 export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' }>()({
   initial: 'active',
-  arms: { idle: { after: 10, expired: () => {} } },
+  arms: ({ single }) => ({ idle: single({ after: 10, expired: () => {} }) }),
   setup({ tell }) {
     tell('svc', { type: 'PING' })
     return undefined
@@ -245,28 +246,29 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
 import { state } from '${door}'
 type Shape = {
   data: { count: number }
+  arms: { pulse: 'single'; timeout: 'single'; backoff: { single: 'at arm' }; flash: 'each'; unused: 'single' }
   states: { active: {}; timedOut: {} }
 }
 export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
   data: { count: 0 },
   initial: 'active',
-  arms: {
-    pulse: { after: 300, expired: () => {} },
-    timeout: { after: 5000, expired: () => ({ at: 'timedOut' }) },
-    backoff: { whenArmed: 'ignore', expired: ({ data }) => ({ data: { count: data.count + 1 } }) },
-    flash: { after: 200, each: true, expired: ({ data }) => ({ data: { count: data.count + 1 } }) },
-    unused: { after: 100, expired: () => {} },
-  },
+  arms: ({ single, each }) => ({
+    pulse: single({ after: 300, expired: () => {} }),
+    timeout: single({ after: 5000, expired: () => ({ at: 'timedOut' }) }),
+    backoff: single({ whenArmed: 'ignore', expired: ({ data }) => ({ data: { count: data.count + 1 } }) }),
+    flash: each({ after: 200, expired: ({ data }) => ({ data: { count: data.count + 1 } }) }),
+    unused: single({ after: 100, expired: () => {} }),
+  }),
   on: {
     GO: (_, { arm }) => {
       arm('pulse')
       arm('timeout')
       arm('backoff', 250)
-      arm('flash')
+      arm('flash', 'k')
     },
     STOP: (_, { disarm }) => {
       disarm('pulse')
-      disarm('flash')
+      disarm('flash', 'k')
     },
   },
   states: {
@@ -319,16 +321,16 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
           `
 import { state } from '${door}'
 type Arm = { after?: number; whenArmed?: 'restart' | 'ignore'; expired: () => void }
-export const none = state<{}, { type: 'GO' }>()({
-  arms: { bare: { expired: () => {} }, dead: { after: 100, expired: () => {} } },
+export const none = state<{ arms: { bare: { single: 'at arm' }; dead: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ bare: single({ expired: () => {} }), dead: single({ after: 100, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm('bare', 10) } },
 })
-export const wrapped = state<{}, { type: 'GO' }>()({
-  arms: {
-    inParens: ({ after: 100, expired: () => {} }),
-    twice: ((({ whenArmed: 'ignore', expired: () => {} }) satisfies Arm)),
-    dead: { after: 100, expired: () => {} },
-  },
+export const wrapped = state<{ arms: { inParens: 'single'; twice: { single: 'at arm' }; dead: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({
+    inParens: single(({ after: 100, expired: () => {} })),
+    twice: single(((({ whenArmed: 'ignore', expired: () => {} }) satisfies Arm))),
+    dead: single({ after: 100, expired: () => {} }),
+  }),
   on: { GO: (_, { arm }) => { arm('inParens'); arm('twice', 10) } },
 })
 `,
@@ -361,14 +363,14 @@ export const wrapped = state<{}, { type: 'GO' }>()({
           `
 import { state } from '${door}'
 declare const flag: boolean
-type Shape = { states: { idle: {}; next: {}; last: {}; left: {}; right: {} } }
+type Shape = { arms: { retry: 'single'; flash: 'single'; either: 'single' }; states: { idle: {}; next: {}; last: {}; left: {}; right: {} } }
 export const maybe = state<Shape, { type: 'GO' }>()({
   initial: 'idle',
-  arms: {
-    retry: { after: 100, expired: flag ? () => ({ at: 'next' }) : () => undefined },
-    flash: { after: 100, expired: flag ? () => undefined : () => ({ at: 'last' }) },
-    either: { after: 100, expired: flag ? () => ({ at: 'left' }) : () => ({ at: 'right' }) },
-  },
+  arms: ({ single }) => ({
+    retry: single({ after: 100, expired: flag ? () => ({ at: 'next' }) : () => undefined }),
+    flash: single({ after: 100, expired: flag ? () => undefined : () => ({ at: 'last' }) }),
+    either: single({ after: 100, expired: flag ? () => ({ at: 'left' }) : () => ({ at: 'right' }) }),
+  }),
   on: { GO: (_, { arm }) => { arm('retry'); arm('flash'); arm('either') } },
   states: { idle: {}, next: {}, last: {}, left: {}, right: {} },
 })
@@ -403,15 +405,15 @@ const after = undefined
 declare const flag: boolean
 const restarting = { whenArmed: 'restart' as const }
 const expired = () => {}
-export const short = state<{}, { type: 'GO' }>()({
-  arms: {
-    quiet: { after: 100, whenArmed, expired },
-    loud: { after: 100, whenArmed: restarting.whenArmed, expired },
-    maybeQuiet: { after: 100, whenArmed: flag ? 'ignore' : undefined, expired },
-    later: { after: undefined, expired },
-    laterShort: { after, each: true, expired },
-    laterVoid: { after: void 0, expired },
-  },
+export const short = state<{ arms: { quiet: 'single'; loud: 'single'; maybeQuiet: 'single'; later: 'single'; laterShort: 'each'; laterVoid: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single, each }) => ({
+    quiet: single({ after: 100, whenArmed, expired }),
+    loud: single({ after: 100, whenArmed: restarting.whenArmed, expired }),
+    maybeQuiet: single({ after: 100, whenArmed: flag ? 'ignore' : undefined, expired }),
+    later: single({ after: undefined, expired }),
+    laterShort: each({ after, expired }),
+    laterVoid: single({ after: void 0, expired }),
+  }),
   on: { GO: (_, { arm }) => { arm('quiet'); arm('loud'); arm('maybeQuiet'); arm('later', 10); arm('laterShort', 10); arm('laterVoid', 10) } },
 })
 `,
@@ -433,8 +435,8 @@ export const short = state<{}, { type: 'GO' }>()({
           `
 import { state } from '${door}'
 const after = 250
-export const heldShort = state<{}, { type: 'GO' }>()({
-  arms: { held: { after, expired: () => {} } },
+export const heldShort = state<{ arms: { held: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ held: single({ after, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm('held') } },
 })
 `,
@@ -459,35 +461,35 @@ export const heldShort = state<{}, { type: 'GO' }>()({
           `
 import { state, type Scope } from '${door}'
 
-export const withAlias = state<{}, { type: 'GO' }>()({
-  arms: { viaAlias: { after: 100, expired: () => {} }, dead: { after: 200, expired: () => {} } },
+export const withAlias = state<{ arms: { viaAlias: 'single'; dead: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ viaAlias: single({ after: 100, expired: () => {} }), dead: single({ after: 200, expired: () => {} }) }),
   on: {
     GO: (_, { arm: startTimer }) => { startTimer('viaAlias') },
   },
 })
 
 function armViaHelper(schedule: (name: 'viaArm') => void) { schedule('viaArm') }
-export const withArmEscape = state<{}, { type: 'GO' }>()({
-  arms: { viaArm: { after: 50, expired: () => {} } },
+export const withArmEscape = state<{ arms: { viaArm: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ viaArm: single({ after: 50, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { armViaHelper(arm) } },
 })
 
 type ScopeEv = { type: 'GO' }
 const armViaScope = (s: Pick<Scope<{}, '', ScopeEv, never>, 'arm'>) => { s.arm('viaScope') }
-export const withScopeEscape = state<{}, ScopeEv>()({
-  arms: { viaScope: { after: 50, expired: () => {} } },
+export const withScopeEscape = state<{ arms: { viaScope: 'single' } }, ScopeEv>()({
+  arms: ({ single }) => ({ viaScope: single({ after: 50, expired: () => {} }) }),
   on: { GO: (_, scope) => { armViaScope(scope) } },
 })
 
 const onGo = (_: { type: 'GO' }, { arm }: Scope<{}, '', { type: 'GO' }, never>) => { arm('t') }
-export const withExternalHandler = state<{}, { type: 'GO' }>()({
-  arms: { t: { after: 50, expired: () => {} } },
+export const withExternalHandler = state<{ arms: { t: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ t: single({ after: 50, expired: () => {} }) }),
   on: { GO: onGo },
 })
 
 const onTable = { GO: onGo }
-export const withExternalOnTable = state<{}, { type: 'GO' }>()({
-  arms: { t: { after: 50, expired: () => {} } },
+export const withExternalOnTable = state<{ arms: { t: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ t: single({ after: 50, expired: () => {} }) }),
   on: onTable,
 })
 `,
@@ -528,59 +530,60 @@ export const withExternalOnTable = state<{}, { type: 'GO' }>()({
           `
 import { state } from '${door}'
 
-export const selfLoop = state<{}, never>()({
-  arms: {
-    loop: { after: 100, expired: ({ arm }) => { arm('loop') } },
-  },
+export const selfLoop = state<{ arms: { loop: 'single' } }, never>()({
+  arms: ({ single }) => ({
+    loop: single({ after: 100, expired: ({ arm }) => { arm('loop') } }),
+  }),
 })
 
-export const deadChain = state<{}, never>()({
-  arms: {
-    first: { after: 100, expired: ({ arm }) => { arm('second') } },
-    second: { after: 100, expired: ({ arm }) => { arm('second') } },
-    ping: { after: 100, expired: ({ arm }) => { arm('pong') } },
-    pong: { after: 100, expired: ({ arm }) => { arm('ping') } },
-  },
+export const deadChain = state<{ arms: { first: 'single'; second: 'single'; ping: 'single'; pong: 'single' } }, never>()({
+  arms: ({ single }) => ({
+    first: single({ after: 100, expired: ({ arm }) => { arm('second') } }),
+    second: single({ after: 100, expired: ({ arm }) => { arm('second') } }),
+    ping: single({ after: 100, expired: ({ arm }) => { arm('pong') } }),
+    pong: single({ after: 100, expired: ({ arm }) => { arm('ping') } }),
+  }),
 })
 
-export const liveChain = state<{}, { type: 'GO' }>()({
-  arms: {
+export const liveChain = state<{ arms: { step2: 'single'; step1: 'single'; step3: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({
     // Declared out of topological order so reachability must propagate across multiple hops (step1 -> step2 -> step3).
-    step2: { after: 100, expired: ({ arm }) => { arm('step3') } },
-    step1: { after: 100, expired: ({ arm }) => { arm('step2') } },
-    step3: { after: 100, expired: ({ arm }) => { arm('step3') } },
-  },
+    step2: single({ after: 100, expired: ({ arm }) => { arm('step3') } }),
+    step1: single({ after: 100, expired: ({ arm }) => { arm('step2') } }),
+    step3: single({ after: 100, expired: ({ arm }) => { arm('step3') } }),
+  }),
   on: { GO: (_, { arm }) => { arm('step1') } },
 })
 
 type SiblingsShape = {
   states: {
-    a: {}
-    b: {}
+    a: { arms: { t: 'single' } }
+    b: { arms: { t: 'single' } }
   }
 }
 export const siblingTimers = state<SiblingsShape, { type: 'GO' } | { type: 'NEXT' }>()({
   initial: 'a',
   states: {
     a: {
-      arms: { t: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
       on: {
         GO: (_, { arm }) => { arm('t') },
         NEXT: () => ({ at: 'b' }),
       },
     },
     b: {
-      arms: { t: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
     },
   },
 })
 
 type ParentArmedFromChildShape = {
+  arms: { keepalive: 'single' }
   states: { active: {}; idle: {} }
 }
 export const parentArmedFromChild = state<ParentArmedFromChildShape, { type: 'GO' } | { type: 'STOP' }>()({
   initial: 'active',
-  arms: { keepalive: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ keepalive: single({ after: 100, expired: () => {} }) }),
   states: {
     active: {
       on: {
@@ -592,13 +595,13 @@ export const parentArmedFromChild = state<ParentArmedFromChildShape, { type: 'GO
   },
 })
 
-export const quotedTimers = state<{}, { type: 'GO' }>()({
-  arms: {
-    'live-first': { after: 100, expired: ({ arm }) => { arm('live-next') } },
-    'live-next': { after: 100, expired: () => {} },
-    'dead-first': { after: 100, expired: ({ arm }) => { arm('dead-next') } },
-    'dead-next': { after: 100, expired: () => {} },
-  },
+export const quotedTimers = state<{ arms: { "live-first": 'single'; "live-next": 'single'; "dead-first": 'single'; "dead-next": 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({
+    'live-first': single({ after: 100, expired: ({ arm }) => { arm('live-next') } }),
+    'live-next': single({ after: 100, expired: () => {} }),
+    'dead-first': single({ after: 100, expired: ({ arm }) => { arm('dead-next') } }),
+    'dead-next': single({ after: 100, expired: () => {} }),
+  }),
   on: { GO: (_, { arm }) => { arm('live-first') } },
 })
 
@@ -606,7 +609,7 @@ const SUB = 'active' as const
 const W = 'pulse' as const
 type ComputedNamesShape = {
   states: {
-    [SUB]: {}
+    [SUB]: { arms: { [W]: 'single' } }
     idle: {}
   }
 }
@@ -614,7 +617,7 @@ export const computedNames = state<ComputedNamesShape, { type: 'GO' } | { type: 
   initial: SUB,
   states: {
     [SUB]: {
-      arms: { [W]: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ [W]: single({ after: 100, expired: () => {} }) }),
       on: {
         GO: (_, { arm }) => { arm(W) },
         STOP: () => ({ at: 'idle' }),
@@ -625,34 +628,36 @@ export const computedNames = state<ComputedNamesShape, { type: 'GO' } | { type: 
 })
 
 type UnenteredArmShape = {
-  states: { live: {}; dead: {} }
+  arms: { keepalive: 'single' }
+  states: { live: {}; dead: { arms: { inner: 'single' } } }
 }
 export const unenteredArm = state<UnenteredArmShape, { type: 'GO' }>()({
   initial: 'live',
-  arms: { keepalive: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ keepalive: single({ after: 100, expired: () => {} }) }),
   states: {
     live: ({ on: { GO: () => {} } }),
     dead: ({
-      arms: { inner: { after: 50, expired: () => {} } },
+      arms: ({ single }) => ({ inner: single({ after: 50, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('keepalive'); arm('inner') } },
     }),
   },
 })
 
 type LocalArmVarShape = {
+  arms: { dead: 'single' }
   data: { arm: number }
 }
 export const localArmVar = state<LocalArmVarShape, { type: 'SET'; arm: number }>()({
   data: { arm: 0 },
-  arms: { dead: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ dead: single({ after: 100, expired: () => {} }) }),
   on: {
     SET: ({ arm }) => ({ data: { arm } }),
   },
 })
 
 function armFromBox(box: { arm: (name: 'viaBox') => void }) { box.arm('viaBox') }
-export const shorthandScopeArmEscape = state<{}, { type: 'GO' }>()({
-  arms: { viaBox: { after: 100, expired: () => {} } },
+export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { type: 'GO' }>()({
+  arms: ({ single }) => ({ viaBox: single({ after: 100, expired: () => {} }) }),
   on: {
     GO: (_, { arm }) => { armFromBox({ arm }) },
   },
@@ -693,15 +698,15 @@ export const shorthandScopeArmEscape = state<{}, { type: 'GO' }>()({
     'an arm counts only in a state that can be entered, and a timer armed only where none can is said by that state',
     () => {
       const [deadOnly, alsoLive, fromDeadExpired, mixed] = findingsIn(`
-type Shape = { states: { live: {}; dead: {} } }
+type Shape = { arms: { t: 'single'; keep: 'single' }; states: { live: {}; dead: { arms: { b: 'single' } } } }
 export const deadOnly = state<Shape, { type: 'GO' }>()({
   initial: 'live',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { on: { GO: (_, { arm }) => { arm('t') } } } },
 })
 export const alsoLive = state<Shape, { type: 'GO' }>()({
   initial: 'live',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: {
     live: { on: { GO: (_, { arm }) => { arm('t') } } },
     dead: { on: { GO: (_, { arm }) => { arm('t') } } },
@@ -710,20 +715,20 @@ export const alsoLive = state<Shape, { type: 'GO' }>()({
 
 export const fromDeadExpired = state<Shape, never>()({
   initial: 'live',
-  arms: { keep: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ keep: single({ after: 100, expired: () => {} }) }),
   states: {
     live: {},
-    dead: { arms: { b: { after: 100, expired: ({ arm }) => { arm('keep') } } } },
+    dead: { arms: ({ single }) => ({ b: single({ after: 100, expired: ({ arm }) => { arm('keep') } }) }) },
   },
 })
 
-type MixedShape = { states: { live: {}; dead: {}; gone: {} } }
+type MixedShape = { arms: { t: 'single'; u: 'single' }; states: { live: {}; dead: {}; gone: {} } }
 export const mixed = state<MixedShape, { type: 'GO' }>()({
   initial: 'live',
-  arms: {
-    t: { after: 100, expired: ({ arm }) => { arm('t'); arm('u') } },
-    u: { after: 100, expired: () => {} },
-  },
+  arms: ({ single }) => ({
+    t: single({ after: 100, expired: ({ arm }) => { arm('t'); arm('u') } }),
+    u: single({ after: 100, expired: () => {} }),
+  }),
   states: {
     live: {},
     dead: { on: { GO: (_, { arm }) => { arm('t'); arm('u') } } },
@@ -744,69 +749,69 @@ export const mixed = state<MixedShape, { type: 'GO' }>()({
       const found = findingsIn(`
 type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
 const net = stateIn<Net>()
-type Three = { states: { live: {}; dead: {}; beyond: {} } }
+type Three = { arms: { t: 'single' }; states: { live: {}; dead: {}; beyond: {} } }
 type Event = { type: 'GO' }
 export const byHandler = state<Three, Event>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { on: { GO: () => {} } }, dead: { on: { GO: () => ({ at: 'beyond' }) } }, beyond: { on: { GO: (_, { arm }) => { arm('t') } } } },
 })
 export const byInternal = state<Three, never, {}, Event>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { internal: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
 export const byAnswer = state<Three, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { answers: { GET: () => 1 } }, dead: { answers: { GET: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } } }, beyond: {} },
 })
 export const byPrepare = state<Three, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
 })
 export const byAnswerDone = state<Three, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
 })
-type Late = { states: { live: {}; late: {} } }
+type Late = { arms: { never: 'single'; then: 'single' }; states: { live: {}; late: {} } }
 export const byExpired = state<Late, never>()({
   initial: 'live',
-  arms: { never: { after: 100, expired({ arm }) { arm('then'); return { at: 'late' } } }, then: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ never: single({ after: 100, expired({ arm }) { arm('then'); return { at: 'late' } } }), then: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, late: {} },
 })
 export const byExpiredOption = state<Late, never>()({
   initial: 'live',
-  arms: { never: { after: 100, expired: ({ arm }) => { arm('then'); return { at: 'late' } } }, then: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ never: single({ after: 100, expired: ({ arm }) => { arm('then'); return { at: 'late' } } }), then: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, late: {} },
 })
 export const byRun = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { run: (run) => run({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const byProgress = state<Three & { progress: number }, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { run: (run) => run({ work: async () => 1, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const byWrite = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { write: (write) => write({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const bySetup = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { setup: ({ arm }) => { arm('t'); return undefined } }, beyond: {} },
 })
 export const byAcquired = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, acquired: ({ arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byHoldFailed = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byLoad = state<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { loads: (load) => ({ got: load({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byFollow = net<Three, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: {}, dead: { follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 `)
@@ -836,72 +841,72 @@ export const byFollow = net<Three, never>()({
       const found = findingsIn(`
 type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
 const net = stateIn<Net>()
-type Two = { states: { live: {}; beyond: {} } }
+type Two = { arms: { t: 'single' }; states: { live: {}; beyond: {} } }
 type Event = { type: 'GO' }
 export const byHandler = state<Two, Event>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { on: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
 export const byInternal = state<Two, never, {}, Event>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { internal: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
 export const byAnswer = state<Two, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { answers: { GET: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } } }, beyond: {} },
 })
 export const byPrepare = state<Two, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
 })
 export const byAnswerDone = state<Two, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
 })
-type Then = { states: { live: {}; beyond: {} } }
+type Then = { arms: { first: { single: 'at arm' }; then: 'single' }; states: { live: {}; beyond: {} } }
 export const byExpired = state<Then, Event>()({
   initial: 'live',
-  arms: { first: { after: 100, expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }, then: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ first: single({ after: 100, expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }), then: single({ after: 100, expired: () => {} }) }),
   states: { live: { on: { GO: (_, { arm }) => { arm('first') } } }, beyond: {} },
 })
 export const byExpiredOption = state<Then, Event>()({
   initial: 'live',
-  arms: { first: { expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }, then: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ first: single({ expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }), then: single({ after: 100, expired: () => {} }) }),
   states: { live: { on: { GO: (_, { arm }) => { arm('first', 10) } } }, beyond: {} },
 })
 export const byRun = state<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { run: (run) => run({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const byProgress = state<Two & { progress: number }, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { run: (run) => run({ work: async () => 1, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const byWrite = state<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { write: (write) => write({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const bySetup = state<{}, never>()({ arms: { t: { after: 100, expired: () => {} } }, setup: ({ arm }) => { arm('t'); return undefined } })
+export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }), setup: ({ arm }) => { arm('t'); return undefined } })
 export const byAcquired = state<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, acquired: ({ arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byHoldFailed = state<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byLoad = state<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { loads: (load) => ({ got: load({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byFollow = net<Two, never>()({
-  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 // A state inside one that can be the case is under the handlers of that one.
-type Under = { states: { box: { states: { in: {} } }; beyond: {} } }
+type Under = { arms: { t: 'single' }; states: { box: { states: { in: {} } }; beyond: {} } }
 export const byAround = state<Under, Event>()({
-  initial: 'box', arms: { t: { after: 100, expired: () => {} } },
+  initial: 'box', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { box: { initial: 'in', on: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, states: { in: {} } }, beyond: {} },
 })
 `)
@@ -916,15 +921,15 @@ export const byAround = state<Under, Event>()({
     'a chain of states and timers, each reached from the one before, can all happen, and none of it without its first link',
     () => {
       const chain = (first: string): string => `
-type Chain = { states: { a: {}; b: {}; c: {}; d: {} } }
+type Chain = { arms: { first: 'single' }; states: { a: {}; b: { arms: { second: 'single' } }; c: { arms: { third: 'single' } }; d: {} } }
 export const chain = state<Chain, { type: 'GO' }>()({
   initial: 'a',
   // Declared against the order they happen in, so each is found from the one before whatever is read first.
-  arms: { first: { after: 100, expired: () => ({ at: 'b' }) } },
+  arms: ({ single }) => ({ first: single({ after: 100, expired: () => ({ at: 'b' }) }) }),
   states: {
     d: {},
-    c: { arms: { third: { after: 100, expired: () => ({ at: 'd' }) } }, setup: ({ arm }) => { arm('third'); return undefined } },
-    b: { arms: { second: { after: 100, expired: () => ({ at: 'c' }) } }, on: { GO: (_, { arm }) => { arm('second') } } },
+    c: { arms: ({ single }) => ({ third: single({ after: 100, expired: () => ({ at: 'd' }) }) }), setup: ({ arm }) => { arm('third'); return undefined } },
+    b: { arms: ({ single }) => ({ second: single({ after: 100, expired: () => ({ at: 'c' }) }) }), on: { GO: (_, { arm }) => { arm('second') } } },
     a: { on: { GO: ${first} } },
   },
 })
@@ -939,24 +944,24 @@ export const chain = state<Chain, { type: 'GO' }>()({
     () => {
       const [whole, apart, circle, between, ownAndOther, inside, shared, into] = findingsIn(`
 type Event = { type: 'GO' }
-type Whole = { states: { live: {}; dead: { states: { sub: {}; side: {} } } } }
+type Whole = { arms: { keepalive: 'single'; unused: 'single' }; states: { live: {}; dead: { arms: { inner: 'single' }; states: { sub: { arms: { own: 'single' } }; side: {} } } } }
 export const whole = state<Whole, Event>()({
   initial: 'live',
-  arms: { keepalive: { after: 100, expired: () => {} }, unused: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ keepalive: single({ after: 100, expired: () => {} }), unused: single({ after: 100, expired: () => {} }) }),
   states: {
     live: { on: { GO: () => {} } },
     dead: {
       initial: 'sub',
-      arms: { inner: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ inner: single({ after: 100, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('keepalive'); arm('inner') } },
-      states: { sub: { arms: { own: { after: 100, expired: () => {} } } }, side: {} },
+      states: { sub: { arms: ({ single }) => ({ own: single({ after: 100, expired: () => {} }) }) }, side: {} },
     },
   },
 })
-type Apart = { states: { live: {}; x: {}; y: {} } }
+type Apart = { arms: { wy: 'single'; wx: 'single' }; states: { live: {}; x: {}; y: {} } }
 export const apart = state<Apart, Event>()({
   initial: 'live',
-  arms: { wy: { after: 100, expired: () => {} }, wx: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ wy: single({ after: 100, expired: () => {} }), wx: single({ after: 100, expired: () => {} }) }),
   states: { live: { on: { GO: () => {} } }, x: { on: { GO: (_, { arm }) => { arm('wx') } } }, y: { on: { GO: (_, { arm }) => { arm('wy') } } } },
 })
 type Circle = { states: { live: {}; a: {}; b: {}; c: {} } }
@@ -964,18 +969,18 @@ export const circle = state<Circle, Event>()({
   initial: 'live',
   states: { live: { on: { GO: () => {} } }, a: { on: { GO: () => ({ at: 'b' }) } }, b: { on: { GO: () => ({ at: 'c' }) } }, c: { on: { GO: () => ({ at: 'a' }) } } },
 })
-type Between = { states: { live: {}; s: {} } }
+type Between = { arms: { w: 'single' }; states: { live: {}; s: {} } }
 export const between = state<Between, Event>()({
   initial: 'live',
-  arms: { w: { after: 100, expired: () => ({ at: 's' }) } },
+  arms: ({ single }) => ({ w: single({ after: 100, expired: () => ({ at: 's' }) }) }),
   states: { live: { on: { GO: () => {} } }, s: { on: { GO: (_, { arm }) => { arm('w') } } } },
 })
-export const ownAndOther = state<{}, never>()({
-  arms: {
-    p: { after: 100, expired: ({ arm }) => { arm('p'); arm('q') } },
-    q: { after: 100, expired: ({ arm }) => { arm('p'); arm('r') } },
-    r: { after: 100, expired: () => {} },
-  },
+export const ownAndOther = state<{ arms: { p: 'single'; q: 'single'; r: 'single' } }, never>()({
+  arms: ({ single }) => ({
+    p: single({ after: 100, expired: ({ arm }) => { arm('p'); arm('q') } }),
+    q: single({ after: 100, expired: ({ arm }) => { arm('p'); arm('r') } }),
+    r: single({ after: 100, expired: () => {} }),
+  }),
 })
 // A move from inside a state to it, or to another inside it, is no way into it.
 type Inside = { states: { live: {}; dead: { states: { x: {}; y: {} } } } }
@@ -987,13 +992,13 @@ export const inside = state<Inside, Event>()({
   },
 })
 // What the expired of a timer in a state never entered leads to is said by that state, as the timer is.
-type Shared = { states: { live: {}; dead: {}; late: {}; gone: {} } }
+type Shared = { arms: { keep: 'single' }; states: { live: {}; dead: { arms: { b: 'single' } }; late: {}; gone: {} } }
 export const shared = state<Shared, Event>()({
   initial: 'live',
-  arms: { keep: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ keep: single({ after: 100, expired: () => {} }) }),
   states: {
     live: { on: { GO: () => {} } },
-    dead: { arms: { b: { after: 100, expired: ({ arm }) => { arm('keep'); return { at: 'late' } } } } },
+    dead: { arms: ({ single }) => ({ b: single({ after: 100, expired: ({ arm }) => { arm('keep'); return { at: 'late' } } }) }) },
     late: {},
     gone: { on: { GO: () => ({ at: 'late' }) } },
   },
@@ -1260,17 +1265,17 @@ type Net = {
   views: { docs: { item: { args: { id: string }; rows: string } } }
 }
 const net = stateIn<Net>()
-type Shape = { data: { n: number; ids: string[] } }
+type Shape = { arms: { pulse: 'single' }; data: { n: number; ids: string[] } }
 export const s = net<Shape, never>()({
   data: { n: 0, ids: [] },
-  arms: {
-    pulse: {
+  arms: ({ single }) => ({
+    pulse: single({
       get after() {
         return 300
       },
       expired: () => {},
-    },
-  },
+    }),
+  }),
   loads: (load) => ({
     got: load({
       get from() {
@@ -1890,7 +1895,7 @@ void bag`)
 declare const read: (id: string) => Promise<string>
 type Shape = {
   data: { id: string }
-  states: { idle: {}; busy: { states: { fetching: {}; saving: {} } }; failed: {} }
+  states: { idle: {}; busy: { arms: { late: 'single' }; states: { fetching: {}; saving: {} } }; failed: {} }
 }
 export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE' }>()({
   data: { id: '' },
@@ -1900,7 +1905,7 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
     idle: { on: { GO: () => ({ at: 'busy' }) } },
     busy: {
       initial: 'fetching',
-      arms: { late: { after: 100, expired: () => ({ at: 'failed' }) } },
+      arms: ({ single }) => ({ late: single({ after: 100, expired: () => ({ at: 'failed' }) }) }),
       on: { BACK: () => ({ at: 'busy.fetching' }) },
       states: {
         fetching: {
@@ -1954,6 +1959,7 @@ type Net = {
 }
 const net = stateIn<Net>()
 type Rich = {
+  arms: { drop: 'single'; pulse: 'each' }
   data: { v: number }
   states: { '': {}; ready: {}; done: {} }
 }
@@ -1965,10 +1971,10 @@ export const r = net<
 >()({
   data: { v: 0 },
   initial: '',
-  arms: {
-    drop: { after: 50, expired: () => ({ at: 'done' }) },
-    pulse: { after: 100, whenArmed: 'ignore', each: true, expired: () => ({ at: 'ready' }) },
-  },
+  arms: ({ single, each }) => ({
+    drop: single({ after: 50, expired: () => ({ at: 'done' }) }),
+    pulse: each({ after: 100, whenArmed: 'ignore', expired: () => ({ at: 'ready' }) }),
+  }),
   loads: (load) => ({
     got: load({ from: ['v'], args: ({ v }) => v, work: read, done: () => ({ at: 'done' }), progress: () => {} }),
   }),
@@ -2127,7 +2133,7 @@ void answered`)
     'arms table uses right-wins deduplication, reads options written elsewhere by their type, and drops into unreadArms what a spread or computed key may overwrite',
     () => {
       const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline, nestedUnknowns] = graphsIn(`
-type S = { states: { a: {}; b: {} } }
+type S = { arms: { t: 'single'; u: 'single' }; states: { a: { arms: { sub: 'single' } }; b: { arms: { sib: 'single' } } } }
 declare const bad: () => unknown
 declare const more: Record<string, unknown>
 declare const k: string
@@ -2138,47 +2144,47 @@ declare const noAfterOpts: { whenArmed?: 'ignore'; expired: () => void }
 declare const hiddenState: { loads: () => { hiddenLoad: never } }
 export const dedup = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: { after: 100, expired: () => {} },
-    ['t']: { after: 200, whenArmed: 'ignore', expired: () => {} },
-    u: { after: 300, expired: () => {} },
-  },
+  arms: ({ single }) => ({
+    t: single({ after: 100, expired: () => {} }),
+    ['t']: single({ after: 200, whenArmed: 'ignore', expired: () => {} }),
+    u: single({ after: 300, expired: () => {} }),
+  }),
   loads: (load) => ({
     ...(more as Record<string, never>),
     t: bad() as never,
   }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
-    a: { arms: { sub: { after: 50, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sub') } } },
-    b: { arms: { sib: { after: 60, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sib') } } },
+    a: { arms: ({ single }) => ({ sub: single({ after: 50, expired: () => {} }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: { arms: ({ single }) => ({ sib: single({ after: 60, expired: () => {} }) }), on: { GO: (_e, { arm }) => { arm('sib') } } },
   },
 })
 export const unreadOverwrite = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: { after: 100, expired: () => {} },
-    u: { after: 300, expired: () => {} },
-    ['t']: bad() as never,
-  },
+  arms: ({ single }) => ({
+    t: single({ after: 100, expired: () => {} }),
+    u: single({ after: 300, expired: () => {} }),
+    ['t']: single(bad() as never),
+  }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
-    a: { arms: { sub: { after: 50, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sub') } } },
+    a: { arms: ({ single }) => ({ sub: single({ after: 50, expired: () => {} }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
     b: {},
   },
 })
 export const unreadSpread = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: { after: 100, expired: () => {} },
-    u: { after: 300, expired: () => {} },
-  },
+  arms: ({ single }) => ({
+    t: single({ after: 100, expired: () => {} }),
+    u: single({ after: 300, expired: () => {} }),
+  }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
     a: {
-      arms: {
-        sub: { after: 50, expired: () => {} },
+      arms: ({ single }) => ({
+        sub: single({ after: 50, expired: () => {} }),
         ...(more as Record<string, never>),
-      },
+      }),
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {},
@@ -2186,32 +2192,32 @@ export const unreadSpread = state<S, { type: 'GO' }>()({
 })
 export const unreadComputed = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: { after: 100, expired: () => {} },
-    [k]: { after: 200, expired: () => {} },
-  },
+  arms: ({ single }) => ({
+    t: single({ after: 100, expired: () => {} }),
+    [k]: single({ after: 200, expired: () => {} }),
+  }),
   on: { GO: (_e, { arm }) => { arm('t') } },
   states: { a: {}, b: {} },
 })
 export const multiline = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: {
+  arms: ({ single }) => ({
+    t: single({
       after: cond
         ? 100
         : 200,
       expired: () => {},
-    },
-    u: (
+    }),
+    u: single((
       cond
         ? optsA
         : optsB
-    ),
-  },
+    )),
+  }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
     a: {
-      arms: { sub: noAfterOpts },
+      arms: ({ single }) => ({ sub: single(noAfterOpts) }),
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {},
@@ -2219,19 +2225,19 @@ export const multiline = state<S, { type: 'GO' }>()({
 })
 export const nestedUnknowns = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: {
-    t: {
+  arms: ({ single }) => ({
+    t: single({
       after: 10,
       get expired() {
         return () => ({ at: 'b' as const })
       },
-    },
-    u: {
+    }),
+    u: single({
       after: 20,
       expired: () => ({ at: 'b' as const }),
       ...(more as Record<string, never>),
-    },
-  },
+    }),
+  }),
   loads: (load) => ({
     getDone: load({
       work: async () => 1,
@@ -2253,11 +2259,11 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
   states: {
     a: {
       ...(hiddenState as typeof hiddenState),
-      arms: { sub: { after: 50, expired: () => {} } },
+      arms: ({ single }) => ({ sub: single({ after: 50, expired: () => {} }) }),
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {
-      arms: { sib: { after: 60, expired: () => ({ at: 'a' }) } },
+      arms: ({ single }) => ({ sib: single({ after: 60, expired: () => ({ at: 'a' }) }) }),
       on: { GO: (_e, { arm }) => { arm('sib') } },
     },
   },
@@ -2459,8 +2465,8 @@ export const s = state<S, { type: 'GO' }>()({
       const [spreadAfter] = graphsIn(`
 type S = {
   states: {
-    b: {}
-    a: { states: { sub: {} } }
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' }; states: { sub: { arms: { inner: 'single' } } } }
   }
 }
 declare const override: Record<string, unknown>
@@ -2468,16 +2474,16 @@ export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
   states: {
     b: {
-      arms: { kept: { after: 25, expired: () => {} } },
+      arms: ({ single }) => ({ kept: single({ after: 25, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('kept') } },
     },
     a: {
       initial: 'sub',
-      arms: { t: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
       states: {
         sub: {
-          arms: { inner: { after: 50, expired: () => {} } },
+          arms: ({ single }) => ({ inner: single({ after: 50, expired: () => {} }) }),
           on: { GO: (_, { arm }) => { arm('inner') } },
         },
       },
@@ -2496,28 +2502,29 @@ export const s = state<S, { type: 'GO' }>()({
 
       const [spreadInStates] = graphsIn(`
 type S = {
+  arms: { rootT: 'single' }
   states: {
-    b: {}
-    a: { states: { sub: {} } }
+    b: { arms: { bT: 'single' } }
+    a: { arms: { aT: 'single' }; states: { sub: { arms: { subT: 'single' } } } }
   }
 }
 declare const override: Record<string, unknown>
 export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: { rootT: { after: 200, expired: () => {} } },
+  arms: ({ single }) => ({ rootT: single({ after: 200, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm('rootT') } },
   states: {
     b: {
-      arms: { bT: { after: 25, expired: () => {} } },
+      arms: ({ single }) => ({ bT: single({ after: 25, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('bT') } },
     },
     a: {
       initial: 'sub',
-      arms: { aT: { after: 100, expired: () => {} } },
+      arms: ({ single }) => ({ aT: single({ after: 100, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('aT'); return { at: 'b' as const } } },
       states: {
         sub: {
-          arms: { subT: { after: 50, expired: () => {} } },
+          arms: ({ single }) => ({ subT: single({ after: 50, expired: () => {} }) }),
           on: { GO: (_, { arm }) => { arm('subT') } },
         },
         ...(override as {}),
@@ -2535,15 +2542,16 @@ export const s = state<S, { type: 'GO' }>()({
 
       const [protoTrailing] = graphsIn(`
 type S = {
-  states: { a: {} }
+  arms: { rootT: 'single' }
+  states: { a: { arms: { subT: 'single' } } }
 }
 export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: { rootT: { after: 200, expired: () => {} } },
+  arms: ({ single }) => ({ rootT: single({ after: 200, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm('rootT') } },
   states: {
     a: {
-      arms: { subT: { after: 50, expired: () => {} } },
+      arms: ({ single }) => ({ subT: single({ after: 50, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('subT') } },
     },
     ...({}),
@@ -2561,8 +2569,8 @@ export const s = state<S, { type: 'GO' }>()({
       const [computedInArms] = graphsIn(`
 type S = {
   states: {
-    b: {}
-    a: {}
+    b: { arms: { kept: 'single' } }
+    a: { arms: { t: 'single' } }
   }
 }
 declare const dynKey: string
@@ -2570,14 +2578,14 @@ export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
   states: {
     b: {
-      arms: { kept: { after: 25, expired: () => {} } },
+      arms: ({ single }) => ({ kept: single({ after: 25, expired: () => {} }) }),
       on: { GO: (_, { arm }) => { arm('kept') } },
     },
     a: {
-      arms: {
-        t: { after: 100, expired: () => {} },
-        [dynKey]: { after: 50, expired: () => {} },
-      },
+      arms: ({ single }) => ({
+        t: single({ after: 100, expired: () => {} }),
+        [dynKey]: single({ after: 50, expired: () => {} }),
+      }),
       on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
     },
   },

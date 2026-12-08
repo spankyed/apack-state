@@ -25,7 +25,7 @@ const ARMING = `import { state as make } from '${door}'
 import type { Scope as Of } from '${door}'
 import { reference } from '${KERNEL}'
 void reference
-type Shape = { states: { a: {} } }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
 type Scope = Of<Shape, 'a', { type: 'GO' }, never>
 type Table = { on: { GO: (e: { type: 'GO' }, s: Scope) => void } }
 const armsU = (_e: unknown, { arm }: Scope): void => {
@@ -36,18 +36,21 @@ const sub = { on: { GO: (_e: { type: 'GO' }, _s: Scope): void => {} } }
 /** `g`, its state `a` spreading `sub`. */
 const ARMING_G = `export const g = make<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { u: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }),
   states: { a: { ...sub } },
 })
 `
 /** A state with timers `keep` and `drop` that arms the one `T.k` names on `GO`. */
 const KEEP_OR_DROP = `import { state } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { arms: { keep: 'single'; drop: 'single' }; states: { a: {} } }
 type Timer = 'keep' | 'drop'
 `
 const keepOrDrop = (go: string): string => `export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { keep: { after: 5, expired: () => {} }, drop: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({
+    keep: single({ after: 5, expired: () => {} }),
+    drop: single({ after: 5, expired: () => {} }),
+  }),
   on: {
     GO: (_e, { arm }) => {
       ${go}
@@ -167,10 +170,13 @@ const armsDropAsSaid = ({ graph, armed }: Seen): void => {
   ok(!messages(graph).includes('nothing arms drop'), messages(graph).join('; '))
 }
 
-/** A load of `p` from options written as `options`, after `prelude`; the state's other handlers are `rest`. */
-const loading = (prelude: string, options: string, rest = ''): string => `import { state } from '${door}'
+/**
+ * A load of `p` from options written as `options`, after `prelude`; the state's other handlers are `rest`, and what its
+ * shape declares beside its data is `shape`.
+ */
+const loading = (prelude: string, options: string, rest = '', shape = ''): string => `import { state } from '${door}'
 ${prelude}
-export const g = state<{ data: { id: number; name: number } }, { type: 'GO' }>()({
+export const g = state<{ data: { id: number; name: number }${shape} }, { type: 'GO' }>()({
   data: { id: 0, name: 0 },
   loads: (load) => ({ p: load(${options}) }),
   ${rest}
@@ -283,7 +289,7 @@ state()(sub)
     'a state() of the file the call is in may write a timer name a handler reads, before the state is built',
     async () => {
       const source = `import { state as kernel } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { arms: { keep: 'single'; drop: 'single' }; states: { a: {} } }
 type Timer = 'keep' | 'drop'
 type Named = { k: Timer }
 const state = () => (def: Named): Named => {
@@ -367,7 +373,7 @@ const options = { from: [field] }`
     'a whenArmed written by a call after it was narrowed is not said to ignore a second arm',
     async () => {
       const source = `import { state } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
 let when: 'ignore' | 'restart' = 'ignore'
 const later = (): void => {
   when = 'restart'
@@ -376,7 +382,7 @@ later()
 const options = { after: 5, whenArmed: when }
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { u: { ...options, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ ...options, expired: () => {} }) }),
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -445,11 +451,11 @@ ${keepOrDrop('arm(T.k)').replace("initial: 'a',", "initial: 'a',\n  run: (run) =
     'a timer option a spread not read may write over is not said to be the one written',
     async () => {
       const source = `import { state } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
 let later: { after?: number; whenArmed?: 'ignore' | 'restart' } = { after: 9000, whenArmed: 'restart' }
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { u: { after: 5, whenArmed: 'ignore', ...later, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ after: 5, whenArmed: 'ignore', ...later, expired: () => {} }) }),
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -466,9 +472,12 @@ export const g = state<Shape, { type: 'GO' }>()({
     async () => {
       const prelude = `let later: { from?: readonly 'id'[] } = { from: ['id'] }
 let laterArm: { after: number } = { after: 9000 }`
-      const rest = `arms: { u: { ...laterArm, expired: () => {} } },
+      const rest = `arms: ({ single }) => ({ u: single({ ...laterArm, expired: () => {} }) }),
   on: { GO: (_e, { arm }) => { arm('u') } },`
-      const result = await seen(loading(prelude, `{ ...later, ${WORK}, done: () => {} }`, rest), { steps: ['GO'] })
+      const result = await seen(
+        loading(prelude, `{ ...later, ${WORK}, done: () => {} }`, rest, `; arms: { u: 'single' }`),
+        { steps: ['GO'] },
+      )
       deepStrictEqual(result.graph.loads, ['p: work, from ?'])
       deepStrictEqual(result.graph.arms, [
         { name: 'u', in: '', kind: 'single', after: 'after ?', whenArmed: 'restart' },
@@ -569,7 +578,10 @@ export const shared = { options }
 export const make = () =>
   state<Shape, { type: 'GO' }>()({
     initial: 'a',
-    arms: { keep: { ...options, expired: () => {} }, drop: { after: 5, expired: () => {} } },
+    arms: ({ single }) => ({
+      keep: single({ ...options, expired: () => {} }),
+      drop: single({ after: 5, expired: () => {} }),
+    }),
     on: { GO: (_e, { arm }) => { arm('keep') } },
     states: { a: {} },
   })
@@ -618,14 +630,14 @@ export const g = state<{ data: { id: number } }, never>()({
     () => {
       const consts = Array.from({ length: DOUBLINGS }, (_, i) => `const t${i + 1} = { ...t${i}, ...t${i} }`)
       const source = `import { state } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { data: { held: { after: number } }; arms: { u: 'single' }; states: { a: {} } }
 const options = { after: 5 }
-const t0 = { arms: { u: { ...options, expired: () => {} } } }
+const t0 = { data: { held: options } }
 ${consts.join('\n')}
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...t${DOUBLINGS},
-  arms: { u: { ...options, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ ...options, expired: () => {} }) }),
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -640,10 +652,10 @@ export const g = state<Shape, { type: 'GO' }>()({
     () => {
       const keys = Array.from({ length: 1000 }, (_, i) => `u${i}`)
       const source = `import { state } from '${door}'
-type Shape = { states: { a: {} } }
+type Shape = { arms: { ${keys.map((k) => `${k}: 'single'`).join('; ')} }; states: { a: {} } }
 export const g = state<Shape>()({
   initial: 'a',
-  arms: { ${keys.map((k) => `${k}: { after: 5, expired: () => {} }`).join(', ')} },
+  arms: ({ single }) => ({ ${keys.map((k) => `${k}: single({ after: 5, expired: () => {} })`).join(', ')} }),
   states: { a: {} },
 })
 `

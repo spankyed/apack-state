@@ -359,10 +359,10 @@ type Net = {
   peers: { audit: { events: { type: 'LOG' } }; far: { events: { type: 'LOG' } } }
   views: {}
 }
-type Shape = { states: { a: {}; b: {} } }
+type Shape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const s = stateIn<Net>()<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { t: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
   setup: ({ tell }) => {
     if (false) tell({ peer: 'far' }, { type: 'LOG' })
     while (0) tell({ peer: 'far' }, { type: 'LOG' })

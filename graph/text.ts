@@ -2,7 +2,7 @@
 // A state's handlers, its initial child, and what it answers, starts, holds, works at, follows, loads, calls and arms are written
 // under it, one to a line, so a change to one state changes the lines under that state and no others.
 import type { StateGraph } from './index.ts'
-import { CALLS_HEAR, STATE_KEYS, type StateKey } from './tables.ts'
+import { STATE_KEYS, type StateKey } from './tables.ts'
 import { joinPath } from './types.ts'
 
 /** What a state declares by name, written under the state that declares it. */
@@ -48,8 +48,7 @@ const KINDS: ReadonlyArray<PlacedEntry['kind']> = [
 ]
 /**
  * What each kind of entry hears, as the analysis labels its handlers `<name> (<heard>)`: the options of it that run in
- * a step, and an answer's handler, which is named for the ask it answers. `calls`, which the door has not got, is read
- * already.
+ * a step, and an answer's handler, which is named for the ask it answers.
  */
 const HEARS: Partial<Record<PlacedEntry['kind'], readonly string[]>> = {
   ...Object.fromEntries(
@@ -58,7 +57,6 @@ const HEARS: Partial<Record<PlacedEntry['kind'], readonly string[]>> = {
     ),
   ),
   answers: ['answering'],
-  calls: Object.keys(CALLS_HEAR),
 }
 
 const armDetail = (arm: StateGraph['arms'][number]): string =>

@@ -18,9 +18,12 @@ const state = stateIn<Net>()
 const early: boolean = new Date(0).getTime() === 0
 
 /** Moves when it is sent something, and when the timer that arms expires. */
-export const sent = state<{ states: { idle: {}; waiting: {}; late: {} } }, { type: 'WAIT' }>()({
+export const sent = state<
+  { arms: { patience: 'single' }; states: { idle: {}; waiting: {}; late: {} } },
+  { type: 'WAIT' }
+>()({
   initial: 'idle',
-  arms: { patience: { after: 50, expired: () => ({ at: 'late' }) } },
+  arms: ({ single }) => ({ patience: single({ after: 50, expired: () => ({ at: 'late' }) }) }),
   states: {
     idle: {
       on: {

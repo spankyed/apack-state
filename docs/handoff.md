@@ -115,10 +115,12 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
   then the rest in code-unit order.
 - The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.
 - Work asks a peer as it tells one, and the first system joined is asked; the kernel has no part in it.
-- Timers stay one to a name; apack's keyed timers become one timer over the soonest deadline in data.
+- A timer declared with `each` is one for each key, so apack's keyed timers are declared as they are.
 - A view that fails is the program's to say in its rows: apack's rows are its own envelope.
-- apack's `calls` become a request kept in data, a `loads` entry asked from it, and an internal event its `done`
-  raises: a `done` that clears its own request is refused as a circle.
+- apack's `calls` stay calls: `single`, `each` and `many`, with `whenPending`, `concurrency`, `call` and `cancel`,
+  launched once their handler has returned. A read that follows a state's data is still better as standing work.
+- A state declares no call, load or timer a state above or below it declares, and states that share a name declare
+  it alike; the kernel refuses a definition that does otherwise as it starts, and the door refuses the shape.
 
 ## Not verified
 

@@ -324,13 +324,13 @@ declare const ambientNumber: number
 declare const ambientUnchanged: { answer: number; next: undefined }
 declare const ambientChanged: { answer: number; next: Data }
 type Data = { data: { n: number }; at: undefined }
-type Shape = { data: { n: number }; states: { live: {}; dead: {}; gone: {} } }
+type Shape = { arms: { keep: 'single' }; data: { n: number }; states: { live: {}; dead: {}; gone: {} } }
 const going = { data: { n: 1 }, at: 'dead' as const }
 const plain: Data = { data: { n: 2 } }
 const heldConst: Data = going
 const mine = (answer: number, next: Data) => ({ answer, next })
 export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: number } }>()({
-  data: { n: 0 }, initial: 'live', arms: { keep: { after: 100, expired: () => {} } },
+  data: { n: 0 }, initial: 'live', arms: ({ single }) => ({ keep: single({ after: 100, expired: () => {} }) }),
   ${top},
   states: { live: {}, dead: { on: { GO: (_, { arm }) => { arm('keep') } } }, gone: {} },
 })
@@ -464,13 +464,13 @@ export const hides = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: num
     () => {
       // `other` is a `let`, so its spread is not read as written: what `table.x` is after it is what its type says, v.
       const g = graphsIn(`
-type Shape = { states: { a: {} } }
+type Shape = { arms: { u: 'single'; v: 'single' }; states: { a: {} } }
 let other: { x: 'v' } = { x: 'v' }
 other = { x: 'v' }
 const table = { x: 'u' as const, ...other }
 export const s = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { u: { after: 5, expired: () => {} }, v: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }), v: single({ after: 5, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm(table.x) } },
   states: { a: {} },
 })`)[0]!
@@ -483,12 +483,12 @@ export const s = state<Shape, { type: 'GO' }>()({
     () => {
       // What `pick`'s body returns is not what the function now there returns, and its type (`any`) says nothing.
       const g = graphsIn(`
-type Shape = { states: { a: {} } }
+type Shape = { arms: { u: 'single'; v: 'single' }; states: { a: {} } }
 function pick(): any { return 'u' }
 pick = () => 'v'
 export const s = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { u: { after: 5, expired: () => {} }, v: { after: 5, expired: () => {} } },
+  arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }), v: single({ after: 5, expired: () => {} }) }),
   on: { GO: (_, { arm }) => { arm(pick()) } },
   states: { a: {} },
 })`)[0]!
@@ -1834,7 +1834,7 @@ export const gSameFileDefault = state<Shape, { type: 'GO' }>()({ initial: 'a', s
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
-type TimedShape = { states: { a: {}; b: {} } }
+type TimedShape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 declare const dynKey: string
 declare function hand(x: unknown): void
 
@@ -1902,25 +1902,25 @@ export const gInlineCompGetter = state<Shape, { type: 'GO' }>()({
 })
 export const gEscScope = state<TimedShape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   on: { ...escScope },
   states: { a: {}, b: {} },
 })
 export const gEscArm = state<TimedShape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   on: { ...escArm },
   states: { a: {}, b: {} },
 })
 export const gRestParam = state<TimedShape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   on: { ...restParam },
   states: { a: {}, b: {} },
 })
 export const gRestDestr = state<TimedShape, { type: 'GO' }>()({
   initial: 'a',
-  arms: { t: { after: 100, expired: () => {} } },
+  arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   on: { ...restDestr },
   states: { a: {}, b: {} },
 })`)
