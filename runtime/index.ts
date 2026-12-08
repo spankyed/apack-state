@@ -2,7 +2,19 @@
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
 import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
-import type { AllStarts, AskEnded, Asks, AskShape, DataAt, Each, KeyOf, Paths, Shape, State } from '../door/index.ts'
+import {
+  peersOf,
+  type AllStarts,
+  type AskEnded,
+  type Asks,
+  type AskShape,
+  type DataAt,
+  type Each,
+  type KeyOf,
+  type Paths,
+  type Shape,
+  type State,
+} from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
 export type { Clock, Store, Tie }
@@ -255,8 +267,37 @@ export const runtime =
       },
     })
 
-    const begin = (ref: string, state: State<Shape, AnyEvent, Asks>, given: readonly unknown[], owner?: string): void =>
+    /** The names each state started here says are peers, by the name it was started under. */
+    const listing = new Map<string, readonly string[]>()
+    const running = (ref: string): boolean => h.ahead(ref) !== undefined
+    /**
+     * A name is a state of this system or a peer of it, never both: a state is not started under a name a peer has,
+     * or one a running state's definition says is a peer, and its definition names no running state as a peer.
+     */
+    const refuseBoth = (ref: string, state: object): void => {
+      if (peers.has(ref))
+        throw new Error(`${ref} is a peer of this system, and a name is a state of it or a peer, not both`)
+      for (const [other, listed] of listing) {
+        if (other !== ref && running(other) && listed.includes(ref)) {
+          throw new Error(`${other} says ${ref} is a peer, and a name is a state of this system or a peer, not both`)
+        }
+      }
+      for (const name of peersOf(state)) {
+        if (name === ref || running(name)) {
+          throw new Error(`${ref} says ${name} is a peer, and ${name} is a state of this system`)
+        }
+      }
+    }
+    const begin = (
+      ref: string,
+      state: State<Shape, AnyEvent, Asks>,
+      given: readonly unknown[],
+      owner?: string,
+    ): void => {
+      refuseBoth(ref, state)
       h.start(ref, state, given[0] as Data | undefined, owner)
+      listing.set(ref, peersOf(state))
+    }
 
     const port: Port = {
       tell: (to, event, how) => h.send(to, event, how?.origin),
@@ -308,6 +349,8 @@ export const runtime =
       },
       peer: (name, peer) => {
         if (peers.has(name)) throw new Error(`${name} is a peer already, and a name is one peer's`)
+        if (running(name))
+          throw new Error(`${name} is a state of this system, and a name is a state of it or a peer, not both`)
         peers.set(name, peer)
         return () => {
           if (peers.get(name) === peer) peers.delete(name)

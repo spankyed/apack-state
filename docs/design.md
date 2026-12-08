@@ -686,18 +686,24 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   ones is expanded by the door into what the contract has, so a kernel has neither.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
   peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
-  with no peers need not be given the record, and one given it names none.
+  with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
+  the compiler sees reaches `stateIn` as it is, so a name is a peer only where it is listed as `true`, and a system
+  refuses to run a name as both a state of its own and a peer: `stateIn` cannot, since what the system's states are
+  is a type it is never given.
 - **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
   its definition writes, and a compiler checks what a function gives by assignability alone, so a start the shape does
   not say would pass. `state` and `stateIn` take the definition as a type of its own, bounded by what the shape allows,
-  and refuse one whose `starts`, at any depth, names a start its shape does not.
+  and refuse one whose `starts`, at any depth, names a start its shape does not. Once any state of the shape says what
+  it starts, `child` is typed by what they say, so a state whose shape says nothing starts nothing. A builder whose
+  result is typed as the shape's table and holds another name besides is beyond it: the type it gives has no other
+  name, and what a state starts is not known at run time.
 - **Work's `ask` takes what to do with the answer's progress, as a fourth argument of the contract's.** The host
   forwards each update while the work that asked is live. It is what a load that asks needs to hand `progress` what
   the answer reports, and nothing else in the contract moved for it.
-- **Work is given `defect(error)`, in the contract's work scope**, for what went wrong that no outcome of it can carry.
-  The host reports it as a defect of the state the work is of, whether or not the work is still live. A cleanup that
-  `defer` ran as the work was dropped is what needs it: the kernels discard what dropped work ends with, so its
-  failure had nowhere to go, where an effect's has the hold's release.
+- **Work is given `defect(error)`, in the contract's work scope and the door's `WorkGiven`**, for what went wrong
+  that no outcome of it can carry. The host reports it as a defect of the state the work is of, whether or not the
+  work is still live. A cleanup that `defer` ran as the work was dropped is what needs it: the kernels discard what
+  dropped work ends with, so its failure had nowhere to go, where an effect's has the hold's release.
 - **A window's `child` is `child(name, key?)`**, typed by the shape of the state it is asked of, and takes no
   definition.
 - **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test

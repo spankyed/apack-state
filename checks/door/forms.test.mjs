@@ -899,6 +899,55 @@ for (const [name, kernel] of kernels) {
     equal(window.sys.read(s).data.counted, { ok: true, value: 3 }, 'and work asks a peer by its name')
   })
 
+  test(`${name}: a name a net is given as a peer is one only where it is listed as true`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const notes = sys.start(
+      'notes',
+      state()({ data: { saved: 0 }, on: { SAVE: (_e, { data }) => ({ data: { saved: data.saved + 1 } }) } }),
+    )
+    const s = sys.start(
+      'page',
+      stateIn({ peers: { notes: undefined, shell: false, log: 1 } })()({
+        data: {},
+        on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+      }),
+    )
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(sys.read(notes).data.saved, 1, 'what is told by a name listed as anything but true reaches the state')
+    equal(defects, [])
+  })
+
+  test(`${name}: a system runs no name as both a state of its own and a peer`, (t) => {
+    const { sys } = make(t, kernel)
+    const notes = state()({ data: {} })
+    // What a definition is given may be wider than the compiler saw, as a value made elsewhere is
+    const wider = { window: true, notes: true }
+    const page = stateIn({ peers: wider })()({ data: {} })
+    sys.start('notes', notes)
+    throws(() => sys.start('page', page), /page says notes is a peer, and notes is a state of this system/)
+    equal(sys.read({ ref: 'page' }), undefined, 'and the definition that names it is not started')
+    throws(() => sys.peer('notes', () => {}), /notes is a state of this system/, 'nor is a peer named for it')
+
+    const other = make(t, kernel).sys
+    other.start('page', page)
+    throws(() => other.start('notes', notes), /page says notes is a peer/, 'a state named after a running one’s peer')
+    other.peer('shell', () => {})
+    throws(() => other.start('shell', notes), /shell is a peer of this system/, 'or after a peer of the system')
+    other.stop({ ref: 'page' })
+    other.start('notes', notes)
+    ok(other.read({ ref: 'notes' }) !== undefined, 'and once the state that named it is gone, the name is free')
+
+    const third = make(t, kernel).sys
+    third.start('pack/log', notes)
+    const resolved = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { log: true } })()({ data: {} })
+    throws(
+      () => third.start('pack/page', resolved),
+      /pack\/page says pack\/log is a peer/,
+      'a peer is the name resolved',
+    )
+  })
+
   // ---- A state another started, by the state that started it ----
 
   test(`${name}: a system reaches a state another started by its starter, its name and its key`, async (t) => {

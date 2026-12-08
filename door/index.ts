@@ -442,7 +442,10 @@ type Ends<R, H extends string, Q extends AskShape> =
   | Refusal
   | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
 
-/** What work is given beside its input: a signal, a way to report `P`, and a way to ask a state of its system. */
+/**
+ * What work is given beside its input: a signal, a way to report `P`, a way to ask a state of its system, what to run
+ * as it ends and a way to report what its outcome cannot carry.
+ */
 export interface WorkGiven<P, N extends Net = never> {
   readonly signal: Dropped
   readonly progress: (update: P) => void
@@ -452,6 +455,11 @@ export interface WorkGiven<P, N extends Net = never> {
    * gives a way to take it back. One that throws fails the work, once every other has run.
    */
   readonly defer: (cleanup: () => unknown) => () => void
+  /**
+   * Reports what went wrong that no outcome of the work can carry: a defect of the state the work is of, whether or not
+   * the work is still live. A cleanup that throws as the work is dropped is reported so.
+   */
+  readonly defect: (error: unknown) => void
   /** Work written for one net is work of that net: what it may ask is not what another's may. */
   readonly [NET]?: (net: N) => N
 }
@@ -641,18 +649,19 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
 
 /**
  * What refuses a definition `D` that starts a state its shape `S` does not say it starts, at the `starts` that does,
- * wherever it is. Where the shape says nothing of what a state starts, it may start any.
+ * wherever it is. Where no state of the shape says what it starts, any may start any, and `child` takes any name.
+ * Where one does, `child` is typed by what they say, so each state starts only what its own shape says: one whose
+ * shape says nothing starts nothing.
  */
-type OnlyStarts<D, S> = (D extends { readonly starts: (...given: never) => infer B }
-  ? [keyof StartsOf<S>] extends [never]
+type OnlyStarts<D, S> = [KeysOfAny<StartTables<S>>] extends [never] ? unknown : StartsWithin<D, S>
+type StartsWithin<D, S> = (D extends { readonly starts: (...given: never) => infer B }
+  ? [Exclude<keyof B, keyof StartsOf<S>>] extends [never]
     ? unknown
-    : [Exclude<keyof B, keyof StartsOf<S>>] extends [never]
-      ? unknown
-      : { readonly starts: `starts what its shape does not say: ${Exclude<keyof B, keyof StartsOf<S>> & string}` }
+    : { readonly starts: `starts what its shape does not say: ${Exclude<keyof B, keyof StartsOf<S>> & string}` }
   : unknown) &
   (D extends { readonly states: infer T }
     ? S extends { readonly states: infer Below }
-      ? { readonly states: { readonly [K in keyof T & keyof Below]: OnlyStarts<T[K], Below[K]> } }
+      ? { readonly states: { readonly [K in keyof T & keyof Below]: StartsWithin<T[K], Below[K]> } }
       : unknown
     : unknown)
 
@@ -1034,7 +1043,9 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
 /**
  * What a definition in a net is told of it at run time: how a name it writes is the name its system knows, and which
  * names are peers, each of the net's peers and no other. A net with peers says so; one with none need not, and if it
- * does, names none.
+ * does, names none. What the compiler sees of a record is checked, a state of the net named in it included; a value
+ * wider than it sees is held at run time, where a name is a peer only if it is listed as `true`, and a system refuses
+ * to run a definition that names a state of its own as a peer.
  */
 export type NetOptions<N extends Net> = {
   /**
@@ -1044,8 +1055,8 @@ export type NetOptions<N extends Net> = {
   readonly resolve?: (name: string) => string
 } & ([keyof N['here'] & keyof N['peers']] extends [never]
   ? [keyof N['peers']] extends [never]
-    ? { readonly peers?: { readonly [K in string]?: never } }
-    : { readonly peers: { readonly [K in keyof N['peers']]: true } }
+    ? { readonly peers?: Readonly<Record<string, never>> }
+    : { readonly peers: { readonly [K in keyof N['peers']]: true } & { readonly [K in keyof N['here']]?: never } }
   : {
       readonly peers: {
         readonly 'a name is a state of this system or a peer of it, and these are both': keyof N['here'] &
@@ -1067,6 +1078,19 @@ export const stateIn =
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(def: D & OnlyStarts<D, S>): State<S, E, A> => {
     const [given] = options
     const made = forms(plain(def as Readonly<Record<string, unknown>>))
-    const peers = new Set(Object.keys((given?.peers ?? {}) as Table))
-    return define(naming(made, given?.resolve ?? ((name) => name), peers)) as State<S, E, A>
+    // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
+    const listed = Object.entries((given?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
+    const resolve = given?.resolve ?? ((name: string) => name)
+    const state = define(naming(made, resolve, new Set(listed)))
+    peersListed.set(state, Object.freeze(listed.map(resolve)))
+    return state as State<S, E, A>
   }
+
+/** The peers each definition `stateIn` made names, as its system knows them. */
+const peersListed = new WeakMap<object, readonly string[]>()
+
+/**
+ * The names a definition says are peers of the system that runs it, as that system knows them: none for one made
+ * outside a net. A system refuses to run one beside a state of its own of one of those names.
+ */
+export const peersOf = (state: object): readonly string[] => peersListed.get(state) ?? []

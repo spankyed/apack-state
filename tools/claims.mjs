@@ -297,7 +297,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.reports-a-defect',
-    says: 'Work may report what went wrong that no outcome of it can carry, and the host makes it a defect of the state the work is of, with what was thrown: while the work runs, and once it is dropped, when nothing hears how it ends.',
+    says: 'Work may report what went wrong that no outcome of it can carry, through the `defect` its scope is given, and the host makes it a defect of the state the work is of, with what was thrown: while the work runs, and once it is dropped, when nothing hears how it ends.',
     from: 'review of pull request 216',
     needs: HOSTED,
   },
@@ -675,13 +675,13 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`; one whose shape says nothing of what it starts may start any. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
     from: `${API}, starts`,
     needs: TYPES,
   },
   {
     id: 'door.names-one-way',
-    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused.',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true` and a system refuses to run a definition naming a state of its own as a peer, a state under the name of a running definition’s peer or of its own peer, and a peer under the name of a running state.',
     from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
     needs: TYPES,
   },

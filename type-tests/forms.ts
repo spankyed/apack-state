@@ -145,6 +145,26 @@ export const deferring = [
     data: { topic: 't', seen: 0 },
     loads: (load) => ({
       seen: load({
+        // Work reports what its outcome cannot carry
+        work: (_input: undefined, { defer, defect }) => {
+          defer(() => defect(new Error('could not unlock')))
+          return 1
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  state<Watching, E>()({
+    data: { topic: 't', seen: 0 },
+    on: {
+      // @ts-expect-error a step has no defect: what goes wrong in it fails it
+      GO: (_event, { defect }) => void defect(new Error('no')),
+    },
+  }),
+  state<Watching, E>()({
+    data: { topic: 't', seen: 0 },
+    loads: (load) => ({
+      seen: load({
         // @ts-expect-error what work defers is a function to run as it ends
         work: (_input: undefined, { defer }) => (defer('later'), 1),
         done: () => {},
@@ -473,6 +493,13 @@ export const exactly = [
     // @ts-expect-error nor in a net
     starts: (start) => ({ one: start({ state: plainKid }), two: start({ state: plainKid }) }),
   }),
+  state<{ data: Ids; starts: { one: typeof plainKid }; initial: 'a'; states: { a: {} } }>()({
+    data: { ids: [] },
+    starts: (start) => ({ one: start({ state: plainKid }) }),
+    initial: 'a',
+    // @ts-expect-error where any state of the shape says what it starts, one whose shape says nothing starts nothing
+    states: { a: { starts: (start) => ({ two: start({ state: plainKid }) }) } },
+  }),
   state<{ data: Ids; starts: { one: typeof plainKid; two: typeof plainKid } }>()({
     data: { ids: [] },
     // @ts-expect-error a state the shape says it starts is defined
@@ -749,6 +776,20 @@ export const lone = stateIn<Lone>()<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
 })
+type WithWindow = {
+  here: { notes: { events: { type: 'SAVE' } } }
+  peers: { window: { events: { type: 'PING' } } }
+  views: Record<never, never>
+}
+const windowAndNotes = { window: true, notes: true } as const
+const just = { window: true } as const
+export const seen: readonly unknown[] = [
+  stateIn<WithWindow>({ peers: just }),
+  // @ts-expect-error a value wider than a literal is held to it where the compiler sees the state it names
+  stateIn<WithWindow>({ peers: windowAndNotes }),
+  // @ts-expect-error a net with no peers names none, not even as undefined
+  stateIn<Lone>({ peers: { notes: undefined } }),
+]
 export const options: readonly unknown[] = [
   stateIn<Files>({ peers: { shell: true, brain: true } }),
   // @ts-expect-error a peer of the net left out is a name that would be told as a state of this system
