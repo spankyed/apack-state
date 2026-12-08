@@ -743,8 +743,8 @@ What it reads:
   `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
   log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference. A handler read
   where it is written moves only where a run of it returns (below); what its type says it returns, which TypeScript
-  makes of every `return` in it and of a return type annotated wider, is read only where it is not, and so is a
-  helper it calls whose code is followed.
+  makes of every `return` in it and of a return type annotated wider, is a move only of one not read whole there,
+  read in part or not at all; a helper it calls whose code is followed is read by its code likewise.
 - **What an answer awaits**: an answer, a `prepare` or a `done` that returns `awaits(work, then, failed)` moves where
   its `then` and its `failed` move, each read as an answer is, another `awaits` included, and named as the answer is,
   which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read
@@ -775,8 +775,10 @@ What it reads:
   string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy
   where every member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared
   with, not the one it is narrowed to, and not at all where it is declared without a value TypeScript checked, and
-  `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Any other condition takes either branch, so `if (n)`
-  with `const n: number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
+  `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold
+  `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch, so
+  `if (n)` with `const n: number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a
+  value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
   an edge that names its target, and whether that is a state of this system or a

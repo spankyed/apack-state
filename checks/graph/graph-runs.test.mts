@@ -6,9 +6,20 @@
 //
 //   node --test checks/graph/graph-runs.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import type { StateGraph } from '../../graph/index.ts'
+import { dirname, join } from 'node:path'
+import { analyseGraphs, type StateGraph } from '../../graph/index.ts'
 import { run } from './cases.mts'
-import { dead, graphsIn, messages, ranUnder, typeErrorsIn, verdictOf } from './graph-helpers.mts'
+import {
+  dead,
+  graphsIn,
+  messages,
+  ranUnder,
+  strictGraphsIn,
+  tsconfig,
+  typeErrorsIn,
+  verdictOf,
+  written,
+} from './graph-helpers.mts'
 
 /** What a program declares beside the state: conditions each way, and what never returns. */
 const BESIDE = `
@@ -160,6 +171,9 @@ run([
         `void class { x = fail() }\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
         `switch (early ? 1 : 2) {\ncase 1:\ndefault: touch() }\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
         `switch (early ? 1 : 2) {\ncase 1: break\ndefault: return { at: 'b' } }\nreturn { at: 'c' }`,
+        `out: { if (early) break out\nreturn { at: 'b' } }\nreturn { at: 'c' }`,
+        `const later = () => fail()\nvoid later\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
+        `function later() {\nfail() }\nvoid later\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
       ]) {
         const graph = await ranHandler(handled(body))
         strictEqual(graph.complete, true, `${body}: ${messages(graph).join('; ')}`)
@@ -183,6 +197,75 @@ run([
         strictEqual(graph.complete, true, `${written}: ${messages(graph).join('; ')}`)
         deepStrictEqual(moves(graph), ['GO → b'], written)
         deepStrictEqual(dead(messages(graph)), ['c is never entered'], written)
+      }
+    },
+  ],
+  // holds: graph.runs-read
+  [
+    'a handler not read whole where it is written, read in part or not at all, moves where its type says as well',
+    () => {
+      // Read in part: under strict, the code reads `b` and not what is returned off a value TypeScript never checked.
+      const part = strictGraphsIn(`${BESIDE}
+declare const unchecked: { at: 'c' }
+type Shape = { states: { a: {}; b: {}; c: {} } }
+export const s = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  states: { a: { on: { GO: () => { if (early) return { at: 'b' } as const; return unchecked } } }, b: {}, c: {} },
+})
+`)[0]!
+      strictEqual(part.complete, false)
+      deepStrictEqual(moves(part), ['GO → b | c'])
+      // Not read: one return of the builder makes `done` by a function written out, the other by one it is handed.
+      const source = `${BESIDE}
+const pick = () => (): { at: 'c' } => ({ at: 'c' })
+type Shape = { states: { a: {}; b: {}; c: {} } }
+export const s = state<Shape>()({
+  initial: 'a',
+  states: {
+    a: {
+      loads(load) {
+        if (early) return { got: load({ work: async () => 1, done: () => ({ at: 'b' }) }) }
+        return { got: load({ work: async () => 1, done: pick() }) }
+      },
+    },
+    b: {},
+    c: {},
+  },
+})
+`
+      const unread = only(source)
+      strictEqual(unread.complete, false)
+      deepStrictEqual(moves(unread), ['got (done) → b | c'])
+      deepStrictEqual(unread.unknown, [{ from: 'a', on: 'got (done)' }])
+    },
+  ],
+  // holds: graph.runs-read
+  [
+    'without strictNullChecks a name of any type may be null or undefined: only a literal is always truthy, and a ?. may stop before the call',
+    () => {
+      const unchecked = JSON.stringify({
+        extends: tsconfig,
+        compilerOptions: { strict: false, strictNullChecks: false },
+        files: [],
+      })
+      const box = `const box: { stop(): never } = undefined as never\n`
+      for (const [body, to, never] of [
+        [`if (obj) return { at: 'b' }\nreturn { at: 'c' }`, ['b', 'c'], []],
+        [`if (yes) return { at: 'b' }\nreturn { at: 'c' }`, ['b', 'c'], []],
+        [`if (1) return { at: 'b' }\nreturn { at: 'c' }`, ['b'], ['c is never entered']],
+        [`${box}box?.stop()\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`, ['b', 'c'], []],
+        [`${box}box.stop()\nreturn { at: 'b' }\nreturn { at: 'c' }`, [], ['b is never entered', 'c is never entered']],
+      ] as const) {
+        const source = handled(body)
+        deepStrictEqual(typeErrorsIn(source), [], source)
+        const graph = written(source, { 'tsconfig.json': unchecked }, (file) => {
+          const graphs = analyseGraphs([file], { tsconfig: join(dirname(file), 'tsconfig.json') }).get(file) ?? []
+          strictEqual(graphs.length, 1, body)
+          return graphs[0]!
+        })
+        strictEqual(graph.complete, true, `${body}: ${messages(graph).join('; ')}`)
+        deepStrictEqual(moves(graph), to.length ? [`GO → ${to.join(' | ')}`] : [], body)
+        deepStrictEqual(dead(messages(graph)), never, body)
       }
     },
   ],
