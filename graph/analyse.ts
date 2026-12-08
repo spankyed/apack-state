@@ -53,6 +53,15 @@ import { createNudgeCollector } from './nudges.ts'
 
 const VERBS = new Set(['tell', 'ask', 'call', 'cancel', 'arm', 'disarm', 'reload'])
 const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
+/** What a step's scope is given what runs as its state is left with. */
+const ON_EXIT = new Set(['onExit'])
+/** What an answer's scope answers with another's answer by: an ask of the same name, which its work makes. */
+const FORWARD = new Set(['forward'])
+/**
+ * Where what runs as a state is left is written: the state's own site, but for the timers it arms, since setting a
+ * timer there is refused and arms nothing.
+ */
+const leaving = (at: Site): Site => ({ ...at, arms: new Set(), armsAround: false, armsWithin: false })
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
 /** A handler written so that where it goes is not read. */
@@ -972,10 +981,42 @@ const analyseState = (
       if (init && isScopeNode(init, scopeCtx)) scopeCtx.patterns.add(inner.name)
     }
     scanScopeEscape(inner, at, scopeCtx)
+    if (
+      ts.isCallExpression(inner) &&
+      verbOf(unwrapParens(ts, inner.expression) ?? inner.expression, scopeCtx, ON_EXIT)
+    ) {
+      scan(inner.expression, at, scopeCtx, fromAsk)
+      for (const given of inner.arguments) scan(given, leaving(at), scopeCtx, fromAsk)
+      return
+    }
     if (ts.isCallExpression(inner) && inner.arguments[0]) {
       const callee = unwrapParens(ts, inner.expression) ?? inner.expression
       const verb = verbOf(callee, scopeCtx)
-      if (verb) {
+      if (!verb && verbOf(callee, scopeCtx, FORWARD)) {
+        // A forward asks whom it is given the ask it answers, by the same name: a child it started as a tell to one
+        // is, by what it was started as.
+        const target = inner.arguments[0]
+        const resolvedTarget = unwrapConst(env, target)
+        if (isScopeChildCall(resolvedTarget, scopeCtx)) {
+          reachesSet.add(`forward its ${resolvedTarget.arguments[0]!.getText()}`)
+          if (!hasStaticTarget(env, resolvedTarget.arguments[0]!))
+            noteUncertain(`dynamic target in forward ${target.getText()}`, inner)
+          ts.forEachChild(inner, (child) => scan(child, at, scopeCtx, fromAsk))
+          return
+        }
+        reachesSet.add(`forward ${target.getText()}`)
+        const resolved = staticTargetOf(target)
+        edges.push({
+          kind: 'ask',
+          ...(resolved !== undefined ? { target: resolved.target } : {}),
+          targetKind: resolved?.kind ?? (checker.getTypeAtLocation(target).getProperty('peer') ? 'peer' : 'system'),
+          ...(fromAsk !== undefined ? { name: fromAsk } : {}),
+          fromState: at.state,
+          ...(fromAsk !== undefined ? { fromAsk } : {}),
+          ...atNode(inner),
+        })
+        if (!hasStaticTarget(env, target)) noteUncertain(`dynamic target in forward ${target.getText()}`, inner)
+      } else if (verb) {
         const target = inner.arguments[0]
         const resolvedTarget = unwrapConst(env, target)
         const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
@@ -2136,7 +2177,7 @@ const analyseState = (
         // raised, armed or started.
         const stepFn = unreadBy(property, here, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
-        scanHandler(property, here, 0)
+        scanHandler(property, name === 'exit' ? leaving(here) : here, 0)
         continue
       }
       if (name === 'write' || name === 'run') {

@@ -899,7 +899,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.complete-names-every-move',
-    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -917,7 +917,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work: a tell to a system, to a peer or to a child, an ask that work makes, a reload, an arm and a disarm, each naming who or what it reaches. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, each naming who or what it reaches. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },

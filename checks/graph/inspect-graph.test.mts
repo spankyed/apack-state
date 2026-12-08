@@ -128,6 +128,9 @@ run([
       system.send('sent', { type: 'WAIT' })
       await system.ask('shifting', 'SHIFT', {})
       await system.ask('shifting', 'LATER', {})
+      await system.ask('awaiting', 'AWAIT', {})
+      await system.ask('awaiting', 'FAIL', {})
+      await system.ask('awaiting', 'CHAIN', {})
       await system.settled()
       system.advance(100)
       await system.settled()
@@ -155,6 +158,11 @@ run([
       deepStrictEqual(made['shifting'], [
         { from: 'idle', on: 'SHIFT (answering)', to: 'shifted' },
         { from: 'shifted', on: 'LATER (answering)', to: 'later' },
+      ])
+      deepStrictEqual(made['awaiting'], [
+        { from: 'idle', on: 'AWAIT (answering)', to: 'got' },
+        { from: 'got', on: 'FAIL (answering)', to: 'lost' },
+        { from: 'lost', on: 'CHAIN (answering)', to: 'again' },
       ])
     },
   ],

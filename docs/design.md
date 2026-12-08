@@ -695,6 +695,15 @@ What it reads:
   `GET (answering)`; and a builder's by the name of its entry and the handler, `slow (progress)`, `slow (done)`,
   `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
   log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference.
+- **What an answer awaits**: an answer, a `prepare` or a `done` that returns `awaits(work, then, failed)` moves where
+  its `then` and its `failed` move, each read as an answer is, another `awaits` included, and named as the answer is,
+  which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read by
+  what its type says it returns. An answer that awaits work whose `then` and `failed` are not written where it is
+  returned (held in a `let`, made by a function the analyser does not follow) is not read, and is said as uncertain. A
+  `forward(to)` moves nowhere.
+- **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
+  in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
+  armed nowhere else is said never to be armed.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
   and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each a builder written as an arrow whose body is the
   table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return a
@@ -704,8 +713,9 @@ What it reads:
   `catch` whose `finally` always returns, which is what is returned instead. So a state only such a `return` would
   move to is said never to be entered.
   `arms` is a plain table, and an entry with `each: true` is keyed.
-- **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a `reload`,
-  an `arm` and a `disarm`. Each is an edge that names its target, and whether that is a state of this system or a
+- **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
+  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
+  an edge that names its target, and whether that is a state of this system or a
   peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
   wired as `<name>` from a window.
 
@@ -745,7 +755,7 @@ Where a field no longer means what it did:
 
 What it no longer reads, because the rewrite has no such form: `broadcast`, surfaces as a kind of their own, a
 `failed` handler, `run` as a method of the definition, async handlers and what they wait on, `every` on a load,
-`sleep`, `outside` and `onExit`. What is not brought across: the inspector (`createInspector`), which caught at run
+`sleep` and `outside`. What is not brought across: the inspector (`createInspector`), which caught at run
 time a move a graph did not name, the mutants workflow, and the recorded graphs of examples.
 
 What it does not read yet, each where it would go:
@@ -760,10 +770,10 @@ What it does not read yet, each where it would go:
   labelled statement, and a call typed `never` anywhere but as a statement of its own.
 - **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
   `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
-  `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect`, `entered`, `awaits`, `exit`
-  and `read`, each an entry of the switch in `declarations()` and of `STATE_KEYS`;
-  `forward`, a branch of the pass-through nudge (`passThroughSlot`); and the ask form of a load,
-  `load(to, ASK, options)`, which is read already.
+  `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect` and `entered`, each an entry
+  of the switch in `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch
+  of the pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read
+  already. `read(ref)` reads another running state and reaches nothing.
 
 apack's two validators run on it from a copy, outside this repository, of `validate-graphs.ts` and
 `validate-machine-handlers.ts`, over fixtures in the rewrite's forms that mirror the validators' own cases:
