@@ -359,14 +359,22 @@ export type ArgsDeclared<S, A, N extends Net = never, D = {}, R = never> = Named
 > &
   Untold<R>
 /**
- * What a state is held to where its `R` is `unknown` or `any`, which say nothing of what it is refused for: the field
- * named for the fix, saying so. Read apart from the names, so that a state whose asks are not yet known is held to it.
+ * What a state is held to where its `R` is neither of the two forms `state` and `stateIn` give it, `never` or a record
+ * of the names it is refused for, which one check reads, `never` being assignable to a record, and `undefined` beside
+ * them, which is how an `R` is read where an optional property takes it (without `exactOptionalPropertyTypes`):
+ * `unknown`, `any`, `{}`, `object` or any other type a made `R` is assignable to says nothing of what it is refused
+ * for, so it is held to a field named for the fix, which no state has. Read apart from the names, so that a state whose
+ * asks are not yet known is held to it.
  */
-export type Untold<R> = unknown extends R ? { readonly [W in NoArgs]: UntoldFix } : unknown
+export type Untold<R> = unknown extends R
+  ? { readonly [W in UntoldFix]: true }
+  : [R] extends [{ readonly names: string } | undefined]
+    ? unknown
+    : { readonly [W in UntoldFix]: true }
 /** The fix `Untold` names. */
-export type UntoldFix = 'a state typed with `unknown` or `any` for what it is refused for: start it as `state` made it'
+export type UntoldFix = 'a state typed to say nothing of what it is refused for: start it as `state` made it'
 /** The names an `R` a state carries holds. */
-type NamesIn<R> = R extends { readonly names: infer X } ? X : never
+type NamesIn<R> = unknown extends R ? never : R extends { readonly names: infer X extends string } ? X : never
 /** The names `ArgsDeclared` refuses a definition for, which what `state` and `stateIn` make carries (`State`'s `R`). */
 export type UndeclaredNames<S, A, N extends Net = never, D = {}> = UndeclaredWith<S, A, N, DefinedStarts<D>>
 /**

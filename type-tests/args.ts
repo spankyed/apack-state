@@ -447,8 +447,8 @@ type Fix = keyof ArgsDeclared<{}, Undef & Unset>
 type Named<S, A, N extends Net = never> = ArgsDeclared<S, A, N> extends { readonly [W in Fix]: infer X } ? X : never
 type Why = DeclaredArgs<Unset['UNSET']> extends Refused<infer W> ? W : 'none'
 type Fixed = 'an ask or a view that takes nothing declares no `args`'
-type Told<R> = ArgsDeclared<{}, {}, never, {}, R> extends { readonly [W in Fix]: infer X } ? X : never
-type ToldFix = 'a state typed with `unknown` or `any` for what it is refused for: start it as `state` made it'
+type Told<R> = Extract<keyof ArgsDeclared<{}, {}, never, {}, R>, string>
+type ToldFix = 'a state typed to say nothing of what it is refused for: start it as `state` made it'
 // holds: handler.net-checked
 export const naming = [
   (): Check<Same<Fix, Fixed>> => true,
@@ -462,10 +462,16 @@ export const naming = [
   (): Check<Same<Named<{}, {}, Viewed<{ args: void; rows: 1 }>>, 'items.count'>> => true,
   // and it is nothing where there is nothing to refuse
   (): Check<Same<ArgsDeclared<{ starts: { kid: State<{}, never, Svc> } }, Svc, Nothing>, unknown>> => true,
-  // A state typed with `unknown` or `any` for what it is refused for is held to the fix of starting it as made
+  // A state typed to say nothing of what it is refused for is held to the fix of starting it as made
   (): Check<Same<Told<unknown>, ToldFix>> => true,
   (): Check<Same<Told<any>, ToldFix>> => true,
+  (): Check<Same<Told<{}>, ToldFix>> => true,
+  (): Check<Same<Told<object>, ToldFix>> => true,
+  (): Check<Same<Told<{ readonly names?: unknown }>, ToldFix>> => true,
+  (): Check<Same<Told<{ readonly names: unknown }>, ToldFix>> => true,
   (): Check<Same<Told<never>, never>> => true,
+  // nor one read as `undefined`, as a made state is where an optional property takes it
+  (): Check<Same<Told<undefined>, never>> => true,
 ]
 
 // A contract is held to the same, as is a state's type that was declared outside a definition, each said with the fix
@@ -728,8 +734,9 @@ export const registry: Readonly<Record<string, AnyState>> = {
 }
 // A state made generic over its asks, its shape, its net or what it starts is refused where that function takes it as
 // a state refused for nothing, since what it is refused for is not known there; returned as made, it compiles
-// (`genericAsks`), and started there it is held to nothing until that is known, as apack's test support starts the
-// state it is given, through a parent whose shape names it (`startHosted`)
+// (`genericAsks`), and started there it is never refused, at the function or its call (`startMade`). One that takes
+// the state as a parameter whose `R` is `never`, as apack's test support does through a parent whose shape names it
+// (`startHosted`), refuses a made state where it is called
 export function widenAsks<A extends Asks>(): AnyState {
   // @ts-expect-error
   return state<{}, never, A>()({})
@@ -760,10 +767,18 @@ export function startMade<A extends Asks>() {
   return sys.start('made', state<{}, never, A>()({}))
 }
 
-// A state whose `R` is `unknown` or `any` says nothing of what it is refused for, so a refused state is taken as one;
-// it is refused wherever it is started: by a system, for an owner, by a function generic over what it is, from a table
-// of them and as an entry `starts` built. A shape cannot name one. One whose `R` is `never`, and one made, start
+// A state whose `R` is `unknown`, `any`, `{}`, `object` or any other type but `never` and a record of names says nothing
+// of what it is refused for, so a refused state is taken as one; it is refused wherever it is started: by a system, for
+// an owner, by a function generic over what it is, from a table of them and as an entry `starts` built. A shape cannot
+// name one. One whose `R` is `never`, and one made, start
 const untold: State<{}, never, Asks, unknown> = madeUndef
+const bare: State<{}, never, Asks, {}> = madeUndef
+const objected: State<{}, never, Asks, object> = madeUndef
+const unnamed: State<{}, never, Asks, { readonly names?: unknown }> = madeUndef
+const unknownNames: State<{}, never, Asks, { readonly names: unknown }> = madeUndef
+const neverOrBare: State<{}, never, Asks, { readonly names: never } | {}> = madeUndef
+const anyNames: State<{}, never, Asks, { readonly names: string }> = madeUndef
+const bareTable: Readonly<Record<string, State<Shape, AnyEvent, Asks, {}>>> = { made: madeUndef }
 const untoldTable: Readonly<Record<string, State<Shape, AnyEvent, Asks, unknown>>> = { made: madeUndef }
 declare const neverKid: State<{}, never, Svc, never>
 export function startUntold<E extends AnyEvent, A extends Asks>(given: State<{}, E, A, unknown>) {
@@ -784,9 +799,33 @@ export const untoldStarts = [
   state()({ starts: (start) => ({ untold: start({ state: untold }) }) }),
   // @ts-expect-error
   state<{ starts: { untold: typeof untold } }>()({ starts: (start) => ({ untold: start({ state: untold }) }) }),
+  // @ts-expect-error
+  sys.start('bare', bare),
+  // @ts-expect-error
+  sys.startFor('owner', 'bareFor', bare),
+  // @ts-expect-error
+  sys.start('objected', objected),
+  // @ts-expect-error
+  sys.start('unnamed', unnamed),
+  // @ts-expect-error
+  sys.start('unknownNames', unknownNames),
+  // @ts-expect-error
+  sys.start('neverOrBare', neverOrBare),
+  // @ts-expect-error a record of any text is refused for that text
+  sys.start('anyNames', anyNames),
+  // @ts-expect-error
+  sys.start('bareTable', bareTable['made']!),
+  // @ts-expect-error
+  state()({ starts: (start) => ({ bare: start({ state: bare }) }) }),
   sys.start('never', neverKid),
   sys.start('made', genericAsks<Svc>()),
   state()({ starts: (start) => ({ kid: start({ state: neverKid }) }) }),
+  // A state made and started in a function generic over its asks is never refused, at the function or its call; one
+  // that takes the state as a parameter whose `R` is `never` refuses a made state where it is called
+  startMade<Undef>(),
+  // @ts-expect-error
+  startHosted(madeUndef),
+  startHosted(neverKid),
 ]
 
 // A factory typed without `this`, a binding or a parameter, makes a system of a net whose arguments are `undefined`

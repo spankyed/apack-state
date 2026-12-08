@@ -710,17 +710,20 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   parameter of one, it is refused and the names are given. apack's registry of pack systems is that table
   (`PackSystemLogic`, a `Record` of `AnyState`). That holds in a function generic over the state's asks, shape, net or
   what it starts: there what it is refused for is a record whose names are not yet read, and a record is not `never`,
-  so the state is refused until they are known; returned as made, it compiles, and started there it is held to
-  nothing until then, as apack's test support starts the state it is given. Taken as a state whose `R` is `unknown`
-  or `any`, which is how a type says any state at all, a refused state is not refused, since every `R` is one of
-  those; such a state is refused wherever it is started instead, by `start`, by `startFor` and as an entry `starts`
-  built, naming the fix (`Untold`), and a shape cannot name it, so no parent starts it. What is read is written under
-  one name, `ArgsRefused`, so a function that returns one still emits its declarations. That leaves these limits, each
-  named where it is met.
+  so the state is refused until they are known; returned as made, it compiles. A made `R` has two forms, `never` and a
+  record of names that are text, read with `undefined` beside them where an optional property takes it (without
+  `exactOptionalPropertyTypes`), and a state whose `R` is any other type a made `R` is assignable to says nothing of
+  what it is refused for: `unknown` or `any`, which is how a type says any state at all, `{}`, `object`, or a record
+  whose names may be absent or are not text. A refused state taken as one is not refused there; it is refused wherever
+  it is started instead, by `start`, by `startFor` and as an entry `starts` built, naming the fix (`Untold`), and a
+  shape cannot name it, so no parent starts it. What is read is written under one name, `ArgsRefused`, so a function
+  that returns one still emits its declarations. That leaves these limits, each named where it is met.
   - A function generic over a net is held to nothing, as any generic definition is, so made with one it refuses
     nothing itself.
-  - A state made in a function generic over its asks, shape, net or what it starts, and started there, is held to
-    nothing until they are known, as every generic definition is; the function refuses nothing itself.
+  - A state made in a function generic over its asks, shape, net or what it starts, and started there, is never
+    refused, at the function or at its call. A function that takes the state as a parameter whose `R` is `never`, as
+    apack's test support does, refuses a made state where it is called. The hand-written state such a parameter still
+    takes is the next limit.
   - A state written by hand, a declared type or a cast, carries no names, since no value made it. It is refused
     where it is started, and nowhere it is widened.
   - A `starts` whose builder is typed `any` builds what carries nothing, as `any` checks nothing.
