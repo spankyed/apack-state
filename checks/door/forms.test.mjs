@@ -1201,6 +1201,51 @@ for (const [name, kernel] of kernels) {
     equal(defects, [])
   })
 
+  test(`${name}: a state started for an empty key is found by its address, and what it starts with it`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    sys.start('notes', state()({ data: {} }))
+    const grand = stateIn({ peers: { notes: true } })()({ data: {} })
+    const kid = state()({ data: {}, starts: (start) => ({ grand: start({ state: grand }) }) })
+    const parent = sys.start(
+      'p',
+      state()({
+        data: { ks: [] },
+        on: { SET: (event) => ({ data: { ks: event.ks } }) },
+        starts: (start) => ({ kid: start({ each: 'ks', state: kid }) }),
+      }),
+    )
+    sys.send(parent, { type: 'SET', ks: [''] })
+    await sys.settled()
+    equal(sys.read(parent), undefined)
+    equal(defects, [
+      'p/kid//grand says notes is a peer, and notes is a state of this system, so p, which it runs under, is stopped',
+    ])
+  })
+
+  test(`${name}: the states stopped for what one step started are taken in the order that step changed them`, async (t) => {
+    const logs = []
+    const { sys, defects } = make(t, kernel, {
+      log: (step) => void (step.began === 'stop' && logs.push(Object.keys(step.changed).sort().join(','))),
+    })
+    sys.start('notes', state()({ data: {} }))
+    const bad = stateIn({ peers: { notes: true } })()({ data: {} })
+    const two = (tellQ) =>
+      state()({
+        data: {},
+        initial: 'a',
+        states: {
+          a: { on: { GO: (_e, { tell }) => (tellQ ? tell('q', { type: 'GO' }) : undefined, { at: 'b' }) } },
+          b: { starts: (start) => ({ kid: start({ state: bad }) }) },
+        },
+      })
+    sys.start('q', two(false))
+    const p = sys.start('p', two(true))
+    sys.send(p, { type: 'GO' })
+    await sys.settled()
+    equal(logs, ['p,p/kid', 'q,q/kid'], 'p before q, as the step changed p first')
+    equal(defects.length, 2)
+  })
+
   test(`${name}: what a state another started names is read from the state it runs under, not one that has stopped`, async (t) => {
     const { sys, defects } = make(t, kernel)
     sys.start('a', state()({ data: {} }))

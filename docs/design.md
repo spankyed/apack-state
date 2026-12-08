@@ -764,7 +764,7 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   may be started again at an address another ran at, under another definition. The runtime finds the definition
   through the `starts` of the states on its starter's path, from the one a caller started down, and where it may
   not run, that is a defect and the state the caller started is stopped, with what is under it, ahead of every
-  input waiting.
+  input waiting. Several stops one step asks for are taken in the order the step changed what was refused.
   A tell or an ask of a peer under a running state's name reaches neither, which covers what such a state told
   in the step that started it. What another state told it by its address in that same step reached it.
 - **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
