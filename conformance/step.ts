@@ -541,4 +541,56 @@ export const step: readonly Case[] = [
       equal(answersTo(b.ask('s', 'GET', 'next'), 'next'), [{ ok: true, value: 1 }], 'and the next is answered')
     },
   },
+
+  // holds: step.runaway-halts
+  {
+    name: 'the budget is looked at before each handler a step begins, and the exits a move runs count against it whole',
+    run: (kernel) => {
+      const ran: string[] = []
+      const cleanup = (name: string) => () => void ran.push(name)
+      const state = define({
+        initial: 'a',
+        on: {
+          GO: () => ({ at: 'b' }),
+          LOUD: (_event, { raise }) => {
+            raise({ type: 'AFTER' })
+            return { at: 'b' }
+          },
+          AFTER: () => void ran.push('after'),
+          BACK: () => ({ at: 'a' }),
+        },
+        states: {
+          a: {
+            setup: ({ onExit }) => {
+              onExit(cleanup('one'))
+              onExit(cleanup('two'))
+              onExit(cleanup('three'))
+            },
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 3 } })
+      b.start('s', state)
+      const moved = b.event('s', 'GO')
+      equal(
+        [logOf(moved)?.status, logOf(moved)?.handled.length, ran, b.read('s')?.at, of(moved, 'defect')],
+        ['committed', 4, ['three', 'two', 'one'], 'b', []],
+        'three onExits under a budget of 3: the move is not halted partway, and runs each of them whole, as a handler',
+      )
+      b.event('s', 'BACK')
+      ran.length = 0
+      const loud = b.event('s', 'LOUD')
+      equal(
+        [logOf(loud)?.status, logOf(loud)?.handled.length, ran, of(loud, 'defect').map((one) => one.message)],
+        [
+          'halted',
+          4,
+          ['three', 'two', 'one'],
+          ['the step ran 4 handlers, and its budget is 3, so it was halted with more to handle'],
+        ],
+        'and once they have spent it, what the move said is not begun, and the defect counts what ran',
+      )
+    },
+  },
 ]

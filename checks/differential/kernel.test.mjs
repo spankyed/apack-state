@@ -9,7 +9,7 @@
 // A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/kernel.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
-import { answered, define, defined, given, prepared } from '../../contract/index.ts'
+import { answered, awaits, define, defined, forwarding, given, prepared } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -85,6 +85,9 @@ const late = () => {
   else if (how === 'report') scope.report({ type: 'GO' })
   else if (how === 'child') scope.child('kid', 'k1')
   else if (how === 'reload') scope.reload('rows')
+  else if (how === 'read') scope.read(scope.ref)
+  else if (how === 'onExit') scope.onExit(() => {})
+  else if (how === 'forward') scope.forward?.('s')
   else scope.refuse?.('late', 'a refusal made after its handler returned')
 }
 
@@ -127,6 +130,10 @@ const run = (program, scope) => {
     else if (op === 'disarm') scope.disarm(a)
     else if (op === 'report') scope.report(a)
     else if (op === 'reload') scope.reload(a, b)
+    // What a handler reads of its own state, or of one under it, is compared as a row: it is all it makes of it
+    else if (op === 'read')
+      rows.put(`read ${scope.ref} ${a}`, a === 'snapshot' ? scope.snapshot : scope.read(placeOf(a, scope.ref)))
+    else if (op === 'onExit') scope.onExit(a === 'none' ? 5 : (leaving) => run(a, leaving))
     // The address a state names is compared as a row: it is all a handler makes of it
     else if (op === 'child') rows.put(`child ${a} ${b}`, scope.child(a, b))
     else if (op === 'put') {
@@ -151,6 +158,15 @@ const run = (program, scope) => {
   return program.next
 }
 
+/** Where a handler at `ref` reads: its own address, one under it, or one it may not read. */
+// holds: handler.scope-reads-under
+const placeOf = (where, ref) => {
+  if (where === 'up') return ref.slice(0, Math.max(0, ref.lastIndexOf('/')))
+  if (where === 'other') return ref.startsWith('s') ? '1' : 's'
+  if (where === 'nothing') return 5
+  return `${ref}${where}`
+}
+
 const on = (event, scope) => run(event.program, scope)
 /** A handler of what a state raised, which says it is the one that ran. */
 const inside = (event, scope) => (rows.put('handled inside', `${scope.ref} ${event?.type}`), on(event, scope))
@@ -164,8 +180,19 @@ const end = (how, value, next, scope, extra) => {
   if (how === 'refusal') return scope.refuse('declined', 'returned')
   if (how === 'overriding') return scope.refuse('declined', 'returned', { ...OVERRIDING, value })
   if (how === 'thenable') return extra
+  // What it answers with once what it awaits has settled, as what that gave says
+  if (how === 'awaits') return awaits(awaited, then, caught)
+  if (how === 'awaits then') return awaits(awaited, then)
+  if (how === 'awaits bare') return answered(awaits(awaited), next)
+  if (how === 'awaits failed') return awaits(awaited, undefined, caught)
+  if (how === 'forward') return scope.forward(typeof value === 'number' ? NOBODY[value]() : value)
   return value
 }
+/** What an answer awaits: work the runtime calls, and a kernel only names. */
+const awaited = (scope) => (called++, scope)
+/** What an answer that awaited does with what its work gave, as that says, which may be to await again. */
+const then = (told, scope) => end(told?.how, told?.value, run(told?.program, scope), scope, told?.thenable)
+const caught = (failure, scope) => then(failure.error, scope)
 
 const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope, args?.thenable)
 
@@ -217,6 +244,11 @@ const hold = {
 const bare = { acquire, release }
 const expired = (scope) => run(scope.data.plan?.expired, scope)
 const setup = (scope) => void run(scope.data.plan?.setup, scope)
+/** An exit does what its state's plan says, and gives the change the program carried, which is not looked at. */
+// holds: handler.exit-as-left
+// holds: handler.exit-changes-nothing
+// holds: handler.on-exit
+const exit = (scope) => run(scope.data.plan?.exit, scope)
 const invariant = (value) => {
   if (value.data.inv === 'throw') throw new Error('the invariant was asked to throw')
   return value.data.inv
@@ -239,6 +271,7 @@ const invariant = (value) => {
 // holds: host.invariants-only-observe
 const tree = define({
   data: { n: 0, first: 'a', plan: null, inv: true, bad: false },
+  exit,
   initial: (data) => {
     late()
     // What was given is frozen before anything reads it, a state's own start included
@@ -260,6 +293,7 @@ const tree = define({
       postpones: ['KEEPME', 'SLOW'],
       on: { PING: on },
       setup,
+      exit,
       holds: { h1: hold, h2: bare },
       // Work on a state whose child postpones an ask: what the work asks is kept under the state the work is on
       run: { args, work, done, progress },
@@ -287,7 +321,7 @@ const tree = define({
       setup,
       states: {
         w: { run: { work }, holds: { h: bare }, postpones: ['PING'] },
-        v: { setup, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: ownDone } },
+        v: { setup, exit, internal: { TICK: on }, arms: { t3: { expired } }, answers: { SLOW: ownDone } },
       },
     },
   },
@@ -302,6 +336,7 @@ const flat = define({
   holds: { h1: hold },
   run: { args, work, progress },
   setup,
+  exit,
   invariants: { inv: invariant },
 })
 
@@ -318,6 +353,7 @@ const writer = define({
       on: { PING: on },
       answers: { QUICK: twoPhase },
       holds: { h1: hold },
+      exit,
     },
     after: { answers: { SLOW: twoPhase, GET: answerer }, on: { GO: on }, internal: { TICK: on } },
   },
@@ -355,6 +391,7 @@ const timers = { t1: { after: 4, expired }, t2: { after: 2, whenArmed: 'ignore',
 const LEAF = {
   data: { n: 0, plan: null },
   setup,
+  exit,
   on: { GO: on, PING: on },
   arms: timers,
   holds: { h: bare },
@@ -368,6 +405,7 @@ const writes = { ...LEAF, initial: 'w', states: { w: { write: { args, work, done
 const kid = define({
   data: { n: 0, plan: null, want: null, bad: false },
   setup,
+  exit,
   on: { GO: on, PING: on },
   internal: { TICK: on },
   answers: { GET: answerer, SLOW: twoPhase },
@@ -409,6 +447,7 @@ const host = define({
     in: {
       data: { iw: null },
       postpones: ['KEEPME'],
+      exit,
       on: { PING: on },
       // An answer whose prepare may move out of the state that starts something: the stop of what it started is
       // taken back with the move
@@ -424,6 +463,7 @@ const host = define({
 const again = {
   data: { n: 0, plan: null, want: null },
   setup,
+  exit,
   on: { GO: on, PING: on },
   arms: timers,
   loads: { sub: { from: ['want'], args: argsOne('want', 'sub'), work, done } },
@@ -539,6 +579,7 @@ const broken = [
   define({ internal: { GO: null } }),
   define({ arms: { t1: { after: 1 } } }),
   define({ setup: 1 }),
+  define({ initial: 'a', states: { a: { exit: 1 } } }),
   define({ postpones: 'GO' }),
   define({ initial: 'a', states: { a: { postpones: ['GO', 1] } } }),
 ]
@@ -648,9 +689,39 @@ const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
 const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
+// How an answer may wait for work: as one function, with what follows it, and as another's answer
+// holds: answer.awaits
+// holds: answer.forward
+// holds: answer.forward-progress
+const AWAITS = ['awaits', 'awaits', 'awaits then', 'awaits bare', 'awaits failed', 'forward', 'forward']
+// The work every forward launches, by which a launch is known to be one
+const FORWARD = forwarding('s', 'GET', undefined).work
+// Whom an answer is forwarded to: a state, one under it, a peer, and by its place what is neither
+const FORWARDS = ['s', '1', 's/kid/k1', 's/solo', 'nope', { peer: 'window' }, 0, 2, 6]
+// Where a handler reads, from its own address: itself, under it, above it, beside it, and what is no address
+const READS = [
+  '',
+  '',
+  'snapshot',
+  'snapshot',
+  '/kid/k1',
+  '/kid/k2',
+  '/solo',
+  '/always',
+  '/deep',
+  '/kid/k1/grand',
+  '/me',
+  '/nope',
+  'up',
+  'other',
+  'nothing',
+]
+// What an event or an ask may say it came from, made anew for each
+// holds: log.origin
+const ORIGINS = [() => 'tie', () => ({ system: 'window', step: 3 }), () => [1, { two: 2 }], () => null, () => new Map()]
 // What a refusal's data may say of itself, which is not what the refusal says
 const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
-const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload']
+const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload', 'read', 'onExit', 'forward']
 // What a handler that was not synchronous would return
 const thenable = Promise.resolve()
 // And a record with a field named `then` that holds data, which nothing could await: a value like any other
@@ -752,8 +823,8 @@ const drawValue = (rng, field, depth, shape) => {
   if (field === 'bad') return rng.chance(0.2)
   if (field === 'plan') {
     if (rng.chance(0.2)) return null
-    const [setup, expired, acquired] = [0, 1, 2].map(() => drawProgram(rng, depth, shape))
-    return { setup, expired, acquired }
+    const [setup, expired, acquired, exit] = [0, 1, 2, 3].map(() => drawProgram(rng, depth, shape))
+    return { setup, expired, acquired, exit }
   }
   if (rng.chance(0.03)) return given
   if (rng.chance(0.1)) return Object.freeze({ deep: [rng.below(3)] })
@@ -840,6 +911,12 @@ function drawProgram(rng, depth, shape) {
   if (shape?.wants === true && rng.chance(0.02)) return drawReloads(rng)
   const ops = []
   for (let count = rng.below(4); count > 0; count--) {
+    // A read of what runs, or what is to run as the state is left
+    if (rng.chance(0.08)) {
+      if (rng.chance(0.6)) ops.push(['read', rng.pick(READS)])
+      else ops.push(['onExit', rng.chance(0.08) ? 'none' : drawProgram(rng, depth - 1, shape)])
+      continue
+    }
     const roll = rng.next()
     if (roll < 0.25) ops.push(['raise', drawEvent(rng, depth, shape)])
     else if (roll < 0.4) {
@@ -884,12 +961,18 @@ function drawProgram(rng, depth, shape) {
   return rng.chance(0.1) ? Object.freeze(program) : program
 }
 
-const drawTold = (rng, shape) => ({
-  program: drawProgram(rng, 2, shape),
-  how: rng.pick(HOWS),
-  value: rng.chance(0.06) ? rng.pick([thenable, callable]) : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
-  thenable,
-})
+const drawTold = (rng, shape) => {
+  const told = {
+    program: drawProgram(rng, 2, shape),
+    how: rng.chance(0.2) ? rng.pick(AWAITS) : rng.pick(HOWS),
+    value: rng.chance(0.06)
+      ? rng.pick([thenable, callable])
+      : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
+    thenable,
+  }
+  if (told.how === 'forward') told.value = rng.pick(FORWARDS)
+  return told
+}
 
 const failed = (rng, shape) => ({
   ok: false,
@@ -948,7 +1031,9 @@ const drawInput = (rng, flight, index) => {
     // Where nothing runs at all, mostly something is started, so that a sequence does not end at its first stop
     if (flight.tops.size === 0 && rng.chance(0.6)) return starting()
     const to = ref()
-    return { kind: 'event', to, event: drawEvent(rng, 3, shapeAt(to)) }
+    const sent = { kind: 'event', to, event: drawEvent(rng, 3, shapeAt(to)) }
+    if (rng.chance(0.15)) sent.origin = rng.pick(ORIGINS)()
+    return sent
   }
   if (index < 2) return drawStart(rng, flight, REFS[index], rng.pick(DEFS))
   const roll = rng.next()
@@ -975,6 +1060,7 @@ const drawInput = (rng, flight, index) => {
       from: rng.pick(ASKERS),
       args: drawTold(rng, shapeAt(to)),
     }
+    if (rng.chance(0.15)) ask.origin = rng.pick(ORIGINS)()
     // Now and then work asks: mostly work that is on its way, and often the last launched, which is likely the
     // work of an answer, so that asks nest under the asks that work answers
     if (rng.chance(0.4)) {
@@ -990,6 +1076,17 @@ const drawInput = (rng, flight, index) => {
     const work = flight.work.length > 0 && rng.chance(0.9) ? rng.pick(flight.work) : rng.below(60)
     const updates = []
     for (let count = rng.below(5); count > 0; count--) updates.push(drawTold(rng, either()))
+    // What the one a forwarded ask was asked of reports, handed on by the work the forward launched, as a runtime would
+    const forward = flight.forwards.get(work)
+    if (forward !== undefined && rng.chance(0.7)) {
+      const reported = []
+      forward.fn(forward.input, {
+        signal: { aborted: false },
+        progress: (update) => void reported.push(update),
+        ask: (_to, _name, _args, progress) => (progress?.(updates), new Promise(() => {})),
+      })
+      return { kind: 'progress', work, updates: reported }
+    }
     return { kind: 'progress', work, updates: rng.chance(0.2) ? Object.freeze(updates) : updates }
   }
   // holds: work.unhandled-failure-is-a-defect
@@ -1218,8 +1315,10 @@ const untouched = (body) => {
 
 const note = (flight, outputs) => {
   for (const output of outputs) {
-    if (output.kind === 'launch') flight.work.push(output.work)
-    else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
+    if (output.kind === 'launch') {
+      flight.work.push(output.work)
+      if (output.fn === FORWARD) flight.forwards.set(output.work, output)
+    } else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
     else if (output.kind === 'release') flight.releasing.push(output.hold)
     else if (output.kind === 'timer') flight.timers.push(output.timer)
     else if (output.kind === 'untimer') {
@@ -1277,10 +1376,11 @@ const tally = (seen, outputs, began) => {
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
     if (output.kind === 'stopped' || output.kind === 'drained' || output.kind === 'ended')
       count(`${output.kind}, gave up ${Math.min(output.gaveUp.length, 3)}`)
-    if (output.kind === 'answer' && output.outcome.ok && JSON.stringify(output.outcome.value)?.includes(`"${THEN}"`))
+    if (output.kind === 'answer' && output.outcome.ok && show(output.outcome.value)?.includes(`"${THEN}"`))
       count('answer ok, with a field named then')
-    if (output.kind === 'launch' && JSON.stringify(output.input)?.includes(`"${THEN}"`))
-      count('launch, with a field named then')
+    // What an answer awaits, and an answer forwarded, by the work each launches
+    if (output.kind === 'launch' && ['AWAIT', 'FORWARD'].includes(output.fn.name)) count(`launch ${output.fn.name}`)
+    if (output.kind === 'launch' && show(output.input)?.includes(`"${THEN}"`)) count('launch, with a field named then')
     if (output.kind === 'defect')
       count(
         `defect: ${output.message
@@ -1343,6 +1443,7 @@ const sequence = (seed, seen) => {
     timers: [],
     untimed: [],
     follows: [],
+    forwards: new Map(),
     under: new Set(),
     tops: new Set(),
     used: [],
@@ -1357,6 +1458,8 @@ const sequence = (seed, seen) => {
     // Now and then a time that is no time, which gives the step the time of the one before
     const at = rng.chance(0.03) ? rng.pick([Number.NaN, undefined, '5', Number.POSITIVE_INFINITY, -1 / 0]) : now
     const drawn = { ...drawInput(rng, flight, index), at }
+    // An origin on an input of a kind that takes none is no field of it, and is left as it is
+    if (drawn.kind !== 'event' && drawn.kind !== 'ask' && rng.chance(0.03)) drawn.origin = { deep: [rng.below(2)] }
     unsound = []
     const odd = rng.next()
     const top = rng.chance(0.5)
@@ -1402,6 +1505,9 @@ const sequence = (seed, seen) => {
     ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
 
     // holds: log.one-for-each-step
+    // holds: log.cause
+    // holds: log.since
+    // holds: log.sent
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
     const states = [core.snapshot(ours.config), reference.snapshot(theirs.config)]
     deepStrictEqual(states[0], states[1], `the states differ: ${where}`)

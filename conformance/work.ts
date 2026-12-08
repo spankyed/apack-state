@@ -34,7 +34,11 @@ export const work: readonly Case[] = [
 
       const done = b.settle(launch.work, { ok: true, value: 'written' })
       equal(logOf(done)?.number, (logOf(asked)?.number as number) + 1, 'what it gives is applied in the next step')
-      equal(logOf(done)?.handled, [{ ref: 's', kind: 'done', name: 'write', outcome: 'ok' }], 'by its done')
+      equal(
+        logOf(done)?.handled,
+        [{ ref: 's', kind: 'done', name: 'write', outcome: 'ok', since: logOf(asked)?.number }],
+        'by its done, which says the step its work was launched in',
+      )
       equal(b.read('s'), { at: 'idle', data: { path: '/a', result: 'written' } }, 'which makes its change')
     },
   },

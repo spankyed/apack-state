@@ -1,0 +1,402 @@
+// What a step's scope gives beside what it says, and what an answer may await: each refusal under the
+// `@ts-expect-error` that fails the build if it compiles, beside what must compile. Nothing here runs.
+import { awaits as untyped } from '../contract/index.ts'
+import { type Awaiting, answered, type Started, state, stateIn } from '../door/index.ts'
+
+type S = { data: { n: number }; states: { a: {}; b: {} } }
+type E = { type: 'GO' }
+type A = {
+  GET: { args: { by: number }; answer: number; refuses: 'missing' }
+  SAVE: { args: { text: string }; answer: boolean; progress: { done: number } }
+}
+const define = state<S, E, A>()
+const base = { data: { n: 0 }, initial: 'a', states: { a: {}, b: {} } } as const
+
+/** A state another started, as a typed `child` gives it: reading it gives its value. */
+type Kid = Started<{ readonly at: ''; readonly data: { readonly label: string } }>
+declare const kid: Kid
+
+// holds: handler.scope-reads-under
+export const reading = [
+  define({
+    ...base,
+    on: {
+      GO: (_event, { read, ref, child, snapshot }) => {
+        // What the handler was given of its own state is typed by its shape
+        const n: number = snapshot.data.n
+        void n
+        // @ts-expect-error a field is what its shape says
+        const wrong: string = snapshot.data.n
+        void wrong
+        // It and what runs under it may not be running by the time it is read
+        void read(ref)?.at
+        void read(child('kid'))?.data
+        // @ts-expect-error what it reads may not be running, so it may be `undefined`
+        void read(child('kid')).data
+        const label: string | undefined = read(kid)?.data.label
+        void label
+        // @ts-expect-error a started state may not be running, so what reading it gives may be `undefined`
+        const unsafe: string = read(kid).data.label
+        void unsafe
+        // @ts-expect-error what reading a started state gives is typed by that state
+        const mistyped: number | undefined = read(kid)?.data.label
+        void mistyped
+        // @ts-expect-error an address is text, or what `child` gave
+        void read(5)
+      },
+    },
+  }),
+  stateIn<{ here: {}; peers: {}; views: {} }>()<S, E, A>()({
+    ...base,
+    on: {
+      GO: (_event, { read, child }) => {
+        // In a net `child` gives a `Started`, which is what is read
+        void read(child('kid'))?.at
+        // @ts-expect-error it may not be running
+        void read(child('kid')).at
+      },
+    },
+  }),
+]
+
+// holds: handler.on-exit
+export const exiting = [
+  define({
+    ...base,
+    setup: ({ onExit }) => {
+      onExit(({ tell }) => {
+        tell({ peer: 'window' }, { type: 'GONE' })
+      })
+    },
+    exit: ({ tell, report }) => {
+      tell({ peer: 'window' }, { type: 'BYE' })
+      void report
+    },
+    on: {
+      GO: (_event, { onExit }) => {
+        onExit(() => {})
+        // @ts-expect-error what runs at exit is a step, and a promise is no step
+        onExit(async () => {})
+        // @ts-expect-error what runs at exit changes nothing of its state, so it gives no change
+        onExit(() => ({ at: 'b' }))
+        // @ts-expect-error what runs at exit is a function
+        onExit(5)
+      },
+    },
+  }),
+  define({
+    ...base,
+    // @ts-expect-error an exit is a step, and a promise is no step
+    exit: async () => {},
+  }),
+  define({
+    ...base,
+    // @ts-expect-error an exit changes nothing of its state, so it gives no change
+    exit: () => ({ at: 'b' }),
+  }),
+]
+
+// holds: handler.no-waiting
+export const notWaiting = [
+  define({
+    ...base,
+    setup: (scope) => {
+      // @ts-expect-error a step does not wait, so it is given no ask: work asks
+      void scope.ask
+      // @ts-expect-error nor a sleep: a timer is set and its expiry is a step
+      void scope.sleep
+      // @ts-expect-error nor outside work to wait for: an answer awaits it, after the step
+      void scope.outside
+      // @ts-expect-error nor work to defer to its end
+      void scope.defer
+      // @ts-expect-error nor a signal: nothing in a step waits to watch one
+      void scope.signal
+      // @ts-expect-error nor the system's signal: work's own is aborted when the system closes
+      void scope.rootSignal
+    },
+    exit: (scope) => {
+      // @ts-expect-error an exit is a step, and is given no ask
+      void scope.ask
+      // @ts-expect-error nor a sleep
+      void scope.sleep
+      // @ts-expect-error nor outside work
+      void scope.outside
+      // @ts-expect-error nor work to defer
+      void scope.defer
+      // @ts-expect-error nor a signal
+      void scope.signal
+      // @ts-expect-error nor the system's signal
+      void scope.rootSignal
+    },
+    on: {
+      GO: (_event, scope) => {
+        // @ts-expect-error a handler is a step, and is given no ask
+        void scope.ask
+        // @ts-expect-error nor a sleep
+        void scope.sleep
+        // @ts-expect-error nor outside work
+        void scope.outside
+        // @ts-expect-error nor work to defer
+        void scope.defer
+        // @ts-expect-error nor a signal
+        void scope.signal
+        // @ts-expect-error nor the system's signal
+        void scope.rootSignal
+        scope.onExit((leaving) => {
+          // @ts-expect-error what runs at exit is a step, and is given no ask
+          void leaving.ask
+          // @ts-expect-error nor a sleep
+          void leaving.sleep
+          // @ts-expect-error nor outside work
+          void leaving.outside
+          // @ts-expect-error nor work to defer
+          void leaving.defer
+          // @ts-expect-error nor a signal
+          void leaving.signal
+          // @ts-expect-error nor the system's signal
+          void leaving.rootSignal
+        })
+      },
+    },
+    answers: {
+      GET: (_args, scope) => {
+        // @ts-expect-error an answer is a step: what it waits for, it awaits
+        void scope.ask
+        // @ts-expect-error nor a signal: what it awaits is given one
+        void scope.signal
+        // @ts-expect-error nor the system's signal
+        void scope.rootSignal
+        return 1
+      },
+    },
+  }),
+]
+
+/** What another ask awaits: its answer is not this one's. */
+declare const another: Awaiting<A['SAVE']>
+
+// holds: answer.awaits
+export const awaiting = [
+  define({
+    ...base,
+    answers: {
+      // What the work gives is the answer
+      GET: (args, { awaits }) => awaits(async () => args.by * 2),
+      // Or what `then` makes of it, in a step with the state's data, and work reports what the ask declares
+      SAVE: (args, { awaits }) =>
+        awaits(
+          async ({ progress, signal }) => {
+            progress({ done: 1 })
+            void signal.aborted
+            return args.text
+          },
+          (text, { data }) => text.length > data.n,
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      // A chain: what `then` returns may await more work, and a failure may be refused as the ask declares
+      GET: (_args, { awaits }) =>
+        awaits(
+          async () => 'x',
+          (x, { awaits }) => awaits(async () => x.length),
+          (failure, { refuse }) => refuse('missing', failure.message),
+        ),
+      // Beside a change
+      SAVE: (_args, { awaits }) =>
+        answered(
+          awaits(async () => true),
+          { at: 'b' },
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({
+      // A two-phase answer's prepare and done may await too
+      GET: answer('GET', {
+        // What it awaits is no input of the work's, which is what it hands on otherwise
+        prepare: (args, { awaits }) => (args.by > 0 ? awaits(async () => 1) : args.by),
+        work: async (input) => input + 1,
+        done: (_outcome, { awaits }) => awaits(async () => 2),
+      }),
+      SAVE: answer('SAVE', {
+        prepare: (args, { awaits }) =>
+          args.text === ''
+            ? answered(
+                awaits(async () => true),
+                { at: 'b' },
+              )
+            : args.text,
+        work: async (input) => input.length > 0,
+        done: () => true,
+      }),
+    }),
+  }),
+  define({
+    ...base,
+    answers: (answer) => ({
+      GET: answer('GET', {
+        // @ts-expect-error what another ask awaits answers within that ask's answer
+        prepare: () => another,
+        work: async () => 1,
+        done: () => 1,
+      }),
+    }),
+  }),
+  define({
+    ...base,
+    answers: {
+      // A failure handled where nothing makes the answer of what the work gives
+      GET: (_args, { awaits }) =>
+        awaits(
+          async () => 1,
+          undefined,
+          (failure, { refuse }) => refuse('missing', failure.message),
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      // @ts-expect-error the work gives the answer where nothing makes it of what it gives
+      GET: (_args, { awaits }) => awaits(async () => 'one'),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      GET: (_args, { awaits }) =>
+        awaits(
+          async () => 'x',
+          // @ts-expect-error what `then` makes is the answer
+          (x) => x,
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      // @ts-expect-error work reports what the ask declares, and this one declares nothing
+      GET: (_args, { awaits }) => awaits(async ({ progress }) => (progress(1), 1)),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      // @ts-expect-error what another ask awaits answers within that ask's answer
+      GET: () => another,
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      // @ts-expect-error the contract's `awaits` is typed by no ask, so it is no typed answer
+      GET: () => untyped(async () => 1),
+    },
+  }),
+]
+
+type Pack = {
+  here: {
+    store: {
+      events: never
+      asks: {
+        GET: { args: { by: number }; answer: 1; refuses: 'missing' }
+        SAVE: { args: { text: string }; answer: string }
+      }
+    }
+    wide: { events: never; asks: { GET: { args: { by: number }; answer: number | string } } }
+    picky: { events: never; asks: { GET: { args: { by: 1 }; answer: number } } }
+    rude: { events: never; asks: { GET: { args: { by: number }; answer: number; refuses: 'missing' | 'other' } } }
+    quiet: { events: never }
+    slow: { events: never; asks: { SAVE: { args: { text: string }; answer: boolean; progress: { done: number } } } }
+    chatty: { events: never; asks: { GET: { args: { by: number }; answer: 1; progress: string } } }
+  }
+  peers: {
+    far: { events: never; asks: { SAVE: { args: { text: string }; answer: boolean; progress: { done: number } } } }
+    backend: { events: never; asks: { GET: { args: { by: number }; answer: number } } }
+    wrong: { events: never; asks: { GET: { args: { by: number }; answer: string } } }
+  }
+  views: {}
+}
+const inNet = stateIn<Pack>()<S, E, A>()
+
+// holds: answer.forward
+export const forwarding = [
+  inNet({ ...base, answers: { GET: (_args, { forward }) => forward('store') } }),
+  inNet({ ...base, answers: { GET: (_args, { forward }) => forward({ peer: 'backend' }) } }),
+  // A state this one started answers what its definition says, which its address does not carry
+  inNet({ ...base, answers: { GET: (_args, { forward, child }) => forward(child('kid')) } }),
+  // Without a net, any address
+  define({ ...base, answers: { GET: (_args, { forward }) => forward('anything') } }),
+  inNet({
+    ...base,
+    answers: {
+      GET: (_args, { forward }) => {
+        // @ts-expect-error a state whose answer is not within this ask's
+        void forward('wide')
+        // @ts-expect-error one that does not take this ask's args
+        void forward('picky')
+        // @ts-expect-error one that may refuse as a kind this ask does not
+        void forward('rude')
+        // @ts-expect-error one that answers nothing of this name
+        void forward('quiet')
+        // @ts-expect-error a name the net does not have
+        void forward('nobody')
+        // @ts-expect-error one that reports what this ask does not, which forwarding would report as this ask's
+        void forward('chatty')
+        // @ts-expect-error a peer whose answer is another
+        void forward({ peer: 'wrong' })
+        return forward('store')
+      },
+      // @ts-expect-error what a state answers under this name is not this ask's answer
+      SAVE: (_args, { forward }) => forward('store'),
+    },
+  }),
+]
+
+// holds: answer.forward-progress
+export const passing = [
+  // What the other reports is reported again as this ask's, which is what forwarding does in one line
+  inNet({ ...base, answers: { SAVE: (_args, { forward }) => forward('slow') } }),
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask, progress }) => {
+          const ended = await ask('slow', 'SAVE', args, (updates) => {
+            for (const update of updates) progress(update)
+          })
+          return ended.ok ? ended.value : false
+        }),
+    },
+  }),
+  // And so is what a peer's ask reports, or a state's this one started, whose definition its address does not carry
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask, progress }) => {
+          const ended = await ask({ peer: 'far' }, 'SAVE', args, (updates) => {
+            for (const update of updates) progress({ done: update.done })
+          })
+          const started = await ask(kid, 'SAVE', args, (updates) => void updates.length)
+          return ended.ok && started.ok ? ended.value : false
+        }),
+    },
+  }),
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask }) => {
+          // @ts-expect-error what is reported is of the type the ask declares
+          const ended = await ask('slow', 'SAVE', args, (updates) => updates.map((update) => update.percent))
+          return ended.ok ? ended.value : false
+        }),
+    },
+  }),
+]
