@@ -299,7 +299,8 @@ const cannotThrow = (env: GraphEnv, node: TS.Node | undefined): boolean => {
     return node.declarationList.declarations.every(
       (each) =>
         ts.isIdentifier(each.name) &&
-        !(node.declarationList.flags & (ts.NodeFlags.Using | ts.NodeFlags.AwaitUsing)) &&
+        // `using` and `await using` both set `Using`; `const` sets only `Const`, which `AwaitUsing` also includes.
+        !(node.declarationList.flags & ts.NodeFlags.Using) &&
         cannotThrow(env, each.initializer),
     )
   if (ts.isIfStatement(node))
@@ -522,16 +523,18 @@ const readBody = (env: GraphEnv, body: TS.Block, unreached: WeakSet<TS.Node>): B
       const clauses = statement.caseBlock.clauses
       // Where what is switched on and every case are each one literal, a case is entered only where it is that one.
       const on = literalKey(env, statement.expression)
-      const keys =
-        on === undefined
-          ? undefined
-          : clauses.map((clause) => (ts.isCaseClause(clause) ? literalKey(env, clause.expression) : 'default'))
-      const decided = keys && !keys.includes(undefined) ? keys : undefined
+      const labels = clauses.map((clause) => (ts.isCaseClause(clause) ? literalKey(env, clause.expression) : 'default'))
+      const decided = on !== undefined && !labels.includes(undefined) ? labels : undefined
       const matched = decided?.some((key) => key === on) ?? false
+      // The first `case` whose value is what is switched on takes it, so one whose value an earlier `case` has is never
+      // switched to, decided or not: it is entered only by falling into it.
+      const repeated = labels.map(
+        (label, i) => label !== undefined && label !== 'default' && labels.slice(0, i).includes(label),
+      )
       let run: Run = { ...NOTHING, falls: !clauses.some((clause) => ts.isDefaultClause(clause)) && !matched }
       let entered = false
       for (const [i, clause] of clauses.entries()) {
-        const direct = !decided || decided[i] === on || (decided[i] === 'default' && !matched)
+        const direct = !repeated[i] && (!decided || decided[i] === on || (decided[i] === 'default' && !matched))
         if (!direct && !entered) {
           for (const each of clause.statements) skip(each)
           continue
@@ -553,14 +556,14 @@ const readBody = (env: GraphEnv, body: TS.Block, unreached: WeakSet<TS.Node>): B
       if (!caught) return undefined
       const body = join(tried, caught)
       if (!statement.finallyBlock) return body
-      // A `finally` runs where what is before it ends in any way, by throwing included.
+      // A `finally` runs where what is before it ends in any way, by throwing included. A `catch` is reached only where
+      // the `try` may throw, so whether the `catch` may is already counted.
       const reached =
         body.falls ||
         body.returns.length > 0 ||
         body.breaks.size > 0 ||
         body.continues.size > 0 ||
-        !cannotThrow(env, statement.tryBlock) ||
-        (catches && !cannotThrow(env, statement.catchClause!.block))
+        !cannotThrow(env, statement.tryBlock)
       if (!reached) {
         skip(statement.finallyBlock)
         return body

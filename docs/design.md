@@ -769,8 +769,10 @@ What it reads:
   typed `never` other than on one branch of a condition or past a `?.`; a branch whose condition is decided the other
   way; a loop's body whose condition is always falsy, or what follows a loop that never ends but by a `break` and has
   none (`while (true)`, `for (;;)`, `do … while (1)`); a `catch` around what cannot throw, which is a `try` that
-  evaluates only what is written out and calls nothing; a `case` that is neither what the `switch` is on nor fallen
-  into, where both are one literal; and a `return` that a `finally` always ending otherwise overrides. A condition is
+  evaluates only what is written out, calls nothing and declares nothing with `using`; a `case` that is neither what
+  the `switch` is on nor fallen into, where both are one literal, and one whose value an earlier `case` has, which the
+  `switch` never takes and only falling into it enters; and a `return` that a `finally` always ending otherwise
+  overrides. A condition is
   decided by its type as TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a
   string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy
   where every member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared

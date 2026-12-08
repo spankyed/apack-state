@@ -30,6 +30,14 @@ const one = 1 as const
 const nought = 0n
 const loose: {} = n
 const obj: object = {}
+const no: false = false
+const nil: null = null
+const big: BigInt = 0n
+const str: String = ''
+const pick = (): boolean => early
+const key = (): string => 'k'
+const kx: 'x' | 'y' = early ? 'x' : 'y'
+const bn: bigint = early ? -1n : 1n
 const sometimes: { yes: true } | undefined = early ? undefined : { yes: true }
 const fail = (): never => {
   throw new Error('failed')
@@ -141,6 +149,28 @@ run([
         [`switch (one) {\ncase 1:\ndefault: return { at: 'b' } }\nreturn { at: 'c' }`, 'b', 'c'],
         [`while (!early) {\nfail()\nreturn { at: 'c' } }\nreturn { at: 'b' }`, 'b', 'c'],
         [
+          `switch (kx) {\ncase 'x': return { at: 'b' }\ncase 'x': return { at: 'c' }\ndefault: return { at: 'b' } }`,
+          'b',
+          'c',
+        ],
+        [
+          `const k = 'x' as const\nswitch (k) {\ncase 'x': return { at: 'b' }\ncase 'x': return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
+        [`try { const o = 1\nreturn { at: 'b' } } catch { return { at: 'c' } }`, 'b', 'c'],
+        [`if (str ? void 0 : no) return { at: 'c' }\nreturn { at: 'b' }`, 'b', 'c'],
+        [`for (const k in {}) { void k\nreturn { at: 'c' } }\nreturn { at: 'b' }`, 'b', 'c'],
+        [`if (pick()) return { at: 'b' }\ndo {} while (fail())\nreturn { at: 'c' }`, 'b', 'c'],
+        [`if (pick()) return { at: 'b' }\nwhile (fail()) { return { at: 'c' } }\nreturn { at: 'c' }`, 'b', 'c'],
+        [
+          `if (pick()) return { at: 'b' }\nswitch (fail()) {\ncase 1: return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
+        [`if (pick()) return { at: 'b' }\nif (fail()) return { at: 'c' }\nreturn { at: 'c' }`, 'b', 'c'],
+        [`if (no || nil) return { at: 'c' }\nreturn { at: 'b' }`, 'b', 'c'],
+        [
           `for (const each of [early]) {\nif (!each) throw new Error('x')\nelse continue\nreturn { at: 'c' } }\nreturn { at: 'b' }`,
           'b',
           'c',
@@ -180,6 +210,18 @@ run([
         `out: { if (early) break out\nreturn { at: 'b' } }\nreturn { at: 'c' }`,
         `const later = () => fail()\nvoid later\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
         `function later() {\nfail() }\nvoid later\nif (!early) return { at: 'b' }\nreturn { at: 'c' }`,
+        `if (big) return { at: 'b' }\nreturn { at: 'c' }`,
+        `if (str) return { at: 'b' }\nreturn { at: 'c' }`,
+        `if (no ?? true) return { at: 'b' }\nreturn { at: 'c' }`,
+        `try { let o = { [key()]: 1 }\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
+        `try { using r = {} as Disposable\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
+        `try { for (let i = key(); false; ) {}\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
+        `x: y: do { if (pick()) continue x\nreturn { at: 'b' } } while (false)\nreturn { at: 'c' }`,
+        `switch (bn) {\ncase 1n: return { at: 'b' }\ncase -1n: return { at: 'c' } }\nreturn { at: 'b' }`,
+        `switch (kx) {\ncase 'x':\ncase 'x': return { at: 'b' }\ndefault: return { at: 'c' } }`,
+        `switch (n) {\ncase n + 1: return { at: 'b' }\ncase n: return { at: 'c' } }\nreturn { at: 'b' }`,
+        `x: y: z: do { if (pick()) continue x\nreturn { at: 'b' } } while (false)\nreturn { at: 'c' }`,
+        `if (early) { try { fail() } finally { return { at: 'b' } } }\nreturn { at: 'c' }`,
       ]) {
         const graph = await ranHandler(handled(body))
         strictEqual(graph.complete, true, `${body}: ${messages(graph).join('; ')}`)
@@ -223,7 +265,7 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(moves(part), ['GO → b | c'])
       // Not read: one return of the builder makes `done` by a function written out, the other by one it is handed.
       const source = `${BESIDE}
-const pick = () => (): { at: 'c' } => ({ at: 'c' })
+const handed = () => (): { at: 'c' } => ({ at: 'c' })
 type Shape = { states: { a: {}; b: {}; c: {} } }
 export const s = state<Shape>()({
   initial: 'a',
@@ -231,7 +273,7 @@ export const s = state<Shape>()({
     a: {
       loads(load) {
         if (early) return { got: load({ work: async () => 1, done: () => ({ at: 'b' }) }) }
-        return { got: load({ work: async () => 1, done: pick() }) }
+        return { got: load({ work: async () => 1, done: handed() }) }
       },
     },
     b: {},
