@@ -1,6 +1,6 @@
 // What work is given and what it reports, each refusal under the `@ts-expect-error` that fails the build if it
 // compiles. Nothing here runs.
-import { state } from '../door/index.ts'
+import { state, type Work } from '../door/index.ts'
 
 type Ids = { data: { id: string; ids: string[]; bytes: number } }
 const ids = state<Ids>()
@@ -143,16 +143,16 @@ export const keyed = [
     data,
     loads: (load) => ({
       each: load({
-        each: (data) => data.ids,
+        each: 'ids',
         work: (_input, { progress }: { progress: (update: string) => void }) => (progress('a'), 1),
         progress: (update, { key }) => ({ data: { id: `${key}:${update}` } }),
         done: () => {},
       }),
       once: load({
         work: (_input, { progress }: { progress: (update: string) => void }) => (progress('a'), 1),
-        progress: (_update, { key }) => {
+        progress: (_update, scope) => {
           // @ts-expect-error one with no key is handed none
-          const text: string = key
+          const text: string = scope.key
           void text
         },
         done: () => {},
@@ -185,5 +185,50 @@ export const answering = [
         done: () => undefined,
       }),
     }),
+  }),
+]
+
+// Work that declares no progress is handed none, so it is called with what it may stop on and ask alone
+declare const scope: Parameters<Work<string, number, unknown>>[1]
+const ping: Work<string, number> = (id) => id.length
+const counting: Work<string, number, number> = (id, { progress }) => (progress(1), id.length)
+
+// holds: work.no-progress-unneeded
+export const progressless = [
+  ping('u1', { signal: scope.signal, ask: scope.ask }),
+  // @ts-expect-error work that declares progress is handed somewhere to report it
+  counting('u1', { signal: scope.signal, ask: scope.ask }),
+  counting('u1', { signal: scope.signal, ask: scope.ask, progress: () => {} }),
+  state<{ data: { id: string } }>()({
+    data: { id: '' },
+    loads: (load) => ({
+      plain: load({
+        work: (_input, { progress }) => {
+          // @ts-expect-error there is no progress to report, so nothing is called
+          progress(1)
+          // @ts-expect-error and what stands for it is nothing, not a value of every type
+          const leaked: string = progress
+          return leaked
+        },
+        done: () => {},
+      }),
+      none: load({
+        work: (_input, { progress }) => {
+          const none: undefined = progress
+          return none
+        },
+        done: () => {},
+      }),
+    }),
+    run: (run) =>
+      run({
+        work: (_input, { progress }) => {
+          // @ts-expect-error nor in a run
+          progress(1)
+          // @ts-expect-error nor is it anything a run could use
+          const leaked: string = progress
+          return leaked
+        },
+      }),
   }),
 ]

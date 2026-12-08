@@ -19,9 +19,7 @@ const counter = state()({
 })
 const list = state()({
   data: { keys: ['a'] },
-  starts: (start) => ({
-    item: start({ from: ['keys'], each: (data) => data.keys, state: counter }),
-  }),
+  starts: (start) => ({ item: start({ each: 'keys', state: counter }) }),
   on: { KEYS: (event) => ({ data: { keys: event.keys } }) },
 })
 

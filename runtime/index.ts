@@ -2,7 +2,7 @@
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
 import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
-import type { AskEnded, Asks, AskShape, DataAt, Net, Paths, Shape, State } from '../door/index.ts'
+import type { AskEnded, Asks, AskShape, DataAt, Net, Paths, Read, Shape, State } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
 export type { Clock, Store, Tie }
@@ -30,13 +30,19 @@ export type Owned<S extends Shape = Shape, E extends AnyEvent = never, A extends
   readonly [OWNED]: true
 }
 
-/** What a reader is shown of a state: where it is, and the fields of the states on the way there. */
+/**
+ * What a reader is shown of a state: where it is, and the fields of the states on the way there, frozen through, so
+ * nothing of them is written at any depth.
+ */
 export type Shown<S> = [Paths<S>] extends [never]
-  ? { readonly at: ''; readonly data: Readonly<DataAt<S, ''>> }
-  : { [P in Paths<S>]: { readonly at: P; readonly data: Readonly<DataAt<S, P>> } }[Paths<S>]
+  ? { readonly at: ''; readonly data: Read<DataAt<S, ''>> }
+  : { [P in Paths<S>]: { readonly at: P; readonly data: Read<DataAt<S, P>> } }[Paths<S>]
 
-/** What a state must be given to be started: nothing, where its shape marks no field as given. */
-export type Giving<S> = S extends { readonly given: infer G } ? [given: G] : []
+/**
+ * What a state must be given to be started: nothing, where its shape marks no field as given, and otherwise every
+ * field it marks, an optional one included.
+ */
+export type Giving<S> = S extends { readonly given: infer G } ? [given: Required<G> | Read<Required<G>>] : []
 
 /** How an ask of `Q` ends. */
 export type Ended<Q extends AskShape> = AskEnded<Q>
@@ -184,14 +190,15 @@ export interface System<N extends Net = never> {
   readonly drain: (owner: string) => Promise<readonly string[]>
   /**
    * Sends a state an event. It settles once the step the event began has left, so what is read then is what that
-   * step left or later; or once it is taken where it began no step; or once the system has closed.
+   * step left or later; or once it is taken where it began no step; or once the system has closed. What is sent may
+   * be what was read from a state, as it is.
    */
-  readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: E) => Promise<void>
+  readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => Promise<void>
   /** Asks a state. `how` says what it is delivered as, and the step of another system that caused it. */
   readonly ask: <A extends Asks, Q extends keyof A & string>(
     of: Handle<Shape, never, A>,
     name: Q,
-    args: A[Q]['args'],
+    args: NoInfer<Read<A[Q]['args']>>,
     progress?: (updates: readonly A[Q]['progress'][]) => void,
     how?: Delivering,
   ) => Asking<A[Q]>

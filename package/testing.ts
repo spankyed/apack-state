@@ -2,7 +2,7 @@
 // defect, two systems joined as a backend and its window are, and runs of events drawn from a seed.
 
 import type { AnyEvent, Def } from '../contract/index.ts'
-import type { Asks, Shape, State } from '../door/index.ts'
+import type { Asks, Read, Shape, State } from '../door/index.ts'
 import type { Clock, Defect, Giving, Handle, Shown, System } from '../runtime/index.ts'
 import { system as made } from './index.ts'
 import { seeded, type Random } from './random.ts'
@@ -201,7 +201,7 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks> = {
   /** Sets up what the state runs among, on the system and the clock of the run, before the state is started. */
   readonly around?: (system: System, clock: ManualClock) => void
   /** Holds after every step that changed anything: what is read of the state then, and what was sent so far. */
-  readonly always: (shown: Shown<S> | undefined, sent: readonly E[]) => void
+  readonly always: (shown: Shown<S> | undefined, sent: readonly Read<E>[]) => void
   /** How many events a run sends, how many runs there are, and the seed the first is drawn from. */
   readonly steps: number
   readonly runs: number
@@ -225,8 +225,10 @@ export const fromEvents = async <S extends Shape, E extends AnyEvent, A extends 
   for (let run = 0; run < options.runs; run++) {
     const seed = (options.seed + run) >>> 0
     const random = seeded(seed)
-    const events = Array.from({ length: options.steps }, () => (makers[random.pick(types)] as (r: Random) => E)(random))
-    const sent: E[] = []
+    const events = Array.from({ length: options.steps }, () =>
+      (makers[random.pick(types)] as (r: Random) => Read<E>)(random),
+    )
+    const sent: Read<E>[] = []
     let failed: { readonly error: unknown } | undefined
     const fail = (error: unknown): void => void (failed ??= { error })
     const clock = manualClock()

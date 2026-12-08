@@ -22,12 +22,7 @@ export const board = state<Board, BoardEvent>()({
   data: { title: 'Board', items: {} },
   initial: 'list',
   starts: (start) => ({
-    card: start({
-      from: ['items'],
-      each: (data) => Object.keys(data.items),
-      args: (data, key) => ({ id: key, label: data.items[key] ?? '' }),
-      state: card,
-    }),
+    card: start({ each: 'items', args: (key, data) => ({ id: key, label: data.items[key] ?? '' }), state: card }),
   }),
   on: {
     ADD: ({ id, label }, { data }) => ({ data: { items: { ...data.items, [id]: label } } }),

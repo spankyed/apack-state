@@ -123,6 +123,7 @@ export const following = [
       all: follow({
         feature: 'notes',
         view: 'all',
+        from: ['n'],
         args: (d) => ({ page: d.n }),
         updated: (rows) => ({ data: { rows } }),
       }),

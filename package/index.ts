@@ -30,6 +30,7 @@ export {
   type Net,
   type Outcome,
   type PreparedWith,
+  type Read,
   type Scope,
   type Shape,
   type Started,

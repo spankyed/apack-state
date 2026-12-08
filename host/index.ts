@@ -377,7 +377,10 @@ export const host = (ports: Ports): Host => {
     calls(
       'release',
       hold,
-      () => holding.release(holding.kept),
+      () => {
+        const { release, kept } = holding
+        return release(kept)
+      },
       () => land(() => {}),
     )
   }
@@ -557,7 +560,7 @@ export const host = (ports: Ports): Host => {
       case 'launch': {
         const controller = new AbortController()
         const signal = controller.signal
-        const work = output.work
+        const { work, fn } = output
         signals.set(work, controller)
         live.add(work)
         let asked = 0
@@ -566,7 +569,7 @@ export const host = (ports: Ports): Host => {
           'work',
           work,
           () =>
-            output.fn(output.input, {
+            fn(output.input, {
               signal,
               progress: (update) => report(work, update),
               ask: (to, ask, args) => {
@@ -599,7 +602,7 @@ export const host = (ports: Ports): Host => {
       case 'acquire': {
         const controller = new AbortController()
         const signal = controller.signal
-        const hold = output.hold
+        const { hold, fn } = output
         const holding: Holding = { release: output.release, state: 'acquiring', kept: undefined, released: false }
         signals.set(hold, controller)
         holdings.set(hold, holding)
@@ -609,7 +612,7 @@ export const host = (ports: Ports): Host => {
           'acquire',
           hold,
           () =>
-            output.fn(output.input, {
+            fn(output.input, {
               signal,
               report: (event) => {
                 if (live.has(hold)) send({ kind: 'reported', hold, event })
@@ -636,7 +639,10 @@ export const host = (ports: Ports): Host => {
         calls(
           'release',
           hold,
-          () => output.fn(holding?.kept),
+          () => {
+            const { fn } = output
+            return fn(holding?.kept)
+          },
           (how) =>
             land(() => {
               holdings.delete(hold)

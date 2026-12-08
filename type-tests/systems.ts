@@ -62,7 +62,7 @@ export const asSystems = [
 const kid = state<{ data: { n: number } }, { type: 'INC' }>()({ data: { n: 0 } })
 const parent = state<{ data: { keys: readonly string[] } }>()({
   data: { keys: [] },
-  starts: (start) => ({ kid: start({ from: ['keys'], each: (data) => data.keys, state: kid }) }),
+  starts: (start) => ({ kid: start({ each: 'keys', state: kid }) }),
 })
 declare const sys: System
 declare const child: Child
