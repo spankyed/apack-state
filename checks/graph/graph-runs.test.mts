@@ -139,6 +139,12 @@ run([
         [`do { return { at: 'b' } } while (0)\nreturn { at: 'c' }`, 'b', 'c'],
         [`outer: do { for (;;) { continue outer } } while (0)\nreturn { at: 'b' }\nreturn { at: 'c' }`, 'b', 'c'],
         [`switch (one) {\ncase 1:\ndefault: return { at: 'b' } }\nreturn { at: 'c' }`, 'b', 'c'],
+        [`while (!early) {\nfail()\nreturn { at: 'c' } }\nreturn { at: 'b' }`, 'b', 'c'],
+        [
+          `for (const each of [early]) {\nif (!each) throw new Error('x')\nelse continue\nreturn { at: 'c' } }\nreturn { at: 'b' }`,
+          'b',
+          'c',
+        ],
       ]
       for (const [body, to, never] of programs) {
         const graph = await ranHandler(handled(body))
