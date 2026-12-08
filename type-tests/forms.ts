@@ -3,7 +3,7 @@
 // written as an edit of a draft, a load that asks, and a state another started, reached by the name and key it was
 // started under. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, stateIn, type Each, type State } from '../door/index.ts'
+import { state, stateIn, type Each, type Started, type State } from '../door/index.ts'
 import type { ChildOf, HandleOf, System } from '../runtime/index.ts'
 import type { BoundTo } from '../package/vue.ts'
 
@@ -101,6 +101,11 @@ export const effects = [
   }),
   state<Watching, E, {}, Seen>()({
     data: { topic: 't', seen: 0 },
+    // @ts-expect-error what is undone is a function
+    effect: ({ onExit }) => void onExit(1),
+  }),
+  state<Watching, E, {}, Seen>()({
+    data: { topic: 't', seen: 0 },
     // @ts-expect-error an effect changes no field: what it raises does
     effect: () => ({ data: { seen: 1 } }),
   }),
@@ -157,7 +162,13 @@ type Picking = {
   states: { idle: {}; open: { data: { since: number } }; asking: { given: { why: string } } }
 }
 const picking = { items: [], picked: [], byId: {} }
+type Counting = { data: { count: number; next: () => number } }
 export const drafts = [
+  // A field that is a function is held as it is, so a draft calls it
+  state<Counting, E>()({
+    data: { count: 0, next: () => 1 },
+    on: { GO: () => ({ data: (draft) => void (draft.count = draft.next()) }) },
+  }),
   state<Picking, E>()({
     data: picking,
     initial: 'idle',
@@ -423,6 +434,57 @@ export const children = [
   }),
 ]
 
+// A definition starts each state its shape says, as that state, and no other
+type Plain = { data: { n: number } }
+type Counts = { COUNT: { args: undefined; answer: number } }
+const plainKid = state<Plain, { type: 'A' }, Counts>()({
+  data: { n: 0 },
+  answers: { COUNT: (_args, { data }) => data.n },
+})
+const wider = state<Plain, { type: 'A' } | { type: 'B' }, Counts>()({
+  data: { n: 0 },
+  answers: { COUNT: (_args, { data }) => data.n },
+})
+type Ids = { readonly ids: readonly string[] }
+export const exactly = [
+  state<{ data: Ids; starts: { one: typeof plainKid } }>()({
+    data: { ids: [] },
+    starts: (start) => ({ one: start({ state: plainKid }) }),
+  }),
+  // Where the shape says nothing of what a state starts, it may start any
+  state<{ data: Ids }>()({ data: { ids: [] }, starts: (start) => ({ any: start({ state: plainKid }) }) }),
+  state<{ data: Ids; starts: { one: typeof plainKid } }>()({
+    data: { ids: [] },
+    // @ts-expect-error a state its shape does not say it starts
+    starts: (start) => ({ one: start({ state: plainKid }), two: start({ state: plainKid }) }),
+  }),
+  state<{ data: Ids; initial: 'open'; states: { open: { starts: { one: typeof plainKid } } } }>()({
+    data: { ids: [] },
+    initial: 'open',
+    states: {
+      open: {
+        // @ts-expect-error nor a state inside one
+        starts: (start) => ({ one: start({ state: plainKid }), two: start({ state: plainKid }) }),
+      },
+    },
+  }),
+  stateIn<{ here: {}; peers: {}; views: Record<never, never> }>()<{ data: Ids; starts: { one: typeof plainKid } }>()({
+    data: { ids: [] },
+    // @ts-expect-error nor in a net
+    starts: (start) => ({ one: start({ state: plainKid }), two: start({ state: plainKid }) }),
+  }),
+  state<{ data: Ids; starts: { one: typeof plainKid; two: typeof plainKid } }>()({
+    data: { ids: [] },
+    // @ts-expect-error a state the shape says it starts is defined
+    starts: (start) => ({ one: start({ state: plainKid }) }),
+  }),
+  state<{ data: Ids; starts: { one: typeof wider } }>()({
+    data: { ids: [] },
+    // @ts-expect-error a state that takes fewer events is not the state the shape says
+    starts: (start) => ({ one: start({ state: plainKid }) }),
+  }),
+]
+
 // In a net, the address `child` gives is told and asked as the state it is
 type Pack = {
   here: { parent: { events: E } }
@@ -446,7 +508,21 @@ export const netted = [
     },
     states: { closed: {}, open: { starts: (start) => ({ helper: start({ state: helper }) }) } },
   }),
+  stateIn<Pack>()<{ data: { count: number } }>()({
+    data: { count: 0 },
+    loads: (load) => ({
+      count: load({
+        // What a state another started answers is what its shape says
+        work: async (_input: undefined, { ask }) => {
+          const ended = await ask(startedOne, 'COUNT', undefined)
+          return ended.ok ? (ended.value satisfies number) : 0
+        },
+        done: (ended) => (ended.ok ? { data: { count: ended.value } } : undefined),
+      }),
+    }),
+  }),
 ]
+declare const startedOne: Started<KidShape, KidEvents, { COUNT: { args: undefined; answer: number } }>
 
 // A system reaches a state another started the same way, by the handle of the one that started it
 declare const sys: System
@@ -454,6 +530,8 @@ declare const parentHandle: HandleOf<State<ParentShape, E, {}>>
 export const fromOutside = [
   sys.read(sys.child(parentHandle, 'kids', 'a'))?.data.n satisfies number | undefined,
   sys.send(sys.child(parentHandle, 'one'), { type: 'INC' }),
+  // and one a state inside it starts
+  sys.send(sys.child(parentHandle, 'helper'), { type: 'POKE' }),
   // @ts-expect-error a state started for each key is reached by its key
   sys.child(parentHandle, 'kids'),
   // @ts-expect-error a name the state does not start
@@ -487,6 +565,7 @@ type Files = {
       asks: {
         READ: { args: { path: string }; answer: string; refuses: 'missing'; progress: { read: number } }
         LIST: { args: undefined; answer: readonly string[] }
+        SAVE: { args: { page: number } | undefined; answer: number }
       }
     }
     log: { events: { type: 'LINE'; line: string } }
@@ -526,6 +605,15 @@ export const asking = [
       }),
       // An ask that takes nothing is asked with nothing
       list: load('files', 'LIST', { done: () => {} }),
+      // and one that may take something, with it or without
+      save: load('files', 'SAVE', { args: () => ({ page: 1 }), done: () => {} }),
+      saveAll: load('files', 'SAVE', { done: () => {} }),
+      // Work that asks hears what the answer reports as it is worked out
+      reading: load({
+        work: async (_input: undefined, { ask }) =>
+          ask('files', 'READ', { path: '' }, (update) => void (update.read satisfies number)),
+        done: () => {},
+      }),
       rows: load('brain', 'SURFACE', {
         args: () => ({ surface: 'notes' }),
         done: (ended) => (ended.ok ? { data: { rows: ended.value.rows } } : undefined),
@@ -560,6 +648,21 @@ export const asking = [
     data: text,
     // @ts-expect-error what it asks with is the ask's arguments
     loads: (load) => ({ text: load('files', 'READ', { args: () => ({ path: 1 }), done: () => {} }) }),
+  }),
+  reader({
+    data: text,
+    // @ts-expect-error a page is a number
+    loads: (load) => ({ save: load('files', 'SAVE', { args: () => ({ page: 'one' }), done: () => {} }) }),
+  }),
+  reader({
+    data: text,
+    loads: (load) => ({
+      reading: load({
+        // @ts-expect-error the answer reports how much is read, and nothing else
+        work: async (_input: undefined, { ask }) => ask('files', 'READ', { path: '' }, (update) => update.nope),
+        done: () => {},
+      }),
+    }),
   }),
   reader({
     data: text,
@@ -636,6 +739,16 @@ type Overlap = {
   peers: { shell: { events: never } }
   views: Record<never, never>
 }
+type Lone = { here: { notes: { events: { type: 'SAVE' } } }; peers: {}; views: Record<never, never> }
+// @ts-expect-error `notes` is a state of the system, so it is no peer, and told by name it is the state
+export const both = stateIn<Lone>({ peers: { notes: true } })<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+})
+export const lone = stateIn<Lone>()<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+})
 export const options: readonly unknown[] = [
   stateIn<Files>({ peers: { shell: true, brain: true } }),
   // @ts-expect-error a peer of the net left out is a name that would be told as a state of this system
@@ -645,6 +758,9 @@ export const options: readonly unknown[] = [
   // @ts-expect-error a net with peers is given them
   stateIn<Files>(),
   stateIn<Pack>(),
+  stateIn<Pack>({ peers: {} }),
+  // @ts-expect-error a net with no peers names none
+  stateIn<{ here: {}; peers: {}; views: Record<never, never> }>({ peers: { window: true } }),
   // @ts-expect-error a name that is both a state of the system and a peer of it is neither
   stateIn<Overlap>({ peers: { shell: true } }),
 ]

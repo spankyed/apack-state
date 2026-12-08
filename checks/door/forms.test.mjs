@@ -738,6 +738,44 @@ for (const [name, kernel] of kernels) {
     equal(defects, [])
   })
 
+  test(`${name}: a cleanup that throws as its work is dropped is a defect, once every other has run`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const gate = later()
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            run: (run) =>
+              run({
+                work: async (_input, { defer }) => {
+                  defer(() => did.push('first deferred'))
+                  defer(() => {
+                    throw new Error('could not unlock')
+                  })
+                  await gate.promise
+                },
+                done: () => {},
+              }),
+          },
+          off: {},
+        },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    sys.send(s, { type: 'OFF' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    equal(did, ['first deferred'])
+    equal(defects.length, 1, defects.join('; '))
+    ok(/the work of s failed outside its outcome: could not unlock/.test(defects[0]), defects[0])
+    gate.resolve()
+    await sys.settled()
+    equal(defects.length, 1, 'and it is reported once, not again as the work ends')
+  })
+
   test(`${name}: what work defers once it was dropped runs at once`, async (t) => {
     const { sys } = make(t, kernel)
     const did = []

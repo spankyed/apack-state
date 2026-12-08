@@ -296,6 +296,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'work.reports-a-defect',
+    says: 'Work may report what went wrong that no outcome of it can carry, and the host makes it a defect of the state the work is of, with what was thrown: while the work runs, and once it is dropped, when nothing hears how it ends.',
+    from: 'review of pull request 216',
+    needs: HOSTED,
+  },
+  {
     id: 'work.asks-a-peer',
     says: 'What work asks of a peer is asked of what is outside, with the step that launched the work, and of the first system this one is joined to. It ends once: with the first answer it is told, or, where none came, given up once when the work ends, is dropped or its system closes. A peer nothing asks is unavailable.',
     from: 'apack: a window state asks a backend system',
@@ -657,7 +663,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.work-defers',
-    says: 'Work is given `defer(fn)`: what it defers runs last first, and once, when the work ends or is dropped, whichever is first, and `defer` gives a way to take it back. A cleanup that throws fails the work, once every other has run.',
+    says: 'Work is given `defer(fn)`: what it defers runs last first, and once, when the work ends or is dropped, whichever is first, and `defer` gives a way to take it back. A cleanup that throws fails the work, once every other has run; one that throws as the work is dropped, when nothing hears how it ends, is reported as a defect of its state.',
     from: `${API}, work`,
     needs: { ...TYPES, exemplar: 2 },
   },
@@ -669,13 +675,13 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them, as the state the shape says and one for each key where it says `Each`. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`; one whose shape says nothing of what it starts may start any. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
     from: `${API}, starts`,
     needs: TYPES,
   },
   {
     id: 'door.names-one-way',
-    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, and a name that is both a state of the system and a peer of it is refused.',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused.',
     from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
     needs: TYPES,
   },

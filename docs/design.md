@@ -485,13 +485,16 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   that entered the state has handled everything before it, and not at all for a state left before its turn came.
   `setup` stays for what a step may do on entry and moves nowhere.
 - **Work is given `defer(fn)`**: what it defers runs last first, once, when the work ends or is dropped, whichever is
-  first. A cleanup that throws fails the work once every other has run. A step has no `defer` and no signal: it is
-  over before anything could abort it, and what is undone as a state is left is an effect's.
+  first. A cleanup that throws fails the work once every other has run. One that throws as the work is dropped is a
+  defect of its state, reported through the work's `defect`, since nothing hears how dropped work ends. A step has no
+  `defer` and no signal: it is over before anything could abort it, and what is undone as a state is left is an
+  effect's.
 - **A shape may say what a state starts**: `starts: { name: State | Each<State> }`. A definition of that shape
-  defines each of them, as the state the shape says, one for each key where it says `Each` and one where it does not.
+  defines each of them and no other, as the state the shape says, one for each key where it says `Each` and one where
+  it does not.
   `child(name, key)` then takes the names started on this state or one above it, with a key where it is one of many
   and none where it is one, and a system's `sys.child(handle, name, key)` and a window's `child(name, key)` take the
-  same and give a handle typed as that state. Where no shape on the path says, `child` takes any name, as before.
+  same and give a handle typed as that state. Where no shape on the path says, `child` takes any name.
 
 An exemplar is something apack does today, written on the door and run on the reference by a small host
 (`exemplars/host.ts`) that does what each output asks. Five are here, and what each settled:
@@ -682,12 +685,21 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   a step on entry that may move, and `effect` for what is outside, undone as the state is left. Each of the two new
   ones is expanded by the door into what the contract has, so a kernel has neither.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
-  peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them.
+  peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
+  with no peers need not be given the record, and one given it names none.
+- **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
+  its definition writes, and a compiler checks what a function gives by assignability alone, so a start the shape does
+  not say would pass. `state` and `stateIn` take the definition as a type of its own, bounded by what the shape allows,
+  and refuse one whose `starts`, at any depth, names a start its shape does not.
 - **Work's `ask` takes what to do with the answer's progress, as a fourth argument of the contract's.** The host
   forwards each update while the work that asked is live. It is what a load that asks needs to hand `progress` what
   the answer reports, and nothing else in the contract moved for it.
-- **A window's `child` is `child(name, key?)`**, typed by the shape of the state it is asked of, and the definition
-  it once took as a third argument is gone.
+- **Work is given `defect(error)`, in the contract's work scope**, for what went wrong that no outcome of it can carry.
+  The host reports it as a defect of the state the work is of, whether or not the work is still live. A cleanup that
+  `defer` ran as the work was dropped is what needs it: the kernels discard what dropped work ends with, so its
+  failure had nowhere to go, where an effect's has the hold's release.
+- **A window's `child` is `child(name, key?)`**, typed by the shape of the state it is asked of, and takes no
+  definition.
 - **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test
   for. The host does not abort with it: a signal's reason is the platform's.
 

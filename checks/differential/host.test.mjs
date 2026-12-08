@@ -1230,6 +1230,66 @@ for (const [name, kernel] of kernels) {
     })
   }
 
+  for (const drops of ['the system closes', 'its asker goes']) {
+    // holds: work.reports-a-defect
+    test(`${name}: work that has been dropped when ${drops} still reports what its outcome cannot carry`, async () => {
+      const defects = []
+      const store = {
+        watermark: false,
+        unit: (run) => run(),
+        committed: () => 0,
+        durable: () => 0,
+        watch: () => () => {},
+      }
+      const h = host({
+        kernel,
+        store,
+        clock: { now: () => 0, after: () => () => {} },
+        outside: { defect: (defect) => void defects.push(defect) },
+      })
+      h.start(
+        's',
+        define({
+          answers: {
+            SLOW: {
+              work: (_input, { signal, defect }) => {
+                defect(new Error('half done'))
+                signal.addEventListener('abort', () => defect(new Error('could not unlock')))
+                return new Promise(() => {})
+              },
+              done: () => 'done',
+            },
+          },
+        }),
+      )
+      const asking = h.ask('s', 'SLOW')
+      const turns = async () => {
+        for (let turn = 0; turn < 4; turn += 1) await new Promise((next) => setImmediate(next))
+      }
+      await turns()
+      equal(
+        defects.map(({ message, ref }) => [ref, message]),
+        [['s', 'the work of s failed outside its outcome: half done']],
+        'work that runs reports one as a defect of its state',
+      )
+      if (drops === 'the system closes') h.close('it was stopped')
+      else asking.gone()
+      await turns()
+      equal(
+        defects.map(({ message, ref }) => [ref, message]),
+        [
+          ['s', 'the work of s failed outside its outcome: half done'],
+          ['s', 'the work of s failed outside its outcome: could not unlock'],
+        ],
+        'and once it is dropped, what it reports still reaches the host as a defect of its state',
+      )
+      ok(
+        defects.every((defect) => defect.error instanceof Error),
+        'with what it threw',
+      )
+    })
+  }
+
   // holds: reconcile.follows-data
   test(`${name}: rows a view hands as it is followed reach the state, and one they end is stopped`, async (t) => {
     const orders = await everyOrder((schedule) => {

@@ -63,6 +63,12 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
           () =>
             output.fn(output.input, {
               signal,
+              defect: (error) =>
+                void outputs.push({
+                  kind: 'defect',
+                  ref: output.ref,
+                  message: `the work of ${output.ref} failed outside its outcome: ${error instanceof Error ? error.message : String(error)}`,
+                }),
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
               ask: (to, name, args, progress) =>
                 new Promise((resolve) => {

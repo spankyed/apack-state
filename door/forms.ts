@@ -132,16 +132,19 @@ const onAbort = (signal: Signal, then: () => void): void => {
 
 /**
  * Work, given `defer`: what it defers runs, last first, when the work ends or is dropped, whichever is first. A
- * cleanup that throws fails the work, once all have run.
+ * cleanup that throws fails the work, once all have run. Nothing hears how dropped work ends, so one that throws as
+ * the work is dropped is reported as a defect instead.
  */
 const deferring = (fn: unknown): unknown => {
   if (typeof fn !== 'function') return fn
   return (input: unknown, scope: WorkScope): unknown => {
     const deferred = cleanups()
-    let dropped: { readonly threw: true; readonly error: unknown } | undefined
-    onAbort(scope.signal, () => void (dropped = deferred.run()))
+    onAbort(scope.signal, () => {
+      const threw = deferred.run()
+      if (threw !== undefined) scope.defect(threw.error)
+    })
     const end = <T>(value: T): T => {
-      const threw = deferred.run() ?? dropped
+      const threw = deferred.run()
       if (threw !== undefined) throw threw.error
       return value
     }

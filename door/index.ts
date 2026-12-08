@@ -639,6 +639,23 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
       }
     }
 
+/**
+ * What refuses a definition `D` that starts a state its shape `S` does not say it starts, at the `starts` that does,
+ * wherever it is. Where the shape says nothing of what a state starts, it may start any.
+ */
+type OnlyStarts<D, S> = (D extends { readonly starts: (...given: never) => infer B }
+  ? [keyof StartsOf<S>] extends [never]
+    ? unknown
+    : [Exclude<keyof B, keyof StartsOf<S>>] extends [never]
+      ? unknown
+      : { readonly starts: `starts what its shape does not say: ${Exclude<keyof B, keyof StartsOf<S>> & string}` }
+  : unknown) &
+  (D extends { readonly states: infer T }
+    ? S extends { readonly states: infer Below }
+      ? { readonly states: { readonly [K in keyof T & keyof Below]: OnlyStarts<T[K], Below[K]> } }
+      : unknown
+    : unknown)
+
 interface Follow<
   R,
   H extends string,
@@ -872,7 +889,7 @@ const plain = (typed: Readonly<Record<string, unknown>>): Def => {
  */
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  (def: Typed<S, '', S, E, A, I>): State<S, E, A> =>
+  <D extends Typed<S, '', S, E, A, I>>(def: D & OnlyStarts<D, S>): State<S, E, A> =>
     define(forms(plain(def as Readonly<Record<string, unknown>>))) as State<S, E, A>
 
 // ---- A definition that says what it can reach ----
@@ -1016,7 +1033,8 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
 
 /**
  * What a definition in a net is told of it at run time: how a name it writes is the name its system knows, and which
- * names are peers, each of the net's peers and no other. A net with peers says so; one with none need not.
+ * names are peers, each of the net's peers and no other. A net with peers says so; one with none need not, and if it
+ * does, names none.
  */
 export type NetOptions<N extends Net> = {
   /**
@@ -1026,7 +1044,7 @@ export type NetOptions<N extends Net> = {
   readonly resolve?: (name: string) => string
 } & ([keyof N['here'] & keyof N['peers']] extends [never]
   ? [keyof N['peers']] extends [never]
-    ? { readonly peers?: None }
+    ? { readonly peers?: { readonly [K in string]?: never } }
     : { readonly peers: { readonly [K in keyof N['peers']]: true } }
   : {
       readonly peers: {
@@ -1046,7 +1064,7 @@ export const stateIn =
     ...options: [keyof N['peers']] extends [never] ? [options?: NetOptions<N>] : [options: NetOptions<N>]
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  (def: Typed<In<S, N>, '', In<S, N>, E, A, I>): State<S, E, A> => {
+  <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(def: D & OnlyStarts<D, S>): State<S, E, A> => {
     const [given] = options
     const made = forms(plain(def as Readonly<Record<string, unknown>>))
     const peers = new Set(Object.keys((given?.peers ?? {}) as Table))

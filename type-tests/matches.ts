@@ -6,6 +6,7 @@ import { state } from '../door/index.ts'
 import {
   Cancelled,
   type AnyState,
+  type Asks,
   type AsksOf,
   type Each,
   type EventsOf,
@@ -207,6 +208,12 @@ export type _msgAnyAsksState = Check<
     Matches<State<{}, PingEvent, any>, { events: PingEvent; asks: CounterAsks }>,
     'state is untyped (AnyState or any events/asks)'
   >
+>
+type EveryAsk = State<{ data: { n: number } }, { type: 'A' }, Asks>
+// @ts-expect-error nor one that answers any ask at all
+export type _everyAskState = Check<Matches<EveryAsk, { events: { type: 'A' } }>>
+export type _msgEveryAskState = Check<
+  Exact<Matches<EveryAsk, { events: { type: 'A' } }>, 'state is untyped (AnyState or any events/asks)'>
 >
 type Counter = { events: PingEvent; asks: CounterAsks }
 type AnyShape = State<any, PingEvent, CounterAsks>

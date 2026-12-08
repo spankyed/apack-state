@@ -296,6 +296,39 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  // holds: work.reports-a-defect
+  test(`${name}: work a state leaves reports what it could not undo, and the runtime hears it as a defect`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    const s = sys.start(
+      'lock',
+      state()({
+        data: {},
+        initial: 'held',
+        states: {
+          held: {
+            run: (run) =>
+              run({
+                work: async (_input, { signal, defect }) => {
+                  while (!signal.aborted) await sleep(2)
+                  defect(new Error('could not unlock'))
+                },
+                done: () => {},
+              }),
+            on: { LET_GO: () => ({ at: 'free' }) },
+          },
+          free: {},
+        },
+      }),
+    )
+    await sleep(10)
+    equal(defects, [], 'nothing is reported while the work runs')
+    sys.send(s, { type: 'LET_GO' })
+    while (defects.length === 0) await sleep(2)
+    await sys.settled()
+    equal(defects.length, 1, defects.join('; '))
+    ok(/the work of lock failed outside its outcome: could not unlock/.test(String(defects[0])), String(defects[0]))
+  })
+
   // holds: log.carries-no-payload
   test(`${name}: two systems joined by their ports tie their logs by system and step, and nothing they said`, async (t) => {
     const logs = { window: [], backend: [] }

@@ -494,6 +494,14 @@ export const host = (ports: Ports): Host => {
           () =>
             output.fn(output.input, {
               signal,
+              defect: (error) =>
+                safe('defect', () =>
+                  outside.defect?.({
+                    message: `the work of ${output.ref} failed outside its outcome: ${error instanceof Error ? error.message : String(error)}`,
+                    ref: output.ref,
+                    error,
+                  }),
+                ),
               progress: (update) => {
                 if (live.has(work)) send({ kind: 'progress', work, updates: [update] })
               },
