@@ -235,6 +235,39 @@ for (const [name, kernel] of kernels) {
     equal(sys.read(m).data.got, { x: 'x!', y: 'y!' })
   })
 
+  test(`${name}: an ask whose args are left out reaches its answer as undefined, from a load and from work`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const svc = state()({
+      answers: {
+        PING: (args) => {
+          seen.push(args)
+          return 'pong'
+        },
+      },
+    })
+    const asker = state()({
+      data: { keys: ['x'], ended: [] },
+      loads: (load) => ({
+        plain: load('svc', 'PING', { done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok] } }) }),
+        each: load('svc', 'PING', {
+          each: 'keys',
+          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok] } }),
+        }),
+        asked: load({
+          work: async (_input, { ask }) => (await ask('svc', 'PING')).ok,
+          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok && ended.value] } }),
+        }),
+      }),
+    })
+    sys.start('svc', svc)
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    equal(sys.read(a).data.ended, [true, true, true], 'every ask was answered')
+    equal(seen, [undefined, undefined, undefined], 'and its answer was handed undefined each time, never an object')
+    equal(defects, [], 'with no defect')
+  })
+
   test(`${name}: a load whose name resolve refuses is handed a failed ask, and an ask nobody answers its kind`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const refusing = (bare) => {

@@ -1162,3 +1162,89 @@ export const givenAndEdited = [
     },
   }),
 ]
+
+// A load that asks takes what it asks from as the other loads do: an empty `from` gives nothing to read, options are
+// spelt as declared, one for each key of a field is not also asked again from it, options held in a constant are
+// taken as typed, and its type arguments may be given outright. One with no key has none to read.
+declare const heldAsking: {
+  each: 'tags'
+  from: readonly 'path'[]
+  args: (key: string, from: { readonly path: string }) => { path: string }
+  done: () => void
+}
+// holds: door.load-asks
+// holds: reconcile.from-narrows-args
+export const askingFrom = [
+  lister({
+    data: listing,
+    loads: (load) => ({
+      none: load('files', 'READ', { from: [], args: () => ({ path: '' }), done: () => {} }),
+      held: load('files', 'READ', heldAsking),
+      outright: load<'files', 'READ', 'path', 'tags'>('files', 'READ', {
+        each: 'tags',
+        from: ['path'],
+        args: (key, { path }) => ({ path: key + path }),
+        done: (_ended, { key }) => void (key satisfies string),
+      }),
+      unkeyed: load('files', 'LIST', { each: undefined, done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error a load that asks from no fields has none to read
+      none: load('files', 'READ', { from: [], args: (from) => ({ path: from.path }), done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error its options are spelt as declared
+      misspelt: load('files', 'LIST', { form: ['path'], done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error one for each key of a field is not also asked again from that same field
+      twice: load('files', 'READ', { each: 'tags', from: ['tags'], args: (key) => ({ path: key }), done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error a load that asks with no key has none to read when it is done
+      unkeyed: load('files', 'LIST', { done: (_ended, { key }) => void key }),
+    }),
+  }),
+]
+
+// How often a load that asks is asked again is checked as an own load's is, and it is built as the kind its shape
+// names, either way
+// holds: door.load-asks
+export const askingPaced = [
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error when it is first asked is before or after the first wait
+      one: load('files', 'LIST', { every: { ms: 10, first: 'soon' }, done: () => {} }),
+      many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
+    }),
+  }),
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error and how long between is given
+      one: load('files', 'LIST', { every: { first: 'after' }, done: () => {} }),
+      many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
+    }),
+  }),
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error a read the shape names as one is one, not one for each key
+      one: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
+      many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
+    }),
+  }),
+]

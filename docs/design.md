@@ -191,6 +191,8 @@ What a system adds for a program, each held by a claim:
   declares none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net
   takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
   net is a `System` for whatever takes one.
+- **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
+  `stateIn` and every form that tells or asks a peer, as `legacy` took them.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
   step is run inside, the frame, a peer that is a function, what is told the system closed, and in the testing kit
   what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
@@ -660,7 +662,10 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   asks `to` with what `args` made. `done` is handed how the ask ended, the answer or the refusal, typed by the ask,
   rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
-  live. `args` is required unless the ask takes nothing.
+  live. `args` may be left out where the ask's arguments take `undefined` or take `{}`, so where every field of them may
+  be left out, and is required where one must be given; the same rule holds for work's `ask` and for a follow's view.
+  Left out, the answer is handed `undefined`, on both kernels, so an answer whose fields may all be left out reads
+  them from what may be `undefined`; the call form that asks hands its answer `{}`.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
