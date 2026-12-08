@@ -235,36 +235,107 @@ for (const [name, kernel] of kernels) {
     equal(sys.read(m).data.got, { x: 'x!', y: 'y!' })
   })
 
-  test(`${name}: an ask whose args are left out reaches its answer as undefined, from a load and from work`, async (t) => {
-    const { sys, defects } = make(t, kernel)
-    const seen = []
-    const svc = state()({
+  // ---- What an ask or a view is handed where it was given nothing ----
+
+  /** A state that answers PING, recording what each ask handed it, and PAGE, whose arguments may all be left out. */
+  const answering = (seen) =>
+    state()({
       answers: {
-        PING: (args) => {
-          seen.push(args)
-          return 'pong'
-        },
+        PING: (args) => (seen.push(args), 'pong'),
+        PAGE: (args) => `page ${args.page ?? 1}`,
       },
     })
+  const ended =
+    (key) =>
+    (outcome, { data }) => ({ data: { ended: [...data.ended, [key, outcome.ok && outcome.value]] } })
+
+  test(`${name}: a load that asks with no args hands the answer an empty table, one or one for each key`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
     const asker = state()({
       data: { keys: ['x'], ended: [] },
       loads: (load) => ({
-        plain: load('svc', 'PING', { done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok] } }) }),
-        each: load('svc', 'PING', {
-          each: 'keys',
-          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok] } }),
-        }),
-        asked: load({
-          work: async (_input, { ask }) => (await ask('svc', 'PING')).ok,
-          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended.ok && ended.value] } }),
-        }),
+        plain: load('svc', 'PING', { done: ended('plain') }),
+        each: load('svc', 'PING', { each: 'keys', done: ended('each') }),
       }),
     })
-    sys.start('svc', svc)
+    sys.start('svc', answering(seen))
     const a = sys.start('asker', asker)
     await sys.settled()
-    equal(sys.read(a).data.ended, [true, true, true], 'every ask was answered')
-    equal(seen, [undefined, undefined, undefined], 'and its answer was handed undefined each time, never an object')
+    equal(sys.read(a).data.ended.length, 2, 'both were answered')
+    equal(seen, [{}, {}], 'and each handed its answer an empty table')
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: work that asks with no args hands the answer an empty table`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const asker = state()({
+      data: { ended: [] },
+      loads: (load) => ({
+        asked: load({ work: async (_input, { ask }) => (await ask('svc', 'PING')).ok, done: ended('work') }),
+      }),
+    })
+    sys.start('svc', answering(seen))
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    equal(sys.read(a).data.ended, [['work', true]], 'it was answered')
+    equal(seen, [{}], 'with an empty table')
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: a call that asks, called with nothing, hands the answer an empty table`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const asker = state()({
+      data: { ended: [] },
+      on: { GO: (_event, { call }) => void call('ping') },
+      calls: ({ single }) => ({ ping: single('svc', 'PING', { done: ended('call') }) }),
+    })
+    sys.start('svc', answering(seen))
+    const a = sys.start('asker', asker)
+    sys.send(a, { type: 'GO' })
+    await sys.settled()
+    equal(sys.read(a).data.ended, [['call', 'pong']], 'it was answered')
+    equal(seen, [{}], 'with an empty table')
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: an ask a program makes with no args hands the answer an empty table`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const svc = sys.start('svc', answering(seen))
+    const outcome = await sys.ask(svc, 'PING', undefined)
+    equal([outcome, seen], [{ ok: true, value: 'pong' }, [{}]], 'it was answered, with an empty table')
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: a view followed with no args is handed an empty table`, async (t) => {
+    const followed = []
+    const { sys, defects } = make(t, kernel, {
+      views: (feature, view, args, rows) => (followed.push([feature, view, args]), rows(1), () => {}),
+    })
+    const follower = state()({
+      data: { rows: 0 },
+      follows: (follow) => ({ all: follow({ feature: 'f', view: 'all', updated: (rows) => ({ data: { rows } }) }) }),
+    })
+    const f = sys.start('follower', follower)
+    await sys.settled()
+    equal(sys.read(f).data.rows, 1, 'it was followed')
+    equal(followed, [['f', 'all', {}]], 'with an empty table')
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: an answer whose arguments may all be left out reads one of them where the asker gave none`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const asker = state()({
+      data: { ended: [] },
+      loads: (load) => ({ page: load('svc', 'PAGE', { done: ended('page') }) }),
+    })
+    sys.start('svc', answering([]))
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    equal(sys.read(a).data.ended, [['page', 'page 1']], 'it read the field from what it was handed, and answered')
     equal(defects, [], 'with no defect')
   })
 

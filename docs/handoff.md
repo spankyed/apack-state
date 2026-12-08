@@ -149,10 +149,11 @@ Two inferences legacy held that `master` refused, both found by this table and b
 - **`args` left out of an ask or a view that takes `{}`** (rows 151 and 154). `master` let `args` be left out only
   where `undefined` fits the arguments. It may now be left out where `undefined` fits or `{}` is assignable to them,
   so `{}`, an object whose every field is optional and `Record<string, never>`, for a follow, a load that asks and
-  work's `ask`. The call form that asks already took it so. Left out, the answer is handed `undefined` on both kernels,
-  as `master` already did (`checks/door/forms.test.mjs`, "an ask whose args are left out"); the call form that asks
-  hands `{}`, and so did `legacy` for every form. An answer typed with arguments whose fields may all be left out
-  that reads one of them from what it is handed throws.
+  work's `ask`. The call form that asks already took it so. Left out, every form hands `{}`, on both kernels: a load
+  that asks, work's `ask`, a call that asks and a follow (`checks/door/forms.test.mjs`, one case each). Both kernels
+  make an ask or a follow given nothing one with `{}`, as `legacy` did, so an answer typed `{ page?: number }` reads
+  `args.page` from a table. An answer whose arguments are
+  declared `undefined` is handed `{}` as well, as under `legacy`.
 
 Sampled by mutation: for each of rows 1, 8, 22, 37, 49, 67, 70, 82, 85, 100, 106, 107, 109, 126, 139, 145, 151, 157,
 172, 175, 186, 205 and 217, the line of `door/`, `runtime/` or `package/` its test depends on was changed, and the

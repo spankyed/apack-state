@@ -1756,7 +1756,7 @@ const calling =
       args: (input: unknown, data: unknown, key: unknown): unknown => {
         const box = input as Box
         if (typeof args === 'function') return (args as Fn)(...(kind === 'each' ? [key] : []), ...box, data)
-        return box.length > 0 ? box[0] : own ? undefined : {}
+        return box.length > 0 ? box[0] : undefined
       },
       // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
       work: own

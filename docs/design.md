@@ -664,8 +664,10 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
   live. `args` may be left out where the ask's arguments take `undefined` or take `{}`, so where every field of them may
   be left out, and is required where one must be given; the same rule holds for work's `ask` and for a follow's view.
-  Left out, the answer is handed `undefined`, on both kernels, so an answer whose fields may all be left out reads
-  them from what may be `undefined`; the call form that asks hands its answer `{}`.
+  Left out, what is handed is `{}`, by every form alike: a load that asks, work's `ask`, a call that asks and a
+  follow. Both kernels make an ask and a follow given nothing one with `{}`, as `legacy` did, so an answer whose
+  fields may all be left out reads them from a table; one whose arguments are declared `undefined` is handed `{}`
+  too, since the kernel cannot tell which it serves. A read's own work asks nothing, and is given nothing.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

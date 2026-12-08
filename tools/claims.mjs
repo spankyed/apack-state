@@ -243,7 +243,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.net-checked',
-    says: 'Where a definition says what it can reach, what its handlers tell and what its work asks are held to that: a state of the system or a peer it does not name, an event the one told does not take or one without a field it carries, an ask not answered there or with arguments other than those declared, and any peer of a net that names none, do not compile. What it follows is a view the net names, with the arguments the view declares, and the rows the view declares. Arguments, to an ask or a view, may be left out where they take `undefined` or `{}`, and not where one field must be given. Work written for one net is not work of another.',
+    says: 'Where a definition says what it can reach, what its handlers tell and what its work asks are held to that: a state of the system or a peer it does not name, an event the one told does not take or one without a field it carries, an ask not answered there or with arguments other than those declared, and any peer of a net that names none, do not compile. What it follows is a view the net names, with the arguments the view declares, and the rows the view declares. Arguments, to an ask or a view, may be left out where they take `undefined` or `{}`, and not where one field must be given; left out, what is handed is `{}`. Work written for one net is not work of another.',
     from: `${LEGACY_TYPES}/peers.ts; ${LEGACY_TYPES}/answers.ts; ${LEGACY_TYPES}/follows.ts`,
     needs: TYPES,
   },
@@ -1029,7 +1029,7 @@ export const CLAIMS = [
   // ---- The door ----
   {
     id: 'door.load-asks',
-    says: 'A load may say what it asks and of whom, `load(to, ASK, { from?, each?, args?, progress?, done })`, and the door makes it the work that asks. What `args` makes is the ask’s arguments, and may be left out where they take `undefined` or `{}`, as arguments whose every field may be left out do, and is required where one field must be given; left out, the answer is handed `undefined`; `progress` is handed what the answer reports while it is worked out; `done` is handed how the ask ended, its answer or its refusal, typed by the ask. A name, or an ask, the net does not have is refused at compile time.',
+    says: 'A load may say what it asks and of whom, `load(to, ASK, { from?, each?, args?, progress?, done })`, and the door makes it the work that asks. What `args` makes is the ask’s arguments, and may be left out where they take `undefined` or `{}`, as arguments whose every field may be left out do, and is required where one field must be given; left out, the answer is handed `{}`, as by every form that asks; `progress` is handed what the answer reports while it is worked out; `done` is handed how the ask ended, its answer or its refusal, typed by the ask. A name, or an ask, the net does not have is refused at compile time.',
     from: 'legacy docs/api.md, loads; apack’s 23 loads, each of which asks another state',
     needs: { ...TYPES, exemplar: 2 },
   },
