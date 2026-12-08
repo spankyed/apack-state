@@ -215,6 +215,9 @@ What a system adds for a program, each held by a claim:
     address nothing runs at. It is correct because a handle names a place, not one run of it
     (`handle.is-an-address`): what ran there may have stopped, a keyed child may have left its starter's data, and
     a child may not have started yet.
+  - What could run is read from the definitions the kernel took. A start the kernel refuses, as it refuses one
+    where a state runs already, changes none of it: what the running state may start, and what a state it starts is
+    held to, stay that state's. A start the kernel has yet to take counts as one that may run, until it is taken.
   - No state could ever run there, so nothing it was sent was ever deliverable. It is a defect naming the address,
     "`<ref>` was sent `<type>`" or "`<ref>` was stopped", "and no state was ever started there or could be". The
     send or stop goes no further. A closed system takes nothing, and reports nothing for it.

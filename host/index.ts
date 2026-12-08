@@ -21,6 +21,7 @@ import type {
   Value,
   WorkFailure,
 } from '../contract/index.ts'
+import { targetOf } from '../contract/index.ts'
 
 /** An input without its time, which the host reads from its clock. */
 export type Body = Input extends infer I ? (I extends unknown ? Omit<I, 'at'> : never) : never
@@ -174,7 +175,11 @@ export interface Asking {
 }
 
 export interface Host {
-  readonly start: (ref: string, state: Def, given?: Data, owner?: string) => void
+  /**
+   * Starts a state at an address. `taken` is told, as the step that takes the start is taken and before anything
+   * is told of what that step changed, whether the kernel started it there: a start it refuses changes nothing there.
+   */
+  readonly start: (ref: string, state: Def, given?: Data, owner?: string, taken?: (started: boolean) => void) => void
   /** Stops one state an input started, or all of them. It settles, with what was given up, once all is given back. */
   readonly stop: (ref?: string) => Promise<readonly string[]>
   /** Stops every state of an owner. It settles, with what was given up, once all they had is given back. */
@@ -307,6 +312,8 @@ export const host = (ports: Ports): Host => {
   const working = new Map<number, Delivered>()
   /** What waits for the step an input begins to leave, by the input, until it is taken. */
   const awaited = new Map<Body, () => void>()
+  /** What is told whether a start was taken, by the input, until the step that takes it. */
+  const starting = new Map<Body, (started: boolean) => void>()
   /** For each step given to the gate and not yet let go or dropped, in the order given, what waits for it. */
   const leaving: ((() => void) | undefined)[] = []
   /** What each piece of work reported since the last frame, in the order the first of each was reported. */
@@ -510,6 +517,7 @@ export const host = (ports: Ports): Host => {
     for (const waiter of leaving.splice(0)) released(waiter)
     for (const waiter of Array.from(awaited.values())) released(waiter)
     awaited.clear()
+    starting.clear()
     for (const closer of Array.from(closers)) safe('close', () => closer(told))
     closers.clear()
   }
@@ -528,18 +536,6 @@ export const host = (ports: Ports): Host => {
   }
 
   const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'abandoned', message } })
-
-  /**
-   * Whom work asks that is no address, read once: a peer by its name, read first, or a state an input started by its
-   * address as a `Root`, each text. What is neither is nothing.
-   */
-  const targetOf = (to: unknown): { readonly peer: string } | { readonly root: string } | undefined => {
-    if (to === null || typeof to !== 'object') return undefined
-    const peer: unknown = (to as { readonly peer?: unknown }).peer
-    if (peer !== undefined) return typeof peer === 'string' ? { peer } : undefined
-    const root: unknown = (to as { readonly root?: unknown }).root
-    return typeof root === 'string' ? { root } : undefined
-  }
 
   /** Work asks a peer. The ask is the work's: it is given up when the work ends, is dropped, or the gate closes. */
   const far = (
@@ -860,6 +856,8 @@ export const host = (ports: Ports): Host => {
     ties.delete(input)
     const waiter = awaited.get(input)
     awaited.delete(input)
+    const taken = starting.get(input)
+    starting.delete(input)
     if (closed !== undefined) return released(waiter)
     const begun =
       input.kind === 'ask' ? deliveries.get(input.from) : input.kind === 'settled' ? working.get(input.work) : undefined
@@ -880,6 +878,11 @@ export const host = (ports: Ports): Host => {
       else open.delete(input.from)
     }
     watch.stepped?.({ input, outputs: stepped.outputs, commit, wrote: commit !== before })
+    if (taken !== undefined && input.kind === 'start') {
+      const changed = stepped.outputs.find((one) => one.kind === 'publish')
+      const started = changed?.kind === 'publish' && changed.changed.includes(input.ref)
+      safe('taken', () => taken(started))
+    }
     if (stepped.config === config && stepped.outputs.length === 0) {
       watch.after?.()
       return released(waiter)
@@ -926,14 +929,17 @@ export const host = (ports: Ports): Host => {
     })
 
   return {
-    start: (ref, state, given, owner) =>
-      send({
+    start: (ref, state, given, owner, taken) => {
+      const input: Body = {
         kind: 'start',
         ref,
         state,
         ...(given === undefined ? {} : { given }),
         ...(owner === undefined ? {} : { owner }),
-      }),
+      }
+      if (taken !== undefined) starting.set(input, taken)
+      send(input)
+    },
     stop: (ref) => waitFor(stops, ref ?? '', ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
     drain: (owner) => waitFor(drains, owner, { kind: 'drain', owner }),
     send: (to, event, from) =>

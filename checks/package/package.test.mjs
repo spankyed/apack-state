@@ -1151,6 +1151,103 @@ for (const [name, kernel] of [
   })
 
   // holds: package.undeliverable-is-reported
+  test(`${name}: a start refused where a state runs leaves what may run under it as it was`, async (t) => {
+    const { sys, defects } = await reaching(t, kernel)
+    const q = sys.start(
+      'q',
+      state()({
+        data: {},
+        initial: 'idle',
+        states: {
+          idle: { on: { GO: () => ({ at: 'on' }) } },
+          on: { starts: (start) => ({ kid: start({ state: counter }) }) },
+        },
+      }),
+    )
+    await sys.settled()
+    // The clean-room program: q sits where it starts nothing, and a second start at q is refused by the kernel
+    sys.start('q', state()({ data: {}, starts: (start) => ({ other: start({ state: counter }) }) }))
+    await sys.settled()
+    equal(
+      defects,
+      [{ message: 'q: a state runs there already, so nothing was started', ref: 'q' }],
+      'the start is refused',
+    )
+    defects.length = 0
+    await sys.send({ ref: 'q/kid' }, { type: 'INC' })
+    equal(defects, [], 'a send where the running q may start kid is no defect')
+    await sys.send({ ref: 'q/other' }, { type: 'INC' })
+    equal(
+      defects,
+      [{ message: 'q/other was sent INC, and no state was ever started there or could be', ref: 'q/other' }],
+      'and one where only the refused definition starts a state is, since it never ran',
+    )
+    defects.length = 0
+    await sys.send(q, { type: 'GO' })
+    await sys.send({ ref: 'q/kid' }, { type: 'INC' })
+    equal([sys.read({ ref: 'q/kid' })?.data.n, defects], [1, []], 'and once q starts kid, the send is taken')
+  })
+
+  // holds: package.undeliverable-is-reported
+  test(`${name}: what is sent to a state whose start the kernel has yet to take is no defect`, async (t) => {
+    const defects = []
+    let late
+    let sent
+    const sys = runtime(kernel)({
+      clock: manualClock(),
+      onDefect: (defect) => {
+        defects.push(defect.message)
+        // Told while the host is taking a step, so the start waits its turn, and the send is checked before it
+        if (late !== undefined) return
+        late = sys.start('late', counter)
+        sent = sys.send(late, { type: 'INC' })
+      },
+    })
+    t.after(() => sys.close())
+    sys.start('s', counter)
+    sys.start('s', counter)
+    await sys.settled()
+    await sent
+    equal(
+      [sys.read(late)?.data.n, defects],
+      [1, ['s: a state runs there already, so nothing was started']],
+      'the send is taken once the state has started, and is no defect',
+    )
+  })
+
+  // holds: package.undeliverable-is-reported
+  test(`${name}: a start refused where a state runs leaves the definition what it starts is held to`, async (t) => {
+    const { sys, defects } = await reaching(t, kernel)
+    sys.start('notes', counter)
+    const kid = stateIn({ peers: { notes: true } })()({ data: {} })
+    const q = sys.start(
+      'q',
+      state()({
+        data: {},
+        initial: 'idle',
+        states: {
+          idle: { on: { GO: () => ({ at: 'on' }) } },
+          on: { starts: (start) => ({ kid: start({ state: kid }) }) },
+        },
+      }),
+    )
+    await sys.settled()
+    sys.start('q', state()({ data: {} }))
+    await sys.settled()
+    defects.length = 0
+    await sys.send(q, { type: 'GO' })
+    await sys.settled()
+    equal(
+      [sys.read(q), defects.map((defect) => defect.message)],
+      [
+        undefined,
+        ['q/kid says notes is a peer, and notes is a state of this system, so q, which it runs under, is stopped'],
+      ],
+      'a state the running q starts is held to the definition q runs, not the one refused',
+    )
+  })
+
+  // holds: package.undeliverable-is-reported
   test(`${name}: a net's name that spells a child's address reaches only a state an input started there`, async (t) => {
     const { sys, defects, ignored } = await reaching(t, kernel)
     const define = stateIn({ resolve: (bare) => bare })()

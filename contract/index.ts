@@ -79,6 +79,18 @@ export interface Root {
 }
 
 /**
+ * Whom a host's work asks that is no address, read once: a peer by its name, read first, or a `Root`, each text.
+ * What is neither, a peer or a root that is no text among them, is nothing, and the ask is refused.
+ */
+export const targetOf = (to: unknown): Peer | Root | undefined => {
+  if (to === null || typeof to !== 'object') return undefined
+  const peer: unknown = (to as { readonly peer?: unknown }).peer
+  if (peer !== undefined) return typeof peer === 'string' ? { peer } : undefined
+  const root: unknown = (to as { readonly root?: unknown }).root
+  return typeof root === 'string' ? { root } : undefined
+}
+
+/**
  * What a step's handler may do. Every member is dead once the handler has returned, before the change it returned
  * is made: nothing that change calls, an `initial`, an `args` or a `setup`, can use it.
  */

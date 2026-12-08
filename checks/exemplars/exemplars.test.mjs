@@ -43,3 +43,30 @@ test('the host the exemplars run on asks a name of a net as a root, which a stat
     'the child at the name is not asked, and a root at a name is',
   )
 })
+
+// The host every exemplar runs on reads whom work asks as the system's host does: once, a peer first, then a root
+test('the host the exemplars run on refuses a root that is no text, and asks a peer before a root', async () => {
+  const h = host(reference, undefined, { svc: () => 'peer' })
+  h.start('b', state()({ data: {}, answers: { GET: () => 'root' } }))
+  const asking = (to) =>
+    state()({
+      data: { got: null },
+      loads: (load) => ({
+        got: load({
+          work: async (_input, { ask }) => {
+            const asked = await ask(to, 'GET', undefined)
+            return asked.ok ? asked.value : asked.failure.kind
+          },
+          done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.message } }),
+        }),
+      }),
+    })
+  h.start('bad', asking({ root: 5 }))
+  h.start('both', asking({ peer: 'svc', root: 'b' }))
+  await h.settled()
+  equal(
+    [String(h.read('bad')?.data.got).replace(/^work \d+: /, ''), h.read('both')?.data.got, h.defects(), h.idle()],
+    ['what it asked is neither a name, a peer nor a root', 'peer', [], true],
+    'a root that is no text fails the work that asked it, which ends, and a peer is asked before a root',
+  )
+})

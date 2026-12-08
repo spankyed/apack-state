@@ -1251,7 +1251,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.undeliverable-is-reported',
-    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. A stop of a state another started stops nothing and is a defect naming it and its starter. What a state tells, asks or forwards to by a name of its net reaches only a state an input started there: where one another started runs, a tell is a defect naming the address and its starter, and an ask is `unavailable` saying the same (`handle.root-is-a-root`).',
+    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. What may run is read from the definitions the kernel took: a start it refused changes none of it, and one it has yet to take counts as one that may run. A stop of a state another started stops nothing and is a defect naming it and its starter. What a state tells, asks or forwards to by a name of its net reaches only a state an input started there: where one another started runs, a tell is a defect naming the address and its starter, and an ask is `unavailable` saying the same (`handle.root-is-a-root`).',
     from: 'owner’s decision on pull request 225',
     needs: PACKAGE,
   },
