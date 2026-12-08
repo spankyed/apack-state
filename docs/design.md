@@ -417,6 +417,14 @@ Settled in it, each a claim in [claims.md](claims.md):
   own step ended, and only what the step leaves in flight is launched, in the order it was called. A step that leaves
   the state of a call it made, by a handler it raised, takes that call back the same way; one launched before is
   aborted.
+- **A step never begins outside what it ends itself.** What holds for a call holds for everything a step begins: the
+  work of an answer whose state a handler the step goes on to run leaves, whether a `prepare` launched it or an
+  `awaits`, the `run` of a state it enters and leaves, a timer it sets and takes back, and what a state it enters and
+  leaves holds. None of it is sent, neither its beginning nor its end, so no work runs, nothing is acquired and no
+  timer is set. An asker whose answer's work it was is answered `abandoned`, and that is no defect, since nothing of
+  the answer is left in flight: work that ran before has settled, and the `then` it settled into may be what left,
+  and work begun in the leaving step is withdrawn before it runs. A defect is for a state left while work a step
+  before launched is still in flight, and is not withdrawn.
 - **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
   in flight and drops what waits for a slot, and their `done` never runs. A `cancel` does the same for the call it
   names, in the order the handler wrote it among its calls, and is undone with the handler as a call is.
@@ -671,7 +679,9 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   may give a cleanup, which may finish later; it is no promise itself. Leaving the state aborts the signal, then
   runs the cleanups last first, the one it gave first of all; the first that throws is the release's failure, once
   all have run. One that throws is undone at once and its acquire has failed, a defect. It is for what is outside
-  and has nothing else to read it: what is held for work to use is a `holds` entry.
+  and has nothing else to read it: what is held for work to use is a `holds` entry. Being a hold, the effect of a
+  state left in the step that enters it is withdrawn with the rest of what that step began: it never runs, and
+  nothing of it is undone.
 - **`entered` is a step on entry**: `setup` raises an event of the door's own, `@apackdev/state/entered <path>`, and
   `entered` is that event's internal handler, so it may change the state's fields and move. It runs once the step
   that entered the state has handled everything before it, and not at all for a state left before its turn came.

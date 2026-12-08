@@ -5,6 +5,36 @@ import { equal, ok } from './expect.ts'
 
 export const work: readonly Case[] = [
   // holds: work.declared
+  // holds: step.withdraws-what-it-ends
+  {
+    name: 'the run of a state its own step enters and leaves is not launched, and one entered before is aborted',
+    run: (kernel) => {
+      const ran: string[] = []
+      const run = (): void => void ran.push('run')
+      const state = define({
+        initial: 'a',
+        on: { RUN: () => ({ at: 'running' }), PASS: (_event, { raise }) => (raise({ type: 'ON' }), { at: 'running' }) },
+        states: {
+          a: {},
+          running: { run: { work: run, done: () => void ran.push('done') }, internal: { ON: () => ({ at: 'a' }) } },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const passed = b.event('s', 'PASS')
+      equal(
+        [of(passed, 'launch'), of(passed, 'abort'), of(passed, 'defect'), b.read('s')?.at],
+        [[], [], [], 'a'],
+        'a state entered and left in one step launches its run not at all, so it never runs',
+      )
+      ok(kernel.idle(b.config), 'and nothing is owed for it')
+      const launched = only(b.event('s', 'RUN'), 'launch')
+      equal(of(b.event('s', 'PASS'), 'abort'), [{ kind: 'abort', id: launched.work }], 'one entered before is aborted')
+      equal(ran, [], 'and no done runs for either')
+    },
+  },
+
+  // holds: work.declared
   {
     name: 'declared work is launched by the step that asks for it, and what it gives is applied in a step of its own',
     run: (kernel) => {

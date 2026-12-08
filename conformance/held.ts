@@ -6,6 +6,75 @@ import { equal, ok } from './expect.ts'
 const OK = { ok: true } as const
 
 export const held: readonly Case[] = [
+  // holds: held.declared
+  // holds: step.withdraws-what-it-ends
+  {
+    name: 'what a state its own step enters and leaves holds is not acquired, and what one entered before is aborted',
+    run: (kernel) => {
+      const told: string[] = []
+      const state = define({
+        initial: 'a',
+        on: { OPEN: () => ({ at: 'open' }), PASS: (_event, { raise }) => (raise({ type: 'SHUT' }), { at: 'open' }) },
+        states: {
+          a: {},
+          open: {
+            holds: {
+              first: { acquire: () => {}, release: () => {}, acquired: () => void told.push('first') },
+              second: { acquire: () => {}, release: () => {}, failed: () => void told.push('second') },
+            },
+            internal: { SHUT: () => ({ at: 'a' }) },
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const before = kernel.size(b.config)
+      const passed = b.event('s', 'PASS')
+      equal(
+        [of(passed, 'acquire'), of(passed, 'abort'), of(passed, 'release'), b.read('s')?.at],
+        [[], [], [], 'a'],
+        'a state entered and left in one step acquires nothing, and has nothing to abort or release',
+      )
+      ok(kernel.idle(b.config) && kernel.size(b.config) === before, 'and nothing is owed or kept for it')
+      const acquiring = of(b.event('s', 'OPEN'), 'acquire').map((acquire) => acquire.hold)
+      equal(
+        of(b.event('s', 'PASS'), 'abort').map((abort) => abort.id),
+        acquiring,
+        'what a state entered before is still acquiring is aborted',
+      )
+      equal(told, [], 'and none of them is told anything')
+
+      // A step that takes back what a step before set, and begins and keeps more, beside what it withdraws
+      const mixed = define({
+        initial: 'a',
+        arms: { kept: { after: 5, expired: () => {} }, gone: { after: 1, expired: () => {} } },
+        on: { ARM: (_event, { arm }) => arm('kept') },
+        internal: { DROP: (_event, { arm, disarm }) => (disarm('kept'), arm('gone'), disarm('gone')) },
+        states: {
+          a: { on: { OPEN: () => ({ at: 'open' }) } },
+          open: {
+            holds: { h: { acquire: () => {}, release: () => {} } },
+            setup: ({ raise }) => raise({ type: 'DROP' }),
+          },
+        },
+      })
+      const m = bench(kernel)
+      m.start('m', mixed)
+      const set = only(m.event('m', 'ARM'), 'timer').timer
+      const opened = m.event('m', 'OPEN')
+      equal(
+        [of(opened, 'acquire').length, of(opened, 'untimer').map((untimer) => untimer.timer), of(opened, 'timer')],
+        [1, [set], []],
+        'what it keeps is acquired, what a step before set is taken back, and only what it withdrew is not sent',
+      )
+
+      const p = bench(kernel)
+      p.start('s', state)
+      p.event('s', 'PASS')
+      equal(of(p.stop('s'), 'stopped').length, 1, 'and a stop waits for none of what was withdrawn')
+    },
+  },
+
   // holds: held.released-in-order
   {
     name: 'leaving a state aborts what it was still acquiring, as declared, then releases what it holds, as it came to',

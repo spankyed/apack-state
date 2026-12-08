@@ -412,8 +412,11 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
-  /** Calls the step launched and then took back itself: what it would send of them is not sent, so none is run. */
-  readonly unlaunched: number[]
+  /**
+   * What the step began and then ended itself, by id: work it launched, timers it set and holds it began to acquire.
+   * Neither the beginning nor the end of any of it is sent, so nothing runs for it.
+   */
+  readonly withdrawn: number[]
   /** What the step has queued, taken from `head` on. */
   readonly back: Queued[]
   head: number
@@ -695,7 +698,7 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
   }
 
   for (const id of ascending(level.timers)) {
-    w.out.push({ kind: 'untimer', timer: id })
+    untimer(w, id)
     w.s.timers = drop(w.s.timers, id)
   }
   // Nothing of it is in flight once it is left, and the level goes with what it held of that
@@ -709,7 +712,8 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
     gone(w, get(w.s.askedBy, id), workEnded)
     if (work.kind === 'answer') {
       if (stopping) gaveUp.push(`${work.where}'s answer ${work.name}`)
-      else {
+      // Work this step launched is taken back below and never runs, so no `done` of it is missed
+      else if (!begunHere(w, id)) {
         defect(
           w,
           `${work.where} was left before the work of its answer ${work.name} had settled, so its done will not run`,
@@ -723,8 +727,8 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
       }
     } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
     w.s.work = put(w.s.work, id, { ...must(get(w.s.work, id)), flying: false })
-    // Nor is a call this step launched: a step that leaves the state of its own call takes it back
-    if (work.kind === 'call') unlaunch(w, id)
+    // Nor is work this step launched: a step that leaves the state of its own work takes it back
+    unlaunch(w, id)
   }
 
   if (level.holds.length > 0) {
@@ -736,6 +740,12 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
         w.out.push({ kind: 'release', hold: hold.id, fn: hold.hold.release })
         w.s.holds = put(w.s.holds, hold.id, { ...hold, status: 'releasing' })
         w.s.busy++
+      } else if (begunHere(w, hold.id)) {
+        // One this step began to acquire is never acquired, and is owed nothing
+        w.withdrawn.push(hold.id)
+        w.s.holds = drop(w.s.holds, hold.id)
+        w.s.busy--
+        crossOff(w, hold.line, hold.owner)
       } else {
         w.out.push({ kind: 'abort', id: hold.id })
         w.s.holds = put(w.s.holds, hold.id, { ...hold, status: 'leaving' })
@@ -1192,11 +1202,26 @@ const takeBack = (w: Working, id: number): void => {
   unlaunch(w, id)
 }
 
+/** Whether this step began what `id` names: launched its work, set its timer or began to acquire its hold. */
+const begunHere = (w: Working, id: number): boolean =>
+  w.out.some(
+    (output) =>
+      (output.kind === 'launch' && output.work === id) ||
+      (output.kind === 'timer' && output.timer === id) ||
+      (output.kind === 'acquire' && output.hold === id),
+  )
+
 /** Forgets dropped work this step launched: it leaves the step neither launched nor aborted, and is owed nothing. */
 const unlaunch = (w: Working, id: number): void => {
-  if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
-  w.unlaunched.push(id)
+  if (!begunHere(w, id)) return
+  w.withdrawn.push(id)
   settled(w, id, { ok: true, value: undefined })
+}
+
+/** Takes a timer back: one this step set is neither set nor taken back, so it never expires. */
+const untimer = (w: Working, id: number): void => {
+  w.out.push({ kind: 'untimer', timer: id })
+  if (begunHere(w, id)) w.withdrawn.push(id)
 }
 
 /**
@@ -1386,7 +1411,7 @@ function within<T>(
     let timers = level.timers
     for (const id of ids) {
       w.s.timers = drop(w.s.timers, id)
-      w.out.push({ kind: 'untimer', timer: id })
+      untimer(w, id)
       timers = drop(timers, id)
     }
     touch(w, ref, `a${name}`)
@@ -1611,7 +1636,7 @@ const run = (
   const saved = {
     s: { ...w.s },
     out: w.out.length,
-    unlaunched: w.unlaunched.length,
+    withdrawn: w.withdrawn.length,
     back: w.back.length,
     changes: w.changes.length,
     handled: w.handled.length,
@@ -1658,7 +1683,7 @@ const run = (
     const error = thrown.error
     w.s = saved.s
     w.out.length = saved.out
-    w.unlaunched.length = saved.unlaunched
+    w.withdrawn.length = saved.withdrawn
     w.back.length = saved.back
     w.changes.length = saved.changes
     // A handler that moved may have stopped states its own had started, which are running again
@@ -2625,7 +2650,7 @@ const end = (w: Working, d: Decl, live: Live): void => {
     // What waits for its timer or for a slot is owed nothing
     const timer = get(must(get(w.s.decls, d.place)).polls, keyOf(live.key))
     if (timer !== undefined) {
-      w.out.push({ kind: 'untimer', timer })
+      untimer(w, timer)
       w.s.timers = drop(w.s.timers, timer)
       const r = current(w, d.ref)
       const at = must(r.levels[d.depth])
@@ -3000,12 +3025,17 @@ const refresh = (w: Working, before: Cfg): Map<string, { readonly pending: boole
   return flown
 }
 
-/** What the step sends: without the launch, nor the abort, of a call it took back itself. */
+/** What the step sends: nothing of what it began and ended itself, neither its beginning nor its end. */
 const unsent = (w: Working): void => {
-  if (w.unlaunched.length === 0) return
-  const ids = new Set(w.unlaunched)
+  if (w.withdrawn.length === 0) return
+  const ids = new Set(w.withdrawn)
   const kept = w.out.filter(
-    (output) => !(output.kind === 'launch' && ids.has(output.work)) && !(output.kind === 'abort' && ids.has(output.id)),
+    (output) =>
+      !(output.kind === 'launch' && ids.has(output.work)) &&
+      !(output.kind === 'abort' && ids.has(output.id)) &&
+      !(output.kind === 'timer' && ids.has(output.timer)) &&
+      !(output.kind === 'untimer' && ids.has(output.timer)) &&
+      !(output.kind === 'acquire' && ids.has(output.hold)),
   )
   w.out.length = 0
   w.out.push(...kept)
@@ -3212,7 +3242,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
-    unlaunched: [],
+    withdrawn: [],
     back: [],
     head: 0,
     front: [],

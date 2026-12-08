@@ -1,7 +1,7 @@
 // What a system held to a net takes of its peers, what a system's stop takes, and what a run of events needs, each refusal under the
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state } from '../door/index.ts'
+import { type Each, state } from '../door/index.ts'
 import { address, system, windowFrame, type ChildOf, type Port, type Shape, type System } from '../package/index.ts'
 import { connect, fromEvents, waitFor } from '../package/testing.ts'
 
@@ -105,6 +105,26 @@ declare const sys: System
 declare const child: ChildOf<Shape>
 const top = sys.start('parent', parent)
 const owned = sys.at(address(top.ref, 'kid', 'a'), kid)
+
+/** What a component has as `child` of states that name what they start by an index signature. */
+declare const childOfOne: ChildOf<{ data: {}; starts: Record<string, typeof kid> }>
+declare const childOfEach: ChildOf<{ data: { keys: readonly string[] }; starts: Record<string, Each<typeof kid>> }>
+declare const text: string
+declare const anyName: any
+// Any text is a name of such a shape, of the kind it declares, and takes that kind's key alone, typed any or not
+// holds: door.children-typed
+export const childByIndex = [
+  childOfOne(text),
+  childOfOne(anyName),
+  childOfEach(text, 'k'),
+  childOfEach(anyName, 'k'),
+  // @ts-expect-error a state that is one has no key
+  childOfOne(text, 'k'),
+  // @ts-expect-error nor where the name is typed any
+  childOfOne(anyName, 'k'),
+  // @ts-expect-error and one for each key needs its key
+  childOfEach(text),
+]
 
 // holds: package.stop-takes-its-own
 export const stopping = [
