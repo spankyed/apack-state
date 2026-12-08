@@ -9,6 +9,7 @@ import {
   stateIn,
   type ArgsDeclared,
   type ArgsOf,
+  type Asks,
   type DeclaredArgs,
   type Each,
   type Net,
@@ -439,7 +440,7 @@ export const forwarded = stateIn<Forwarded & { views: {} }>()<{ data: { n: numbe
 
 // The refusal names the fix, and what it refuses: the field a definition is held to, and the type an ask's name is
 type Fix = keyof ArgsDeclared<{}, Undef & Unset>
-type Named<S, A, N extends Net = never> = ArgsDeclared<S, A, N>[Fix]
+type Named<S, A, N extends Net = never> = ArgsDeclared<S, A, N> extends { readonly [W in Fix]: infer X } ? X : never
 type Why = DeclaredArgs<Unset['UNSET']> extends Refused<infer W> ? W : 'none'
 type Fixed = 'an ask or a view that takes nothing declares no `args`'
 // holds: handler.net-checked
@@ -472,4 +473,71 @@ export const contracted = [
   (): Check<
     Matches<State<{}, never, { VOID: { answer: string } }>, { asks: { VOID: { args: {}; answer: string } } }>
   > => true,
+]
+
+// Each member of an ask or a view whose shape is a union is one of its own, and is refused on its own: one member of
+// `undefined` refuses the whole, beside another that declares something
+type Split = { SPLIT: { args: undefined; answer: 1 } | { args: { id: string }; answer: 2 } }
+type Whole = { WHOLE: { args: { id: string }; answer: 1 } | { answer: 2 } }
+declare const split: Handle<{}, never, Split>
+declare const splitName: 'SPLIT' & Refused<NoArgs>
+// holds: handler.net-checked
+export const members = [
+  // @ts-expect-error by a definition
+  state<{}, never, Split>()({ answers: { SPLIT: () => 1 as const } }),
+  // @ts-expect-error as a view of its net
+  stateIn<Viewed<{ args: undefined; rows: 1 } | { args: { id: string }; rows: 2 }>>()<{}>()({}),
+  // @ts-expect-error and by name
+  sys.ask(split, 'SPLIT'),
+  // and the name is all that is refused, as it is of any other
+  sys.ask<Split, 'SPLIT'>(split, splitName),
+  (): Check<Same<Named<{}, Split>, 'SPLIT'>> => true,
+  (): Check<
+    Same<
+      Matches<State<{}, never, Split>, { asks: Split }>,
+      `state ask "SPLIT": ${Fixed}` | `contract ask "SPLIT": ${Fixed}`
+    >
+  > => true,
+  // A union whose every member declares arguments, or none, is declared
+  state<{}, never, Whole>()({ answers: { WHOLE: () => 2 as const } }),
+  stateIn<Viewed<{ args: { id: string }; rows: 1 } | { rows: 2 }>>()<{}>()({}),
+  (): Check<Matches<State<{}, never, Whole>, { asks: Whole }>> => true,
+]
+
+// A definition generic over its asks or its net is held to nothing while they are not known, as it was before any of
+// this was refused; what it is made into is refused wherever its asks are named once they are known
+export function genericAsks<A extends Asks>() {
+  return state<{}, never, A>()({})
+}
+export function genericNet<N extends Net>(options: never) {
+  return stateIn<N>(options)<{}>()({})
+}
+export function genericAsked<A extends Asks, Q extends keyof A & string>(
+  of: Handle<{}, never, A>,
+  name: Q,
+  args: never,
+) {
+  return sys.ask(of, name, args)
+}
+const madeUndef = genericAsks<Undef>()
+type Made<T> = T extends State<{}, never, infer A> ? A : never
+declare const madeHandle: Handle<{}, never, Made<typeof madeUndef>>
+// holds: handler.net-checked
+export const generic = [
+  genericAsks<Svc>(),
+  genericNet<Nothing>(undefined as never),
+  // @ts-expect-error made with `undefined` arguments, it is refused where it is started
+  sys.start('made', madeUndef),
+  // @ts-expect-error and where it is started for an owner
+  sys.startFor('owner', 'madeFor', madeUndef),
+  // @ts-expect-error where it is asked by name
+  sys.ask(madeHandle, 'VOID'),
+  // @ts-expect-error where a shape says it is started
+  state<{ starts: { kid: typeof madeUndef } }>()({ starts: (start) => ({ kid: start({ state: madeUndef }) }) }),
+  (): Check<Same<Matches<typeof madeUndef, { asks: Undef }>, Contracted>> => true,
+  // A net is named only by a definition held to it: one made with `undefined` arguments by a definition generic over
+  // it is refused by each concrete definition of that net, and by nothing where every definition of it is generic
+  genericNet<Netted<Undef>>(undefined as never),
+  // @ts-expect-error
+  stateIn<Netted<Undef>>()<{}>()({}),
 ]

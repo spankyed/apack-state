@@ -5,6 +5,7 @@ import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } fr
 import {
   peersOf,
   type AllStarts,
+  type ArgsDeclared,
   type ArgsOf,
   type AskEnded,
   type Asks,
@@ -221,17 +222,20 @@ type AskedBy<Q extends AskShape> = [
  * held to none, a peer is any name told any event. A system held to a net is a system, for whatever takes one.
  */
 export interface System<N extends Net = never> {
-  /** Starts a state at an address. `owner` is whose it is, which a drain waits by. */
+  /**
+   * Starts a state at an address. `owner` is whose it is, which a drain waits by. A state whose asks declare arguments
+   * of `undefined` or `void` alone, as one a generic definition was made into, is refused here, with the fix.
+   */
   readonly start: <S extends Shape, E extends AnyEvent, A extends Asks>(
     ref: string,
-    state: State<S, E, A>,
+    state: State<S, E, A> & ArgsDeclared<{}, A>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /** As `start`, for an owner a drain names. */
   readonly startFor: <S extends Shape, E extends AnyEvent, A extends Asks>(
     owner: string,
     ref: string,
-    state: State<S, E, A>,
+    state: State<S, E, A> & ArgsDeclared<{}, A>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /**

@@ -352,6 +352,28 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  test(`${name}: a call that asks with no args hands on what it is called with, null or undefined written, as it was written`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const asker = state()({
+      data: { ended: [] },
+      on: { GO: (_event, { call }) => void (call('ping', null), call('maybe', undefined)) },
+      calls: ({ single }) => ({
+        ping: single('svc', 'PING', { done: ended('ping') }),
+        maybe: single('svc', 'MAYBE', { done: ended('maybe') }),
+      }),
+    })
+    const svc = sys.start('svc', answering(seen))
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    sys.send(a, { type: 'GO' })
+    await sys.ask(svc, 'PING')
+    await sys.settled()
+    equal(sys.read(a).data.ended.length, 2, 'each ask was answered')
+    equal(seen, [null, undefined, {}], 'each call handed on what it was called with, then the program its {}')
+    equal(defects, [], 'with no defect')
+  })
+
   test(`${name}: an ask a program makes with its args left out hands the answer {}, and undefined written as it is`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const seen = []

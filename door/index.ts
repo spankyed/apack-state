@@ -274,16 +274,31 @@ type Undeclared<Args> = 0 extends 1 & Args
     : [Args] extends [void]
       ? true
       : false
+/**
+ * Whether an ask or a view declares arguments of `undefined` or `void` alone, in any member of it where its shape is a
+ * union, each member being an ask of its own.
+ */
+type UndeclaredAsk<Q> = true extends (Q extends unknown ? Undeclared<ArgsOf<Q>> : never) ? true : false
+/** `true` where there are no names, and `never` where there are. */
+type NoneOf<Names> = [Names] extends [never] ? true : never
+/**
+ * `Refusal` where there are names to refuse, and `unknown` where there are none. Where the names hang on a type
+ * parameter not yet known, as in a definition generic over its asks or its net, the compiler relates a value to the
+ * branches that could hold whatever the parameter turns out to be, and the refusal's cannot, since the parameter could
+ * be one with no names to refuse; so a generic definition is held to nothing until it is made concrete, and a value
+ * of it is refused wherever its asks are then named, as each place below does.
+ */
+type HeldToFix<Names, Refusal> = [NoneOf<Names>] extends [never] ? Refusal : unknown
 /** Where an ask is named, a refusal that names the fix if its arguments are declared `undefined` or `void` alone. */
-export type DeclaredArgs<Q> = Undeclared<ArgsOf<Q>> extends true ? Refused<NoArgs> : unknown
+export type DeclaredArgs<Q> = HeldToFix<UndeclaredAsk<Q> extends true ? NoArgs : never, Refused<NoArgs>>
 /**
  * Whether an ask's arguments may be left out where it is asked: where it takes nothing, and where its name is refused
  * for arguments of `undefined` or `void` alone, so that the refusal, which names the fix, is what the compiler says.
  */
-export type MayLeaveOut<Q> = TakesNothing<ArgsOf<Q>> extends true ? true : Undeclared<ArgsOf<Q>>
+export type MayLeaveOut<Q> = TakesNothing<ArgsOf<Q>> extends true ? true : UndeclaredAsk<Q>
 /** The names, each after `P`, of the asks or views of a table that declare their arguments `undefined` or `void`. */
 type UndeclaredIn<A, P extends string = ''> = {
-  [K in keyof A & string]: Undeclared<ArgsOf<A[K]>> extends true ? `${P}${K}` : never
+  [K in keyof A & string]: UndeclaredAsk<A[K]> extends true ? `${P}${K}` : never
 }[keyof A & string]
 /** The asks a state started under a shape's name answers, one of many or the one. */
 type StartedAsks<T> = T extends Each<infer X> ? AsksOf<X> : AsksOf<T>
@@ -294,21 +309,20 @@ type UndeclaredInNet<N extends Net> =
   | { [K in keyof N['here'] & string]: UndeclaredIn<AsksIn<N['here'][K]>, `${K}.`> }[keyof N['here'] & string]
   | { [K in keyof PeersOf<N> & string]: UndeclaredIn<AsksIn<PeersOf<N>[K]>, `${K}.`> }[keyof PeersOf<N> & string]
   | { [F in keyof N['views'] & string]: UndeclaredIn<N['views'][F], `${F}.`> }[keyof N['views'] & string]
+/** A field named for the fix that no value has, holding `Names`, where there are any. */
+type NamedForFix<Names> = HeldToFix<Names, { readonly [W in NoArgs]: Names }>
 /**
  * What a definition is held to where it declares arguments of `undefined` or `void` alone: a field named for the fix
  * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
  * the state answers (`A`), those of each state its shape says it starts (`S`), and those of each state and peer of its
- * net, with its views (`N`). `unknown` where none does.
+ * net, with its views (`N`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
  */
-export type ArgsDeclared<S, A, N extends Net = never> =
+export type ArgsDeclared<S, A, N extends Net = never> = NamedForFix<
   | UndeclaredIn<A>
   | { [K in keyof AllStarts<S> & string]: UndeclaredIn<StartedAsks<AllStarts<S>[K]>, `${K}.`> }[keyof AllStarts<S> &
       string]
-  | UndeclaredInNet<N> extends infer Names
-  ? [Names] extends [never]
-    ? unknown
-    : { readonly [W in NoArgs]: Names }
-  : never
+  | UndeclaredInNet<N>
+>
 /**
  * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
  * a progress. What is written is a value of them, so `undefined` is written only where they take it.
